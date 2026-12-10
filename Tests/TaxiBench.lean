@@ -15,6 +15,15 @@ abbrev S : Schema :=
    ("PULocationID", .int64), ("fare_amount", .float64), ("tip_amount", .float64),
    ("total_amount", .float64)]
 
+/-- Schema completo (19 colunas) do yellow taxi 2023-01 (e do arquivo Q1 normalizado). -/
+abbrev Full : Schema :=
+  [("VendorID", .int64), ("tpep_pickup_datetime", .timestamp), ("tpep_dropoff_datetime", .timestamp),
+   ("passenger_count", .float64), ("trip_distance", .float64), ("RatecodeID", .float64),
+   ("store_and_fwd_flag", .utf8), ("PULocationID", .int64), ("DOLocationID", .int64),
+   ("payment_type", .int64), ("fare_amount", .float64), ("extra", .float64), ("mta_tax", .float64),
+   ("tip_amount", .float64), ("tolls_amount", .float64), ("improvement_surcharge", .float64),
+   ("total_amount", .float64), ("congestion_surcharge", .float64), ("airport_fee", .float64)]
+
 /-- Mede `f ()` (melhor de `reps`). `f` é uma closure opaca para impedir que o compilador
 tire o cálculo de dentro da região cronometrada. -/
 @[noinline, nospecialize] def bench {α : Type} (reps : Nat) (f : Nat → α) (use : α → Nat) : IO (Float × α) := do
@@ -52,6 +61,12 @@ def main (args : List String) : IO UInt32 := do
   let reps := (args.getD 2 "5").toNat!
   let par := T > 1
   let bs ← IO.FS.readBinFile path
+  -- Q0: leitura das 19 colunas
+  let (ms, r0) ← bench reps (fun _ => Parquet.readBytes Full bs (parallel := par))
+    (fun r => match r with | .ok d => d.nrows | .error _ => 0)
+  match r0 with
+  | .ok d => emit T "Q0" ms s!"{d.nrows}"
+  | .error e => throw (IO.userError e)
   -- Q0s: leitura das colunas usadas
   let (ms, r) ← bench reps (fun _ => Parquet.readBytes S bs (parallel := par))
     (fun r => match r with | .ok d => d.nrows | .error _ => 0)
