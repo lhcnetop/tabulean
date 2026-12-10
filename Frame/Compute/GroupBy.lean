@@ -376,5 +376,47 @@ def meanI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .floa
     let kj := Buf.get k.data j
     if kj == 0 then none else some ((Buf.get s.data j).toInt64.toFloat / kj.toFloat)) g.small
 
+/-- Buffer de `ng` palavras iguais a `v`. -/
+@[inline] def fill64 (g : GroupIdx n) (v : UInt64) : ByteArray := (Buf.ofFn (α := UInt64) g.ng (fun _ => v) g.small).bytes
+
+@[inline] def minF (a b : Float) : Float := if b < a then b else a
+@[inline] def maxF (a b : Float) : Float := if a < b then b else a
+
+/-- Mínimo/máximo de `Float` por grupo (nulo se o grupo não tem válidos). -/
+def minmaxF64 (g : GroupIdx n) (c : Column .float64 n) (isMax : Bool) (T : Nat := 1) : Column .float64 g.ng :=
+  let sent : Float := if isMax then -1.0 / 0.0 else 1.0 / 0.0
+  let sel := fun (a b : Float) => if isMax then maxF a b else minF a b
+  let acc := match c.valid with
+    | none => g.accumulate (fun acc gi i =>
+        wr64 acc gi (Float.toBits (sel (Float.ofBits (rd64 acc gi)) (Float.ofBits (Buf.get c.data i)))))
+        (g.fill64 sent.toBits) (fun a p j => wr64 a j (Float.toBits (sel (Float.ofBits (rd64 a j)) (Float.ofBits (rd64 p j))))) T
+    | some v => g.accumulate (fun acc gi i => if v.get i then
+        wr64 acc gi (Float.toBits (sel (Float.ofBits (rd64 acc gi)) (Float.ofBits (Buf.get c.data i)))) else acc)
+        (g.fill64 sent.toBits) (fun a p j => wr64 a j (Float.toBits (sel (Float.ofBits (rd64 a j)) (Float.ofBits (rd64 p j))))) T
+  let k := g.countValid c T
+  let b := g.toBuf64 acc
+  Column.ofFn g.ng (fun j => if Buf.get k.data j == 0 then none else some (Float.ofBits (Buf.get b j))) g.small
+
+def minF64 (g : GroupIdx n) (c : Column .float64 n) (T : Nat := 1) : Column .float64 g.ng := g.minmaxF64 c false T
+def maxF64 (g : GroupIdx n) (c : Column .float64 n) (T : Nat := 1) : Column .float64 g.ng := g.minmaxF64 c true T
+
+/-- Mínimo/máximo de `Int64` por grupo (nulo se o grupo não tem válidos). -/
+def minmaxI64 (g : GroupIdx n) (c : Column .int64 n) (isMax : Bool) (T : Nat := 1) : Column .int64 g.ng :=
+  let sent : Int64 := if isMax then Int64.minValue else Int64.maxValue
+  let sel := fun (a b : Int64) => if isMax then (if a < b then b else a) else (if b < a then b else a)
+  let acc := match c.valid with
+    | none => g.accumulate (fun acc gi i =>
+        wr64 acc gi (sel (rd64 acc gi).toInt64 (Buf.get c.data i).toInt64).toUInt64)
+        (g.fill64 sent.toUInt64) (fun a p j => wr64 a j (sel (rd64 a j).toInt64 (rd64 p j).toInt64).toUInt64) T
+    | some v => g.accumulate (fun acc gi i => if v.get i then
+        wr64 acc gi (sel (rd64 acc gi).toInt64 (Buf.get c.data i).toInt64).toUInt64 else acc)
+        (g.fill64 sent.toUInt64) (fun a p j => wr64 a j (sel (rd64 a j).toInt64 (rd64 p j).toInt64).toUInt64) T
+  let k := g.countValid c T
+  let b := g.toBuf64 acc
+  Column.ofFn g.ng (fun j => if Buf.get k.data j == 0 then none else some (Buf.get b j).toInt64) g.small
+
+def minI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .int64 g.ng := g.minmaxI64 c false T
+def maxI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .int64 g.ng := g.minmaxI64 c true T
+
 end GroupIdx
 end Frame

@@ -83,7 +83,7 @@ theorem cut_mono (nb T t : Nat) : cut nb T t ≤ cut nb T (t + 1) :=
   Nat.div_le_div_right (Nat.mul_le_mul_right _ (Nat.le_succ t))
 
 /-- Combinação em ordem dos resultados de `nb` blocos, calculados em `T` tarefas. -/
-def parCombine {β : Type} {γ : Type u} (nb : Nat) (r : Fin nb → β) (comb : γ → β → γ) (init : γ)
+@[specialize] def parCombine {β : Type} {γ : Type u} (nb : Nat) (r : Fin nb → β) (comb : γ → β → γ) (init : γ)
     (T : Nat) : γ :=
   if T ≤ 1 then foldR (fun acc b => comb acc (r b)) 0 nb init
   else

@@ -215,18 +215,6 @@ def filter (df : DataFrame σ) (p : Row σ → Bool) : DataFrame σ :=
 def filterMask (df : DataFrame σ) (mask : Column .bool df.nrows) : DataFrame σ :=
   df.filterIdx (fun i => mask.maskAt i)
 
-/-- `filterMask` com gather paralelo por coluna (`T` tarefas); igual a `filterMask`. -/
-@[inline] def filterIdxT (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) : DataFrame σ :=
-  df.takeT (fun j : Fin (selIdx df.nrows p).size => (selIdx df.nrows p)[j])
-    (by have := selIdx_size_le df.nrows p; have := df.small; omega) T
-
-def filterMaskT (df : DataFrame σ) (mask : Column .bool df.nrows) (T : Nat) : DataFrame σ :=
-  df.filterIdxT (fun i => mask.maskAt i) T
-
-theorem filterMaskT_eq (df : DataFrame σ) (mask : Column .bool df.nrows) (T : Nat) :
-    df.filterMaskT mask T = df.filterMask mask := by
-  simp only [filterMaskT, filterIdxT, filterMask, filterIdx, takeT_eq]
-
 /-- O que `filterMask` significa: mantém as linhas onde a máscara é `some true`. -/
 theorem filterMask_spec (df : DataFrame σ) (mask : Column .bool df.nrows) :
     df.filterMask mask = df.filterIdx (fun i => mask.get i == some true) := by

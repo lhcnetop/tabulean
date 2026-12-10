@@ -33,10 +33,18 @@ def ofArrayDense (t : DType) (xs : Array t.Val) (h : xs.size * 8 < USize.size) :
 @[inline] def zipWithF {n : Nat} {u v : DType} (a : Column t n) (b : Column u n) (f : t.Val → u.Val → v.Val)
     (h : n * 8 < USize.size) : Column v n :=
   match a.valid, b.valid with
-  | none, none => { data := v.build n (fun i => f (t.load a.data i) (u.load b.data i)) h,
-                    valid := some (Bitmap.ofFn n (fun _ => true) h) }
-  | _, _ => { data := v.build n (fun i => if a.validAt i && b.validAt i then f (t.load a.data i) (u.load b.data i) else default) h,
-              valid := some (Bitmap.ofFn n (fun i => a.validAt i && b.validAt i) h) }
+  | none, none =>
+    { data := v.build n (fun i => f (t.load a.data i) (u.load b.data i)) h,
+      valid := some (Bitmap.ofFn n (fun _ => true) h) }
+  | some va, none =>
+    { data := v.build n (fun i => if va.get i then f (t.load a.data i) (u.load b.data i) else default) h,
+      valid := some (Bitmap.ofFn n (fun i => va.get i) h) }
+  | none, some vb =>
+    { data := v.build n (fun i => if vb.get i then f (t.load a.data i) (u.load b.data i) else default) h,
+      valid := some (Bitmap.ofFn n (fun i => vb.get i) h) }
+  | some va, some vb =>
+    { data := v.build n (fun i => if va.get i && vb.get i then f (t.load a.data i) (u.load b.data i) else default) h,
+      valid := some (Bitmap.ofFn n (fun i => va.get i && vb.get i) h) }
 
 /-- Mapa elemento a elemento (nulo ↦ nulo). -/
 def map {n : Nat} {u : DType} (c : Column t n) (f : t.Val → u.Val) (h : n * 8 < USize.size) : Column u n :=
@@ -73,14 +81,12 @@ def zipWith {n : Nat} {u v : DType} (a : Column t n) (b : Column u n) (f : t.Val
     cases a.validAt i <;> cases b.validAt i <;> rfl
   unfold zipWith zipWithF ofFn
   simp only [key]
-  split
-  · rename_i ha hb
-    have hva : ∀ i, a.validAt i = true := fun i => by simp [validAt, ha]
-    have hvb : ∀ i, b.validAt i = true := fun i => by simp [validAt, hb]
-    simp [hva, hvb]
-  · congr 2 <;> first
-      | (funext i; cases a.validAt i <;> cases b.validAt i <;> rfl)
-      | (congr 1; funext i; cases a.validAt i <;> cases b.validAt i <;> rfl)
+  cases a with
+  | mk ad av =>
+  cases b with
+  | mk bd bv =>
+  cases av <;> cases bv <;> simp only [validAt, Bool.true_and, Bool.and_true] <;> (try simp) <;>
+    (refine ⟨?_, ?_⟩ <;> congr 1 <;> funext i <;> split <;> simp_all)
 
 def toList {n : Nat} (c : Column t n) : List (Option t.Val) := List.ofFn c.get
 
@@ -112,6 +118,22 @@ def head (df : DataFrame σ) (k : Nat := 5) : DataFrame σ :=
   df.take (m := min k df.nrows) (fun j => ⟨j.val, by have := j.isLt; omega⟩)
     (by have := df.small; have : min k df.nrows ≤ df.nrows := Nat.min_le_right _ _; omega)
 
+/-- Comparador de `sortBy` sem `Option` (igual ponto a ponto; ver `sortBy_eq_sortByF`). -/
+@[inline] def sortLe {n : Nat} {t : DType} (c : Column t n) (descending : Bool) (i j : Fin n) : Bool :=
+  if c.validAt i then
+    if c.validAt j then (if descending then t.le (t.load c.data j) (t.load c.data i)
+                         else t.le (t.load c.data i) (t.load c.data j))
+    else true
+  else !c.validAt j
+
+/-- `sortBy` com o comparador sem `Option`. -/
+def sortByF (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (descending : Bool := false) :
+    DataFrame σ :=
+  let c := df.col nm
+  let idx := ((List.finRange df.nrows).mergeSort (sortLe c descending)).toArray
+  have hs : idx.size = df.nrows := by simp [idx, List.length_mergeSort]
+  df.take (m := idx.size) (fun j => idx[j]) (by rw [hs]; exact df.small)
+
 /-- Ordenação estável por uma coluna; nulos por último. Usa `List.mergeSort` (estável e
 com lemas de permutação/ordenação no core). -/
 def sortBy (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (descending : Bool := false) :
@@ -126,6 +148,25 @@ def sortBy (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (desce
   let idx := ((List.finRange df.nrows).mergeSort le).toArray
   have hs : idx.size = df.nrows := by simp [idx, List.length_mergeSort]
   df.take (m := idx.size) (fun j => idx[j]) (by rw [hs]; exact df.small)
+
+theorem take_list_congr (df : DataFrame σ) (l1 l2 : List (Fin df.nrows)) (e : l1 = l2) (h1 h2) :
+    df.take (m := l1.toArray.size) (fun j => l1.toArray[j]) h1
+      = df.take (m := l2.toArray.size) (fun j => l2.toArray[j]) h2 := by
+  subst e; rfl
+
+@[csimp] theorem sortBy_eq_sortByF : @sortBy = @sortByF := by
+  funext σ df nm t inst descending
+  have : (fun i j : Fin df.nrows =>
+      match (df.col nm).get i, (df.col nm).get j with
+      | some a, some b => if descending then t.le b a else t.le a b
+      | some _, none => true
+      | none, some _ => false
+      | none, none => true) = sortLe (df.col nm) descending := by
+    funext i j
+    rw [Column.get_eq_validAt, Column.get_eq_validAt, sortLe]
+    cases (df.col nm).validAt i <;> cases (df.col nm).validAt j <;> rfl
+  simp only [sortBy, sortByF]
+  exact take_list_congr df _ _ (by rw [this]) _ _
 
 def columnNames (df : DataFrame σ) : List String := σ.map (·.1)
 

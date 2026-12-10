@@ -147,12 +147,21 @@ def main (args : List String) : IO UInt32 := do
     let df := mkMain n h
     let rt := mkRight n h
     let ts := if tmax ≤ 1 then [1] else [1, tmax]
+    if want "alloc" then
+      let (ns, r) ← timeBest reps fun k => pure (ByteArray.replicate (n * 8 + k) 0)
+      report "alloc_zero" 1 ns r.size {}
+      let (ns, r) ← timeBest reps fun k => pure ((Buf.ofFn (α := UInt64) n (fun i => (i.val + k).toUInt64) h).bytes)
+      report "alloc_fill" 1 ns r.size {}
     -- filtros, take, sort
     for T in ts do
       if want "filter_gt" then
         let (ns, r) ← timeBest reps fun _ => pure <|
           df.filterMaskT (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small) T
         report "filter_gt" T ns r.nrows (dfCS r)
+      if want "sel_gt" then
+        let m := (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
+        let (ns, r) ← timeBest reps fun _ => pure <| DataFrame.selIdxT n (fun i => DType.load .bool m.data i) T
+        report "sel_gt" T ns r.size {}
       if want "seltake_gt" then
         let m := (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
         let sel := DataFrame.selIdx n (fun i => m.maskAt i)
@@ -216,7 +225,7 @@ def main (args : List String) : IO UInt32 := do
         report "gidx_g" T ns (r.map (·.ng)).get! {}
         if let some g := r then
           let (ns, r) ← timeBest reps fun _ => pure (g.size T)
-          report "gsize_g" T ns 1 {ci := Buf.get r.data ⟨0, sorry⟩}
+          report "gsize_g" T ns 1 {ci := if h0 : 0 < g.ng then Buf.get r.data ⟨0, h0⟩ else 0}
           let (ns, r) ← timeBest reps fun _ => pure (g.sumF64 (df.col "x") T)
           report "gsum_g" T ns 1 {}
           let _ := r

@@ -1,0 +1,238 @@
+# Frente "desempenho em memória" (branch `mem`)
+
+Kernels rápidos para operações em memória (filter, take, sort, agregações, groupBy, join,
+map/zipWith), com paralelismo por `Task`, comparados com polars e pyarrow.compute.
+Filosofia mantida: **a especificação simples continua sendo a definição**; a versão rápida é
+trocada pelo compilador via `@[csimp]` (teorema de igualdade) ou é uma função separada com
+teorema de igualdade/denotação. Onde a prova ficou cara demais, a função rápida é separada,
+tem teste diferencial e a dívida está listada abaixo. Sem `sorry`, sem `implemented_by`,
+sem `unsafe`, sem `partial`. Os teoremas principais dependem só de
+`propext`, `Classical.choice` e `Quot.sound` (conferido com `#print axioms`).
+
+## Como reproduzir
+
+```
+lake build mem-bench mem-check frame-tests
+.lake/build/bin/mem-check                     # testes diferenciais (deve imprimir "ok")
+python -I scripts/mem_bench_ref.py run --n 1000000 --reps 7 --threads 8
+python -I scripts/mem_bench_ref.py run --n 10000000 --reps 3 --threads 8
+```
+
+O orquestrador roda `mem-bench` (Lean), polars (`POLARS_MAX_THREADS=1` e `=8`, processos
+separados) e pyarrow (`pa.set_cpu_count(1)` e `8`), **com os mesmos dados sintéticos**
+(fórmulas idênticas nos dois lados, ver `mkMain` em `Tests/MemBench.lean` e `gen` no script),
+e confere os checksums de cada operação:
+
+* `cs_int`: Σ (i+1)·bits(vᵢ) mod 2⁶⁴ das colunas inteiras (nulo ↦ constante), combinado
+  entre colunas — **sensível à posição** (linha trocada muda o checksum);
+* `cs_fbits`: o mesmo para os bits IEEE das colunas float (exato);
+* `fsum`: Σ (i+1)·vᵢ das colunas float, comparado com tolerância relativa 1e-9 só nas
+  agregações de float (soma em outra ordem difere no último bit).
+
+Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes do checksum
+(fora da medição). A coluna "checksum" da tabela diz `ok` quando Lean 1t, Lean Nt, polars
+1t/Nt e pyarrow 1t/Nt dão o mesmo resultado.
+
+## O que mudou
+
+### Núcleo (provado, trocado pelo compilador)
+
+| peça | o quê | ligação com a especificação |
+|---|---|---|
+| `Word.uread`/`uwrite` (`Frame/Word.lean`, `Frame/Bitmap.lean`) | leitura/escrita com índice `USize` e limites provados (sem teste em runtime) | campos novos da classe `Word` com leis `uread_eq`/`uwrite_eq`; instâncias W8/W32/W64 provadas |
+| `Buf.ufill`/`ofFnU`/`getU` (`Frame/Buf.lean`) | laço de construção com contador `USize`; `get` sem teste de limites | `@[csimp] ofFn_eq_ofFnU`, `@[csimp] get_eq_getU` (mesmas escritas, na mesma ordem: indução direta) |
+| `foldR` (`Frame/Compute/Loop.lean`) | laço de dobra sobre `[lo, hi)` — vira `goto` com `USize` | `@[csimp] foldR_eq_foldRF`; lemas `foldR_split`, `foldR_full` (= `List.foldl` sobre `List.finRange`) |
+| `parCombine` (`Frame/Compute/Par.lean`) | blocos ("morsels") de `blockSize = 65536` linhas, `T` tarefas `Task.spawn`, combinação em ordem | `parCombine_eq`: **o resultado não depende de `T`** (vale até para `comb` não associativo); `foldR_blocks` + `foldR_hom`: em blocos = sequencial para operações associativas |
+| `selIdx` (`Frame/DataFrame.lean`) | seleção por um laço com `push` (antes: `Array.finRange` + `filter`) | `@[csimp] selIdx_eq_selIdxF` |
+| `Column.map`/`zipWith` (`Frame/Ops.lean`) | sem `Option` por elemento; validade testada fora do laço (um ramo por combinação de bitmaps) | `@[csimp] map_eq_mapF`, `@[csimp] zipWith_eq_zipWithF` |
+| `filterMask` | predicado `maskAt` sem `Option` | `filterMask_spec : df.filterMask m = df.filterIdx (fun i => m.get i == some true)` |
+| `sortBy` | comparador sem `Option` | `@[csimp] sortBy_eq_sortByF` |
+| `Cols.gather`, `Column.gather`, `take`, `filterIdx` | `@[specialize]`/`@[inline]`: o índice é especializado dentro do laço | — (mesma função) |
+
+### Funções novas com teorema de igualdade (paralelas)
+
+| função | teorema |
+|---|---|
+| `Column.sumI64 c T` | `sumI64_eq : c.sumI64 T = c.sumI64Spec` (soma sequencial dos não nulos, para todo `T`) |
+| `Column.sumF64 c T` | `sumF64_eq : c.sumF64 T = c.sumF64Spec` — **semântica da soma de `Float` fixada em blocos de 65536 linhas** (determinística, independente de `T`) |
+| `Column.count c T` | `count_eq : c.count T = c.countSpec` (`countP isSome` sobre a lista) |
+| `Column.meanF64/meanI64/minI64/maxI64/minF64/maxF64` | definidas a partir das anteriores / de `parCombine` (independência de `T` por `parCombine_eq`) |
+| `Cols.gatherT`, `DataFrame.takeT` | `gatherT_eq`, `takeT_eq` (uma tarefa por coluna) |
+| `DataFrame.selIdxT`, `filterIdxT`, `filterMaskT` | `selIdxT_eq`, `filterIdxT_eq`, `filterMaskT_eq : df.filterMaskT m T = df.filterMask m` |
+| `DataFrame.filterBy df nm f T` | `filterBy_eq : df.filterBy nm f T = df.filter (fun r => (r.get nm).any f)` (filtro por valor sem materializar máscara) |
+| `Column.gatherOpt` | `get_gatherOpt` (denotação: `if ok j then c.get (idx j) else none`) |
+
+### Funções novas sem prova (teste diferencial + checksum; ver dívidas)
+
+* `Frame/Compute/Sort.lean` — `DataFrame.sortByFast` / `Column.argsortFast`: argsort radix
+  LSD estável sobre chaves de 64 bits (inteiro: bit de sinal invertido; float: truque IEEE,
+  `-0.0` normalizado; descendente = complemento). Redução `k - min`, só as passadas de 11
+  bits necessárias, passadas com um único dígito são puladas. Nulos no fim, em ordem.
+  Gather final paralelo (`T`).
+* `Frame/Compute/GroupBy.lean` — `DataFrame.groupIdx` → `GroupIdx` (gid `UInt32` por linha,
+  grupos em ordem de 1ª aparição, `first` = linha da 1ª ocorrência; nulos = um grupo).
+  Endereçamento direto quando `max - min < 2²⁰` (caso NY taxi: passenger_count,
+  PULocationID), senão hash aberto com sondagem linear em `ByteArray` (×2 a 50%).
+  Paralelo: tabelas locais por bloco de linhas, fundidas em ordem (preserva a ordem de 1ª
+  aparição) e gids remapeados em paralelo. Agregações por grupo: `size`, `sumI64`, `sumF64`,
+  `countValid`, `meanF64`, `meanI64`, `minI64/maxI64/minF64/maxF64` (parciais por bloco somadas em ordem). Chave do
+  resultado = `keys c` (gather pelas primeiras linhas: funciona para qualquer tipo).
+* `Frame/Compute/Join.lean` — `DataFrame.innerJoin`/`leftJoin` (hash join por uma chave de
+  cada lado; saída na ordem das linhas da esquerda e, dentro delas, da direita; chaves nulas
+  não casam; schema `σ ++ τ`). Lado direito agrupado + counting sort estável; esquerda em
+  duas passadas (contagem, escrita), paralelas por bloco.
+* `Frame/Compute/Raw.lean` — `rd64/wr64/rd32/wr32` com teste de limites barato
+  (`i < a.usize / w`); fora da faixa lê 0/não escreve (nunca acesso inválido).
+
+## Decisões (e porquês)
+
+* **csimp onde as escritas são as mesmas.** A igualdade de `ByteArray`s só é barata de
+  provar quando a versão rápida faz exatamente as mesmas escritas na mesma ordem (troca de
+  contador `Nat` → `USize`, teste de limites → prova). Por isso `ufill`/`foldR` são csimp e
+  quase todo o resto é construído com `Buf.ofFn`/`foldR`: os lemas `get_ofFn` continuam
+  valendo e o caminho rápido vem de graça.
+* **Paralelismo sem mudar a semântica.** `parCombine` fixa a ordem de combinação dos
+  blocos; o número de tarefas só muda *quem* calcula cada bloco. Isso dá prova de
+  igualdade para qualquer `T` — inclusive para `Float`, desde que a semântica seja "em
+  blocos de 65536" (diferença para a soma sequencial: só arredondamento). Inteiros: provado
+  igual à soma sequencial (associatividade de `Int64`).
+* **`T` explícito** (parâmetro `T : Nat := 1`) em vez de configuração global: funções
+  puras, o benchmark mede 1 thread e N threads com o mesmo binário, e a prova cobre todo `T`.
+* **Nada de closures que devolvem escalares no laço quente.** `UInt64`/`Float` devolvidos
+  por closure são encaixotados (alocação por elemento). Corrigir isso no groupBy levou a
+  fase 1 de 13 ms → 1,7 ms (1M) e o paralelo de 73 ms → 1,2 ms. Por isso os kernels têm
+  um ramo por (tipo, validade) com a função-chave inline, e o join materializa as chaves
+  em `ByteArray` antes dos laços.
+* **Literais `Float` em laços** viram `Float.ofScientific` em runtime (≈ 50 ns cada); no
+  benchmark as constantes são `def`s de topo (`c50`, `c11`, `c30`). Vale para usuários da lib.
+* **`@[csimp]` só afeta código compilado depois do teorema**: as versões rápidas ficam
+  antes das funções que as usam no mesmo arquivo (ex.: `ufill` antes de `Buf.gather`).
+* **Ordem de grupos = ordem de 1ª aparição** (determinística, igual em 1 e N threads; polars
+  `maintain_order=False` não garante ordem — o benchmark ordena os dois lados pela chave).
+* **Join**: chaves nulas não casam (polars `join_nulls=False`); colunas repetidas não são
+  renomeadas (o schema é `σ ++ τ`; `HasCol` acha a primeira).
+* **Sort de float com NaN**: `sortBy` usa `≤` de `Float` (não é ordem total com NaN);
+  `sortByFast` põe NaN positivo depois de +∞. Sem NaN, os dois coincidem (testado).
+
+## Benchmarks
+
+Máquina com 16 threads lógicas; as outras duas frentes rodavam ao mesmo tempo (números
+ruidosos; melhor de N). Tempos em ms. "Lean 8t" = parâmetro `T = 8`.
+
+Operações: `filter_gt` = `filterMaskT (x > 50)` (≈ 50% das linhas, 7 colunas);
+`filter_eq` = `g == 11` (≈ 0,4%); `take` = permutação aleatória de todas as linhas;
+`sort_k` (int64, sem nulos), `sort_x_desc` (float64 desc), `sort_y` (float64 com nulos)
+= `sortByFast`; `sum/mean/min/max/count` = agregações de coluna; `groupby_g` (≈ 265
+grupos, int64) e `groupby_p` (int32 com nulos, poucos grupos) = `groupIdx` + soma/média/
+contagem; `join_inner`/`join_left` = chave int64, direita com n/8 linhas; `map_x`/`zip_xy`
+= `Column.map`/`zipWith` (sem versão paralela: "-").
+
+### 1M linhas
+
+| op | Lean 1t | Lean 8t | polars 1t | polars 8t | pyarrow 1t | pyarrow 8t | checksum |
+|---|---|---|---|---|---|---|---|
+| filter_gt | 8.87 | 9.34 | 2.23 | 2.14 | 4.36 | 4.08 | ok |
+| filter_eq | 2.33 | 1.78 | 0.76 | 0.31 | 0.27 | 0.27 | ok |
+| take | 26.21 | 7.86 | 16.70 | 8.15 | 21.29 | 21.64 | ok |
+| sort_k | 50.96 | 24.47 | 34.20 | 9.46 | 38.69 | 38.41 | ok |
+| sort_x_desc | 37.68 | 28.97 | 29.80 | 14.47 | 33.75 | 34.35 | ok |
+| sort_y | 36.91 | 32.07 | 30.43 | 14.97 | 36.82 | 38.96 | ok |
+| sum_k | 0.55 | 0.35 | 0.06 | 0.06 | 0.19 | 0.19 | ok |
+| sum_x | 1.12 | 0.48 | 0.06 | 0.06 | 0.20 | 0.20 | ok |
+| mean_y | 2.56 | 0.98 | 0.13 | 0.13 | 1.14 | 1.14 | ok |
+| min_k | 0.56 | 0.32 | 0.09 | 0.09 | 1.27 | 1.10 | ok |
+| max_x | 1.20 | 0.45 | 0.09 | 0.09 | 2.84 | 2.92 | ok |
+| count_y | 1.11 | 0.28 | 0.00 | 0.00 | 0.01 | 0.01 | ok |
+| groupby_g | 7.68 | 2.77 | 5.45 | 1.79 | 5.43 | 5.53 | ok |
+| groupby_p | 8.02 | 3.53 | 5.94 | 5.25 | 7.53 | 7.53 | ok |
+| join_inner | 33.00 | 13.50 | 11.74 | 5.00 | 23.07 | 6.00 | ok |
+| join_left | 48.20 | 22.39 | 17.63 | 9.05 | 27.65 | 7.23 | ok |
+| map_x | 2.23 | - | 0.45 | 0.40 | 0.45 | 0.45 | ok |
+| zip_xy | 4.86 | - | 0.34 | 0.27 | 0.32 | 0.30 | ok |
+
+### 10M linhas
+
+| op | Lean 1t | Lean 8t | polars 1t | polars 8t | pyarrow 1t | pyarrow 8t | checksum |
+|---|---|---|---|---|---|---|---|
+| filter_gt | 115.98 | 95.77 | 24.45 | 24.45 | 47.03 | 55.25 | ok |
+| filter_eq | 24.31 | 16.78 | 11.08 | 6.04 | 5.02 | 9.10 | ok |
+| take | 315.10 | 89.12 | 196.27 | 79.57 | 247.76 | 249.95 | ok |
+| sort_k | 734.80 | 360.36 | 507.78 | 223.56 | 1007.37 | 951.00 | ok |
+| sort_x_desc | 704.18 | 350.88 | 486.95 | 253.41 | 816.46 | 894.81 | ok |
+| sort_y | 716.15 | 350.25 | 516.17 | 263.32 | 864.68 | 846.26 | ok |
+| sum_k | 3.91 | 1.86 | 1.81 | 1.40 | 1.96 | 1.95 | ok |
+| sum_x | 9.59 | 2.67 | 1.81 | 2.02 | 2.21 | 2.19 | ok |
+| mean_y | 22.30 | 5.94 | 2.26 | 2.42 | 11.61 | 11.48 | ok |
+| min_k | 3.91 | 1.70 | 1.55 | 1.62 | 11.16 | 9.17 | ok |
+| max_x | 11.58 | 2.71 | 1.60 | 1.78 | 27.72 | 27.88 | ok |
+| count_y | 9.93 | 2.47 | 0.00 | 0.00 | 0.04 | 0.03 | ok |
+| groupby_g | 81.79 | 32.92 | 144.45 | 53.05 | 55.25 | 12.89 | ok |
+| groupby_p | 83.96 | 40.34 | 77.18 | 68.41 | 75.59 | 16.93 | ok |
+| join_inner | 389.05 | 161.75 | 457.86 | 96.83 | 320.63 | 69.03 | ok |
+| join_left | 641.82 | 293.26 | 552.26 | 183.15 | 560.58 | 84.22 | ok |
+| map_x | 26.13 | - | 17.02 | 9.32 | 11.21 | 9.65 | ok |
+| zip_xy | 50.76 | - | 6.53 | 6.45 | 7.68 | 6.68 | ok |
+
+Leitura rápida: em 10M, groupBy 1t já é mais rápido que polars 1t (82 vs 144 ms) e join
+inner 1t empata (389 vs 458 ms); sort radix fica entre polars e pyarrow (1,4× polars);
+agregações escalares paralelas ficam a 1–2× de polars (exceto `count`, que é bit a bit;
+polars usa a contagem de nulos guardada). Pontos fracos: filtro (4–5× polars; o gather de 7
+colunas não escala porque é limitado por memória e cada coluna é uma tarefa), `map`/`zipWith`
+(sem paralelismo; `Bitmap.ofFn` bit a bit) e `count`.
+
+Speedup 1→8 threads (10M): take 3,5×, sort 2,0×, sum_x 3,6×, mean_y 3,8×, max_x 4,3×,
+count 4,0×, groupby 2,1–2,5×, join 1,8–2,4×, filtro 1,2–1,4×.
+
+### Antes/depois (1M linhas, mesmo dia)
+
+| op | antes | depois (1t) | depois (8t) |
+|---|---|---|---|
+| filter (k par, `frame-tests`) | 48 ms | 11 ms | — |
+| sortBy (spec, `frame-tests`) | 461 ms | 399 (comparador sem `Option`, `sortBy_eq_sortByF`) ms | — |
+| sort (radix, `sortByFast`) | — | ver tabela | ver tabela |
+
+## Dívidas de prova
+
+1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
+   permutação ordenada e estável e usar `List.Perm.eq_of_pairwise` (unicidade da ordenação
+   estável, já no core) para igualar a `sortBy` (fora o caso NaN).
+2. `GroupIdx` (hash/endereçamento direto, fusão paralela) e agregações por grupo ≠ teorema.
+   Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
+3. Join (`innerJoin`/`leftJoin`) ≠ teorema. Especificação: `joinSpec` (compreensão de
+   listas) em `Tests/MemCheck.lean`.
+4. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
+   (`parCombine_eq`); falta ligar a uma especificação por listas (min/max de `Int64` precisam
+   de lemas de associatividade de `min` que o core não tem).
+5. `takePerm`/`joinOfPairs` leem permutações de `ByteArray` com "clamp" (índice inválido
+   vira 0): correto por construção, sem teorema.
+
+Todas as dívidas têm teste diferencial em `Tests/MemCheck.lean` (40 sementes × T ∈ {1, 3},
+tamanhos 1–300, com nulos/repetidos/negativos; e casos de 200 003 linhas com T ∈ {1, 4}
+exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no benchmark.
+
+## Próximos passos
+
+* Sort paralelo: particionar pelo dígito mais alto (MSD) e ordenar baldes em paralelo (LSD
+  dentro do balde); hoje só o gather final é paralelo.
+* Filter: a máscara e a seleção ainda custam ~3,5 ms/1M em 1 thread; um "compress" por
+  coluna direto da máscara (sem array de índices) e `popcount` por byte.
+* `count` por `popcount` de bytes (hoje bit a bit) — precisa de lema byte↔bits (decidível
+  sobre 256 valores).
+* `ofFn` paralelo com lema `read_append` na classe `Word` (concatenação de blocos): daria
+  `map`/`zipWith`/gather de uma coluna em paralelo com prova por denotação.
+* groupBy multi-coluna (chave composta → hash de 64 bits + comparação das colunas).
+* Provar as dívidas 1–3 (ordem sugerida: join (listas), groupBy endereçamento direto, radix).
+
+## Riscos de merge
+
+* `Word` ganhou campos (`width_pos`, `uread`, `uwrite`, `uread_eq`, `uwrite_eq`): qualquer
+  instância nova de `Word` (ex.: float32 da frente de disco) precisa deles — copiar o
+  padrão de `W32` (são ~15 linhas).
+* `Column.validAt`/`maskAt` foram para `Frame/Column.lean`; `DataFrame.lean` importa
+  `Frame.Compute.Loop`.
+* `match t with` exaustivos (precisam de um ramo por construtor novo de `DType`):
+  `DType.sortKey`, `Column.argsortFast`, `DataFrame.groupIdx`, `Column.keyBuf`, e
+  `valBits` no benchmark. Para tipos sem chave de 64 bits (utf8), `sortKey` deve devolver
+  `none` (cai em `sortBy`) e `groupIdx`/`keyBuf` precisariam de um caminho por hash de bytes.
+* `filterMask` mudou de definição (agora via `maskAt`), com `filterMask_spec` provando o
+  significado antigo. `toRows_filter` intacto.

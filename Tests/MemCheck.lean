@@ -79,6 +79,10 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
   let mask := Column.map (df.col "b") (u := .bool) (fun x => x > 0.5) df.small
   check errs s!"filterMaskT {tag}" (rows (df.filterMaskT mask T) ==
     rows (df.filter fun r => match r.get "b" with | some x => x > 0.5 | none => false))
+  check errs s!"filterBy {tag}" (rows (df.filterBy "b" (fun x => x > 0.5) T) ==
+    rows (df.filter fun r => match r.get "b" with | some x => x > 0.5 | none => false))
+  check errs s!"filterBy a {tag}" (rows (df.filterBy "a" (fun x => x % 3 == 0) T) ==
+    rows (df.filter fun r => match r.get "a" with | some x => x % 3 == 0 | none => false))
   -- agregações
   let a := df.col "a"
   let b := df.col "b"
@@ -121,6 +125,20 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
         if vs.isEmpty then none else some (vs.foldl (· + ·) 0 / vs.length.toFloat)
       check errs s!"group mean {kc} {tag}" (ms.length == mspec.length &&
         (ms.zip mspec).all fun | (some x, some y) => floatEq x y | (none, none) => true | _ => false)
+      let minSpecI := spec.map fun (_, is) => (is.filterMap (df.col "a").get).foldl
+        (fun m x => some (match m with | some y => if x < y then x else y | none => x)) none
+      let maxSpecI := spec.map fun (_, is) => (is.filterMap (df.col "e").get).foldl
+        (fun m x => some (match m with | some y => if y < x then x else y | none => x)) none
+      check errs s!"group minI64 {kc} {tag}" (List.ofFn (g.minI64 (df.col "a") T).get == minSpecI)
+      check errs s!"group maxI64 {kc} {tag}" (List.ofFn (g.maxI64 (df.col "e") T).get == maxSpecI)
+      let minSpecF := spec.map fun (_, is) => (is.filterMap b.get).foldl
+        (fun m x => some (match m with | some y => if x < y then x else y | none => x)) none
+      let maxSpecF := spec.map fun (_, is) => (is.filterMap b.get).foldl
+        (fun m x => some (match m with | some y => if y < x then x else y | none => x)) none
+      let feq : Option Float → Option Float → Bool := fun
+        | some x, some y => x.toBits == y.toBits | none, none => true | _, _ => false
+      check errs s!"group minF64 {kc} {tag}" ((List.ofFn (g.minF64 b T).get).zipWith feq minSpecF |>.all id)
+      check errs s!"group maxF64 {kc} {tag}" ((List.ofFn (g.maxF64 b T).get).zipWith feq maxSpecF |>.all id)
   -- join (inner/left) contra a especificação por compreensão de listas
   let m := n / 3 + 1
   have hm : m * 8 < USize.size := by have := USize.le_size; omega
