@@ -371,8 +371,8 @@ def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) :=
 
 /-- Valida a coluna `nm : t` e dispara as `Task`s de descompressão de suas páginas (e dos
 dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. -/
-def columnTask (bs : ByteArray) (fm : FileMeta) (n : Nat) (par : Bool) (nm : String) (t : DType) :
-    Except String (Task (Except String ColBufs)) := do
+def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool)
+    (nm : String) (t : DType) : Except String (Task (Except String ColBufs)) := do
   let some leaf := fm.leaves.find? (·.name == nm) | throw s!"coluna '{nm}' não existe no arquivo"
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
@@ -382,7 +382,7 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (n : Nat) (par : Bool) (nm : Str
   -- (dicionário do row group, página, página descomprimida)
   let mut jobs : Array (Task (Except String (Option Dict)) × Page × Task (Except String PageBuf)) := #[]
   let mut rowBase := 0
-  for (rows, cms) in fm.rowGroups do
+  for (rows, cms) in rgs do
     let some cm := cms.find? (·.name == nm) | throw s!"coluna '{nm}' ausente num row group"
     let ch ← scanChunk bs cm rowBase rows
     let dictT : Task (Except String (Option Dict)) := match ch.dict with
@@ -411,7 +411,7 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (n : Nat) (par : Bool) (nm : Str
 
 /-- Decodifica as colunas de `σ`: todas as `Task`s são disparadas antes de esperar qualquer uma. -/
 def buildCols (bs : ByteArray) (fm : FileMeta) (n : Nat) (parallel : Bool) (σ : Schema) : Except String (Cols σ n) := do
-  let tasks ← σ.mapM fun (nm, t) => columnTask bs fm n parallel nm t
+  let tasks ← σ.mapM fun (nm, t) => columnTask bs fm fm.rowGroups n parallel nm t
   go σ tasks
 where
   go : (σ : Schema) → List (Task (Except String ColBufs)) → Except String (Cols σ n)
@@ -427,6 +427,31 @@ def readBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) : Except 
   if h : n * 8 < USize.size then
     pure { nrows := n, cols := ← buildCols bs fm n parallel σ, small := h }
   else throw "arquivo grande demais para esta plataforma"
+
+/-- Um `DataFrame` por row group, sem concatenar (como o `ChunkedArray` do Arrow).
+Todas as `Task`s (row group × coluna × página) são disparadas antes de esperar qualquer uma:
+o paralelismo deixa de ser limitado pelo número de colunas, e cada buffer tem o tamanho
+de um row group. -/
+def readChunksBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) :
+    Except String (Array (DataFrame σ)) := do
+  let fm ← readFooter bs
+  let mut pend : Array (Nat × List (Task (Except String ColBufs))) := #[]
+  for rg in fm.rowGroups do
+    let n := rg.1
+    pend := pend.push (n, ← σ.mapM fun (nm, t) => columnTask bs fm #[rg] n parallel nm t)
+  let mut out := #[]
+  for (n, tasks) in pend do
+    if h : n * 8 < USize.size then
+      out := out.push { nrows := n, cols := ← buildCols.go n σ tasks, small := h }
+    else throw "row group grande demais para esta plataforma"
+  pure out
+
+/-- Lê um arquivo Parquet como lista de pedaços (um `DataFrame σ` por row group). -/
+def readChunks (σ : Schema) (path : System.FilePath) (parallel : Bool := true) : IO (Array (DataFrame σ)) := do
+  let bs ← IO.FS.readBinFile path
+  match readChunksBytes σ bs parallel with
+  | .ok df => pure df
+  | .error e => throw (IO.userError s!"{path}: {e}")
 
 /-- Lê um arquivo Parquet num `DataFrame σ`, checando nomes e tipos contra `σ`. -/
 def read (σ : Schema) (path : System.FilePath) (parallel : Bool := true) : IO (DataFrame σ) := do

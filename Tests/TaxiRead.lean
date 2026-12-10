@@ -38,6 +38,41 @@ def u64 : (t : DType) → t.Val → UInt64
   | .timestamp, x => x.micros.toUInt64
   | .utf8, s => fnv s.toUTF8 0 s.utf8ByteSize
 
+/-- (nulos, Σu, Σ(i+1)·u, bytes) com a linha `i` contada a partir de `base`. -/
+def statsRaw {t : DType} {n : Nat} (c : Column t n) (base : Nat) : Nat × UInt64 × UInt64 × Nat := Id.run do
+  let mut nulls := 0
+  let mut s : UInt64 := 0
+  let mut w : UInt64 := 0
+  let mut bytes := 0
+  for h : i in [0:n] do
+    match c.get ⟨i, h.upper⟩ with
+    | some v =>
+      let u := u64 t v
+      s := s + u; w := w + u * (base + i + 1).toUInt64
+      if t == .utf8 then bytes := bytes + (toString v).utf8ByteSize
+    | none => nulls := nulls + 1
+  return (nulls, s, w, bytes)
+
+def fmtStats (t : DType) : Nat × UInt64 × UInt64 × Nat → String
+  | (nulls, s, w, bytes) => s!"nulls={nulls} s={s} w={w}" ++ (if t == .utf8 then s!" bytes={bytes}" else "")
+
+def statsRawAll : {σ : Schema} → {n : Nat} → Cols σ n → Nat → List (Nat × UInt64 × UInt64 × Nat)
+  | [], _, .nil, _ => []
+  | _ :: _, _, .cons _ c rest, b => statsRaw c b :: statsRawAll rest b
+
+def fmtAll : (σ : Schema) → List (Nat × UInt64 × UInt64 × Nat) → List String
+  | (nm, t) :: σ, x :: xs => s!"{nm}: {fmtStats t x}" :: fmtAll σ xs
+  | _, _ => []
+
+/-- Checksums de uma lista de pedaços, como se fossem uma tabela só. -/
+def statsChunks (σ : Schema) (chs : Array (DataFrame σ)) : List String := Id.run do
+  let mut acc : List (Nat × UInt64 × UInt64 × Nat) := σ.map fun _ => (0, 0, 0, 0)
+  let mut base := 0
+  for d in chs do
+    acc := (acc.zip (statsRawAll d.cols base)).map fun ((a, b, c, e), (a', b', c', e')) => (a + a', b + b', c + c', e + e')
+    base := base + d.nrows
+  return fmtAll σ acc
+
 def stats {t : DType} {n : Nat} (c : Column t n) : String := Id.run do
   let mut nulls := 0
   let mut s : UInt64 := 0
@@ -111,6 +146,20 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
   let p ← bestOf reps (run true)
   let s ← bestOf reps (run false)
   IO.println s!"Lean 1 thread: {ms s} ms; Lean paralelo: {ms p} ms (melhor de {reps}, decodificação a partir do ByteArray)"
+  -- leitura em pedaços (um DataFrame por row group)
+  match Parquet.readChunksBytes σ bs with
+  | .error e => IO.eprintln s!"erro (pedaços): {e}"; return 1
+  | .ok chs =>
+    let ok := statsChunks σ chs == statsAll df.cols
+    IO.println s!"pedaços: {chs.size}, checksums {if ok then "iguais" else "DIFERENTES"} aos da leitura contínua"
+    if !ok then return 1
+  let runC (par : Bool) : Unit → IO Unit := fun _ => do
+    match Parquet.readChunksBytes σ bs par with
+    | .ok d => if d.size == 0 then IO.println "vazio"
+    | .error e => throw (IO.userError e)
+  let pc ← bestOf reps (runC true)
+  let sc ← bestOf reps (runC false)
+  IO.println s!"Lean em pedaços 1 thread: {ms sc} ms; paralelo: {ms pc} ms"
   if args.contains "--phases" then phases bs
   -- escrita: --write saida.parquet [--v2] [--plain] [--codec 0|1] [--rg N]
   if let some out := ((args.dropWhile (· != "--write")).drop 1).head? then
