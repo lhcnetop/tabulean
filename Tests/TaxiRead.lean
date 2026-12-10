@@ -14,6 +14,15 @@ abbrev Taxi : Schema := [
   ("tip_amount", .float64), ("tolls_amount", .float64), ("improvement_surcharge", .float64),
   ("total_amount", .float64), ("congestion_surcharge", .float64), ("airport_fee", .float64)]
 
+/-- Schema dos arquivos da TLC a partir de 2023-02 (int32/int64 trocados, `Airport_fee`). -/
+abbrev Taxi2 : Schema := [
+  ("VendorID", .int32), ("tpep_pickup_datetime", .timestamp), ("tpep_dropoff_datetime", .timestamp),
+  ("passenger_count", .int64), ("trip_distance", .float64), ("RatecodeID", .int64),
+  ("store_and_fwd_flag", .utf8), ("PULocationID", .int32), ("DOLocationID", .int32),
+  ("payment_type", .int64), ("fare_amount", .float64), ("extra", .float64), ("mta_tax", .float64),
+  ("tip_amount", .float64), ("tolls_amount", .float64), ("improvement_surcharge", .float64),
+  ("total_amount", .float64), ("congestion_surcharge", .float64), ("Airport_fee", .float64)]
+
 def fnv (b : ByteArray) (a z : Nat) : UInt64 := Id.run do
   let mut h : UInt64 := 0xcbf29ce484222325
   for i in [a:z] do h := (h ^^^ (b.get! i).toUInt64) * 0x100000001b3
@@ -76,20 +85,16 @@ def phases (bs : ByteArray) : IO Unit := do
       if tot == 0 then IO.println "0"
     IO.println s!"  só descompressão ({if par then "paralelo" else "1 thread"}): {ms ns} ms"
 
-def main (args : List String) : IO UInt32 := do
-  let some path := args.head? | IO.eprintln "uso: taxi-read arquivo.parquet [--reps N] [--cols]"; return 2
+def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : IO UInt32 := do
   let reps := ((args.dropWhile (· != "--reps")).drop 1).head?.bind String.toNat? |>.getD 5
-  let t0 ← IO.monoNanosNow
-  let bs ← IO.FS.readBinFile path
-  let t1 ← IO.monoNanosNow
-  let df ← match Parquet.readBytes Taxi bs with
+  let df ← match Parquet.readBytes σ bs with
     | .ok d => pure d
     | .error e => IO.eprintln s!"erro: {e}"; return 1
   IO.println s!"rows={df.nrows}"
   for l in statsAll df.cols do IO.println l
   IO.println s!"leitura do arquivo (disco → ByteArray): {ms (t1 - t0)} ms"
   let run (par : Bool) : Unit → IO Unit := fun _ => do
-    match Parquet.readBytes Taxi bs par with
+    match Parquet.readBytes σ bs par with
     | .ok d => if d.nrows == 0 then IO.println "vazio"
     | .error e => throw (IO.userError e)
   let p ← bestOf reps (run true)
@@ -97,7 +102,7 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"Lean 1 thread: {ms s} ms; Lean paralelo: {ms p} ms (melhor de {reps}, decodificação a partir do ByteArray)"
   if args.contains "--phases" then phases bs
   if args.contains "--cols" then
-    for (nm, t) in Taxi do
+    for (nm, t) in σ do
       let ns ← bestOf reps fun _ => do
         match Parquet.readBytes [(nm, t)] bs false with
         | .ok d => if d.nrows == 0 then IO.println "vazio"
@@ -105,3 +110,14 @@ def main (args : List String) : IO UInt32 := do
       IO.println s!"  {nm}: {ms ns} ms"
   return 0
 
+
+def main (args : List String) : IO UInt32 := do
+  let some path := args.head? | IO.eprintln "uso: taxi-read arquivo.parquet [--reps N] [--cols] [--phases]"; return 2
+  let t0 ← IO.monoNanosNow
+  let bs ← IO.FS.readBinFile path
+  let t1 ← IO.monoNanosNow
+  -- schema de 2023-01 ou o de 2023-02 em diante
+  let isNew := match Parquet.readFooter bs with
+    | .ok fm => fm.leaves.any (·.name == "Airport_fee")
+    | .error _ => false
+  if isNew then runWith Taxi2 args bs t0 t1 else runWith Taxi args bs t0 t1

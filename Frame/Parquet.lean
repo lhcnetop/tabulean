@@ -2,11 +2,12 @@ import Frame.Ops
 import Frame.Thrift
 import Frame.IO.Inflate
 import Frame.IO.Snappy
+import Frame.IO.Zstd
 import Frame.IO.Kernels
 
 /-! Leitor Parquet (colunas planas): footer Thrift, páginas V1/V2, PLAIN e
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
-codecs UNCOMPRESSED, SNAPPY e GZIP (Lean puro).
+codecs UNCOMPRESSED, SNAPPY, GZIP e ZSTD (Lean puro).
 
 Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP(MICROS) → `timestamp`, FLOAT, DOUBLE,
 BYTE_ARRAY → `utf8` (UTF-8 validado: erro se inválido).
@@ -174,7 +175,8 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
   | 0 => if b - a < n then .error "página sem compressão menor que o declarado" else .ok (bs, a, a + n)
   | 1 => (IO.Snappy.decompress bs a b (some n)).map fun o => (o, 0, o.size)
   | 2 => (IO.Inflate.gunzip bs a b n).map fun o => (o, 0, o.size)
-  | c => .error s!"codec não suportado ainda: {c} (suportados: UNCOMPRESSED, SNAPPY, GZIP)"
+  | 6 => (IO.Zstd.decompress bs a b n).map fun o => (o, 0, o.size)
+  | c => .error s!"codec não suportado ainda: {c} (suportados: UNCOMPRESSED, SNAPPY, GZIP, ZSTD)"
 
 /-! ## Dicionário e fragmentos -/
 
