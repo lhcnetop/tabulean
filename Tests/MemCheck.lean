@@ -93,6 +93,17 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
   check errs s!"sumF64 {tag}" (floatEq (b.sumF64 T) (bvals.foldl (· + ·) 0))
   check errs s!"minI64 {tag}" (a.minI64 T == avals.foldl (fun m x => some (match m with | some y => if x < y then x else y | none => x)) none)
   check errs s!"maxF64 {tag}" (b.maxF64 T == bvals.foldl (fun m x => some (match m with | some y => if y < x then x else y | none => x)) none)
+  -- top-k = ordenar decrescente e pegar k
+  for k in [1, 5, n + 3] do
+    let tk := (b.topKF64 k T).toList
+    let spec := (bvals.mergeSort (fun x y => x ≥ y)).take k
+    check errs s!"topK k={k} {tag}" (tk.map (·.toBits) == spec.map (·.toBits))
+  -- filtro + agregado fundido = filtrar e depois agregar
+  let fr := df.filter fun r => match r.get "b", r.get "a" with
+    | some x, some y => x > 0.5 && y % 2 == 0 | _, _ => false
+  let cs := cntSumWhere (fun i => b.validAt i && a.validAt i && DType.load .float64 b.data i > 0.5 &&
+      DType.load .int64 a.data i % 2 == 0) (fun i => DType.load .float64 b.data i) T
+  check errs s!"cntSumWhere {tag}" (cs.cnt == fr.nrows && floatEq cs.sum ((fr.col "b").sumF64 1))
   -- groupBy: chaves (ordem de 1ª aparição), tamanhos, somas, médias
   for kc in ["a", "c", "d"] do
     let spec : List (String × List (Fin n)) := match kc with
@@ -175,6 +186,10 @@ def main : IO UInt32 := do
         let a := df.col "a"
         let avals := (List.ofFn a.get).filterMap id
         check errs s!"big sumI64 {tag}" (a.sumI64 T == avals.foldl (· + ·) 0)
+        let b := df.col "b"
+        let bvals := (List.ofFn b.get).filterMap id
+        check errs s!"big topK {tag}" ((b.topKF64 1000 T).toList.map (·.toBits) ==
+          ((bvals.mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits))
         match df.groupIdx "e" T, df.groupIdx "e" 1 with
         | some g, some g1 =>
           check errs s!"big group e {tag}" (g.ng == g1.ng &&
