@@ -10,6 +10,12 @@ Saída: `ok` ou a lista de falhas; código de saída 1 se algo falhar. -/
 abbrev S : Schema := [("a", .int64), ("b", .float64), ("c", .int32), ("d", .bool), ("e", .int64)]
 abbrev R : Schema := [("rk", .int64), ("rv", .float64)]
 
+/-- `group_by(k).agg(s = b.sum(), m = b.mean())` pela especificação da API. -/
+def apiSumMean {κ ρ : Schema} (g : GroupBy S κ) [A : SAppend κ [("s", .float64), ("m", .float64)] ρ] :
+    List (Option Float × Option Float) :=
+  (g.agg aggs![s := (col "b").sum, m := (col "b").mean]).toRows.map fun r =>
+    let x := A.right r; (x.1, x.2.1)
+
 /-- Gerador congruencial (determinístico). -/
 def lcg (s : UInt64) : UInt64 := s * 6364136223846793005 + 1442695040888963407
 
@@ -91,6 +97,10 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
   check errs s!"sumI64 {tag}" (a.sumI64 T == avals.foldl (· + ·) 0)
   check errs s!"count {tag}" (a.count T == avals.length && b.count T == bvals.length)
   check errs s!"sumF64 {tag}" (floatEq (b.sumF64 T) (bvals.foldl (· + ·) 0))
+  -- semântica em blocos da API = kernel, bit a bit
+  check errs s!"sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == (blockSumF (List.ofFn b.get).zipIdx).toBits)
+  let apiSum := (df.agg aggs![s := (col "b").sum]).toRows.map (·.1)
+  check errs s!"API sum = sumF64 {tag}" (apiSum.map (·.map Float.toBits) == [some (b.sumF64 T).toBits])
   check errs s!"minI64 {tag}" (a.minI64 T == avals.foldl (fun m x => some (match m with | some y => if x < y then x else y | none => x)) none)
   check errs s!"maxF64 {tag}" (b.maxF64 T == bvals.foldl (fun m x => some (match m with | some y => if y < x then x else y | none => x)) none)
   -- top-k = ordenar decrescente e pegar k
@@ -173,6 +183,14 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
         if vs.isEmpty then none else some (vs.foldl (· + ·) 0 / vs.length.toFloat)
       check errs s!"groupAgg mean {kc} {tag}" ((List.ofFn g.mean.get).zip mspec |>.all fun
         | (some x, some y) => floatEq x y | (none, none) => true | _ => false)
+      -- especificação da API (group_by().agg(sum, mean) em blocos) = kernel, bit a bit
+      let bits : List (Option Float) → List (Option UInt64) := List.map (·.map Float.toBits)
+      let api := match kc with
+        | "a" => apiSumMean (df.groupBy ["a"])
+        | "c" => apiSumMean (df.groupBy ["c"])
+        | _ => apiSumMean (df.groupBy ["d"])
+      check errs s!"API group sum = groupAgg {kc} {tag}" (bits (api.map Prod.fst) == bits (List.ofFn g.sum.get))
+      check errs s!"API group mean = groupAgg {kc} {tag}" (bits (api.map Prod.snd) == bits (List.ofFn g.mean.get))
   -- join (inner/left) contra a especificação por compreensão de listas
   let m := n / 3 + 1
   have hm : m * 8 < USize.size := by have := USize.le_size; omega
@@ -221,6 +239,16 @@ def main : IO UInt32 := do
         | _, _ => check errs s!"big group e {tag}" false
         match df.groupAgg "e" (df.col "b") T, df.groupAgg "e" (df.col "b") 1 with
         | some g, some g1 =>
+          -- soma em blocos (4 blocos de 65536) por grupo, contra `blockSumF` da API
+          let idx : Std.HashMap Int64 Nat := (List.finRange g.ng).foldl
+            (fun m j => match (g.keys (df.col "e")).get j with | some k => m.insert k j.val | none => m) {}
+          let nullG := (List.finRange g.ng).find? (fun j => ((g.keys (df.col "e")).get j).isNone) |>.map (·.val)
+          let lists := (List.finRange n).foldl (fun (acc : Array (Array (Option Float × Nat))) i =>
+            let gid := match (df.col "e").get i with | some k => idx.getD k 0 | none => nullG.getD 0
+            acc.modify gid (·.push ((df.col "b").get i, i.val))) (Array.replicate g.ng #[])
+          check errs s!"big groupAgg sum = blockSumF {tag}" ((List.ofFn g.sum.get).map (·.map Float.toBits) ==
+            lists.toList.map (fun l => some (blockSumF l.toList).toBits))
+          check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == (blockSumF (List.ofFn b.get).zipIdx).toBits)
           check errs s!"big groupAgg e {tag}" (g.ng == g1.ng &&
             List.ofFn (g.keys (df.col "e")).get == List.ofFn (g1.keys (df.col "e")).get &&
             List.ofFn g.size.get == List.ofFn g1.size.get &&

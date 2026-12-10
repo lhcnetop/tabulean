@@ -1,11 +1,19 @@
 import Frame.Api.Verbs
+import Frame.Compute.Agg
 
 /-! # Agregações, `group_by`, `unique`, `value_counts`, `describe`, `null_count`
 
 * `AggExpr σ u`: uma expressão `e : Expr σ t` e uma função de redução
-  `List (Option t.Val) → Option u.Val`. Denotação sobre um grupo de linhas:
-  `a.eval rows = a.f (rows.map e.eval)`. `sum`, `mean`, `min`, `max`, `count`, `len`,
-  `n_unique`, `first`, `last`, `std` são construtores derivados.
+  `List (Option t.Val × Nat) → Option u.Val` sobre os valores do grupo **com a linha de origem**.
+  Denotação sobre um grupo de linhas numeradas: `a.eval rows = a.f (rows.map (e.eval ·.1, ·.2))`.
+  `sum`, `mean`, `min`, `max`, `count`, `len`, `n_unique`, `first`, `last`, `std` são
+  construtores derivados; só a soma de `float64` usa a linha (ver abaixo).
+* **Soma de `float64` em blocos** (`blockSumF`): as linhas são divididas em blocos de
+  `blockSize` (65536) pela posição no frame; cada bloco soma seus valores em ordem a partir de
+  `0`, e as somas dos blocos em que o grupo aparece são somadas em ordem a partir de `0`. É a
+  ordem dos kernels paralelos (`groupAgg`, `sumF64`): o resultado é determinístico, não depende
+  do número de threads e difere da soma sequencial só por arredondamento. `mean` de `float64`
+  usa a mesma soma. Somas de inteiros são exatas (`Int64` modular) e não mudam.
 * `groupList key xs`: agrupamento de referência em listas, grupos na ordem da 1ª ocorrência
   (como `group_by(..., maintain_order=True)` do polars).
 * Teoremas: os grupos particionam as linhas (`groupList_perm`), a soma das contagens é o número
@@ -24,13 +32,14 @@ structure AggExpr (σ : Schema) (u : DType) where
   name : String
   {t : DType}
   e : Expr σ t
-  f : List (Option t.Val) → Option u.Val
+  f : List (Option t.Val × Nat) → Option u.Val
 
 namespace AggExpr
 variable {σ : Schema} {u : DType}
 
-/-- Denotação sobre um grupo de linhas. -/
-def eval (a : AggExpr σ u) (rows : List (Row σ)) : Option u.Val := a.f (rows.map a.e.eval)
+/-- Denotação sobre um grupo de linhas (cada uma com sua posição no frame). -/
+def eval (a : AggExpr σ u) (rows : List (Row σ × Nat)) : Option u.Val :=
+  a.f (rows.map fun r => (a.e.eval r.1, r.2))
 
 instance : ToString (AggExpr σ u) := ⟨fun a => s!"{a.e}.{a.name}()"⟩
 
@@ -64,6 +73,33 @@ def maxVals {t : DType} [OrdT t] (vs : List (Option t.Val)) : Option t.Val :=
     | none => some x
     | some m => if OrdT.lt m x then some x else some m) none
 
+/-- **Soma em blocos** de `Float` (nulos ignorados): cada bloco de `blockSize` linhas (pela
+posição `i / blockSize`) soma em ordem a partir de `0`; as somas dos blocos presentes são
+somadas em ordem a partir de `0`. Uma linha nula ainda abre seu bloco (contribui `+0`). -/
+def blockSumF (vs : List (Option Float × Nat)) : Float := go vs 0 none
+where
+  go : List (Option Float × Nat) → Float → Option (Nat × Float) → Float
+    | [], acc, none => acc
+    | [], acc, some (_, p) => acc + p
+    | (o, i) :: r, acc, cur =>
+      let b := i / blockSize
+      let (acc, p) := match cur with
+        | some (b', p) => if b' == b then (acc, p) else (acc + p, 0)
+        | none => (acc, 0)
+      go r acc (some (b, match o with | some x => p + x | none => p))
+
+/-- Soma de um grupo: em blocos para `float64`, sequencial (exata) para os demais tipos. -/
+def sumPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → t.Val
+  | .float64, _, vs => blockSumF vs
+  | _, _, vs => sumVals (vs.map (·.1))
+
+/-- Média: soma em blocos / contagem para `float64`; para os demais, soma em `Float`. -/
+def meanPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → Option Float
+  | .float64, _, vs =>
+    let k := (nonNull (vs.map (·.1))).length
+    if k = 0 then none else some (blockSumF vs / k.toFloat)
+  | _, _, vs => meanVals (vs.map (·.1))
+
 /-- Distintos (com nulo como um valor), na ordem da 1ª ocorrência. -/
 def distinct {α : Type} [BEq α] (xs : List α) : List α :=
   xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
@@ -71,19 +107,21 @@ def distinct {α : Type} [BEq α] (xs : List α) : List α :=
 namespace Expr
 variable {σ : Schema} {t : DType}
 
-def sum [NumT t] (e : Expr σ t) : AggExpr σ t := ⟨"sum", e, fun vs => some (sumVals vs)⟩
-def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 := ⟨"mean", e, meanVals⟩
-def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 := ⟨"std", e, stdVals⟩
-def min [OrdT t] (e : Expr σ t) : AggExpr σ t := ⟨"min", e, minVals⟩
-def max [OrdT t] (e : Expr σ t) : AggExpr σ t := ⟨"max", e, maxVals⟩
+def sum [NumT t] (e : Expr σ t) : AggExpr σ t := ⟨"sum", e, fun vs => some (sumPos t vs)⟩
+def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 := ⟨"mean", e, meanPos t⟩
+def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 := ⟨"std", e, fun vs => stdVals (vs.map (·.1))⟩
+def min [OrdT t] (e : Expr σ t) : AggExpr σ t := ⟨"min", e, fun vs => minVals (vs.map (·.1))⟩
+def max [OrdT t] (e : Expr σ t) : AggExpr σ t := ⟨"max", e, fun vs => maxVals (vs.map (·.1))⟩
 /-- Número de valores não nulos. -/
-def count (e : Expr σ t) : AggExpr σ .int64 := ⟨"count", e, fun vs => some (Int64.ofNat (nonNull vs).length)⟩
+def count (e : Expr σ t) : AggExpr σ .int64 :=
+  ⟨"count", e, fun vs => some (Int64.ofNat (nonNull (vs.map (·.1))).length)⟩
 def nullCount (e : Expr σ t) : AggExpr σ .int64 :=
-  ⟨"null_count", e, fun vs => some (Int64.ofNat (vs.filter Option.isNone).length)⟩
+  ⟨"null_count", e, fun vs => some (Int64.ofNat ((vs.map (·.1)).filter Option.isNone).length)⟩
 /-- Número de valores distintos (nulo conta como um valor, como no polars). -/
-def nUnique (e : Expr σ t) : AggExpr σ .int64 := ⟨"n_unique", e, fun vs => some (Int64.ofNat (distinct vs).length)⟩
-def first (e : Expr σ t) : AggExpr σ t := ⟨"first", e, fun vs => vs.head?.bind id⟩
-def last (e : Expr σ t) : AggExpr σ t := ⟨"last", e, fun vs => vs.getLast?.bind id⟩
+def nUnique (e : Expr σ t) : AggExpr σ .int64 :=
+  ⟨"n_unique", e, fun vs => some (Int64.ofNat (distinct (vs.map (·.1))).length)⟩
+def first (e : Expr σ t) : AggExpr σ t := ⟨"first", e, fun vs => vs.head?.bind (·.1)⟩
+def last (e : Expr σ t) : AggExpr σ t := ⟨"last", e, fun vs => vs.getLast?.bind (·.1)⟩
 
 end Expr
 
@@ -96,7 +134,7 @@ inductive Aggs (σ : Schema) : Schema → Type where
   | cons (nm : String) {u : DType} {α : Schema} (a : AggExpr σ u) (rest : Aggs σ α) : Aggs σ ((nm, u) :: α)
 
 /-- Denotação: a linha de agregados de um grupo. -/
-def Aggs.eval {σ : Schema} : {α : Schema} → Aggs σ α → List (Row σ) → Row α
+def Aggs.eval {σ : Schema} : {α : Schema} → Aggs σ α → List (Row σ × Nat) → Row α
   | [], .nil, _ => ()
   | _ :: _, .cons _ a rest, rows => (a.eval rows, rest.eval rows)
 
@@ -232,11 +270,11 @@ def groupBy {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ
 
 /-- Agregação global (uma linha): `df.select(pl.col(..).sum(), ...)`. -/
 def agg {α : Schema} (df : DataFrame σ) (as : Aggs σ α) : DataFrame α :=
-  ofRows α [as.eval df.toRows]
+  ofRows α [as.eval df.toRows.zipIdx]
 
 theorem toRows_agg' {α : Schema} (df : DataFrame σ) (as : Aggs σ α) :
-    (df.agg as).toRows = [(as.eval df.toRows).canon] := by
-  rw [agg, toRows_ofRows _ _ (maxRows_of_small (n := [as.eval df.toRows].length) (by simp only [List.length_singleton]; frame_small))]
+    (df.agg as).toRows = [(as.eval df.toRows.zipIdx).canon] := by
+  rw [agg, toRows_ofRows _ _ (maxRows_of_small (n := [as.eval df.toRows.zipIdx].length) (by simp only [List.length_singleton]; frame_small))]
   rfl
 
 end DataFrame
@@ -244,9 +282,12 @@ end DataFrame
 namespace GroupBy
 variable {σ κ : Schema}
 
+/-- Linhas do frame numeradas pela posição (a soma de `float64` em blocos usa a posição). -/
+def rowsIdx (g : GroupBy σ κ) : List (Row σ × Nat) := g.df.toRows.zipIdx
+
 /-- Linhas de saída (semântica): chave do grupo seguida dos agregados. -/
 def aggRows {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] : List (Row ρ) :=
-  (groupList g.key g.df.toRows).map fun kr => A.row kr.1 (as.eval kr.2)
+  (groupList (g.key ·.1) g.rowsIdx).map fun kr => A.row kr.1 (as.eval kr.2)
 
 /-- `group_by(...).agg(...)` (referência: grupos na ordem da 1ª ocorrência). -/
 def agg {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] : DataFrame ρ :=
@@ -255,7 +296,7 @@ def agg {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ �
 theorem length_aggRows {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] :
     (g.aggRows as).length ≤ g.df.nrows := by
   simp only [aggRows, List.length_map]
-  exact Nat.le_trans (length_groupList_le _ _) (by simp [DataFrame.length_toRows])
+  exact Nat.le_trans (length_groupList_le _ _) (by simp [rowsIdx, DataFrame.length_toRows])
 
 /-- **Especificação de `agg`**. -/
 theorem toRows_agg {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] :
@@ -276,10 +317,18 @@ variable {σ κ : Schema}
 
 /-- A parte "agregados" das linhas de saída, depois de materializadas. -/
 theorem toRows_agg_right {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] :
-    (g.agg as).toRows.map A.right = (groupList g.key g.df.toRows).map (fun kr => (as.eval kr.2).canon) := by
+    (g.agg as).toRows.map A.right = (groupList (g.key ·.1) g.rowsIdx).map (fun kr => (as.eval kr.2).canon) := by
   rw [toRows_agg, aggRows, List.map_map, List.map_map]
   congr 1; funext kr
   simp [A.row_canon, A.right_row]
+
+theorem length_rowsIdx (g : GroupBy σ κ) : g.rowsIdx.length = g.df.toRows.length := by
+  simp [rowsIdx]
+
+theorem map_eval_rowsIdx {t : DType} (g : GroupBy σ κ) (e : Expr σ t) :
+    g.rowsIdx.map (e.eval ·.1) = g.df.toRows.map e.eval := by
+  conv => rhs; rw [← List.zipIdx_map_fst 0 g.df.toRows, List.map_map]
+  rfl
 
 /-- **`len` por grupo soma o número de linhas** (`df.group_by(ks).agg(n=pl.len())["n"].sum() == df.height`). -/
 theorem agg_len_total {ρ : Schema} (g : GroupBy σ κ) (nm : String) [A : SAppend κ [(nm, .int64)] ρ] :
@@ -287,8 +336,8 @@ theorem agg_len_total {ρ : Schema} (g : GroupBy σ κ) (nm : String) [A : SAppe
       = Int64.ofNat g.df.nrows := by
   rw [show (fun r => (A.right r).first.getD 0) = (fun v => v.getD 0) ∘ Row.first ∘ A.right from rfl,
     ← List.map_map, ← List.map_map, toRows_agg_right, List.map_map, List.map_map,
-    ← DataFrame.length_toRows, ← sum_len_groupList g.key g.df.toRows]
-  generalize groupList g.key g.df.toRows = gs
+    ← DataFrame.length_toRows, ← length_rowsIdx, ← sum_len_groupList (g.key ·.1) g.rowsIdx]
+  generalize groupList (g.key ·.1) g.rowsIdx = gs
   induction gs with
   | nil => rfl
   | cons kr gs ih =>
@@ -303,7 +352,9 @@ theorem agg_sum_total {ρ : Schema} (g : GroupBy σ κ) (nm : String) (e : Expr 
       = sumVals (t := .int64) (g.df.toRows.map e.eval) := by
   rw [show (fun r => (A.right r).first.getD 0) = (fun v => v.getD 0) ∘ Row.first ∘ A.right from rfl,
     ← List.map_map, ← List.map_map, toRows_agg_right, List.map_map, List.map_map,
-    ← sum_sums_groupList g.key e.eval g.df.toRows]
+    ← map_eval_rowsIdx, ← sum_sums_groupList (g.key ·.1) (e.eval ·.1) g.rowsIdx]
+  congr 1; apply List.map_congr_left; intro kr _
+  simp only [Function.comp, Aggs.eval, AggExpr.eval, Expr.sum, sumPos, List.map_map]
   rfl
 
 end GroupBy

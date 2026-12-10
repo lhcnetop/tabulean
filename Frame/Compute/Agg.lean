@@ -68,10 +68,12 @@ theorem sumI64_eq (c : Column .int64 n) (T : Nat) : c.sumI64 T = c.sumI64Spec :=
 /-! ### Soma de `Float` (semântica em blocos) -/
 
 /-- Especificação: soma por blocos de `blockSize` linhas (cada bloco somado em ordem a partir
-de `0`, blocos somados em ordem). Nulos contam como `0`. -/
+de `0`, blocos somados em ordem). Nulos são pulados (como no `groupAgg` e em `blockSumF` da API;
+somar `0` mudaria `-0.0` para `0.0`). -/
 def sumF64Spec (c : Column .float64 n) : Float :=
   foldR (n := nBlocks n) (fun acc b => acc +
-      foldR (fun a i => a + (c.get i).getD 0) (b.val * blockSize) ((b.val + 1) * blockSize) 0)
+      foldR (fun a i => match c.get i with | some x => a + x | none => a)
+        (b.val * blockSize) ((b.val + 1) * blockSize) 0)
     0 (nBlocks n) 0
 
 def sumF64 (c : Column .float64 n) (T : Nat := 1) : Float :=
@@ -80,7 +82,7 @@ def sumF64 (c : Column .float64 n) (T : Nat := 1) : Float :=
       (fun b => foldR (fun a i => a + DType.load .float64 c.data i) (b.val * blockSize) ((b.val + 1) * blockSize) 0)
       (· + ·) 0 T
   | some v => parCombine (nBlocks n)
-      (fun b => foldR (fun a i => a + (if v.get i then DType.load .float64 c.data i else 0))
+      (fun b => foldR (fun a i => if v.get i then a + DType.load .float64 c.data i else a)
         (b.val * blockSize) ((b.val + 1) * blockSize) 0)
       (· + ·) 0 T
 
