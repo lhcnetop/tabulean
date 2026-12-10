@@ -164,8 +164,8 @@ def huffLoop (src : ByteArray) (lit dist : Huff) (osz : USize) : (fuel : Nat) â†
     let len := (e &&& 31).toUInt64
     let kind := (e >>> 5) &&& 7
     if kind == 0 then
-      if h : o.toNat < out.size then
-        huffLoop src lit dist osz fuel p (bb >>> len) (bc - len) (out.uset o (e >>> 16).toUInt8 h) (o + 1)
+      if h : o < out.usize then
+        huffLoop src lit dist osz fuel p (bb >>> len) (bc - len) (out.uset o (e >>> 16).toUInt8 (fits1 out o h)) (o + 1)
       else .error "inflate: saÃ­da maior que o esperado"
     else if kind == 1 then
       let bb1 := bb >>> len

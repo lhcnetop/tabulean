@@ -78,6 +78,17 @@ def phases (bs : ByteArray) : IO Unit := do
       for pg in ch.pages do pages := pages.push (ch.codec, pg)
     rowBase := rowBase + rows
   IO.println s!"páginas de dados: {pages.size}"
+  let nsScan ← bestOf 3 fun _ => do
+    let .ok fm := Parquet.readFooter bs | return
+    let mut k := 0
+    let mut rowBase := 0
+    for (rows, cms) in fm.rowGroups do
+      for cm in cms do
+        let .ok ch := Parquet.scanChunk bs cm rowBase rows | return
+        k := k + ch.pages.size
+      rowBase := rowBase + rows
+    if k == 0 then IO.println "0"
+  IO.println s!"  footer + varredura dos cabeçalhos de página: {ms nsScan} ms"
   for par in [true, false] do
     let ns ← bestOf 3 fun _ => do
       let ts := pages.map fun (c, pg) => Parquet.spawnIf par fun _ => (Parquet.pageBuf true bs c pg).map (fun (b : Parquet.PageBuf) => b.ve)
@@ -107,7 +118,20 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
         match Parquet.readBytes [(nm, t)] bs false with
         | .ok d => if d.nrows == 0 then IO.println "vazio"
         | .error e => throw (IO.userError e)
-      IO.println s!"  {nm}: {ms ns} ms"
+      -- só descompressão das páginas desta coluna
+      let .ok fm := Parquet.readFooter bs | return 1
+      let mut pages := #[]
+      let mut rowBase := 0
+      for (rows, cms) in fm.rowGroups do
+        for cm in cms do
+          if cm.name == nm then
+            let .ok ch := Parquet.scanChunk bs cm rowBase rows | return 1
+            for pg in ch.pages do pages := pages.push (ch.codec, pg)
+        rowBase := rowBase + rows
+      let nd ← bestOf reps fun _ => do
+        let tot := pages.foldl (fun a (c, pg) => a + (match Parquet.pageBuf true bs c pg with | .ok v => v.ve | .error _ => 0)) 0
+        if tot == 0 then IO.println "0"
+      IO.println s!"  {nm}: {ms ns} ms (descompressão {ms nd} ms, {pages.size} páginas)"
   return 0
 
 

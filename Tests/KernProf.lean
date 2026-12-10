@@ -29,11 +29,11 @@ def main : IO Unit := do
   timeIt "indices bw=3" (fun _ => K.indices b 0 b.size 3 n) (fun r => match r with | .ok x => x.size | _ => 0)
   let .ok idx := K.indices b 0 b.size 3 n | return
   let d := ByteArray.replicate 64 7
-  timeIt "gatherDict bw3" (fun _ => K.gatherDict b 0 b.size 3 d 8 8 n) (fun r => match r with | .ok x => x.size | _ => 0)
+  timeIt "gatherDict bw3" (fun _ => K.gatherDict b 0 b.size 3 d 8 8 (ByteArray.replicate (8 * n) 0) 0 n) (fun r => match r with | .ok x => x.size | _ => 0)
 
   let v := ByteArray.replicate (n / 8) 0xAB
   timeIt "popcount" (fun _ => K.popcount v n) id
-  timeIt "expand8" (fun _ => K.expand 8 big 0 v (ByteArray.replicate (8 * n) 0) 0 0 n.toUSize n) (·.size)
-  timeIt "gatherSparse8" (fun _ => K.gatherSparse 8 d 8 idx v (ByteArray.replicate (8 * n) 0) 0 0 n.toUSize n) (fun r => match r with | .ok x => x.size | _ => 0)
+  timeIt "expand8" (fun _ => K.expand 8 big 0 v (ByteArray.replicate (8 * n) 0) 0 0 0 n.toUSize n) (·.size)
+  timeIt "gatherSparse8" (fun _ => K.gatherSparse 8 d 8 idx v (ByteArray.replicate (8 * n) 0) 0 0 0 n.toUSize n) (fun r => match r with | .ok x => x.size | _ => 0)
   timeIt "setRange" (fun _ => K.setRange (ByteArray.replicate (n / 8) 0) 3 (n - 5)) (·.size)
   timeIt "orBits shift 3" (fun _ => K.orBits v 0 (ByteArray.replicate (n / 8 + 1) 0) 3 (n - 8)) (·.size)

@@ -36,19 +36,51 @@ namespace Frame.IO
 @[inline] def wr8 (a : ByteArray) (i : Nat) (v : UInt8) : ByteArray :=
   if h : i < a.size then a.set i v h else a
 
-/-! ### Variantes com índice `USize` (laços quentes: aritmética de máquina, sem `Nat`) -/
+/-! ### Variantes com índice `USize` (laços quentes)
 
-@[inline] def gbu (a : ByteArray) (i : USize) : UInt8 := if h : i.toNat < a.size then a.uget i h else 0
+A checagem de limites é feita só em `USize` (`i + k ≤ a.usize` e `i ≤ i + k`, sem
+`Nat`/boxing); o lema `fits` transforma isso na prova `i.toNat + k ≤ a.size` exigida por
+`ugetUInt64LE` & cia. -/
+
+theorem usize_le_size (a : ByteArray) : a.usize.toNat ≤ a.size := by
+  simp [ByteArray.usize, Nat.toUSize]
+  exact Nat.mod_le _ _
+
+theorem fits (a : ByteArray) (i k : USize) (hk : k.toNat ≤ 8) (h1 : i + k ≤ a.usize) (h2 : i ≤ i + k) :
+    i.toNat + k.toNat ≤ a.size := by
+  rw [USize.le_iff_toNat_le, USize.toNat_add] at h1 h2
+  have hu := usize_le_size a
+  have hi : i.toNat < 2 ^ System.Platform.numBits := i.toNat_lt_size
+  have hm : 8 < 2 ^ System.Platform.numBits := by
+    rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+  by_cases hlt : i.toNat + k.toNat < 2 ^ System.Platform.numBits
+  · rw [Nat.mod_eq_of_lt hlt] at h1; omega
+  · rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)] at h2; omega
+
+theorem lit_toNat (n : Nat) (hn : n ≤ 8) : (OfNat.ofNat n : USize).toNat = n := by
+  rw [USize.toNat_ofNat]
+  apply Nat.mod_eq_of_lt
+  rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> omega
+
+theorem fitsN (a : ByteArray) (i : USize) (n : Nat) (hn : n ≤ 8) (h1 : i + OfNat.ofNat n ≤ a.usize)
+    (h2 : i ≤ i + OfNat.ofNat n) : i.toNat + n ≤ a.size := by
+  have := fits a i (OfNat.ofNat n) (by rw [lit_toNat n hn]; exact hn) h1 h2
+  rwa [lit_toNat n hn] at this
+
+theorem fits1 (a : ByteArray) (i : USize) (h : i < a.usize) : i.toNat < a.size := by
+  rw [USize.lt_iff_toNat_lt] at h; have := usize_le_size a; omega
+
+@[inline] def gbu (a : ByteArray) (i : USize) : UInt8 := if h : i < a.usize then a.uget i (fits1 a i h) else 0
 @[inline] def wru8 (a : ByteArray) (i : USize) (v : UInt8) : ByteArray :=
-  if h : i.toNat < a.size then a.uset i v h else a
+  if h : i < a.usize then a.uset i v (fits1 a i h) else a
 @[inline] def rdu64 (a : ByteArray) (i : USize) : UInt64 :=
-  if h : i.toNat + 8 ≤ a.size then a.ugetUInt64LE i h else rd64 a i.toNat
+  if h : i + 8 ≤ a.usize ∧ i ≤ i + 8 then a.ugetUInt64LE i (fitsN a i 8 (by decide) h.1 h.2) else rd64 a i.toNat
 @[inline] def rdu32 (a : ByteArray) (i : USize) : UInt32 :=
-  if h : i.toNat + 4 ≤ a.size then a.ugetUInt32LE i h else rd32 a i.toNat
+  if h : i + 4 ≤ a.usize ∧ i ≤ i + 4 then a.ugetUInt32LE i (fitsN a i 4 (by decide) h.1 h.2) else rd32 a i.toNat
 @[inline] def wru64 (a : ByteArray) (i : USize) (v : UInt64) : ByteArray :=
-  if h : i.toNat + 8 ≤ a.size then a.usetUInt64LE i v h else a
+  if h : i + 8 ≤ a.usize ∧ i ≤ i + 8 then a.usetUInt64LE i v (fitsN a i 8 (by decide) h.1 h.2) else a
 @[inline] def wru32 (a : ByteArray) (i : USize) (v : UInt32) : ByteArray :=
-  if h : i.toNat + 4 ≤ a.size then a.usetUInt32LE i v h else a
+  if h : i + 4 ≤ a.usize ∧ i ≤ i + 4 then a.usetUInt32LE i v (fitsN a i 4 (by decide) h.1 h.2) else a
 
 /-- Cópia LZ77 de `len` bytes de `o - off` para `o` em `out` (sobreposição permitida).
 Pré-condição verificada pelo chamador: `1 ≤ off ≤ o` e `o + len ≤ out.size`.

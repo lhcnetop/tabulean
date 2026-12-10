@@ -243,12 +243,13 @@ structure ColState where
 /-- Decodifica uma página (tipo de largura fixa ou bool) direto nas linhas `[row, row+nv)`. -/
 def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) (row : Nat)
     (st : ColState) : Except String ColState := do
+  let ⟨stVals, stValid, stNulls⟩ := st   -- desmonta: os buffers ficam exclusivos (escrita in-place)
   let nv := pg.nv
   let (pv, pres) ← if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
   let dense := pres == nv
-  let valid := if !optional then st.valid
-    else if dense then IO.K.setRange st.valid row (row + nv) else IO.K.orBits pv 0 st.valid row nv
-  let nulls := st.nulls + (nv - pres)
+  let valid := if !optional then stValid
+    else if dense then IO.K.setRange stValid row (row + nv) else IO.K.orBits pv 0 stValid row nv
+  let nulls := stNulls + (nv - pres)
   let (vb, vs, ve) := (pb.vb, pb.vs, pb.ve)
   let vals ← match t with
   | .bool =>
@@ -262,25 +263,25 @@ def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (p
         let idx ← IO.K.indices vb (vs + 4) (vs + 4 + len) 1 pres
         pure (IO.K.packBits idx (ByteArray.replicate ((pres + 7) / 8) 0) 0 pres.toUSize pres, 0)
       | e => throw s!"encoding {e} não suportada para BOOLEAN"
-    if dense then pure (IO.K.orBits bits.1 bits.2 st.vals row nv)
+    if dense then pure (IO.K.orBits bits.1 bits.2 stVals row nv)
     else
       let loc := IO.K.expandBits bits.1 bits.2.toUSize pv (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv.toUSize nv
-      pure (IO.K.orBits loc 0 st.vals row nv)
+      pure (IO.K.orBits loc 0 stVals row nv)
   | t =>
     let w := width t
     if w == 0 then throw "tipo não suportado"
     match pg.enc with
     | 0 =>
       if ve - vs < pres * w then throw "página PLAIN truncada"
-      if dense then pure (vb.copySlice vs st.vals (row * w) (nv * w) false)
-      else pure (IO.K.expand w.toUSize vb vs.toUSize pv st.vals (row * w).toUSize 0 0 nv.toUSize nv)
+      if dense then pure (vb.copySlice vs stVals (row * w) (nv * w) false)
+      else pure (IO.K.expand w.toUSize vb vs.toUSize pv stVals (row * w).toUSize 0 0 nv.toUSize nv)
     | 2 | 8 =>
       let some d := dict | throw "página de dicionário ausente"
       let bw := (gb vb vs).toNat
-      if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w st.vals row nv
+      if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w stVals row nv
       else
         let idx ← IO.K.indices vb (vs + 1) ve bw pres
-        IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv st.vals (row * w).toUSize 0 0 nv.toUSize nv
+        IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv stVals (row * w).toUSize 0 0 nv.toUSize nv
     | e => throw s!"encoding de valores não suportada: {e}"
   pure { vals, valid, nulls }
 

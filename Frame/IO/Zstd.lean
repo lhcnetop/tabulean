@@ -225,7 +225,7 @@ def hufStream (src : ByteArray) (su : USize) (dt : ByteArray) (log : UInt64) (ou
     let e := rdu32 dt (idx.toUSize <<< 2)
     let nb := ((e >>> 8) &&& 0xff).toUSize
     if q < 64 + nb then .error "zstd: stream Huffman truncado" else
-    if h : o.toNat < out.size then hufStream src su dt log (out.uset o (e &&& 0xff).toUInt8 h) (q - nb) (o + 1) f
+    if h : o < out.usize then hufStream src su dt log (out.uset o (e &&& 0xff).toUInt8 (fits1 out o h)) (q - nb) (o + 1) f
     else .error "zstd: literais além do tamanho"
 
 /-- Um stream completo em `src[s, e)` com `n` símbolos; tem de consumir todos os bits. -/
