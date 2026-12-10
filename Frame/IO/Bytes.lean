@@ -55,22 +55,26 @@ Pré-condição verificada pelo chamador: `1 ≤ off ≤ o` e `o + len ≤ out.s
 Para `off < 8`, copia byte a byte até a distância efetiva (múltiplo de `off` ≥ 8) e depois
 anda 8 bytes por vez. Pode escrever até 7 bytes além de `o + len` (dentro do buffer): o
 fluxo é sequencial, então esses bytes são sobrescritos depois. -/
-def lzCopy (out : ByteArray) (o off len : Nat) : ByteArray :=
-  if off ≥ 8 then go8 out o off 0 len
+@[inline] def lzCopyU (out : ByteArray) (o off len : USize) : ByteArray :=
+  if off ≥ 8 then go8 out o off 0 len (len.toNat / 8 + 2)
   else
     let d' := off * ((8 + off - 1) / off)
     let pre := min len (d' - off)
-    go8 (go1 out o off 0 pre) o d' pre len
+    go8 (go1 out o off 0 pre 8) o d' pre len (len.toNat / 8 + 2)
 where
-  go8 (out : ByteArray) (o off j len : Nat) : ByteArray :=
-    if j < len then
-      if o + j + 8 ≤ out.size then go8 (wr64 out (o + j) (rd64 out (o + j - off))) o off (j + 8) len
-      else go1 out o off j len
-    else out
-  termination_by len - j
-  go1 (out : ByteArray) (o off j len : Nat) : ByteArray :=
-    if j < len then go1 (wr8 out (o + j) (gb out (o + j - off))) o off (j + 1) len else out
-  termination_by len - j
+  go8 (out : ByteArray) (o off j len : USize) : Nat → ByteArray
+    | 0 => out
+    | f + 1 =>
+      if j < len then
+        if (o + j + 8).toNat ≤ out.size then go8 (wru64 out (o + j) (rdu64 out (o + j - off))) o off (j + 8) len f
+        else go1 out o off j len 8
+      else out
+  go1 (out : ByteArray) (o off j len : USize) : Nat → ByteArray
+    | 0 => out
+    | f + 1 => if j < len then go1 (wru8 out (o + j) (gbu out (o + j - off))) o off (j + 1) len f else out
+
+@[inline] def lzCopy (out : ByteArray) (o off len : Nat) : ByteArray :=
+  lzCopyU out o.toUSize off.toUSize len.toUSize
 
 /-! ## CRC-32 (IEEE, refletido), slicing-by-8 -/
 
@@ -87,22 +91,24 @@ def crcTable : ByteArray := Id.run do
       t := wr32 t (4 * (k * 256 + i)) ((prev >>> 8) ^^^ rd32 t (4 * (prev &&& 255).toNat))
   return t
 
-@[inline] def ct (k : Nat) (x : UInt32) : UInt32 := rd32 crcTable (4 * (k * 256 + (x &&& 255).toNat))
+@[inline] def ct (t : ByteArray) (k : USize) (x : UInt32) : UInt32 := rdu32 t ((k <<< 10) + ((x &&& 255).toUSize <<< 2))
 
 /-- CRC-32 de `b[i, stop)` continuando de `crc` (já invertido). -/
-def crcGo (b : ByteArray) (stop : Nat) (i : Nat) (crc : UInt32) : UInt32 :=
-  if i + 8 ≤ stop then
-    let lo := crc ^^^ rd32 b i
-    let hi := rd32 b (i + 4)
-    let c := ct 7 lo ^^^ ct 6 (lo >>> 8) ^^^ ct 5 (lo >>> 16) ^^^ ct 4 (lo >>> 24) ^^^
-             ct 3 hi ^^^ ct 2 (hi >>> 8) ^^^ ct 1 (hi >>> 16) ^^^ ct 0 (hi >>> 24)
-    crcGo b stop (i + 8) c
-  else if i < stop then
-    crcGo b stop (i + 1) ((crc >>> 8) ^^^ ct 0 (crc ^^^ (gb b i).toUInt32))
-  else crc
-termination_by stop - i
+def crcGo (t b : ByteArray) (stop : USize) (i : USize) (crc : UInt32) : Nat → UInt32
+  | 0 => crc
+  | f + 1 =>
+    if i + 8 ≤ stop then
+      let lo := crc ^^^ rdu32 b i
+      let hi := rdu32 b (i + 4)
+      let c := ct t 7 lo ^^^ ct t 6 (lo >>> 8) ^^^ ct t 5 (lo >>> 16) ^^^ ct t 4 (lo >>> 24) ^^^
+               ct t 3 hi ^^^ ct t 2 (hi >>> 8) ^^^ ct t 1 (hi >>> 16) ^^^ ct t 0 (hi >>> 24)
+      crcGo t b stop (i + 8) c f
+    else if i < stop then
+      crcGo t b stop (i + 1) ((crc >>> 8) ^^^ ct t 0 (crc ^^^ (gbu b i).toUInt32)) f
+    else crc
 
 def crc32 (b : ByteArray) (start stop : Nat) : UInt32 :=
-  crcGo b (min stop b.size) start 0xFFFFFFFF ^^^ 0xFFFFFFFF
+  let stop := min stop b.size
+  crcGo crcTable b stop.toUSize start.toUSize 0xFFFFFFFF (stop - start + 1) ^^^ 0xFFFFFFFF
 
 end Frame.IO

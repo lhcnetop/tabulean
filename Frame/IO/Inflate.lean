@@ -113,7 +113,7 @@ where
   termination_by 16 - len
 
 @[inline] def look (h : Huff) (bb : UInt64) : UInt32 :=
-  let e := rd32 h.tab (4 * (bb &&& 1023).toNat)
+  let e := rdu32 h.tab ((bb &&& 1023).toUSize <<< 2)
   if (e >>> 5) &&& 7 == 3 then slow h bb else e
 
 /-! ## Estado do leitor de bits -/
@@ -134,38 +134,39 @@ structure St where
 @[inline] def take (s : St) (n : UInt64) : UInt64 × St :=
   (s.bb &&& ((1 <<< n) - 1), { s with bb := s.bb >>> n, bc := s.bc - n })
 
-/-- Laço de um bloco Huffman; estado desmontado em argumentos (sem alocação por símbolo). -/
-def huffLoop (src : ByteArray) (lit dist : Huff) : (fuel : Nat) → (p : Nat) → (bb bc : UInt64) →
-    (out : ByteArray) → (o : Nat) → Except String St
+/-- Laço de um bloco Huffman; estado desmontado em argumentos `USize`/`UInt64` (sem
+alocação por símbolo). `p` = próximo byte a carregar, `o` = bytes escritos. -/
+def huffLoop (src : ByteArray) (lit dist : Huff) (osz : USize) : (fuel : Nat) → (p : USize) → (bb bc : UInt64) →
+    (out : ByteArray) → (o : USize) → Except String St
   | 0, _, _, _, _, _ => .error "inflate: combustível esgotado"
   | fuel + 1, p, bb, bc, out, o =>
     let nb := (63 - bc) >>> 3
-    let bb := bb ||| (rd64 src p <<< bc)
-    let p := p + nb.toNat
+    let bb := bb ||| (rdu64 src p <<< bc)
+    let p := p + nb.toUSize
     let bc := bc + (nb <<< 3)
     let e := look lit bb
     let len := (e &&& 31).toUInt64
     let kind := (e >>> 5) &&& 7
     if kind == 0 then
-      if h : o < out.size then
-        huffLoop src lit dist fuel p (bb >>> len) (bc - len) (out.set o (e >>> 16).toUInt8 h) (o + 1)
+      if h : o.toNat < out.size then
+        huffLoop src lit dist osz fuel p (bb >>> len) (bc - len) (out.uset o (e >>> 16).toUInt8 h) (o + 1)
       else .error "inflate: saída maior que o esperado"
     else if kind == 1 then
       let bb1 := bb >>> len
       let ex := ((e >>> 8) &&& 0xff).toUInt64
-      let l := (e >>> 16).toNat + (bb1 &&& ((1 <<< ex) - 1)).toNat
+      let l := (e >>> 16).toUSize + (bb1 &&& ((1 <<< ex) - 1)).toUSize
       let bb2 := bb1 >>> ex
       let de := look dist bb2
       if (de >>> 5) &&& 7 != 0 then .error "inflate: código de distância inválido" else
       let dlen := (de &&& 31).toUInt64
       let bb3 := bb2 >>> dlen
       let dex := ((de >>> 8) &&& 0xff).toUInt64
-      let d := (de >>> 16).toNat + (bb3 &&& ((1 <<< dex) - 1)).toNat
+      let d := (de >>> 16).toUSize + (bb3 &&& ((1 <<< dex) - 1)).toUSize
       let bb4 := bb3 >>> dex
       if d > o then .error "inflate: distância antes do início da saída"
-      else if o + l > out.size then .error "inflate: saída maior que o esperado"
-      else huffLoop src lit dist fuel p bb4 (bc - (len + ex + dlen + dex)) (lzCopy out o d l) (o + l)
-    else if kind == 2 then .ok { p, bb := bb >>> len, bc := bc - len, out, o }
+      else if l > osz - o then .error "inflate: saída maior que o esperado"
+      else huffLoop src lit dist osz fuel p bb4 (bc - (len + ex + dlen + dex)) (lzCopyU out o d l) (o + l)
+    else if kind == 2 then .ok { p := p.toNat, bb := bb >>> len, bc := bc - len, out, o := o.toNat }
     else .error "inflate: código Huffman inválido"
 
 def fixedLit : Huff :=
@@ -245,10 +246,10 @@ def blocks (src : ByteArray) : Nat → St → Except String St
         if s.o + len > s.out.size then throw "inflate: saída maior que o esperado"
         pure { p := q + 4 + len, bb := 0, bc := 0, out := src.copySlice (q + 4) s.out s.o len false, o := s.o + len }
       else if btype == 1 then
-        huffLoop src fixedLit fixedDist (s.out.size - s.o + 1) s.p s.bb s.bc s.out s.o
+        huffLoop src fixedLit fixedDist s.out.size.toUSize (s.out.size - s.o + 1) s.p.toUSize s.bb s.bc s.out s.o.toUSize
       else if btype == 2 then do
         let (s, lit, dist) ← dynamicTables src s
-        huffLoop src lit dist (s.out.size - s.o + 1) s.p s.bb s.bc s.out s.o
+        huffLoop src lit dist s.out.size.toUSize (s.out.size - s.o + 1) s.p.toUSize s.bb s.bc s.out s.o.toUSize
       else throw "inflate: tipo de bloco 3 (reservado)"
     if final then pure s else blocks src fuel s
 
