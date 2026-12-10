@@ -102,6 +102,9 @@ def canon : {σ : Schema} → Row σ → Row σ
   | [], r => r
   | (_, t) :: _, r => (r.1.map t.canon, canon r.2)
 
+/-- Primeiro campo. -/
+def first {nm : String} {t : DType} {σ : Schema} (r : Row ((nm, t) :: σ)) : Option t.Val := r.1
+
 /-- Linha toda nula (lado direito de um left join sem par). -/
 def nulls : (σ : Schema) → Row σ
   | [] => ()

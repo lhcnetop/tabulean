@@ -163,17 +163,24 @@ class SAppend (σ τ : Schema) (ρ : outParam Schema) where
   row_cols : ∀ {n : Nat} (cs : Cols σ n) (ds : Cols τ n) (i : Fin n), (cols cs ds).row i = row (cs.row i) (ds.row i)
   /-- `row` comuta com a forma canônica. -/
   row_canon : ∀ (r : Row σ) (s : Row τ), (row r s).canon = row r.canon s.canon
+  /-- Parte direita. -/
+  right : Row ρ → Row τ
+  right_row : ∀ (r : Row σ) (s : Row τ), right (row r s) = s
 
 instance SAppend.nil {τ : Schema} : SAppend [] τ τ where
   cols _ ds := ds
   row _ s := s
   row_cols _ _ _ := rfl
   row_canon _ _ := rfl
+  right r := r
+  right_row _ _ := rfl
 
 instance SAppend.cons {p : String × DType} {σ τ ρ : Schema} [A : SAppend σ τ ρ] : SAppend (p :: σ) τ (p :: ρ) where
   cols := fun | .cons nm c rest, ds => .cons nm c (A.cols rest ds)
   row r s := (r.1, A.row r.2 s)
   row_cols cs ds i := by cases cs with | cons _ c rest => exact congrArg (Prod.mk _) (A.row_cols rest ds i)
   row_canon r s := by obtain ⟨nm, t⟩ := p; exact congrArg (Prod.mk _) (A.row_canon r.2 s)
+  right r := A.right r.2
+  right_row r s := A.right_row r.2 s
 
 end Frame

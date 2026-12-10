@@ -268,4 +268,171 @@ theorem nrows_agg_le {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A :
   exact length_aggRows g as
 
 end GroupBy
+
+/-! ## Teoremas no frame: contagem e soma conservadas pelo `group_by` -/
+
+namespace GroupBy
+variable {σ κ : Schema}
+
+/-- A parte "agregados" das linhas de saída, depois de materializadas. -/
+theorem toRows_agg_right {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] :
+    (g.agg as).toRows.map A.right = (groupList g.key g.df.toRows).map (fun kr => (as.eval kr.2).canon) := by
+  rw [toRows_agg, aggRows, List.map_map, List.map_map]
+  congr 1; funext kr
+  simp [A.row_canon, A.right_row]
+
+/-- **`len` por grupo soma o número de linhas** (`df.group_by(ks).agg(n=pl.len())["n"].sum() == df.height`). -/
+theorem agg_len_total {ρ : Schema} (g : GroupBy σ κ) (nm : String) [A : SAppend κ [(nm, .int64)] ρ] :
+    ((g.agg (.cons nm len .nil)).toRows.map (fun r => (A.right r).first.getD 0)).foldr (· + ·) 0
+      = Int64.ofNat g.df.nrows := by
+  rw [show (fun r => (A.right r).first.getD 0) = (fun v => v.getD 0) ∘ Row.first ∘ A.right from rfl,
+    ← List.map_map, ← List.map_map, toRows_agg_right, List.map_map, List.map_map,
+    ← DataFrame.length_toRows, ← sum_len_groupList g.key g.df.toRows]
+  generalize groupList g.key g.df.toRows = gs
+  induction gs with
+  | nil => rfl
+  | cons kr gs ih =>
+    simp only [List.map_cons, List.foldr_cons, List.sum_cons, Int64.ofNat_add, ih]
+    congr 1; simp [len, AggExpr.eval, Aggs.eval, Row.canon, DType.canon]; rfl
+
+/-- **`sum` por grupo soma o total** (inteiros, com aritmética `Int64` modular — exata, sem
+erro de arredondamento): `df.group_by(ks).agg(s=pl.col(x).sum())["s"].sum() == df[x].sum()`. -/
+theorem agg_sum_total {ρ : Schema} (g : GroupBy σ κ) (nm : String) (e : Expr σ .int64)
+    [A : SAppend κ [(nm, .int64)] ρ] :
+    ((g.agg (.cons nm e.sum .nil)).toRows.map (fun r => (A.right r).first.getD 0)).foldr (· + ·) 0
+      = sumVals (t := .int64) (g.df.toRows.map e.eval) := by
+  rw [show (fun r => (A.right r).first.getD 0) = (fun v => v.getD 0) ∘ Row.first ∘ A.right from rfl,
+    ← List.map_map, ← List.map_map, toRows_agg_right, List.map_map, List.map_map,
+    ← sum_sums_groupList g.key e.eval g.df.toRows]
+  rfl
+
+end GroupBy
+
+/-! ## unique, value_counts, null_count, describe -/
+
+namespace DataFrame
+variable {σ : Schema}
+
+theorem length_distinct_le {α : Type} [BEq α] (xs : List α) : (distinct xs).length ≤ xs.length := by
+  suffices ∀ acc : List α, (xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) acc).length
+      ≤ acc.length + xs.length by simpa [distinct] using this []
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    intro acc
+    simp only [List.foldl_cons, List.length_cons]
+    split
+    · have := ih acc; omega
+    · have := ih (acc ++ [x]); simp at this; omega
+
+/-- `unique()`: remove linhas repetidas, mantendo a 1ª ocorrência e a ordem. -/
+def unique (df : DataFrame σ) : DataFrame σ := ofRows σ (distinct df.toRows)
+
+theorem toRows_unique (df : DataFrame σ) : df.unique.toRows = (distinct df.toRows).map Row.canon :=
+  toRows_ofRows _ _ (Nat.le_trans (length_distinct_le _) (by rw [length_toRows]; exact maxRows_of_small df.small))
+
+/-- `value_counts(col)`: valores distintos (na ordem da 1ª ocorrência) e suas contagens.
+Com `sort := true`, ordena por contagem decrescente (estável). -/
+def valueCounts (df : DataFrame σ) (nm : String) {t : DType} [h : HasIdx σ nm t] (sort : Bool := false) :
+    DataFrame [(nm, t), ("count", .int64)] :=
+  let gs := groupList id (df.toRows.map (·.getIdx h.idx))
+  let rows : List (Row [(nm, t), ("count", .int64)]) := gs.map fun g => (g.1, some (Int64.ofNat g.2.length), ())
+  let rows := if sort then rows.mergeSort (fun a b => (b.2.1.getD 0) ≤ (a.2.1.getD 0)) else rows
+  ofRows _ rows
+
+/-- Contagem de nulos por coluna. -/
+def nullCounts (df : DataFrame σ) : List (String × Nat) :=
+  go df.cols
+where
+  go : {σ : Schema} → {n : Nat} → Cols σ n → List (String × Nat)
+    | [], _, .nil => []
+    | _ :: _, _, .cons nm c rest => (nm, c.nullCount) :: go rest
+
+end DataFrame
+
+/-- Conversão para estatísticas descritivas (tipos sem instância aparecem só com contagens). -/
+class ToStat (t : DType) where
+  toFloat? : t.Val → Option Float
+
+instance (priority := low) ToStat.fallback {t : DType} : ToStat t := ⟨fun _ => none⟩
+instance : ToStat .bool := ⟨fun b => some (if b then 1 else 0)⟩
+instance : ToStat .int32 := ⟨fun x => some (Float.ofInt x.toInt)⟩
+instance : ToStat .int64 := ⟨fun x => some (Float.ofInt x.toInt)⟩
+instance : ToStat .float64 := ⟨some⟩
+
+/-- Estatísticas de uma coluna, como no `describe()` do polars (quantis pelo método "nearest"). -/
+structure ColStats where
+  name : String
+  count : Nat
+  nullCount : Nat
+  mean : Option Float
+  std : Option Float
+  min : Option Float
+  q25 : Option Float
+  median : Option Float
+  q75 : Option Float
+  max : Option Float
+
+def ColStats.ofValues (name : String) (vs : List (Option Float)) (nulls : Nat) : ColStats :=
+  let xs := (vs.filterMap id).toArray
+  let n := xs.size
+  let sorted := xs.qsort (· < ·)
+  let q (p : Float) : Option Float :=
+    if n = 0 then none else
+      let i := (p * (n - 1).toFloat).round.toUInt64.toNat
+      sorted[Nat.min i (n - 1)]?
+  let mean := if n = 0 then none else some (xs.foldl (· + ·) 0 / n.toFloat)
+  let std := match mean with
+    | some m => if n < 2 then none else some (Float.sqrt (xs.foldl (fun a x => a + (x - m) * (x - m)) 0 / (n - 1).toFloat))
+    | none => none
+  { name, count := n, nullCount := nulls, mean, std, min := sorted[0]?, q25 := q 0.25, median := q 0.5,
+    q75 := q 0.75, max := sorted[n - 1]? }
+
+class DescribeAll (σ : Schema) where
+  stats : {n : Nat} → Cols σ n → List ColStats
+
+instance : DescribeAll [] := ⟨fun _ => []⟩
+instance {nm : String} {t : DType} {σ : Schema} [ToStat t] [D : DescribeAll σ] : DescribeAll ((nm, t) :: σ) where
+  stats := fun
+    | .cons nm' c rest =>
+      let vs := c.toList
+      let fs := vs.map (·.bind ToStat.toFloat?)
+      let nulls := (vs.filter Option.isNone).length
+      let st := ColStats.ofValues nm' fs nulls
+      -- colunas sem conversão numérica: só contagens
+      let st := if (vs.filterMap id).length > 0 && (fs.filterMap id).isEmpty then
+        { st with count := (vs.filterMap id).length } else st
+      st :: D.stats rest
+
+namespace DataFrame
+variable {σ : Schema}
+
+/-- Estatísticas descritivas por coluna. -/
+def describeStats (df : DataFrame σ) [D : DescribeAll σ] : List ColStats := D.stats df.cols
+
+private def fmtF (o : Option Float) : String :=
+  match o with
+  | some x => toString x
+  | none => "null"
+
+/-- `describe()`: tabela de texto (statistic × colunas). Quando existir `utf8` em `DType`
+(frente "disco"), passa a devolver um `DataFrame`. -/
+def describe (df : DataFrame σ) [DescribeAll σ] : String := Id.run do
+  let st := df.describeStats
+  let rows : List (String × (ColStats → String)) :=
+    [("count", fun s => toString s.count), ("null_count", fun s => toString s.nullCount),
+     ("mean", fun s => fmtF s.mean), ("std", fun s => fmtF s.std), ("min", fun s => fmtF s.min),
+     ("25%", fun s => fmtF s.q25), ("50%", fun s => fmtF s.median), ("75%", fun s => fmtF s.q75),
+     ("max", fun s => fmtF s.max)]
+  let table := ("statistic" :: st.map (·.name)) :: rows.map (fun (lbl, f) => lbl :: st.map f)
+  let ncol := st.length + 1
+  let widths := (List.range ncol).map fun j => table.foldl (fun m r => Nat.max m ((r.getD j "").length)) 0
+  let fmt (r : List String) : String :=
+    "│ " ++ " │ ".intercalate ((List.range ncol).map fun j =>
+      let s := r.getD j ""; s.pushn ' ' (widths.getD j 0 - s.length)) ++ " │"
+  let mut out := fmt table.head! ++ "\n"
+  for r in table.tail do out := out ++ fmt r ++ "\n"
+  return out
+
+end DataFrame
 end Frame
