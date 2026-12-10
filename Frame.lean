@@ -11,3 +11,4 @@ import Frame.Thrift
 import Frame.Parquet
 import Frame.Api
 import Frame.IO.ParquetWrite
+import Frame.ParquetSchema

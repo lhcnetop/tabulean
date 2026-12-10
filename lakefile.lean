@@ -44,3 +44,6 @@ lean_exe «snappy-check» where
 
 lean_exe «parquet-copy» where
   root := `Tests.ParquetCopy
+
+lean_exe «schema-test» where
+  root := `Tests.SchemaTest
