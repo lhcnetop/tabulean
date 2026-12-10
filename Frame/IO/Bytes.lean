@@ -113,16 +113,16 @@ where
 @[inline] def lzCopy (out : ByteArray) (o off len : Nat) : ByteArray :=
   lzCopyU out o.toUSize off.toUSize len.toUSize
 
-/-! ## CRC-32 (IEEE, refletido), slicing-by-8 -/
+/-! ## CRC-32 (IEEE, refletido), slicing-by-16 -/
 
 def crcTable : ByteArray := Id.run do
-  let mut t := ByteArray.replicate (8 * 256 * 4) 0
+  let mut t := ByteArray.replicate (16 * 256 * 4) 0
   for i in [0:256] do
     let mut c : UInt32 := i.toUInt32
     for _ in [0:8] do
       c := if c &&& 1 != 0 then (0xEDB88320 : UInt32) ^^^ (c >>> 1) else c >>> 1
     t := wr32 t (4 * i) c
-  for k in [1:8] do
+  for k in [1:16] do
     for i in [0:256] do
       let prev := rd32 t (4 * ((k - 1) * 256 + i))
       t := wr32 t (4 * (k * 256 + i)) ((prev >>> 8) ^^^ rd32 t (4 * (prev &&& 255).toNat))
@@ -134,7 +134,17 @@ def crcTable : ByteArray := Id.run do
 def crcGo (t b : ByteArray) (stop : USize) (i : USize) (crc : UInt32) : Nat → UInt32
   | 0 => crc
   | f + 1 =>
-    if i + 8 ≤ stop then
+    if i + 16 ≤ stop then
+      let w0 := crc ^^^ rdu32 b i
+      let w1 := rdu32 b (i + 4)
+      let w2 := rdu32 b (i + 8)
+      let w3 := rdu32 b (i + 12)
+      let c := ct t 15 w0 ^^^ ct t 14 (w0 >>> 8) ^^^ ct t 13 (w0 >>> 16) ^^^ ct t 12 (w0 >>> 24) ^^^
+               ct t 11 w1 ^^^ ct t 10 (w1 >>> 8) ^^^ ct t 9 (w1 >>> 16) ^^^ ct t 8 (w1 >>> 24) ^^^
+               ct t 7 w2 ^^^ ct t 6 (w2 >>> 8) ^^^ ct t 5 (w2 >>> 16) ^^^ ct t 4 (w2 >>> 24) ^^^
+               ct t 3 w3 ^^^ ct t 2 (w3 >>> 8) ^^^ ct t 1 (w3 >>> 16) ^^^ ct t 0 (w3 >>> 24)
+      crcGo t b stop (i + 16) c f
+    else if i + 8 ≤ stop then
       let lo := crc ^^^ rdu32 b i
       let hi := rdu32 b (i + 4)
       let c := ct t 7 lo ^^^ ct t 6 (lo >>> 8) ^^^ ct t 5 (lo >>> 16) ^^^ ct t 4 (lo >>> 24) ^^^
