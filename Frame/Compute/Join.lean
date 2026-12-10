@@ -48,12 +48,15 @@ theorem get_gatherOpt {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (ok : F
   cases ok j <;> cases c.validAt (idx j) <;> rfl
 
 /-- Chaves de 64 bits (ver `DType.sortKey`) materializadas num buffer. -/
-def keyBuf (c : Column t n) (h : n * 8 < USize.size) : ByteArray :=
+def keyBuf (c : Column t n) (h : n * 8 < USize.size) : Option ByteArray :=
   match t, c.data with
-  | .bool, d => (Buf.ofFn (α := UInt64) n (fun i => DType.keyBool d i) h).bytes
-  | .int32, d => (Buf.ofFn (α := UInt64) n (fun i => DType.keyI32 d i) h).bytes
-  | .int64, d => (Buf.ofFn (α := UInt64) n (fun i => DType.keyI64 d i) h).bytes
-  | .float64, d => (Buf.ofFn (α := UInt64) n (fun i => DType.keyF64 d i) h).bytes
+  | .bool, d => some (Buf.ofFn (α := UInt64) n (fun i => DType.keyBool d i) h).bytes
+  | .int32, d => some (Buf.ofFn (α := UInt64) n (fun i => DType.keyI32 d i) h).bytes
+  | .int64, d => some (Buf.ofFn (α := UInt64) n (fun i => DType.keyI64 d i) h).bytes
+  | .float64, d => some (Buf.ofFn (α := UInt64) n (fun i => DType.keyF64 d i) h).bytes
+  | .float32, d => some (Buf.ofFn (α := UInt64) n (fun i => DType.keyF32 d i) h).bytes
+  | .timestamp, d => some (Buf.ofFn (α := UInt64) n (fun i => DType.keyI64 d i) h).bytes
+  | .utf8, _ => none  -- strings: sem chave de 64 bits exata; use o join de referência da API
 
 end Column
 
@@ -224,8 +227,9 @@ def joinPairs (l : DataFrame σ) (r : DataFrame τ) (lk rk : String) {t : DType}
     have hl : l.nrows < USize.size := Nat.lt_of_lt_of_le h.1 USize.le_size
     have hr : r.nrows < USize.size := Nat.lt_of_lt_of_le h.2 USize.le_size
     -- chaves materializadas (u64) — os laços abaixo ficam especializados, sem closures
-    let kl := cl.keyBuf l.small
-    let kr := cr.keyBuf r.small
+    match cl.keyBuf l.small, cr.keyBuf r.small with
+    | none, _ | _, none => none
+    | some kl, some kr =>
     let R := match cr.valid with
       | none => Join.buildRight (n := r.nrows) (fun i => rd64 kr (USize.ofNat i.val)) (fun _ => true) hr
       | some v => Join.buildRight (n := r.nrows) (fun i => rd64 kr (USize.ofNat i.val)) (fun i => v.get i) hr

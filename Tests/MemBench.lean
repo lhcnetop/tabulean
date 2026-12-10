@@ -18,6 +18,9 @@ def valBits : (t : DType) → t.Val → UInt64
   | .int32, x => x.toInt64.toUInt64
   | .int64, x => x.toUInt64
   | .float64, x => x.toBits
+  | .float32, x => x.toBits.toUInt64
+  | .timestamp, x => x.micros.toUInt64
+  | .utf8, x => x.hash
 
 def isFloat : DType → Bool
   | .float64 => true

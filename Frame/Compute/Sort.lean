@@ -31,12 +31,21 @@ namespace DType
   let b := if b == 0x8000000000000000 then 0 else b
   if b >>> 63 == 1 then ~~~b else b ||| 0x8000000000000000
 
+/-- `float32`: mesmo truque de bits que `keyF64`, em 32 bits (−0 vira +0). -/
+@[inline] def keyF32 {n : Nat} (s : Buf UInt32 n) (i : Fin n) : UInt64 :=
+  let b := Buf.get s i
+  let b := if b == 0x80000000 then 0 else b
+  (if b >>> 31 == 1 then ~~~b else b ||| 0x80000000).toUInt64
+
 /-- Chave de ordenação de 64 bits (`none` = tipo sem chave numérica: usa `sortBy`). -/
 def sortKey : (t : DType) → Option ({n : Nat} → t.Store n → Fin n → UInt64)
   | .bool => some keyBool
   | .int32 => some keyI32
   | .int64 => some keyI64
   | .float64 => some keyF64
+  | .float32 => some keyF32
+  | .timestamp => some keyI64
+  | .utf8 => none
 
 end DType
 
@@ -161,6 +170,11 @@ def argsortFast (c : Column t n) (descending : Bool := false) : Option ByteArray
     | .int64, d, some v => some (Radix.argsort (fun i => DType.keyI64 d i) (fun i => v.get i) descending h)
     | .float64, d, none => some (Radix.argsort (fun i => DType.keyF64 d i) (fun _ => true) descending h)
     | .float64, d, some v => some (Radix.argsort (fun i => DType.keyF64 d i) (fun i => v.get i) descending h)
+    | .float32, d, some v => some (Radix.argsort (fun i => DType.keyF32 d i) (fun i => v.get i) descending h)
+    | .float32, d, none => some (Radix.argsort (fun i => DType.keyF32 d i) (fun _ => true) descending h)
+    | .timestamp, d, some v => some (Radix.argsort (fun i => DType.keyI64 d i) (fun i => v.get i) descending h)
+    | .timestamp, d, none => some (Radix.argsort (fun i => DType.keyI64 d i) (fun _ => true) descending h)
+    | .utf8, _, _ => none
   else none
 
 end Column

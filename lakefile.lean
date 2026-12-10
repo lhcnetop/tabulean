@@ -30,3 +30,17 @@ lean_exe «mem-check» where
 
 lean_exe «taxi-bench» where
   root := `Tests.TaxiBench
+lean_exe «inflate-check» where
+  root := `Tests.InflateCheck
+
+lean_exe «taxi-read» where
+  root := `Tests.TaxiRead
+
+lean_exe «kern-prof» where
+  root := `Tests.KernProf
+
+lean_exe «snappy-check» where
+  root := `Tests.SnappyCheck
+
+lean_exe «parquet-copy» where
+  root := `Tests.ParquetCopy

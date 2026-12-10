@@ -18,6 +18,7 @@ lake build && lake build frame-tests && .lake/build/bin/frame-tests
 | `Frame.DataFrame` | `DataFrame σ` (schema no tipo), `Row σ`, `HasCol` (nome checado na compilação), `take`, `filter` | **`toRows_filter`**, `row_take`, `row_get` |
 | `Frame.Thrift` | Thrift compact protocol genérico e total (footer e cabeçalhos de página) | — |
 | `Frame.Parquet` | leitor Parquet: PLAIN/dicionário/RLE-bool, páginas V1/V2, nulos (maxDef ≤ 1), snappy em Lean puro, uma `Task` por coluna; `Parquet.read σ path` valida nomes e tipos contra `σ` | — (decodificação total, sem `partial`; erros viram `Except`) |
+| `Frame.IO.*`, `Frame.Utf8`, `Frame.Timestamp` | I/O: GZIP/ZSTD/snappy em Lean puro, leitor e **escritor** Parquet, tipos utf8/float32/timestamp — ver [NOTAS-io.md](NOTAS-io.md) | `StrBuf.load_build`, `Bytes.fits` |
 | `Frame.Ops` | `empty`, `withColumn`, `withArray`, `head`, `sortBy` (estável, nulos por último), `map`, `zipWith`, `show'` | `get_map` |
 
 ## API (frente "API", `Frame.Api`)
