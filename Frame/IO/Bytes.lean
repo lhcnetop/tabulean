@@ -143,4 +143,9 @@ def crc32 (b : ByteArray) (start stop : Nat) : UInt32 :=
   let stop := min stop b.size
   crcGo crcTable b stop.toUSize start.toUSize 0xFFFFFFFF (stop - start + 1) ^^^ 0xFFFFFFFF
 
+/-- CRC-32 da concatenação de vários pedaços (sem concatená-los). -/
+def crc32Pieces (ps : Array ByteArray) : UInt32 :=
+  let t := crcTable
+  ps.foldl (fun c b => crcGo t b b.size.toUSize 0 c (b.size + 1)) 0xFFFFFFFF ^^^ 0xFFFFFFFF
+
 end Frame.IO

@@ -106,54 +106,65 @@ def defLevels (valid : Option ByteArray) (a b cnt : Nat) : ByteArray :=
 
 /-! ## Híbrido RLE/bit-packed para índices de dicionário (u32) -/
 
-/-- Escreve `k` bytes de `acc`. -/
-def flushBytes (out : ByteArray) (acc : UInt64) : Nat → ByteArray
-  | 0 => out
-  | k + 1 => flushBytes (out.push acc.toUInt8) (acc >>> 8) k
-
-/-- Empacota 8 valores a partir de `i` (zeros além de `e`) em `bw` bytes. -/
-def pack8 (idx : ByteArray) (i e : USize) (bw : UInt64) (out : ByteArray) : ByteArray :=
-  go out 0 0 0 9
+/-- Empacota 8 valores a partir de `i` (zeros além de `e`) em `bw` bytes, escritos em `out[o..]`.
+Acumulador de 64 bits descarregado de 4 em 4 bytes; o resto (múltiplo de 8 bits) no fim.
+Precisa de 8 bytes de folga após `o + bw`. -/
+def pack8 (idx : ByteArray) (i e : USize) (bw : UInt64) (out : ByteArray) (o : USize) : ByteArray :=
+  go out o 0 0 0 9
 where
-  go (out : ByteArray) (j : USize) (acc nb : UInt64) : Nat → ByteArray
+  go (out : ByteArray) (o j : USize) (acc nb : UInt64) : Nat → ByteArray
     | 0 => out
     | f + 1 =>
-      if j ≥ 8 then out else
+      if j ≥ 8 then (if nb == 0 then out else wru64 out o acc) else
       let p := i + j
       let v := if p < e then (rdu32 idx (p <<< 2)).toUInt64 else 0
       let acc := acc ||| (v <<< nb)
       let nb := nb + bw
-      let k := nb >>> 3
-      go (flushBytes out acc k.toNat) (j + 1) (if k ≥ 8 then 0 else acc >>> (8 * k)) (nb &&& 7) f
+      if nb ≥ 32 then go (wru32 out o acc.toUInt32) (o + 4) (j + 1) (acc >>> 32) (nb - 32) f
+      else go out o (j + 1) acc nb f
 
 /-- Tamanho do run de valores iguais a `idx[i]` a partir de `i` (até `e`). -/
 def runLen (idx : ByteArray) (i e : USize) (v : UInt32) (k : USize) : Nat → USize
   | 0 => k
   | f + 1 => if i + k < e && rdu32 idx ((i + k) <<< 2) == v then runLen idx i e v (k + 1) f else k
 
+/-- varint em `out[o..]`; devolve o buffer (o tamanho sai de `varintLen`). -/
+def putVarint (out : ByteArray) (o : USize) (v : UInt64) : Nat → ByteArray
+  | 0 => out
+  | f + 1 => if v < 128 then wru8 out o v.toUInt8 else putVarint (wru8 out o (v.toUInt8 ||| 128)) (o + 1) (v >>> 7) f
+
+def varintLen (v : UInt64) : USize :=
+  if v < 0x80 then 1 else if v < 0x4000 then 2 else if v < 0x200000 then 3 else if v < 0x10000000 then 4 else 5
+
 /-- Codifica `idx[s, e)` (u32) com largura `bw`. Runs ≥ 8 viram RLE; o resto vai em runs
-bit-packed de até 63 grupos (cabeçalho de 1 byte, corrigido ao fechar o run). -/
+bit-packed de até 63 grupos (cabeçalho de 1 byte, escrito ao fechar o run). Saída
+pré-alocada com a cota máxima e cortada no fim. -/
 def hybrid (idx : ByteArray) (s e : Nat) (bw : Nat) : ByteArray :=
-  go (ByteArray.emptyWithCapacity ((e - s) * bw / 8 + 16)) s.toUSize 0 0 (e - s + 1)
+  let n := e - s
+  let cap := (n / 8 + 2) * (bw + 10) + 16
+  let (out, o) := go (ByteArray.replicate cap 0) 0 s.toUSize 0 0 (n + 1)
+  out.extract 0 o.toNat
 where
-  vb : Nat := (bw + 7) / 8
+  vb : USize := ((bw + 7) / 8).toUSize
   /-- `hp` = posição do cabeçalho do run bit-packed aberto, `ng` = grupos nele (0 = nenhum). -/
-  go (out : ByteArray) (i : USize) (hp : Nat) (ng : Nat) : Nat → ByteArray
-    | 0 => out
+  go (out : ByteArray) (o i hp : USize) (ng : UInt8) : Nat → ByteArray × USize
+    | 0 => (out, o)
     | f + 1 =>
-      let close (o : ByteArray) : ByteArray := if ng == 0 then o else wr8 o hp (ng * 2 + 1).toUInt8
-      if i ≥ e.toUSize then close out else
+      let out := if i ≥ e.toUSize || ng == 63 then (if ng == 0 then out else wru8 out hp ((ng <<< 1) ||| 1)) else out
+      if i ≥ e.toUSize then (out, o) else
+      let ng := if ng == 63 then 0 else ng
       let v := rdu32 idx (i <<< 2)
       let r := runLen idx i e.toUSize v 1 (e - i.toNat)
       if r ≥ 8 then
-        let out := pushLE (pushVarint (close out) (r.toNat * 2)) v.toUInt64 vb
-        go out (i + r) 0 0 f
+        let out := if ng == 0 then out else wru8 out hp ((ng <<< 1) ||| 1)
+        let h := (r <<< 1).toUInt64
+        let out := putVarint out o h 10
+        let o := o + varintLen h
+        let out := wru32 out o v
+        go out (o + vb) (i + r) 0 0 f
       else
-        let (out, hp, ng) := if ng == 0 || ng == 63 then
-            let o := close out
-            (o.push 0, o.size, 0)
-          else (out, hp, ng)
-        go (pack8 idx i e.toUSize bw.toUInt64 out) (i + 8) hp (ng + 1) f
+        let (hp, o) := if ng == 0 then (o, o + 1) else (hp, o)
+        go (pack8 idx i e.toUSize bw.toUInt64 out o) (o + bw.toUSize) (i + 8) hp (ng + 1) f
 
 /-- Bits necessários para representar `0 .. n-1` (no mínimo 1). -/
 def bitWidth (n : Nat) : Nat := max 1 (Nat.log2 (n - 1) + 1)
@@ -177,6 +188,7 @@ structure DictOut where
   vals : ByteArray     -- valores distintos (PLAIN)
   n : Nat              -- quantos
   idx : ByteArray      -- u32 por valor não nulo, na ordem
+  deriving Inhabited
 
 /-- Dicionário das linhas válidas de `[r, b)`; `none` se passar de `limit` entradas. -/
 def dictGo (w : USize) (src : ByteArray) (valid : Option ByteArray) (bits : UInt64) (mask limit : USize)
@@ -319,15 +331,21 @@ where
 def statsFixed (kind : Nat) (vals : ByteArray) (cnt : Nat) : Option (ByteArray × ByteArray) :=
   let w := if kind == 0 || kind == 2 then 4 else 8
   let enc (v : UInt64) : ByteArray := if w == 8 then wr64 (ByteArray.replicate 8 0) 0 v else wr32 (ByteArray.replicate 4 0) 0 v.toUInt32
+  let n := cnt.toUSize
   match kind with
-  | 0 | 1 =>
+  | 0 =>
     if cnt == 0 then none else
-    let sx (v : UInt64) : Int64 := if w == 8 then v.toInt64 else v.toUInt32.toInt32.toInt64
-    let (lo, hi) := goI w.toUSize sx 0 cnt.toUSize (sx (keyAt w.toUSize vals 0)) (sx (keyAt w.toUSize vals 0)) (cnt + 1)
+    let x := (rdu32 vals 0).toInt32
+    let (lo, hi) := go32 0 n x x (cnt + 1)
+    some (enc lo.toUInt32.toUInt64, enc hi.toUInt32.toUInt64)
+  | 1 =>
+    if cnt == 0 then none else
+    let x := (rdu64 vals 0).toInt64
+    let (lo, hi) := go64 0 n x x (cnt + 1)
     some (enc lo.toUInt64, enc hi.toUInt64)
-  | _ =>
-    let fl (v : UInt64) : Float := if w == 8 then Float.ofBits v else (Float32.ofBits v.toUInt32).toFloat
-    match goF w.toUSize fl 0 cnt.toUSize none (cnt + 1) with
+  | k =>
+    let r := if k == 3 then goD 0 n false 0 0 (cnt + 1) else goS 0 n false 0 0 (cnt + 1)
+    match r with
     | none => none
     | some (lo, hi) =>
       -- zeros: min = -0.0, max = +0.0 (recomendação da especificação)
@@ -336,22 +354,34 @@ def statsFixed (kind : Nat) (vals : ByteArray) (cnt : Nat) : Option (ByteArray �
       if w == 8 then some (enc lo.toBits, enc hi.toBits)
       else some (enc lo.toFloat32.toBits.toUInt64, enc hi.toFloat32.toBits.toUInt64)
 where
-  goI (w : USize) (sx : UInt64 → Int64) (j n : USize) (lo hi : Int64) : Nat → Int64 × Int64
+  go32 (j n : USize) (lo hi : Int32) : Nat → Int32 × Int32
     | 0 => (lo, hi)
     | f + 1 =>
       if j ≥ n then (lo, hi) else
-      let v := sx (keyAt w vals j)
-      goI w sx (j + 1) n (if v < lo then v else lo) (if v > hi then v else hi) f
-  goF (w : USize) (fl : UInt64 → Float) (j n : USize) (acc : Option (Float × Float)) : Nat → Option (Float × Float)
-    | 0 => acc
+      let v := (rdu32 vals (j <<< 2)).toInt32
+      go32 (j + 1) n (if v < lo then v else lo) (if v > hi then v else hi) f
+  go64 (j n : USize) (lo hi : Int64) : Nat → Int64 × Int64
+    | 0 => (lo, hi)
     | f + 1 =>
-      if j ≥ n then acc else
-      let v := fl (keyAt w vals j)
-      if v.isNaN then goF w fl (j + 1) n acc f else
-      let acc := match acc with
-        | none => some (v, v)
-        | some (lo, hi) => some (if v < lo then v else lo, if v > hi then v else hi)
-      goF w fl (j + 1) n acc f
+      if j ≥ n then (lo, hi) else
+      let v := (rdu64 vals (j <<< 3)).toInt64
+      go64 (j + 1) n (if v < lo then v else lo) (if v > hi then v else hi) f
+  goD (j n : USize) (seen : Bool) (lo hi : Float) : Nat → Option (Float × Float)
+    | 0 => if seen then some (lo, hi) else none
+    | f + 1 =>
+      if j ≥ n then (if seen then some (lo, hi) else none) else
+      let v := Float.ofBits (rdu64 vals (j <<< 3))
+      if v.isNaN then goD (j + 1) n seen lo hi f
+      else if !seen then goD (j + 1) n true v v f
+      else goD (j + 1) n true (if v < lo then v else lo) (if v > hi then v else hi) f
+  goS (j n : USize) (seen : Bool) (lo hi : Float32) : Nat → Option (Float × Float)
+    | 0 => if seen then some (lo.toFloat, hi.toFloat) else none
+    | f + 1 =>
+      if j ≥ n then (if seen then some (lo.toFloat, hi.toFloat) else none) else
+      let v := Float32.ofBits (rdu32 vals (j <<< 2))
+      if v.isNaN then goS (j + 1) n seen lo hi f
+      else if !seen then goS (j + 1) n true v v f
+      else goS (j + 1) n true (if v < lo then v else lo) (if v > hi then v else hi) f
 
 /-- Min/max de strings dadas por offsets (índices `[0, n)`). -/
 def statsStr (offs data : ByteArray) (n : Nat) : Option (ByteArray × ByteArray) :=

@@ -83,6 +83,8 @@ def main():
     print("estatísticas (min/max/null_count) por row group:", "OK" if sbad == 0 else f"{sbad} ERRADAS")
     bad += sbad
     # metadados: encodings do primeiro row group
+    if md.num_row_groups == 0:
+        sys.exit(1 if bad else 0)
     rg = md.row_group(0)
     print(f"row groups={md.num_row_groups}; created_by={md.created_by}")
     for i in range(rg.num_columns):

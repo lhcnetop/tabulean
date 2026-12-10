@@ -88,8 +88,14 @@ def statKind : DType → Nat
 
 /-! ## Páginas -/
 
+/-- Página = pedaços (cabeçalho, corpo…), concatenados só uma vez, no buffer final. -/
+abbrev Pieces := Array ByteArray
+
+def Pieces.size (p : Pieces) : Nat := p.foldl (· + ·.size) 0
+
 structure ChunkOut where
-  bytes : ByteArray
+  pieces : Pieces
+  size : Nat
   dictLen : Option Nat         -- bytes da página de dicionário (cabeçalho incluso), no início
   numValues : Nat
   usize : Nat                  -- total descomprimido (cabeçalhos inclusos)
@@ -102,23 +108,23 @@ def toI32 (x : UInt32) : Int := if x < 0x80000000 then x.toNat else (x.toNat : I
 def compressBody (codec : Nat) (b : ByteArray) : ByteArray :=
   if codec == 1 then Snappy.compress b else b
 
-/-- Cabeçalho + corpo de uma página. Devolve (bytes, tamanho descomprimido total). -/
-def page (o : WriteOpts) (typ : Nat) (usize : Nat) (body : ByteArray) (sub : Nat × W) : ByteArray × Nat :=
-  let crcF : Array (Nat × W) := if o.crc then #[(4, .i32 (toI32 (crc32 body 0 body.size)))] else #[]
-  let hdr := W.encode (.struct (#[(1, .i32 typ), (2, .i32 usize), (3, .i32 body.size)] ++ crcF ++ #[sub]))
-  (hdr ++ body, hdr.size + usize)
+/-- Cabeçalho + corpo de uma página. Devolve (pedaços, tamanho descomprimido total). -/
+def page (o : WriteOpts) (typ : Nat) (usize : Nat) (body : Pieces) (sub : Nat × W) : Pieces × Nat :=
+  let crcF : Array (Nat × W) := if o.crc then #[(4, .i32 (toI32 (crc32Pieces body)))] else #[]
+  let hdr := W.encode (.struct (#[(1, .i32 typ), (2, .i32 usize), (3, .i32 (Pieces.size body))] ++ crcF ++ #[sub]))
+  (#[hdr] ++ body, hdr.size + usize)
 
 /-- Página de dados com os níveis `lv` e os valores `vals` (já codificados). -/
-def dataPage (o : WriteOpts) (nrows nnull enc : Nat) (lv vals : ByteArray) : ByteArray × Nat :=
+def dataPage (o : WriteOpts) (nrows nnull enc : Nat) (lv vals : ByteArray) : Pieces × Nat :=
   if o.pageV2 then
-    let cv := compressBody o.codec vals
-    page o 3 (lv.size + vals.size) (lv ++ cv)
+    page o 3 (lv.size + vals.size) #[lv, compressBody o.codec vals]
       (8, .struct #[(1, .i32 nrows), (2, .i32 nnull), (3, .i32 nrows), (4, .i32 enc),
                     (5, .i32 lv.size), (6, .i32 0), (7, .bool (o.codec != 0))])
   else
-    let raw := wr32 (ByteArray.replicate 4 0) 0 lv.size.toUInt32 ++ lv ++ vals
-    page o 0 raw.size (compressBody o.codec raw)
-      (5, .struct #[(1, .i32 nrows), (2, .i32 enc), (3, .i32 3), (4, .i32 3)])
+    let pre := wr32 (ByteArray.replicate 4 0) 0 lv.size.toUInt32 ++ lv
+    let usz := pre.size + vals.size
+    let body : Pieces := if o.codec == 0 then #[pre, vals] else #[compressBody o.codec (pre ++ vals)]
+    page o 0 usz body (5, .struct #[(1, .i32 nrows), (2, .i32 enc), (3, .i32 3), (4, .i32 3)])
 
 def statsW (nulls : Nat) (mm : Option (ByteArray × ByteArray)) : W :=
   .struct <| #[(3, .i64 nulls)] ++ match mm with
@@ -142,7 +148,7 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
   let cnts := pages.map fun (s, e) => E.countValid c.valid s e
   let total := cnts.foldl (· + ·) 0
   let nulls := (b - a) - total
-  let mut out := ByteArray.empty
+  let mut out : Pieces := #[]
   let mut us := 0
   -- dicionário (se couber)
   let dict : Option (ByteArray × Nat × ByteArray × Option (ByteArray × ByteArray)) :=
@@ -157,10 +163,10 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
     | .bits _ => none
   match dict with
   | some (dvals, dn, idx, mm) =>
-    let (pb, u) := page o 2 dvals.size (compressBody o.codec dvals) (7, .struct #[(1, .i32 dn), (2, .i32 0)])
+    let (pb, u) := page o 2 dvals.size #[compressBody o.codec dvals] (7, .struct #[(1, .i32 dn), (2, .i32 0)])
     out := out ++ pb
     us := us + u
-    let dictLen := pb.size
+    let dictLen := Pieces.size pb
     let bw := E.bitWidth dn
     let mut k := 0
     for h : p in [0:pages.size] do
@@ -172,7 +178,7 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
       out := out ++ pb
       us := us + u
       k := k + cnt
-    return { bytes := out, dictLen := some dictLen, numValues := b - a, usize := us,
+    return { pieces := out, size := Pieces.size out, dictLen := some dictLen, numValues := b - a, usize := us,
              encodings := #[0, 3, 8], stats := statsW nulls mm }
   | none =>
     let mut mm : Option (ByteArray × ByteArray) := none
@@ -211,7 +217,7 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
       | .bits _ => if total == 0 then none else
           some (ByteArray.empty.push (if ones == total then 1 else 0), ByteArray.empty.push (if ones > 0 then 1 else 0))
       | _ => mm
-    return { bytes := out, dictLen := none, numValues := b - a, usize := us,
+    return { pieces := out, size := Pieces.size out, dictLen := none, numValues := b - a, usize := us,
              encodings := #[0, 3], stats := statsW nulls mmF }
 
 /-! ## Arquivo -/
@@ -220,7 +226,7 @@ def columnChunk (c : RawCol) (codec : Nat) (ch : ChunkOut) (off : Nat) : W :=
   let dataOff := off + ch.dictLen.getD 0
   let md : Array (Nat × W) :=
     #[(1, .i32 (physOf c.t)), (2, .list 5 (ch.encodings.map fun (e : Nat) => W.i32 (e : Int))), (3, .list 8 #[.str c.name]),
-      (4, .i32 codec), (5, .i64 ch.numValues), (6, .i64 ch.usize), (7, .i64 ch.bytes.size),
+      (4, .i32 codec), (5, .i64 ch.numValues), (6, .i64 ch.usize), (7, .i64 ch.size),
       (9, .i64 dataOff)] ++
     (if ch.dictLen.isSome then #[(11, .i64 off)] else #[]) ++ #[(12, ch.stats)]
   .struct #[(2, .i64 off), (3, .struct md)]
@@ -234,27 +240,39 @@ def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray :
     cols.map fun c =>
       if o.parallel then Task.spawn fun _ => encodeChunk o c a b
       else .pure (encodeChunk o c a b)
-  let mut out := "PAR1".toUTF8
+  let chunks : Array (Array ChunkOut) := tasks.map (·.map Task.get)
+  -- metadados (offsets) primeiro; depois um único buffer do tamanho exato
+  let mut pos := 4
   let mut rgs : Array W := #[]
   for h : g in [0:groups.size] do
     let (a, b) := groups[g]
     let mut ccs : Array W := #[]
-    let start := out.size
+    let start := pos
     let mut tot := 0
     for h2 : j in [0:cols.size] do
-      let ch := (tasks[g]!)[j]!.get
-      ccs := ccs.push (columnChunk cols[j] o.codec ch out.size)
+      let ch := (chunks[g]!)[j]!
+      ccs := ccs.push (columnChunk cols[j] o.codec ch pos)
       tot := tot + ch.usize
-      out := out ++ ch.bytes
+      pos := pos + ch.size
     rgs := rgs.push (.struct #[(1, .list 12 ccs), (2, .i64 tot), (3, .i64 (b - a)), (5, .i64 start),
-                                (6, .i64 (out.size - start)), (7, .i32 g)])
+                                (6, .i64 (pos - start)), (7, .i32 g)])
   let schema : Array W := #[.struct #[(4, .str "schema"), (5, .i32 cols.size)]] ++ cols.map schemaElem
   let fmd := W.encode (.struct #[(1, .i32 2), (2, .list 12 schema), (3, .i64 n), (4, .list 12 rgs),
     (6, .str "frame (Lean 4) parquet writer"),
     (7, .list 12 (cols.map fun _ => .struct #[(1, .empty)]))])
-  out := out ++ fmd
-  out := wr32 (out ++ ByteArray.replicate 4 0) out.size fmd.size.toUInt32
-  return out ++ "PAR1".toUTF8
+  let magic := "PAR1".toUTF8
+  let mut out := ByteArray.replicate (pos + fmd.size + 8) 0
+  out := magic.copySlice 0 out 0 4 false
+  let mut q := 4
+  for cs in chunks do
+    for ch in cs do
+      for pc in ch.pieces do
+        out := pc.copySlice 0 out q pc.size false
+        q := q + pc.size
+  out := fmd.copySlice 0 out q fmd.size false
+  out := wr32 out (q + fmd.size) fmd.size.toUInt32
+  out := magic.copySlice 0 out (q + fmd.size + 4) 4 false
+  return out
 
 def writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts := {}) : ByteArray :=
   writeRaw (rawCols df.cols #[]) df.nrows o

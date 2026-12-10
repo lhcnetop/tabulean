@@ -1,3 +1,5 @@
+import Frame.IO.Encode
+import Frame.IO.Snappy
 import Frame.IO.Kernels
 open Frame.IO
 
@@ -46,4 +48,17 @@ def main2 : IO Unit := do
   let n := 3000000 + (← IO.monoNanosNow) % 1
   timeIt "replicate 24MB + tocar cada página" (fun z => touch (ByteArray.replicate (8 * n + z) 0) 0 (8 * n).toUSize (8 * n)) (·.size)
   timeIt "replicate 24MB + 1 escrita" (fun z => wru64 (ByteArray.replicate (8 * n + z) 0) 0 1) (·.size)
-def main : IO Unit := do main1; main2
+
+def main3 : IO Unit := do
+  let n := 3000000 + (← IO.monoNanosNow) % 1
+  let src := Id.run do
+    let mut b := ByteArray.replicate (8 * n) 0
+    for i in [0:n] do b := wr64 b (8 * i) ((i * 7 / 13) % 10).toUInt64
+    return b
+  timeIt "dictFixed 3M (10 distintos)" (fun z => (E.dictFixed 8 src none z n n 131072).map (·.n)) (fun o => o.getD 0)
+  let d := (E.dictFixed 8 src none 0 n n 131072).get!
+  timeIt "hybrid bw=4" (fun z => E.hybrid d.idx z n 4) (·.size)
+  timeIt "compactFixed sem nulos" (fun z => E.compactFixed 8 src none z n n) (·.size)
+  timeIt "statsFixed f64" (fun z => E.statsFixed 3 src (n - z)) (fun o => if o.isSome then 1 else 0)
+  timeIt "snappy 24MB" (fun z => Snappy.compress (if z == 0 then src else .empty)) (·.size)
+def main : IO Unit := do main1; main2; main3

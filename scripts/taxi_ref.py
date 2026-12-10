@@ -44,6 +44,8 @@ def checksums(t: pa.Table):
                     h = cache[bs] = fnv1a(bs)
                 u[i] = h
             extra = f" bytes={tot}"
+        elif n == 0:
+            u = np.zeros(0, dtype=np.uint64)
         else:
             if pa.types.is_timestamp(ty) or pa.types.is_date64(ty):
                 col = col.cast(pa.int64())

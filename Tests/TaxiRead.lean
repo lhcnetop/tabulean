@@ -131,6 +131,19 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
     IO.FS.writeBinFile out wb
     let t3 ← IO.monoNanosNow
     IO.println s!"escrita Lean (codec={codec} v2={o.pageV2} dict={o.dictionary}): {wb.size} B; 1 thread: {ms ws} ms; paralelo: {ms wp} ms; gravação em disco: {ms (t3 - t2)} ms"
+    if args.contains "--wcols" then
+      let raws := Parquet.rawCols df.cols #[]
+      for c in raws do
+        let tc ← bestOf reps fun _ => do
+          let z ← IO.monoNanosNow
+          let ch := Parquet.encodeChunk { o with maxDictBytes := o.maxDictBytes + z % 1 } c 0 df.nrows
+          if ch.size == 0 then IO.println "vazio"
+        let tn ← bestOf reps fun _ => do
+          let z ← IO.monoNanosNow
+          let ch := Parquet.encodeChunk { o with codec := 0, maxDictBytes := o.maxDictBytes + z % 1 } c 0 df.nrows
+          if ch.size == 0 then IO.println "vazio"
+        let ch := Parquet.encodeChunk o c 0 df.nrows
+        IO.println s!"  {c.name}: {ms tc} ms (sem compressão {ms tn} ms) dict={ch.dictLen.isSome} {ch.size} B"
     -- ida e volta Lean → Lean
     match Parquet.readBytes σ wb with
     | .error e => IO.println s!"ida-e-volta: ERRO {e}"; return 1
