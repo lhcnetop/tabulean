@@ -1,0 +1,128 @@
+import Frame.Bitmap
+
+/-! Colunas Arrow tipadas: buffer de valores + bitmap de validade opcional.
+
+`Column.get` é a *denotação* (o que a coluna significa: `Fin n → Option t.Val`).
+Toda operação física vem com um lema `get_*` dizendo o que ela faz em termos de `get`. -/
+
+namespace Frame
+
+inductive DType where
+  | bool | int32 | int64 | float64
+  deriving DecidableEq, Repr, Inhabited
+
+namespace DType
+
+/-- Tipo Lean dos valores de uma coluna. -/
+abbrev Val : DType → Type
+  | .bool => Bool
+  | .int32 => Int32
+  | .int64 => Int64
+  | .float64 => Float
+
+/-- Armazenamento físico (layout Arrow). -/
+abbrev Store : DType → Nat → Type
+  | .bool, n => Bitmap n
+  | .int32, n => Buf UInt32 n
+  | .int64, n => Buf UInt64 n
+  | .float64, n => Buf UInt64 n
+
+instance : (t : DType) → Inhabited t.Val
+  | .bool => inferInstanceAs (Inhabited Bool)
+  | .int32 => inferInstanceAs (Inhabited Int32)
+  | .int64 => inferInstanceAs (Inhabited Int64)
+  | .float64 => inferInstanceAs (Inhabited Float)
+
+instance : (t : DType) → ToString t.Val
+  | .bool => inferInstanceAs (ToString Bool)
+  | .int32 => inferInstanceAs (ToString Int32)
+  | .int64 => inferInstanceAs (ToString Int64)
+  | .float64 => inferInstanceAs (ToString Float)
+
+instance : (t : DType) → BEq t.Val
+  | .bool => inferInstanceAs (BEq Bool)
+  | .int32 => inferInstanceAs (BEq Int32)
+  | .int64 => inferInstanceAs (BEq Int64)
+  | .float64 => inferInstanceAs (BEq Float)
+
+@[inline] def load : (t : DType) → {n : Nat} → t.Store n → Fin n → t.Val
+  | .bool, _, s, i => Bitmap.get s i
+  | .int32, _, s, i => (Buf.get s i).toInt32
+  | .int64, _, s, i => (Buf.get s i).toInt64
+  | .float64, _, s, i => Float.ofBits (Buf.get s i)
+
+@[inline] def gather : (t : DType) → {n m : Nat} → t.Store n → (Fin m → Fin n) → m * 8 < USize.size → t.Store m
+  | .bool, _, _, s, idx, h => Bitmap.gather s idx h
+  | .int32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
+  | .int64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
+  | .float64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
+
+@[simp] theorem load_gather (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h) (i : Fin m) :
+    t.load (t.gather s idx h) i = t.load s (idx i) := by
+  cases t <;> simp [load, gather]
+
+/-- Forma canônica de um valor após ida e volta pelo armazenamento. É a identidade,
+exceto em `float64`, onde é `Float.ofBits ∘ Float.toBits` (identidade em runtime, mas
+o Lean não tem esse lema porque `Float` é opaco). -/
+def canon : (t : DType) → t.Val → t.Val
+  | .float64, x => Float.ofBits x.toBits
+  | _, x => x
+
+@[inline] def build : (t : DType) → (n : Nat) → (Fin n → t.Val) → n * 8 < USize.size → t.Store n
+  | .bool, n, f, h => Bitmap.ofFn n f h
+  | .int32, n, f, h => Buf.ofFn n (fun i => (f i).toUInt32) (by show _ * 4 < _; omega)
+  | .int64, n, f, h => Buf.ofFn n (fun i => (f i).toUInt64) (by show _ * 8 < _; omega)
+  | .float64, n, f, h => Buf.ofFn n (fun i => (f i).toBits) (by show _ * 8 < _; omega)
+
+@[simp] theorem load_build (t : DType) (n : Nat) (f : Fin n → t.Val) (h) (i : Fin n) :
+    t.load (t.build n f h) i = t.canon (f i) := by
+  cases t <;> simp [load, build, canon] <;> rfl
+
+end DType
+
+structure Column (t : DType) (n : Nat) where
+  data : t.Store n
+  valid : Option (Bitmap n)
+
+namespace Column
+variable {t : DType} {n : Nat}
+
+/-- Denotação: valor da linha `i`, ou `none` se nulo. -/
+@[inline] def get (c : Column t n) (i : Fin n) : Option t.Val :=
+  match c.valid with
+  | none => some (t.load c.data i)
+  | some v => if v.get i then some (t.load c.data i) else none
+
+def gather {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
+  { data := t.gather c.data idx h, valid := c.valid.map (·.gather idx h) }
+
+@[simp] theorem get_gather {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h) (i : Fin m) :
+    (c.gather idx h).get i = c.get (idx i) := by
+  cases c with
+  | mk data valid => cases valid <;> simp [gather, get]
+
+/-- Constrói a partir de uma função de valores possivelmente nulos. -/
+def ofFn (n : Nat) (f : Fin n → Option t.Val) (h : n * 8 < USize.size) : Column t n :=
+  { data := t.build n (fun i => (f i).getD default) h,
+    valid := some (Bitmap.ofFn n (fun i => (f i).isSome) h) }
+
+@[simp] theorem get_ofFn (n : Nat) (f : Fin n → Option t.Val) (h) (i : Fin n) :
+    (ofFn n f h).get i = (f i).map t.canon := by
+  simp only [ofFn, get, Bitmap.get_ofFn, DType.load_build]
+  cases f i <;> simp
+
+/-- Sem nulos: não aloca bitmap de validade. -/
+def ofFnDense (n : Nat) (f : Fin n → t.Val) (h : n * 8 < USize.size) : Column t n :=
+  { data := t.build n f h, valid := none }
+
+@[simp] theorem get_ofFnDense (n : Nat) (f : Fin n → t.Val) (h) (i : Fin n) :
+    (ofFnDense n f h).get i = some (t.canon (f i)) := by
+  simp [ofFnDense, get]
+
+def nullCount (c : Column t n) : Nat :=
+  match c.valid with
+  | none => 0
+  | some v => n - v.popcount
+
+end Column
+end Frame
