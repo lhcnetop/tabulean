@@ -61,16 +61,18 @@ def main (args : List String) : IO UInt32 := do
   let reps := (args.getD 2 "5").toNat!
   let par := T > 1
   let bs ← IO.FS.readBinFile path
-  -- Q0: leitura das 19 colunas
-  let (ms, r0) ← bench reps (fun _ => Parquet.readBytes Full bs (parallel := par))
-    (fun r => match r with | .ok d => d.nrows | .error _ => 0)
-  match r0 with
-  | .ok d => emit T "Q0" ms s!"{d.nrows}"
-  | .error e => throw (IO.userError e)
-  -- Q0s: leitura das colunas usadas
-  let (ms, r) ← bench reps (fun _ => Parquet.readBytes S bs (parallel := par))
-    (fun r => match r with | .ok d => d.nrows | .error _ => 0)
-  let df ← match r with
+  -- Q0: leitura das 19 colunas, em pedaços (um DataFrame por row group, como o Table do pyarrow)
+  let rowsOf (r : Except String (Array (DataFrame Full))) : Nat := match r with
+    | .ok ds => ds.foldl (· + ·.nrows) 0 | .error _ => 0
+  let (ms, r0) ← bench reps (fun _ => Parquet.readChunksBytes Full bs (parallel := par)) rowsOf
+  if let .error e := r0 then throw (IO.userError e)
+  emit T "Q0" ms s!"{rowsOf r0}"
+  -- Q0s: leitura das colunas usadas, em pedaços
+  let (ms, r) ← bench reps (fun _ => Parquet.readChunksBytes S bs (parallel := par))
+    (fun r => match r with | .ok ds => ds.foldl (· + ·.nrows) 0 | .error _ => 0)
+  if let .error e := r then throw (IO.userError e)
+  -- Q1–Q6 rodam sobre a tabela contígua (leitura fora da medição)
+  let df ← match Parquet.readBytes S bs (parallel := par) with
     | .ok d => pure d
     | .error e => throw (IO.userError e)
   emit T "Q0s" ms s!"{df.nrows}"
