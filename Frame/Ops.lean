@@ -22,6 +22,22 @@ def ofArray (t : DType) (xs : Array (Option t.Val)) (h : xs.size * 8 < USize.siz
 def ofArrayDense (t : DType) (xs : Array t.Val) (h : xs.size * 8 < USize.size) : Column t xs.size :=
   ofFnDense xs.size (fun i => xs[i]) h
 
+/-- Versão rápida de `map` (sem `Option` por elemento; a validade é testada fora do laço). -/
+@[inline] def mapF {n : Nat} {u : DType} (c : Column t n) (f : t.Val → u.Val) (h : n * 8 < USize.size) : Column u n :=
+  match c.valid with
+  | none => { data := u.build n (fun i => f (t.load c.data i)) h, valid := some (Bitmap.ofFn n (fun _ => true) h) }
+  | some v => { data := u.build n (fun i => if v.get i then f (t.load c.data i) else default) h,
+                valid := some (Bitmap.ofFn n (fun i => v.get i) h) }
+
+/-- Versão rápida de `zipWith`. -/
+@[inline] def zipWithF {n : Nat} {u v : DType} (a : Column t n) (b : Column u n) (f : t.Val → u.Val → v.Val)
+    (h : n * 8 < USize.size) : Column v n :=
+  match a.valid, b.valid with
+  | none, none => { data := v.build n (fun i => f (t.load a.data i) (u.load b.data i)) h,
+                    valid := some (Bitmap.ofFn n (fun _ => true) h) }
+  | _, _ => { data := v.build n (fun i => if a.validAt i && b.validAt i then f (t.load a.data i) (u.load b.data i) else default) h,
+              valid := some (Bitmap.ofFn n (fun i => a.validAt i && b.validAt i) h) }
+
 /-- Mapa elemento a elemento (nulo ↦ nulo). -/
 def map {n : Nat} {u : DType} (c : Column t n) (f : t.Val → u.Val) (h : n * 8 < USize.size) : Column u n :=
   ofFn n (fun i => (c.get i).map f) h
@@ -35,6 +51,36 @@ def zipWith {n : Nat} {u v : DType} (a : Column t n) (b : Column u n) (f : t.Val
   ofFn n (fun i => match a.get i, b.get i with
     | some x, some y => some (f x y)
     | _, _ => none) h
+
+@[csimp] theorem map_eq_mapF : @map = @mapF := by
+  funext t n u c f h
+  cases c with
+  | mk d vl =>
+    cases vl with
+    | none => simp [map, mapF, ofFn, get]
+    | some vb =>
+      simp only [map, mapF, ofFn, get]
+      congr 2 <;> first
+        | (funext i; by_cases hv : vb.get i <;> simp [hv])
+        | (congr 1; funext i; by_cases hv : vb.get i <;> simp [hv])
+
+@[csimp] theorem zipWith_eq_zipWithF : @zipWith = @zipWithF := by
+  funext t n u v a b f h
+  have key : ∀ i, (match a.get i, b.get i with
+      | some x, some y => some (f x y)
+      | _, _ => none) = if a.validAt i && b.validAt i then some (f (t.load a.data i) (u.load b.data i)) else none := by
+    intro i; rw [get_eq_validAt, get_eq_validAt]
+    cases a.validAt i <;> cases b.validAt i <;> rfl
+  unfold zipWith zipWithF ofFn
+  simp only [key]
+  split
+  · rename_i ha hb
+    have hva : ∀ i, a.validAt i = true := fun i => by simp [validAt, ha]
+    have hvb : ∀ i, b.validAt i = true := fun i => by simp [validAt, hb]
+    simp [hva, hvb]
+  · congr 2 <;> first
+      | (funext i; cases a.validAt i <;> cases b.validAt i <;> rfl)
+      | (congr 1; funext i; cases a.validAt i <;> cases b.validAt i <;> rfl)
 
 def toList {n : Nat} (c : Column t n) : List (Option t.Val) := List.ofFn c.get
 

@@ -22,16 +22,35 @@ theorem read_write_ne (a : ByteArray) (i j : Nat) (v : UInt8) (hij : i ≠ j) :
   · rw [dif_pos (by simp; omega), dif_pos hj]
     exact ByteArray.getElem_set!_ne a i j v hij _
   · rw [dif_neg (by simp; omega), dif_neg hj]
+
+@[inline] def uread (a : ByteArray) (i : USize) (h : i.toNat * 1 + 1 ≤ a.size ∧ a.size < USize.size) : UInt8 :=
+  a.uget i (by omega)
+@[inline] def uwrite (a : ByteArray) (i : USize) (v : UInt8) (h : i.toNat * 1 + 1 ≤ a.size ∧ a.size < USize.size) : ByteArray :=
+  a.uset i v (by omega)
+
+theorem uread_eq (a : ByteArray) (i : USize) (h) : uread a i h = read a i.toNat := by
+  unfold uread read; rw [dif_pos (by omega)]; cases a; rfl
+
+theorem uwrite_eq (a : ByteArray) (i : USize) (v : UInt8) (h) : uwrite a i v h = write a i.toNat v := by
+  unfold uwrite write; cases a with
+  | mk bs =>
+    simp only [ByteArray.uset, ByteArray.set!, Array.uset, Array.set!, Array.setIfInBounds]
+    rw [dif_pos (by simp [ByteArray.size] at h; omega)]
 end W8
 
 instance : Word UInt8 where
   width := 1
+  width_pos := by decide
   zero := 0
   read := W8.read
   write := W8.write
   size_write a i v := ByteArray.size_set! a i v
   read_write_self := W8.read_write_self
   read_write_ne := W8.read_write_ne
+  uread := W8.uread
+  uwrite := W8.uwrite
+  uread_eq := W8.uread_eq
+  uwrite_eq := W8.uwrite_eq
 
 @[inline] def pack8 (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) : UInt8 :=
   b0.toUInt8 ||| (b1.toUInt8 <<< 1) ||| (b2.toUInt8 <<< 2) ||| (b3.toUInt8 <<< 3) |||

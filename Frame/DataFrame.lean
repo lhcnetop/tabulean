@@ -1,4 +1,5 @@
 import Frame.Column
+import Frame.Compute.Loop
 
 /-! `DataFrame σ`: colunas Arrow com o schema no tipo.
 
@@ -160,8 +161,24 @@ theorem selIdx_size_le (n : Nat) (p : Fin n → Bool) : (selIdx n p).size ≤ n 
   unfold selIdx
   exact Nat.le_trans (Array.size_filter_le) (by simp)
 
+/-- Versão rápida de `selIdx`: um único laço (`foldR` → contador `USize`) com `push`. -/
+@[inline] def selIdxF (n : Nat) (p : Fin n → Bool) : Array (Fin n) :=
+  foldR (fun arr i => if p i then arr.push i else arr) 0 n (Array.emptyWithCapacity n)
+
+theorem foldl_push_filter {α : Type} (p : α → Bool) (l : List α) (acc : Array α) :
+    (l.foldl (fun arr i => if p i then arr.push i else arr) acc).toList = acc.toList ++ l.filter p := by
+  induction l generalizing acc with
+  | nil => simp
+  | cons x xs ih => by_cases hx : p x <;> simp [hx, ih]
+
+@[csimp] theorem selIdx_eq_selIdxF : @selIdx = @selIdxF := by
+  funext n p
+  apply Array.toList_inj.mp
+  rw [selIdx, selIdxF, foldR_full, foldl_push_filter, Array.toList_filter]
+  simp [Array.finRange, List.finRange]
+
 /-- Filtra linhas por um predicado (semântico) sobre a linha. -/
-def filterIdx (df : DataFrame σ) (p : Fin df.nrows → Bool) : DataFrame σ :=
+@[inline] def filterIdx (df : DataFrame σ) (p : Fin df.nrows → Bool) : DataFrame σ :=
   df.take (fun j : Fin (selIdx df.nrows p).size => (selIdx df.nrows p)[j])
     (by have := selIdx_size_le df.nrows p; have := df.small; omega)
 
@@ -170,7 +187,12 @@ def filter (df : DataFrame σ) (p : Row σ → Bool) : DataFrame σ :=
 
 /-- Filtra por uma máscara booleana (nulo conta como falso, como no polars). -/
 def filterMask (df : DataFrame σ) (mask : Column .bool df.nrows) : DataFrame σ :=
-  df.filterIdx (fun i => mask.get i == some true)
+  df.filterIdx (fun i => mask.maskAt i)
+
+/-- O que `filterMask` significa: mantém as linhas onde a máscara é `some true`. -/
+theorem filterMask_spec (df : DataFrame σ) (mask : Column .bool df.nrows) :
+    df.filterMask mask = df.filterIdx (fun i => mask.get i == some true) := by
+  simp only [filterMask, Column.maskAt_eq]
 
 theorem toRows_take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) :
     (df.take idx h).toRows = List.ofFn (fun j => df.row (idx j)) := by

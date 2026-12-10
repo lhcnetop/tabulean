@@ -93,6 +93,26 @@ variable {t : DType} {n : Nat}
   | none => some (t.load c.data i)
   | some v => if v.get i then some (t.load c.data i) else none
 
+/-- Validade da linha `i`, sem `Option`. -/
+@[inline] def validAt (c : Column t n) (i : Fin n) : Bool :=
+  match c.valid with
+  | none => true
+  | some v => v.get i
+
+theorem get_eq_validAt (c : Column t n) (i : Fin n) :
+    c.get i = if c.validAt i then some (t.load c.data i) else none := by
+  cases c with
+  | mk d v => cases v with
+    | none => rfl
+    | some v => simp only [get, validAt]; by_cases h : v.get i <;> simp [h]
+
+/-- Máscara booleana sem `Option`: `true` sse o valor é `some true`. -/
+@[inline] def maskAt (c : Column .bool n) (i : Fin n) : Bool := c.validAt i && DType.load .bool c.data i
+
+theorem maskAt_eq (c : Column .bool n) (i : Fin n) : c.maskAt i = (c.get i == some true) := by
+  rw [get_eq_validAt, maskAt]
+  cases c.validAt i <;> cases DType.load .bool c.data i <;> rfl
+
 def gather {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
   { data := t.gather c.data idx h, valid := c.valid.map (·.gather idx h) }
 
