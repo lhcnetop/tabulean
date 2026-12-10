@@ -1,4 +1,6 @@
 import Frame.Bitmap
+import Frame.Utf8
+import Frame.Timestamp
 
 /-! Colunas Arrow tipadas: buffer de valores + bitmap de validade opcional.
 
@@ -9,6 +11,7 @@ namespace Frame
 
 inductive DType where
   | bool | int32 | int64 | float64
+  | utf8 | float32 | timestamp   -- io: strings (offsets int32), FLOAT, TIMESTAMP(MICROS)
   deriving DecidableEq, Repr, Inhabited
 
 namespace DType
@@ -19,6 +22,9 @@ abbrev Val : DType → Type
   | .int32 => Int32
   | .int64 => Int64
   | .float64 => Float
+  | .utf8 => String
+  | .float32 => Float32
+  | .timestamp => Timestamp
 
 /-- Armazenamento físico (layout Arrow). -/
 abbrev Store : DType → Nat → Type
@@ -26,46 +32,65 @@ abbrev Store : DType → Nat → Type
   | .int32, n => Buf UInt32 n
   | .int64, n => Buf UInt64 n
   | .float64, n => Buf UInt64 n
+  | .utf8, n => StrBuf n
+  | .float32, n => Buf UInt32 n
+  | .timestamp, n => Buf UInt64 n
 
 instance : (t : DType) → Inhabited t.Val
   | .bool => inferInstanceAs (Inhabited Bool)
   | .int32 => inferInstanceAs (Inhabited Int32)
   | .int64 => inferInstanceAs (Inhabited Int64)
   | .float64 => inferInstanceAs (Inhabited Float)
+  | .utf8 => inferInstanceAs (Inhabited String)
+  | .float32 => inferInstanceAs (Inhabited Float32)
+  | .timestamp => inferInstanceAs (Inhabited Timestamp)
 
 instance : (t : DType) → ToString t.Val
   | .bool => inferInstanceAs (ToString Bool)
   | .int32 => inferInstanceAs (ToString Int32)
   | .int64 => inferInstanceAs (ToString Int64)
   | .float64 => inferInstanceAs (ToString Float)
+  | .utf8 => inferInstanceAs (ToString String)
+  | .float32 => inferInstanceAs (ToString Float32)
+  | .timestamp => inferInstanceAs (ToString Timestamp)
 
 instance : (t : DType) → BEq t.Val
   | .bool => inferInstanceAs (BEq Bool)
   | .int32 => inferInstanceAs (BEq Int32)
   | .int64 => inferInstanceAs (BEq Int64)
   | .float64 => inferInstanceAs (BEq Float)
+  | .utf8 => inferInstanceAs (BEq String)
+  | .float32 => inferInstanceAs (BEq Float32)
+  | .timestamp => inferInstanceAs (BEq Timestamp)
 
 @[inline] def load : (t : DType) → {n : Nat} → t.Store n → Fin n → t.Val
   | .bool, _, s, i => Bitmap.get s i
   | .int32, _, s, i => (Buf.get s i).toInt32
   | .int64, _, s, i => (Buf.get s i).toInt64
   | .float64, _, s, i => Float.ofBits (Buf.get s i)
+  | .utf8, _, s, i => StrBuf.load s i
+  | .float32, _, s, i => Float32.ofBits (Buf.get s i)
+  | .timestamp, _, s, i => ⟨(Buf.get s i).toInt64⟩
 
 @[inline] def gather : (t : DType) → {n m : Nat} → t.Store n → (Fin m → Fin n) → m * 8 < USize.size → t.Store m
   | .bool, _, _, s, idx, h => Bitmap.gather s idx h
   | .int32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
   | .int64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
   | .float64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
+  | .utf8, _, m, s, idx, h => StrBuf.build m (fun i => s.load (idx i)) h
+  | .float32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
+  | .timestamp, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
 
 @[simp] theorem load_gather (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h) (i : Fin m) :
     t.load (t.gather s idx h) i = t.load s (idx i) := by
-  cases t <;> simp [load, gather]
+  cases t <;> simp [load, gather, StrBuf.load_build]
 
 /-- Forma canônica de um valor após ida e volta pelo armazenamento. É a identidade,
 exceto em `float64`, onde é `Float.ofBits ∘ Float.toBits` (identidade em runtime, mas
 o Lean não tem esse lema porque `Float` é opaco). -/
 def canon : (t : DType) → t.Val → t.Val
   | .float64, x => Float.ofBits x.toBits
+  | .float32, x => Float32.ofBits x.toBits
   | _, x => x
 
 @[inline] def build : (t : DType) → (n : Nat) → (Fin n → t.Val) → n * 8 < USize.size → t.Store n
@@ -73,10 +98,13 @@ def canon : (t : DType) → t.Val → t.Val
   | .int32, n, f, h => Buf.ofFn n (fun i => (f i).toUInt32) (by show _ * 4 < _; omega)
   | .int64, n, f, h => Buf.ofFn n (fun i => (f i).toUInt64) (by show _ * 8 < _; omega)
   | .float64, n, f, h => Buf.ofFn n (fun i => (f i).toBits) (by show _ * 8 < _; omega)
+  | .utf8, n, f, h => StrBuf.build n f h
+  | .float32, n, f, h => Buf.ofFn n (fun i => (f i).toBits) (by show _ * 4 < _; omega)
+  | .timestamp, n, f, h => Buf.ofFn n (fun i => (f i).micros.toUInt64) (by show _ * 8 < _; omega)
 
 @[simp] theorem load_build (t : DType) (n : Nat) (f : Fin n → t.Val) (h) (i : Fin n) :
     t.load (t.build n f h) i = t.canon (f i) := by
-  cases t <;> simp [load, build, canon] <;> rfl
+  cases t <;> simp [load, build, canon, StrBuf.load_build] <;> rfl
 
 end DType
 

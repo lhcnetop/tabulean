@@ -1,0 +1,87 @@
+import Frame
+open Frame
+
+/-! Verificação + benchmark de leitura do NY taxi (yellow_tripdata, schema de 2023-01).
+
+uso: taxi-read arquivo.parquet [--reps N] [--cols]
+Checksums iguais aos de `scripts/taxi_ref.py`. -/
+
+abbrev Taxi : Schema := [
+  ("VendorID", .int64), ("tpep_pickup_datetime", .timestamp), ("tpep_dropoff_datetime", .timestamp),
+  ("passenger_count", .float64), ("trip_distance", .float64), ("RatecodeID", .float64),
+  ("store_and_fwd_flag", .utf8), ("PULocationID", .int64), ("DOLocationID", .int64),
+  ("payment_type", .int64), ("fare_amount", .float64), ("extra", .float64), ("mta_tax", .float64),
+  ("tip_amount", .float64), ("tolls_amount", .float64), ("improvement_surcharge", .float64),
+  ("total_amount", .float64), ("congestion_surcharge", .float64), ("airport_fee", .float64)]
+
+def fnv (b : ByteArray) (a z : Nat) : UInt64 := Id.run do
+  let mut h : UInt64 := 0xcbf29ce484222325
+  for i in [a:z] do h := (h ^^^ (b.get! i).toUInt64) * 0x100000001b3
+  return h
+
+/-- Representação de 64 bits usada no checksum. -/
+def u64 : (t : DType) → t.Val → UInt64
+  | .bool, b => if b then 1 else 0
+  | .int32, x => x.toInt64.toUInt64
+  | .int64, x => x.toUInt64
+  | .float64, x => x.toBits
+  | .float32, x => x.toBits.toUInt64
+  | .timestamp, x => x.micros.toUInt64
+  | .utf8, s => fnv s.toUTF8 0 s.utf8ByteSize
+
+def stats {t : DType} {n : Nat} (c : Column t n) : String := Id.run do
+  let mut nulls := 0
+  let mut s : UInt64 := 0
+  let mut w : UInt64 := 0
+  let mut bytes := 0
+  for h : i in [0:n] do
+    match c.get ⟨i, h.upper⟩ with
+    | some v =>
+      let u := u64 t v
+      s := s + u; w := w + u * (i + 1).toUInt64
+      if t == .utf8 then bytes := bytes + (toString v).utf8ByteSize
+    | none => nulls := nulls + 1
+  return s!"nulls={nulls} s={s} w={w}" ++ (if t == .utf8 then s!" bytes={bytes}" else "")
+
+def statsAll : {σ : Schema} → {n : Nat} → Cols σ n → List String
+  | [], _, .nil => []
+  | _ :: _, _, .cons nm c rest => s!"{nm}: {stats c}" :: statsAll rest
+
+def bestOf (reps : Nat) (f : Unit → IO Unit) : IO Nat := do
+  let mut best := 1000000000000000
+  for _ in [0:reps] do
+    let a ← IO.monoNanosNow
+    f ()
+    let b ← IO.monoNanosNow
+    best := min best (b - a)
+  return best
+
+def ms (ns : Nat) : String := s!"{ns / 1000000}.{(ns / 100000) % 10}"
+
+def main (args : List String) : IO UInt32 := do
+  let some path := args.head? | IO.eprintln "uso: taxi-read arquivo.parquet [--reps N] [--cols]"; return 2
+  let reps := ((args.dropWhile (· != "--reps")).drop 1).head?.bind String.toNat? |>.getD 5
+  let t0 ← IO.monoNanosNow
+  let bs ← IO.FS.readBinFile path
+  let t1 ← IO.monoNanosNow
+  let df ← match Parquet.readBytes Taxi bs with
+    | .ok d => pure d
+    | .error e => IO.eprintln s!"erro: {e}"; return 1
+  IO.println s!"rows={df.nrows}"
+  for l in statsAll df.cols do IO.println l
+  IO.println s!"leitura do arquivo (disco → ByteArray): {ms (t1 - t0)} ms"
+  let run (par : Bool) : Unit → IO Unit := fun _ => do
+    match Parquet.readBytes Taxi bs par with
+    | .ok d => if d.nrows == 0 then IO.println "vazio"
+    | .error e => throw (IO.userError e)
+  let p ← bestOf reps (run true)
+  let s ← bestOf reps (run false)
+  IO.println s!"Lean 1 thread: {ms s} ms; Lean paralelo: {ms p} ms (melhor de {reps}, decodificação a partir do ByteArray)"
+  if args.contains "--cols" then
+    for (nm, t) in Taxi do
+      let ns ← bestOf reps fun _ => do
+        match Parquet.readBytes [(nm, t)] bs false with
+        | .ok d => if d.nrows == 0 then IO.println "vazio"
+        | .error e => throw (IO.userError e)
+      IO.println s!"  {nm}: {ms ns} ms"
+  return 0

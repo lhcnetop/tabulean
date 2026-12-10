@@ -18,3 +18,6 @@ lean_exe «col-prof» where
 
 lean_exe «inflate-check» where
   root := `Tests.InflateCheck
+
+lean_exe «taxi-read» where
+  root := `Tests.TaxiRead
