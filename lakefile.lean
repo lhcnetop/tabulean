@@ -18,3 +18,6 @@ lean_exe «col-prof» where
 
 lean_exe «api-tests» where
   root := `Tests.Api
+
+lean_exe «api-teoremas» where
+  root := `Tests.ApiTeoremas
