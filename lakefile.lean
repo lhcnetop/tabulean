@@ -15,3 +15,6 @@ lean_exe «parquet-check» where
 
 lean_exe «col-prof» where
   root := `Tests.ColProf
+
+lean_exe «inflate-check» where
+  root := `Tests.InflateCheck
