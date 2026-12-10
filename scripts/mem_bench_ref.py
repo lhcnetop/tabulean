@@ -287,7 +287,7 @@ def main():
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--ops", default="all")
-    ap.add_argument("--lean", default=".lake/build/bin/mem-bench")
+    ap.add_argument("--lean", default=os.path.join(".lake", "build", "bin", "mem-bench" + (".exe" if os.name == "nt" else "")))
     a = ap.parse_args()
     ops = set(OPS) if a.ops == "all" else set(a.ops.split(","))
     if a.mode == "engine":
@@ -320,7 +320,7 @@ def main():
         LN = runs["lean"].get((op, Tn))
         refs = [runs[(e, T)].get((op, T)) for e in ["polars", "pyarrow"] for T in [1, Tn]]
         def ms(x):
-            return f"{x[0]:.2f}" if x else "–"
+            return f"{x[0]:.2f}" if x else "-"
         chk = "?"
         if L1 is not None:
             oks = [same(op, L1, r) for r in refs if r is not None]
@@ -330,7 +330,7 @@ def main():
             if chk != "ok":
                 bad += 1
                 print(f"<!-- {op}: lean={L1} refs={refs} LN={LN} -->", file=sys.stderr)
-        print(f"| {op} | {ms(L1)} | {ms(LN) if LN and Tn != 1 else '–'} | {ms(refs[0])} | {ms(refs[1])} | "
+        print(f"| {op} | {ms(L1)} | {ms(LN) if LN and Tn != 1 else "-"} | {ms(refs[0])} | {ms(refs[1])} | "
               f"{ms(refs[2])} | {ms(refs[3])} | {chk} |")
     if bad:
         print(f"\n{bad} operação(ões) com checksum diferente!")

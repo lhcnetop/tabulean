@@ -109,6 +109,30 @@ def c50 : Float := 50.0
 def c11 : Float := 1.1
 def c30 : Float := 3.0
 
+abbrev GS : Schema := [("g", .int64), ("sx", .float64), ("mx", .float64), ("n", .int64)]
+abbrev PS : Schema := [("p", .int64), ("sk", .int64), ("my", .float64), ("n", .int64)]
+
+def groupG (df : DataFrame MainS) (T : Nat) : DataFrame GS :=
+  match df.groupIdx "g" T with
+  | some g =>
+    let x := df.col "x"
+    { nrows := g.ng, small := g.small,
+      cols := .cons "g" (g.keys (df.col "g")) (.cons "sx" (g.sumF64 x T) (.cons "mx" (g.meanF64 x T)
+        (.cons "n" (g.size T) .nil))) }
+  | none => { nrows := 0, small := Nat.lt_of_lt_of_le (by decide) USize.le_size,
+              cols := .cons "g" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "sx" (Column.ofFnDense 0 (fun _ => 0) (by frame_small))
+                (.cons "mx" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "n" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) .nil))) }
+
+def groupP (df : DataFrame MainS) (T : Nat) : DataFrame PS :=
+  match df.groupIdx "p" T with
+  | some g =>
+    { nrows := g.ng, small := g.small,
+      cols := .cons "p" (g.keys (df.col "p")) (.cons "sk" (g.sumI64 (df.col "k") T) (.cons "my" (g.meanF64 (df.col "y") T)
+        (.cons "n" (g.size T) .nil))) }
+  | none => { nrows := 0, small := Nat.lt_of_lt_of_le (by decide) USize.le_size,
+              cols := .cons "p" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "sk" (Column.ofFnDense 0 (fun _ => 0) (by frame_small))
+                (.cons "my" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "n" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) .nil))) }
+
 def optF : Option Float → Float
   | some x => x
   | none => 0.0 / 0.0
@@ -186,6 +210,21 @@ def main (args : List String) : IO UInt32 := do
       if want "count_y" then
         let (ns, r) ← timeBest reps fun _ => pure ((df.col "y").count T)
         report "count_y" T ns 1 { ci := r.toUInt64 }
+      if want "gidx_g" then
+        let (ns, r) ← timeBest reps fun _ => pure (df.groupIdx "g" T)
+        report "gidx_g" T ns (r.map (·.ng)).get! {}
+        if let some g := r then
+          let (ns, r) ← timeBest reps fun _ => pure (g.size T)
+          report "gsize_g" T ns 1 {ci := Buf.get r.data ⟨0, sorry⟩}
+          let (ns, r) ← timeBest reps fun _ => pure (g.sumF64 (df.col "x") T)
+          report "gsum_g" T ns 1 {}
+          let _ := r
+      if want "groupby_g" then
+        let (ns, r) ← timeBest reps fun _ => pure (groupG df T)
+        report "groupby_g" T ns r.nrows (dfCS (r.sortByFast "g"))
+      if want "groupby_p" then
+        let (ns, r) ← timeBest reps fun _ => pure (groupP df T)
+        report "groupby_p" T ns r.nrows (dfCS (r.sortByFast "p"))
     -- map / zipWith
     if want "map_x" then
       let (ns, r) ← timeBest reps fun _ => pure <|

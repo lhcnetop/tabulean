@@ -151,16 +151,16 @@ variable {t : DType} {n : Nat}
 /-- Permutação que ordena a coluna (estável; nulos no fim), se o tipo tiver chave numérica. -/
 def argsortFast (c : Column t n) (descending : Bool := false) : Option ByteArray :=
   if h : n < 2 ^ 32 then
-    -- um ramo por tipo, para o laço de chaves ser especializado (sem closure por elemento)
-    let run {s : Type} (key : s → Fin n → UInt64) (d : s) : ByteArray :=
-      match c.valid with
-      | none => Radix.argsort (key d) (fun _ => true) descending h
-      | some v => Radix.argsort (key d) (fun i => v.get i) descending h
-    match t, c.data with
-    | .bool, d => some (run DType.keyBool d)
-    | .int32, d => some (run DType.keyI32 d)
-    | .int64, d => some (run DType.keyI64 d)
-    | .float64, d => some (run DType.keyF64 d)
+    -- um ramo por (tipo, validade): o laço de chaves é especializado (sem closure por elemento)
+    match t, c.data, c.valid with
+    | .bool, d, none => some (Radix.argsort (fun i => DType.keyBool d i) (fun _ => true) descending h)
+    | .bool, d, some v => some (Radix.argsort (fun i => DType.keyBool d i) (fun i => v.get i) descending h)
+    | .int32, d, none => some (Radix.argsort (fun i => DType.keyI32 d i) (fun _ => true) descending h)
+    | .int32, d, some v => some (Radix.argsort (fun i => DType.keyI32 d i) (fun i => v.get i) descending h)
+    | .int64, d, none => some (Radix.argsort (fun i => DType.keyI64 d i) (fun _ => true) descending h)
+    | .int64, d, some v => some (Radix.argsort (fun i => DType.keyI64 d i) (fun i => v.get i) descending h)
+    | .float64, d, none => some (Radix.argsort (fun i => DType.keyF64 d i) (fun _ => true) descending h)
+    | .float64, d, some v => some (Radix.argsort (fun i => DType.keyF64 d i) (fun i => v.get i) descending h)
   else none
 
 end Column
