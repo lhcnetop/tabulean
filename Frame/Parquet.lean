@@ -208,84 +208,109 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
     if e - s < dp.n * w then throw "página de dicionário truncada"
     pure { vals := b.extract s (s + dp.n * w), offs := .empty, n := dp.n }
 
-/-- Resultado da decodificação de uma página: `nv` linhas. -/
-structure Frag where
-  nv : Nat
-  vals : ByteArray      -- larguras fixas: valores a partir de `voff`; bool: bits a partir do byte `voff`; utf8: dados
-  voff : Nat
-  offs : ByteArray      -- utf8: (nv+1) offsets em `vals`
-  valid : ByteArray     -- bitmap de nv bits; vazio = sem nulos
+/-- Página descomprimida: níveis de definição em `lb[ls, le)`, valores em `vb[vs, ve)`. -/
+structure PageBuf where
+  lb : ByteArray
+  ls : Nat
+  le : Nat
+  vb : ByteArray
+  vs : Nat
+  ve : Nat
+
+def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Except String PageBuf := do
+  if pg.v2 then
+    let a := pg.body + pg.rl
+    let (vb, vs, ve) ← if pg.compressed then
+        decompress codec bs (a + pg.dl) (pg.body + pg.csize) (pg.usize - pg.dl - pg.rl)
+      else pure (bs, a + pg.dl, pg.body + pg.csize)
+    pure { lb := bs, ls := a, le := a + pg.dl, vb, vs, ve }
+  else
+    let (b, s, e) ← decompress codec bs pg.body (pg.body + pg.csize) pg.usize
+    if optional then
+      let dl := (rd32 b s).toNat
+      if s + 4 + dl > e then throw "níveis de definição além da página"
+      pure { lb := b, ls := s + 4, le := s + 4 + dl, vb := b, vs := s + 4 + dl, ve := e }
+    else pure { lb := b, ls := s, le := s, vb := b, vs := s, ve := e }
+
+/-- Estado da coluna sendo montada (larguras fixas e bool escrevem direto no buffer final). -/
+structure ColState where
+  vals : ByteArray
+  valid : ByteArray      -- n bits (só se a coluna é opcional)
   nulls : Nat
 
-def decodePage (t : DType) (optional : Bool) (bs : ByteArray) (codec : Nat) (dict : Option Dict) (pg : Page) :
-    Except String Frag := do
+/-- Decodifica uma página (tipo de largura fixa ou bool) direto nas linhas `[row, row+nv)`. -/
+def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) (row : Nat)
+    (st : ColState) : Except String ColState := do
   let nv := pg.nv
-  -- níveis de definição e região de valores
-  let (lb, ls, le, vb, vs, ve) ← if pg.v2 then do
-      let a := pg.body + pg.rl
-      let (vb, vs, ve) ← if pg.compressed then
-          decompress codec bs (a + pg.dl) (pg.body + pg.csize) (pg.usize - pg.dl - pg.rl)
-        else pure (bs, a + pg.dl, pg.body + pg.csize)
-      pure (bs, a, a + pg.dl, vb, vs, ve)
-    else do
-      let (b, s, e) ← decompress codec bs pg.body (pg.body + pg.csize) pg.usize
-      if optional then
-        let dl := (rd32 b s).toNat
-        if s + 4 + dl > e then throw "níveis de definição além da página"
-        pure (b, s + 4, s + 4 + dl, b, s + 4 + dl, e)
-      else pure (b, s, s, b, s, e)
-  let (valid, pres) ← if optional then IO.K.defLevels lb ls le nv else pure (.empty, nv)
-  let nulls := nv - pres
-  let valid := if nulls == 0 then .empty else valid
-  let dense := nulls == 0
-  let mk (vals : ByteArray) (voff : Nat) (offs : ByteArray := .empty) : Frag :=
-    { nv, vals, voff, offs, valid, nulls }
-  match t with
+  let (pv, pres) ← if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
+  let dense := pres == nv
+  let valid := if !optional then st.valid
+    else if dense then IO.K.setRange st.valid row (row + nv) else IO.K.orBits pv 0 st.valid row nv
+  let nulls := st.nulls + (nv - pres)
+  let (vb, vs, ve) := (pb.vb, pb.vs, pb.ve)
+  let vals ← match t with
   | .bool =>
-    match pg.enc with
-    | 0 =>
-      if (ve - vs) * 8 < pres then throw "página BOOLEAN truncada"
-      if dense then pure (mk vb vs)
-      else pure (mk (IO.K.expandBits vb vs.toUSize valid (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv.toUSize nv) 0)
-    | 3 =>
-      let len := (rd32 vb vs).toNat
-      if vs + 4 + len > ve then throw "RLE booleano além da página"
-      let idx ← IO.K.indices vb (vs + 4) (vs + 4 + len) 1 pres
-      let bits := IO.K.packBits idx (ByteArray.replicate ((pres + 7) / 8) 0) 0 pres.toUSize pres
-      if dense then pure (mk bits 0)
-      else pure (mk (IO.K.expandBits bits 0 valid (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv.toUSize nv) 0)
-    | e => throw s!"encoding {e} não suportada para BOOLEAN"
-  | .utf8 =>
-    let empty := ByteArray.replicate (4 * (nv + 1)) 0
-    match pg.enc with
-    | 0 =>
-      let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
-      let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
-      checkUtf8 data bad
-      pure (mk data 0 offs)
-    | 2 | 8 =>
-      let some d := dict | throw "página de dicionário ausente"
-      let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
-      let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
-      let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
-      pure (mk data 0 offs)
-    | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
+    let bits ← match pg.enc with
+      | 0 => do
+        if (ve - vs) * 8 < pres then throw "página BOOLEAN truncada"
+        pure (vb, vs)
+      | 3 => do
+        let len := (rd32 vb vs).toNat
+        if vs + 4 + len > ve then throw "RLE booleano além da página"
+        let idx ← IO.K.indices vb (vs + 4) (vs + 4 + len) 1 pres
+        pure (IO.K.packBits idx (ByteArray.replicate ((pres + 7) / 8) 0) 0 pres.toUSize pres, 0)
+      | e => throw s!"encoding {e} não suportada para BOOLEAN"
+    if dense then pure (IO.K.orBits bits.1 bits.2 st.vals row nv)
+    else
+      let loc := IO.K.expandBits bits.1 bits.2.toUSize pv (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv.toUSize nv
+      pure (IO.K.orBits loc 0 st.vals row nv)
   | t =>
     let w := width t
     if w == 0 then throw "tipo não suportado"
     match pg.enc with
     | 0 =>
       if ve - vs < pres * w then throw "página PLAIN truncada"
-      if dense then pure (mk vb vs)
-      else pure (mk (IO.K.expand w.toUSize vb vs.toUSize valid (ByteArray.replicate (nv * w) 0) 0 0 nv.toUSize nv) 0)
+      if dense then pure (vb.copySlice vs st.vals (row * w) (nv * w) false)
+      else pure (IO.K.expand w.toUSize vb vs.toUSize pv st.vals (row * w).toUSize 0 0 nv.toUSize nv)
     | 2 | 8 =>
       let some d := dict | throw "página de dicionário ausente"
       let bw := (gb vb vs).toNat
-      if dense then pure (mk (← IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w nv) 0)
+      if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w st.vals row nv
       else
         let idx ← IO.K.indices vb (vs + 1) ve bw pres
-        pure (mk (← IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx valid (ByteArray.replicate (nv * w) 0) 0 0 nv.toUSize nv) 0)
+        IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv st.vals (row * w).toUSize 0 0 nv.toUSize nv
     | e => throw s!"encoding de valores não suportada: {e}"
+  pure { vals, valid, nulls }
+
+/-- Strings: cada página vira um fragmento (offsets + dados); a montagem concatena. -/
+structure Frag where
+  nv : Nat
+  vals : ByteArray      -- dados
+  offs : ByteArray      -- (nv+1) offsets em `vals`
+  valid : ByteArray     -- bitmap de nv bits; vazio = sem nulos
+  nulls : Nat
+
+def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : Except String Frag := do
+  let nv := pg.nv
+  let (valid, pres) ← if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
+  let nulls := nv - pres
+  let valid := if nulls == 0 then .empty else valid
+  let dense := nulls == 0
+  let (vb, vs, ve) := (pb.vb, pb.vs, pb.ve)
+  let empty := ByteArray.replicate (4 * (nv + 1)) 0
+  match pg.enc with
+  | 0 =>
+    let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
+    let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
+    checkUtf8 data bad
+    pure { nv, vals := data, offs, valid, nulls }
+  | 2 | 8 =>
+    let some d := dict | throw "página de dicionário ausente"
+    let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
+    let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
+    pure { nv, vals := data, offs, valid, nulls }
+  | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
 
 /-! ## Montagem da coluna -/
 
@@ -294,43 +319,24 @@ structure ColBufs where
   offs : ByteArray
   valid : Option ByteArray
 
-def assemble (t : DType) (n : Nat) (frags : List Frag) : Except String ColBufs := do
+def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
   let anyNull := frags.any (·.nulls > 0)
   let mut valid := if anyNull then ByteArray.replicate ((n + 7) / 8) 0 else .empty
   let mut row := 0
-  match t with
-  | .utf8 =>
-    let tot := frags.foldl (fun a f => a + (rd32 f.offs (4 * f.nv)).toNat) 0
-    if tot ≥ 2 ^ 31 then throw "coluna utf8 com mais de 2 GiB (offsets int32)"
-    let mut data := ByteArray.replicate tot 0
-    let mut offs := ByteArray.replicate (4 * (n + 1)) 0
-    let mut base := 0
-    for f in frags do
-      let len := (rd32 f.offs (4 * f.nv)).toNat
-      data := f.vals.copySlice 0 data base len false
-      offs := IO.K.shiftOffs f.offs offs row.toUSize base.toUInt32 1 (f.nv + 1).toUSize (f.nv + 1)
-      if anyNull then
-        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
-      base := base + len
-      row := row + f.nv
-    pure { vals := data, offs, valid := if anyNull then some valid else none }
-  | .bool =>
-    let mut out := ByteArray.replicate ((n + 7) / 8) 0
-    for f in frags do
-      out := IO.K.orBits f.vals f.voff out row f.nv
-      if anyNull then
-        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
-      row := row + f.nv
-    pure { vals := out, offs := .empty, valid := if anyNull then some valid else none }
-  | t =>
-    let w := width t
-    let mut out := ByteArray.replicate (n * w) 0
-    for f in frags do
-      out := f.vals.copySlice f.voff out (row * w) (f.nv * w) false
-      if anyNull then
-        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
-      row := row + f.nv
-    pure { vals := out, offs := .empty, valid := if anyNull then some valid else none }
+  let tot := frags.foldl (fun a f => a + (rd32 f.offs (4 * f.nv)).toNat) 0
+  if tot ≥ 2 ^ 31 then throw "coluna utf8 com mais de 2 GiB (offsets int32)"
+  let mut data := ByteArray.replicate tot 0
+  let mut offs := ByteArray.replicate (4 * (n + 1)) 0
+  let mut base := 0
+  for f in frags do
+    let len := (rd32 f.offs (4 * f.nv)).toNat
+    data := f.vals.copySlice 0 data base len false
+    offs := IO.K.shiftOffs f.offs offs row.toUSize base.toUInt32 1 (f.nv + 1).toUSize (f.nv + 1)
+    if anyNull then
+      valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
+    base := base + len
+    row := row + f.nv
+  pure { vals := data, offs, valid := if anyNull then some valid else none }
 
 def mkStore : (t : DType) → (n : Nat) → ColBufs → Except String (t.Store n)
   | .bool, n, c =>
@@ -360,7 +366,8 @@ def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) :=
 @[inline] def spawnIf {α : Type} (par : Bool) (f : Unit → α) : Task α :=
   if par then Task.spawn f else Task.pure (f ())
 
-/-- Valida a coluna `nm : t` e dispara as `Task`s de suas páginas; devolve a `Task` da coluna montada. -/
+/-- Valida a coluna `nm : t` e dispara as `Task`s de descompressão de suas páginas (e dos
+dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. -/
 def columnTask (bs : ByteArray) (fm : FileMeta) (n : Nat) (par : Bool) (nm : String) (t : DType) :
     Except String (Task (Except String ColBufs)) := do
   let some leaf := fm.leaves.find? (·.name == nm) | throw s!"coluna '{nm}' não existe no arquivo"
@@ -369,7 +376,8 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (n : Nat) (par : Bool) (nm : Str
   let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo físico {physName leaf.phys} ainda não suportado"
   if ft != t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
   let optional := leaf.rep == 1
-  let mut tasks : Array (Task (Except String Frag)) := #[]
+  -- (dicionário do row group, página, página descomprimida)
+  let mut jobs : Array (Task (Except String (Option Dict)) × Page × Task (Except String PageBuf)) := #[]
   let mut rowBase := 0
   for (rows, cms) in fm.rowGroups do
     let some cm := cms.find? (·.name == nm) | throw s!"coluna '{nm}' ausente num row group"
@@ -378,13 +386,25 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (n : Nat) (par : Bool) (nm : Str
       | none => Task.pure (.ok none)
       | some dp => spawnIf par fun _ => (decodeDict t bs ch.codec dp).map some
     for pg in ch.pages do
-      let job (d : Except String (Option Dict)) : Except String Frag := do
-        decodePage t optional bs ch.codec (← d) pg
-      tasks := tasks.push (if par then dictT.bind fun d => Task.spawn fun _ => job d else Task.pure (job dictT.get))
+      jobs := jobs.push (dictT, pg, spawnIf (par && ch.codec != 0) fun _ => pageBuf optional bs ch.codec pg)
     rowBase := rowBase + rows
-  let finish (rs : List (Except String Frag)) : Except String ColBufs := do
-    assemble t n (← rs.mapM id)
-  pure (if par then Task.mapList finish tasks.toList else Task.pure (finish (tasks.toList.map Task.get)))
+  let finish (_ : List Unit) : Except String ColBufs := do
+    if t == .utf8 then
+      let mut frags := #[]
+      for (dt, pg, pt) in jobs do
+        frags := frags.push (← decodeStrPage optional (← dt.get) pg (← pt.get))
+      assembleStr n frags.toList
+    else
+      let w := width t
+      let mut st : ColState := {
+        vals := ByteArray.replicate (if t == .bool then (n + 7) / 8 else n * w) 0,
+        valid := if optional then ByteArray.replicate ((n + 7) / 8) 0 else .empty, nulls := 0 }
+      for (dt, pg, pt) in jobs do
+        st ← decodeInto t optional (← dt.get) pg (← pt.get) (pg.row) st
+      pure { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid }
+  let deps : List (Task Unit) := (jobs.toList.map fun (_, _, pt) => pt.map (fun _ => ())) ++
+    (jobs.toList.map fun (dt, _, _) => dt.map (fun _ => ()))
+  pure (if par then Task.mapList finish deps else Task.pure (finish []))
 
 /-- Decodifica as colunas de `σ`: todas as `Task`s são disparadas antes de esperar qualquer uma. -/
 def buildCols (bs : ByteArray) (fm : FileMeta) (n : Nat) (parallel : Bool) (σ : Schema) : Except String (Cols σ n) := do

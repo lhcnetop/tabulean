@@ -79,10 +79,9 @@ def build (lens : Array Nat) (mode : Nat) : Except String Huff := do
   for l in [1:16] do
     code := (code + cnt[l - 1]!) <<< 1
     next := next.set! l code
-  let mut tab := ByteArray.replicate (4 <<< TB) 0
-  -- tudo inválido por padrão
-  for i in [0:1 <<< TB] do
-    tab := wr32 tab (4 * i) (mkE 0 4 0 0)
+  -- códigos (bits invertidos) por símbolo; subtabelas para prefixos com códigos > TB bits
+  let mut codes : Array Nat := Array.replicate lens.size 0
+  let mut maxl : Array Nat := Array.replicate (1 <<< TB) 0
   for h : s in [0:lens.size] do
     let l := lens[s]
     if l > 0 then
@@ -91,30 +90,47 @@ def build (lens : Array Nat) (mode : Nat) : Except String Huff := do
       let c := next[l]!
       next := next.set! l (c + 1)
       let r := rev c l
+      codes := codes.set! s r
+      if l > TB then
+        let pfx := r &&& ((1 <<< TB) - 1)
+        maxl := maxl.set! pfx (max maxl[pfx]! l)
+  let mut subOff : Array Nat := Array.replicate (1 <<< TB) 0
+  let mut total := 1 <<< TB
+  for pfx in [0:1 <<< TB] do
+    if maxl[pfx]! > 0 then
+      subOff := subOff.set! pfx total
+      total := total + (1 <<< (maxl[pfx]! - TB))
+  if total ≥ 65536 then throw "inflate: tabela Huffman grande demais"
+  let mut tab := ByteArray.replicate (4 * total) 0
+  for i in [0:total] do
+    tab := wr32 tab (4 * i) (mkE 0 4 0 0)   -- inválido por padrão
+  for pfx in [0:1 <<< TB] do
+    if maxl[pfx]! > 0 then
+      tab := wr32 tab (4 * pfx) (mkE TB 3 (maxl[pfx]! - TB) subOff[pfx]!)
+  for h : s in [0:lens.size] do
+    let l := lens[s]
+    if l > 0 then
+      let r := codes[s]!
+      let e := symEntry mode s l
       if l ≤ TB then
-        let e := symEntry mode s l
         for k in [0:1 <<< (TB - l)] do
           tab := wr32 tab (4 * (r ||| (k <<< l))) e
       else
-        tab := wr32 tab (4 * (r &&& ((1 <<< TB) - 1))) (mkE TB 3 0 0)
+        let pfx := r &&& ((1 <<< TB) - 1)
+        let sb := maxl[pfx]! - TB
+        let hi := r >>> TB
+        for k in [0:1 <<< (sb - (l - TB))] do
+          tab := wr32 tab (4 * (subOff[pfx]! + (hi ||| (k <<< (l - TB))))) e
   pure { tab, cnt, syms, mode }
 
-/-- Decodificação canônica bit a bit (códigos > 10 bits). Devolve uma entrada como a da tabela. -/
-def slow (h : Huff) (bb : UInt64) : UInt32 :=
-  go 1 0 0 0 bb
-where
-  go (len code first index : Nat) (bb : UInt64) : UInt32 :=
-    if len < 16 then
-      let code := code ||| (bb &&& 1).toNat
-      let count := h.cnt[len]!
-      if code < first + count then symEntry h.mode h.syms[index + (code - first)]! len
-      else go (len + 1) (code <<< 1) ((first + count) <<< 1) (index + count) (bb >>> 1)
-    else mkE 0 4 0 0
-  termination_by 16 - len
-
+/-- Consulta em dois níveis: primária de `TB` bits; códigos mais longos vão a uma subtabela
+indexada pelos bits seguintes (a entrada final traz o comprimento total do código). -/
 @[inline] def look (h : Huff) (bb : UInt64) : UInt32 :=
   let e := rdu32 h.tab ((bb &&& 1023).toUSize <<< 2)
-  if (e >>> 5) &&& 7 == 3 then slow h bb else e
+  if (e >>> 5) &&& 7 == 3 then
+    let sb := ((e >>> 8) &&& 0xff).toUInt64
+    rdu32 h.tab (((e >>> 16).toUSize + ((bb >>> 10) &&& ((1 <<< sb) - 1)).toUSize) <<< 2)
+  else e
 
 /-! ## Estado do leitor de bits -/
 

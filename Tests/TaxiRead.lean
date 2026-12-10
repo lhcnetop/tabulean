@@ -58,6 +58,24 @@ def bestOf (reps : Nat) (f : Unit → IO Unit) : IO Nat := do
 
 def ms (ns : Nat) : String := s!"{ns / 1000000}.{(ns / 100000) % 10}"
 
+/-- Diagnóstico: tempo de parede só da descompressão de todas as páginas (paralelo e sequencial). -/
+def phases (bs : ByteArray) : IO Unit := do
+  let .ok fm := Parquet.readFooter bs | return
+  let mut pages := #[]
+  let mut rowBase := 0
+  for (rows, cms) in fm.rowGroups do
+    for cm in cms do
+      let .ok ch := Parquet.scanChunk bs cm rowBase rows | return
+      for pg in ch.pages do pages := pages.push (ch.codec, pg)
+    rowBase := rowBase + rows
+  IO.println s!"páginas de dados: {pages.size}"
+  for par in [true, false] do
+    let ns ← bestOf 3 fun _ => do
+      let ts := pages.map fun (c, pg) => Parquet.spawnIf par fun _ => (Parquet.pageBuf true bs c pg).map (fun (b : Parquet.PageBuf) => b.ve)
+      let tot := ts.foldl (fun a t => a + (match t.get with | .ok v => v | .error _ => 0)) 0
+      if tot == 0 then IO.println "0"
+    IO.println s!"  só descompressão ({if par then "paralelo" else "1 thread"}): {ms ns} ms"
+
 def main (args : List String) : IO UInt32 := do
   let some path := args.head? | IO.eprintln "uso: taxi-read arquivo.parquet [--reps N] [--cols]"; return 2
   let reps := ((args.dropWhile (· != "--reps")).drop 1).head?.bind String.toNat? |>.getD 5
@@ -77,6 +95,7 @@ def main (args : List String) : IO UInt32 := do
   let p ← bestOf reps (run true)
   let s ← bestOf reps (run false)
   IO.println s!"Lean 1 thread: {ms s} ms; Lean paralelo: {ms p} ms (melhor de {reps}, decodificação a partir do ByteArray)"
+  if args.contains "--phases" then phases bs
   if args.contains "--cols" then
     for (nm, t) in Taxi do
       let ns ← bestOf reps fun _ => do
@@ -85,3 +104,4 @@ def main (args : List String) : IO UInt32 := do
         | .error e => throw (IO.userError e)
       IO.println s!"  {nm}: {ms ns} ms"
   return 0
+

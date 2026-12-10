@@ -176,11 +176,11 @@ def hybGather (b : ByteArray) (stop bw : Nat) (mask : UInt64) (d : ByteArray) (d
         | .ok out => hybGather b stop bw mask d dn w fuel (q + groups * bw) (k + c) n out
         | .error e => .error e
 
-/-- Página densa com dicionário (`w ∈ {4, 8}`): `n` linhas. -/
-def gatherDict (b : ByteArray) (p stop bw : Nat) (d : ByteArray) (dn w n : Nat) : Except String ByteArray :=
+/-- Página densa com dicionário (`w ∈ {4, 8}`): `n` linhas escritas em `out` a partir da linha `row`. -/
+def gatherDict (b : ByteArray) (p stop bw : Nat) (d : ByteArray) (dn w : Nat) (out : ByteArray) (row n : Nat) :
+    Except String ByteArray :=
   if bw > 32 then .error s!"bit width inválido: {bw}"
-  else hybGather b stop bw (((1 : UInt64) <<< bw.toUInt64) - 1) d dn w (stop - p + 1) p 0 n
-    (ByteArray.replicate (w * n) 0)
+  else hybGather b stop bw (((1 : UInt64) <<< bw.toUInt64) - 1) d dn w (stop - p + 1) p row (row + n) out
 
 /-! ## Níveis de definição (maxDef = 1) → bitmap de validade -/
 
@@ -212,30 +212,30 @@ def defLevels (b : ByteArray) (p stop n : Nat) : Except String (ByteArray × Nat
 /-! ## Com nulos: gather esparso e expansão -/
 
 /-- Linhas válidas recebem `d[idx[k]]` (k = k-ésimo presente). Pula bytes de validade zerados. -/
-def gatherSparse (w : USize) (d : ByteArray) (dn : UInt64) (idx valid out : ByteArray) (r k n : USize) :
+def gatherSparse (w : USize) (d : ByteArray) (dn : UInt64) (idx valid out : ByteArray) (ob r k n : USize) :
     Nat → Except String ByteArray
   | 0 => .ok out
   | f + 1 =>
     if r < n then
-      if r &&& 7 == 0 && gbu valid (r >>> 3) == 0 then gatherSparse w d dn idx valid out (r + 8) k n f
+      if r &&& 7 == 0 && gbu valid (r >>> 3) == 0 then gatherSparse w d dn idx valid out ob (r + 8) k n f
       else if bitAtU valid r then
         let ix := (rdu32 idx (k <<< 2)).toUInt64
-        if ix < dn then gatherSparse w d dn idx valid (putVal out w (r * w) (dictVal d w ix.toUSize)) (r + 1) (k + 1) n f
+        if ix < dn then gatherSparse w d dn idx valid (putVal out w (ob + r * w) (dictVal d w ix.toUSize)) ob (r + 1) (k + 1) n f
         else .error "índice de dicionário fora do intervalo"
-      else gatherSparse w d dn idx valid out (r + 1) k n f
+      else gatherSparse w d dn idx valid out ob (r + 1) k n f
     else .ok out
 
 /-- PLAIN com nulos: valores presentes contíguos a partir do byte `s` de `src`, espalhados
 nas linhas válidas. -/
-def expand (w : USize) (src : ByteArray) (s : USize) (valid out : ByteArray) (r k n : USize) : Nat → ByteArray
+def expand (w : USize) (src : ByteArray) (s : USize) (valid out : ByteArray) (ob r k n : USize) : Nat → ByteArray
   | 0 => out
   | f + 1 =>
     if r < n then
-      if r &&& 7 == 0 && gbu valid (r >>> 3) == 0 then expand w src s valid out (r + 8) k n f
+      if r &&& 7 == 0 && gbu valid (r >>> 3) == 0 then expand w src s valid out ob (r + 8) k n f
       else if bitAtU valid r then
-        expand w src s valid (putVal out w (r * w) (if w == 8 then rdu64 src (s + k * w) else (rdu32 src (s + k * w)).toUInt64))
-          (r + 1) (k + 1) n f
-      else expand w src s valid out (r + 1) k n f
+        expand w src s valid (putVal out w (ob + r * w) (if w == 8 then rdu64 src (s + k * w) else (rdu32 src (s + k * w)).toUInt64))
+          ob (r + 1) (k + 1) n f
+      else expand w src s valid out ob (r + 1) k n f
     else out
 
 /-- Booleanos: bit `k` de `src` (a partir do byte `s`) vai para a linha do k-ésimo válido. -/
