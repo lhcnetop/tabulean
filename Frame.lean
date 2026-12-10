@@ -6,6 +6,7 @@ import Frame.Compute.Join
 import Frame.Compute.Filter
 import Frame.Compute.Fused
 import Frame.Compute.TopK
+import Frame.Compute.GroupAgg
 import Frame.Thrift
 import Frame.Parquet
 import Frame.Api

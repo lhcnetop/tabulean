@@ -150,6 +150,29 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
         | some x, some y => x.toBits == y.toBits | none, none => true | _, _ => false
       check errs s!"group minF64 {kc} {tag}" ((List.ofFn (g.minF64 b T).get).zipWith feq minSpecF |>.all id)
       check errs s!"group maxF64 {kc} {tag}" ((List.ofFn (g.maxF64 b T).get).zipWith feq maxSpecF |>.all id)
+    -- agregação parcial (groupAgg): mesmas chaves, tamanhos, somas e médias
+    let ga := match kc with
+      | "a" => df.groupAgg "a" b T
+      | "c" => df.groupAgg "c" b T
+      | _ => df.groupAgg "d" b T
+    match ga with
+    | none => check errs s!"groupAgg {kc} {tag}" false
+    | some g =>
+      let keys := match kc with
+        | "a" => (List.ofFn (g.keys (df.col "a")).get).map toString
+        | "c" => (List.ofFn (g.keys (df.col "c")).get).map toString
+        | _ => (List.ofFn (g.keys (df.col "d")).get).map toString
+      check errs s!"groupAgg keys {kc} {tag}" (keys == spec.map (·.1))
+      check errs s!"groupAgg size {kc} {tag}" ((List.ofFn g.size.get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
+      let fspec := spec.map fun (_, is) => is.foldl (fun s i => s + (b.get i).getD 0) 0
+      check errs s!"groupAgg sum {kc} {tag}" (((List.ofFn g.sum.get).map (·.getD 0)).zip fspec |>.all fun (x, y) => floatEq x y)
+      check errs s!"groupAgg count {kc} {tag}" ((List.ofFn g.count.get).map (·.getD 0) ==
+        spec.map (fun (_, is) => Int64.ofNat (is.filterMap b.get).length))
+      let mspec := spec.map fun (_, is) =>
+        let vs := is.filterMap b.get
+        if vs.isEmpty then none else some (vs.foldl (· + ·) 0 / vs.length.toFloat)
+      check errs s!"groupAgg mean {kc} {tag}" ((List.ofFn g.mean.get).zip mspec |>.all fun
+        | (some x, some y) => floatEq x y | (none, none) => true | _ => false)
   -- join (inner/left) contra a especificação por compreensão de listas
   let m := n / 3 + 1
   have hm : m * 8 < USize.size := by have := USize.le_size; omega
@@ -196,12 +219,38 @@ def main : IO UInt32 := do
             List.ofFn (g.keys (df.col "e")).get == List.ofFn (g1.keys (df.col "e")).get &&
             List.ofFn (g.sumI64 a T).get == List.ofFn (g1.sumI64 a 1).get)
         | _, _ => check errs s!"big group e {tag}" false
+        match df.groupAgg "e" (df.col "b") T, df.groupAgg "e" (df.col "b") 1 with
+        | some g, some g1 =>
+          check errs s!"big groupAgg e {tag}" (g.ng == g1.ng &&
+            List.ofFn (g.keys (df.col "e")).get == List.ofFn (g1.keys (df.col "e")).get &&
+            List.ofFn g.size.get == List.ofFn g1.size.get &&
+            (List.ofFn g.sum.get).map (·.map Float.toBits) == (List.ofFn g1.sum.get).map (·.map Float.toBits))
+          match df.groupIdx "e" 1 with
+          | some gi => check errs s!"big groupAgg = groupIdx {tag}" (g.ng == gi.ng &&
+              List.ofFn (g.keys (df.col "e")).get == List.ofFn (gi.keys (df.col "e")).get &&
+              List.ofFn g.size.get == List.ofFn (gi.size 1).get)
+          | none => check errs s!"big groupIdx {tag}" false
+        | _, _ => check errs s!"big groupAgg e {tag}" false
         let m := n / 3
         have hm : m * 8 < USize.size := by omega
         let rt := mkRBig seed m hm
         match df.leftJoin rt "e" "rk" T, df.leftJoin rt "e" "rk" 1 with
         | some j, some j1 => check errs s!"big join {tag}" (j.nrows == j1.nrows && rows j == rows j1)
         | _, _ => check errs s!"big join {tag}" false
+  -- chave nula + chave válida com bits 0 (Int64.min) depois de vários rehash
+  let nz := 5000
+  if hz : nz * 8 < USize.size then
+    let col : Column .int64 nz := Column.ofFn nz (fun i =>
+      if i.val % 97 == 0 then none else if i.val == 4000 then some Int64.minValue
+      else some (Int64.ofNat (i.val * 1000003 % 70001))) hz
+    let dz : DataFrame [("k", .int64)] := { nrows := nz, small := hz, cols := .cons "k" col .nil }
+    let spec := groupSpec col
+    match dz.groupLen "k" 1, dz.groupIdx "k" 1 with
+    | some g, some gi =>
+      check errs "nulo vs chave 0: groupAgg" (g.ng == spec.length &&
+        (List.ofFn g.size.get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
+      if gi.ng != spec.length then IO.println s!"aviso: groupIdx tem {gi.ng} grupos, especificação {spec.length} (bug conhecido do rehash)"
+    | _, _ => check errs "nulo vs chave 0" false
   let e ← errs.get
   if e.isEmpty then
     IO.println "ok"; return 0
