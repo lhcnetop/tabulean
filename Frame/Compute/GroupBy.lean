@@ -38,17 +38,20 @@ def probe (slots keys : ByteArray) (k : UInt64) (h mask : USize) : Nat → USize
     else if rd64 keys (s.toUSize - 1) == k then h
     else probe slots keys k ((h + 1) &&& mask) mask fuel
 
-/-- Reinsere os grupos `[g, ng)` numa tabela nova. -/
-def rehash (keys : ByteArray) (g ng : USize) (mask : USize) (slots : ByteArray) : ByteArray :=
+/-- Reinsere os grupos `[g, ng)` numa tabela nova, exceto `skip` (o grupo nulo, que não
+pode entrar na tabela: sua chave `0` colidiria com uma chave válida de bits `0`). -/
+def rehash (keys : ByteArray) (g ng skip : USize) (mask : USize) (slots : ByteArray) : ByteArray :=
   if g < ng then
-    let k := rd64 keys g
-    let p := probe slots keys k ((mix k).toUSize &&& mask) mask (mask.toNat + 1)
-    rehash keys (g + 1) ng mask (wr32 slots p (g + 1).toUInt32)
+    if g == skip then rehash keys (g + 1) ng skip mask slots
+    else
+      let k := rd64 keys g
+      let p := probe slots keys k ((mix k).toUSize &&& mask) mask (mask.toNat + 1)
+      rehash keys (g + 1) ng skip mask (wr32 slots p (g + 1).toUInt32)
   else slots
 termination_by ng.toNat - g.toNat
 decreasing_by
-  have h : g < ng := by assumption
-  rw [usize_toNat_succ g ng h]; have := USize.lt_iff_toNat_lt.mp h; omega
+  all_goals (have h : g < ng := by assumption
+             rw [usize_toNat_succ g ng h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
 /-- Garante capacidade para o grupo `ng` em `keys`/`first`. -/
 @[inline] def ensure (keys first : ByteArray) (ng : USize) : ByteArray × ByteArray :=
@@ -87,7 +90,7 @@ structure Local where
         let ng' := ng + 1
         if ng' * 2 > mask + 1 then
           let mask' := mask * 2 + 1
-          let slots := rehash keys 0 ng' mask' (zeros32 (mask'.toNat + 1))
+          let slots := rehash keys 0 ng' (if hasNull then nullG else ng') mask' (zeros32 (mask'.toNat + 1))
           assignHash key valid (i + 1) hi base hhi slots mask' keys first gids ng' nullG hasNull
         else
           assignHash key valid (i + 1) hi base hhi slots mask keys first gids ng' nullG hasNull
@@ -203,7 +206,7 @@ def merge (locs : Array Local) : ByteArray × ByteArray × USize × Array ByteAr
           ng := ng + 1
           if ng * 2 > mask + 1 then
             mask := mask * 2 + 1
-            slots := rehash keys 0 ng mask (zeros32 (mask.toNat + 1))
+            slots := rehash keys 0 ng (if hasNull then nullG else ng) mask (zeros32 (mask.toNat + 1))
         else
           mp := wr32 mp g (s - 1)
     maps := maps.push mp

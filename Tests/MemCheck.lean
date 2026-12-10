@@ -249,7 +249,8 @@ def main : IO UInt32 := do
     | some g, some gi =>
       check errs "nulo vs chave 0: groupAgg" (g.ng == spec.length &&
         (List.ofFn g.size.get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
-      if gi.ng != spec.length then IO.println s!"aviso: groupIdx tem {gi.ng} grupos, especificação {spec.length} (bug conhecido do rehash)"
+      check errs "nulo vs chave 0: groupIdx" (gi.ng == spec.length &&
+        (List.ofFn (gi.size 1).get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
     | _, _ => check errs "nulo vs chave 0" false
   let e ← errs.get
   if e.isEmpty then
