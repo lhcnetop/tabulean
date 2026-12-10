@@ -112,6 +112,26 @@ theorem toRows_join {τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : D
 def KeyUnique {t : DType} (other : DataFrame τ) (on : String) [hr : HasIdx τ on t] : Prop :=
   ∀ k : t.Val, (other.toRows.filter (fun r => r.getIdx hr.idx == some k)).length ≤ 1
 
+/-- `KeyUnique` em termos da lista de chaves não nulas. -/
+theorem keyUnique_iff_count {t : DType} (other : DataFrame τ) (on : String) [hr : HasIdx τ on t] :
+    other.KeyUnique on ↔ ∀ k : t.Val, (other.toRows.filterMap (·.getIdx hr.idx)).count k ≤ 1 := by
+  unfold KeyUnique
+  simp only [List.count_filterMap, List.countP_eq_length_filter]
+
+/-- Com `BEq` legítimo (inteiros, bool; não `Float`), `KeyUnique` é decidível: basta olhar as
+chaves que ocorrem. É o *checker* do nível 2 para joins. -/
+instance {t : DType} [LawfulBEq t.Val] (other : DataFrame τ) (on : String) [hr : HasIdx τ on t] :
+    Decidable (other.KeyUnique on) :=
+  let L := other.toRows.filterMap (·.getIdx hr.idx)
+  decidable_of_iff (∀ k ∈ L, L.count k ≤ 1) (by
+    rw [keyUnique_iff_count]
+    constructor
+    · intro h k
+      by_cases hk : k ∈ L
+      · exact h k hk
+      · rw [List.count_eq_zero_of_not_mem hk]; omega
+    · intro h k _; exact h k)
+
 /-- **Left join com chave única à direita preserva o número de linhas** (no frame). -/
 theorem nrows_join_left {τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
     [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ'] [A : SAppend σ τ' ρ]

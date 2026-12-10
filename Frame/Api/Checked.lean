@@ -34,6 +34,11 @@ def allRows? (df : DataFrame σ) (q : Row σ → Bool) : Option (Checked σ (All
 def expr? (df : DataFrame σ) (e : Expr σ .bool) : Option (Checked σ (AllRows · e.holds)) :=
   allRows? df e.holds
 
+/-- Checa em runtime que `on` é chave única (para `nrows_join_left`). -/
+def keyUnique? {t : DType} [LawfulBEq t.Val] (df : DataFrame σ) (on : String) [HasIdx σ on t] :
+    Option (Checked σ (DataFrame.KeyUnique · on)) :=
+  if h : df.KeyUnique on then some ⟨df, h⟩ else none
+
 end Checked
 
 namespace AllRows

@@ -123,9 +123,10 @@ def main (args : List String) : IO UInt32 := do
   let limpo : Checked Taxi (AllRows · tarifaOk.holds) := ⟨c2.1.filterE tarifaOk, allRows_filterE _ _⟩
   IO.println s!"limpo: {limpo.1.nrows} linhas; evidências: passageiros válidos (propagada), tarifa ≥ 0 (por construção)"
   IO.println (limpo.1.head' 5).show'
-  -- Chave única nas zonas: checagem simples em runtime (sem prova; veja NOTAS-api.md).
-  let ks := zones.toRows.map (·.getIdx (HasIdx.idx (σ := Zones) (nm := "PULocationID")))
-  IO.println s!"zonas: {ks.length} chaves, {(distinct ks).length} distintas"
-  let j := df.join zones "PULocationID" (how := .left)
-  IO.println s!"left join: {df.nrows} → {j.nrows} linhas"
+  -- Chave única nas zonas: checada em runtime, com prova; o teorema do join usa a evidência.
+  let some z := Checked.keyUnique? zones "PULocationID"
+    | IO.println "zonas: chave repetida"; return 1
+  let j := df.join z.1 "PULocationID" (how := .left)
+  have _hj : j.nrows = df.nrows := join_zonas_preserva df z.1 z.2
+  IO.println s!"left join com zonas (chave única checada): {df.nrows} → {j.nrows} linhas (garantido pelo teorema)"
   return 0
