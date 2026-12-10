@@ -15,3 +15,9 @@ lean_exe «parquet-check» where
 
 lean_exe «col-prof» where
   root := `Tests.ColProf
+
+lean_exe «api-tests» where
+  root := `Tests.Api
+
+lean_exe «api-teoremas» where
+  root := `Tests.ApiTeoremas

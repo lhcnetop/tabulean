@@ -1,0 +1,206 @@
+import Frame.Api.Expr
+import Frame.Api.Schema
+
+/-! # Verbos de dataframe (modelo polars) com especificação em listas
+
+Cada operação `op` tem um teorema `toRows_op` dizendo o que ela faz com a lista de linhas.
+Esses teoremas são o **contrato** para os kernels rápidos da frente "memória": um kernel novo
+só precisa provar o mesmo `toRows_op` (ou ser ligado por `@[csimp]` à versão daqui).
+
+| polars | aqui | contrato |
+|---|---|---|
+| `df.select(...)` | `df.select sel![…]` | `toRows_select` |
+| `df.with_columns(...)` | `df.withColumns sel![…]` | `toRows_withColumns` |
+| `df.filter(expr)` | `df.filterE expr` | `toRows_filterE`, `filterE_eq_filter` |
+| `df.slice/head/tail` | `slice`, `head`, `tail` | `toRows_slice`, `toRows_head'`, `toRows_tail` |
+| `df.sort(...)` | `df.sort [asc e, desc e']` | `toRows_sort` |
+| `df.rename/drop/select(nomes)` | `rename`, `drop`, `dropMany`, `selectCols` | `toRows_rename`, … |
+
+`filterE`: o nome `filter` já é o filtro por predicado de `Frame.DataFrame` (frente "memória");
+na integração, a sugestão é renomear aquele para `filterRow` e este para `filter`. -/
+
+namespace Frame
+namespace DataFrame
+variable {σ : Schema}
+
+theorem toRows_eq_map (df : DataFrame σ) : df.toRows = (List.finRange df.nrows).map df.row := by
+  simp [toRows, List.finRange, List.map_ofFn]; rfl
+
+/-! ## select / with_columns -/
+
+/-- `select`: as colunas de saída são as expressões (vetorizado; colunas passam sem cópia). -/
+def select {τ : Schema} (df : DataFrame σ) (es : Exprs σ τ) : DataFrame τ :=
+  { nrows := df.nrows, cols := es.evalCols df, small := df.small }
+
+theorem toRows_select {τ : Schema} (df : DataFrame σ) (es : Exprs σ τ) :
+    (df.select es).toRows = df.toRows.map es.evalRow := by
+  show List.ofFn (fun i => (es.evalCols df).row i) = _
+  simp [toRows, List.map_ofFn]; rfl
+
+/-- `with_columns`: substitui colunas de mesmo nome e acrescenta as novas ao fim
+(todas as expressões são avaliadas sobre o frame *original*, como no polars). -/
+def withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] : DataFrame ρ :=
+  { nrows := df.nrows, cols := U.cols df.cols (es.evalCols df), small := df.small }
+
+theorem toRows_withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] :
+    (df.withColumns es).toRows = df.toRows.map (fun r => U.row r (es.evalRow r)) := by
+  show List.ofFn (fun i => (U.cols df.cols (es.evalCols df)).row i) = _
+  simp only [U.row_cols, Exprs.row_evalCols, toRows, List.map_ofFn]; rfl
+
+/-! ## filter -/
+
+/-- `filter` por expressão (nulo conta como falso). Vetorizado: avalia `e` sobre as colunas. -/
+def filterE (df : DataFrame σ) (e : Expr σ .bool) : DataFrame σ :=
+  df.filterIdx (fun i => e.evalFn df i == some true)
+
+/-- O filtro por expressão é o filtro pelo predicado denotado. -/
+theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) : df.filterE e = df.filter e.holds := by
+  unfold filterE filter
+  congr 1; funext i; simp [Expr.holds]
+
+/-- **Especificação de `filterE`**. -/
+theorem toRows_filterE (df : DataFrame σ) (e : Expr σ .bool) :
+    (df.filterE e).toRows = df.toRows.filter e.holds := by
+  rw [filterE_eq_filter, toRows_filter]
+
+/-- Fusão de filtros (para o otimizador e para raciocinar). -/
+theorem toRows_filterE_filterE (df : DataFrame σ) (a b : Expr σ .bool) :
+    ((df.filterE a).filterE b).toRows = (df.filterE (a &&& b)).toRows := by
+  simp only [toRows_filterE, List.filter_filter]
+  congr 1; funext r
+  show (b.eval r == some true && a.eval r == some true) = (Expr.kand (a.eval r) (b.eval r) == some true)
+  generalize a.eval r = x; generalize b.eval r = y
+  rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
+
+/-! ## slice / head / tail -/
+
+/-- `slice(offset, length)`. -/
+def slice (df : DataFrame σ) (offset len : Nat) : DataFrame σ :=
+  df.take (m := min len (df.nrows - offset)) (fun j => ⟨offset + j.val, by have := j.isLt; omega⟩)
+    (by have := df.small; have : min len (df.nrows - offset) ≤ df.nrows := by omega
+        omega)
+
+theorem toRows_slice (df : DataFrame σ) (offset len : Nat) :
+    (df.slice offset len).toRows = (df.toRows.drop offset).take len := by
+  rw [slice, toRows_take]
+  apply List.ext_getElem
+  · simp [length_toRows]
+  · intro i h1 h2; simp [toRows, row]
+
+/-- Primeiras `k` linhas (`head`). -/
+def head' (df : DataFrame σ) (k : Nat := 5) : DataFrame σ := df.slice 0 k
+
+theorem toRows_head' (df : DataFrame σ) (k : Nat) : (df.head' k).toRows = df.toRows.take k := by
+  simp [head', toRows_slice]
+
+/-- Últimas `k` linhas (`tail`). -/
+def tail (df : DataFrame σ) (k : Nat := 5) : DataFrame σ := df.slice (df.nrows - k) k
+
+theorem toRows_tail (df : DataFrame σ) (k : Nat) :
+    (df.tail k).toRows = df.toRows.drop (df.nrows - k) := by
+  rw [tail, toRows_slice, List.take_of_length_le]
+  simp [length_toRows]; omega
+
+/-! ## sort (multi-coluna, estável) -/
+
+/-- Chave de ordenação: expressão, direção e posição dos nulos (polars: nulos primeiro). -/
+structure SortKey (σ : Schema) where
+  {t : DType}
+  e : Expr σ t
+  [ord : OrdT t]
+  descending : Bool := false
+  nullsLast : Bool := false
+
+/-- Ordem ascendente por `e`. -/
+def asc {σ : Schema} {t : DType} [OrdT t] (e : Expr σ t) (nullsLast : Bool := false) : SortKey σ :=
+  { e, descending := false, nullsLast }
+/-- Ordem descendente por `e`. -/
+def desc {σ : Schema} {t : DType} [OrdT t] (e : Expr σ t) (nullsLast : Bool := false) : SortKey σ :=
+  { e, descending := true, nullsLast }
+
+namespace SortKey
+variable {σ : Schema}
+
+/-- Comparação de dois valores (possivelmente nulos) segundo a chave. -/
+def cmpVals (k : SortKey σ) (x y : Option k.t.Val) : Ordering :=
+  let _ := k.ord
+  match x, y with
+  | none, none => .eq
+  | none, some _ => if k.nullsLast then .gt else .lt
+  | some _, none => if k.nullsLast then .lt else .gt
+  | some a, some b =>
+    let c := if OrdT.lt a b then Ordering.lt else if OrdT.lt b a then .gt else .eq
+    if k.descending then c.swap else c
+
+/-- Comparação lexicográfica de linhas. -/
+def cmpRows (ks : List (SortKey σ)) (r s : Row σ) : Ordering :=
+  ks.foldr (fun k acc => (k.cmpVals (k.e.eval r) (k.e.eval s)).then acc) .eq
+
+/-- `r ≤ s` na ordem das chaves. -/
+def leRows (ks : List (SortKey σ)) (r s : Row σ) : Bool := cmpRows ks r s != .gt
+
+end SortKey
+
+/-- `sort`: ordenação estável por várias chaves (merge sort). Vetorizado: compara lendo as
+colunas (`evalFn`), sem montar linhas. -/
+def sort (df : DataFrame σ) (ks : List (SortKey σ)) : DataFrame σ :=
+  let fs := ks.map fun k => (⟨k, k.e.evalFn df⟩ : (k : SortKey σ) × (Fin df.nrows → Option k.t.Val))
+  let le : Fin df.nrows → Fin df.nrows → Bool := fun i j =>
+    fs.foldr (fun kf acc => (kf.1.cmpVals (kf.2 i) (kf.2 j)).then acc) .eq != .gt
+  let idx := ((List.finRange df.nrows).mergeSort le).toArray
+  have hs : idx.size = df.nrows := by simp [idx, List.length_mergeSort]
+  df.take (m := idx.size) (fun j => idx[j]) (by rw [hs]; exact df.small)
+
+/-- **Especificação de `sort`**: é o `mergeSort` (estável) das linhas pela ordem das chaves. -/
+theorem toRows_sort (df : DataFrame σ) (ks : List (SortKey σ)) :
+    (df.sort ks).toRows = df.toRows.mergeSort (SortKey.leRows ks) := by
+  rw [sort, toRows_take, ofFn_getElem_map, List.toList_toArray, toRows_eq_map]
+  apply List.map_mergeSort
+  intro i _ j _
+  simp only [SortKey.leRows, SortKey.cmpRows, List.foldr_map, Expr.evalFn_eq]
+
+/-! ## rename / drop / select por nomes -/
+
+def rename {ρ : Schema} (df : DataFrame σ) (old new : String) [R : Rename σ old new ρ] : DataFrame ρ :=
+  { nrows := df.nrows, cols := R.cols df.cols, small := df.small }
+
+theorem toRows_rename {ρ : Schema} (df : DataFrame σ) (old new : String) [R : Rename σ old new ρ] :
+    (df.rename old new).toRows = df.toRows.map R.row := by
+  show List.ofFn (fun i => (R.cols df.cols).row i) = _
+  simp only [R.row_cols, toRows, List.map_ofFn]; rfl
+
+def drop {ρ : Schema} (df : DataFrame σ) (nm : String) [D : DropCol σ nm ρ] : DataFrame ρ :=
+  { nrows := df.nrows, cols := D.cols df.cols, small := df.small }
+
+theorem toRows_drop {ρ : Schema} (df : DataFrame σ) (nm : String) [D : DropCol σ nm ρ] :
+    (df.drop nm).toRows = df.toRows.map D.row := by
+  show List.ofFn (fun i => (D.cols df.cols).row i) = _
+  simp only [D.row_cols, toRows, List.map_ofFn]; rfl
+
+def dropMany {ρ : Schema} (df : DataFrame σ) (nms : List String) [D : DropCols σ nms ρ] : DataFrame ρ :=
+  { nrows := df.nrows, cols := D.cols df.cols, small := df.small }
+
+theorem toRows_dropMany {ρ : Schema} (df : DataFrame σ) (nms : List String) [D : DropCols σ nms ρ] :
+    (df.dropMany nms).toRows = df.toRows.map D.row := by
+  show List.ofFn (fun i => (D.cols df.cols).row i) = _
+  simp only [D.row_cols, toRows, List.map_ofFn]; rfl
+
+/-- `select` por nomes (sem cópia). -/
+def selectCols {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] : DataFrame κ :=
+  { nrows := df.nrows, cols := P.cols df.cols, small := df.small }
+
+theorem toRows_selectCols {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] :
+    (df.selectCols ks).toRows = df.toRows.map P.row := by
+  show List.ofFn (fun i => (P.cols df.cols).row i) = _
+  simp only [P.row_cols, toRows, List.map_ofFn]; rfl
+
+/-! ## Utilidades -/
+
+/-- `(linhas, colunas)`. -/
+def shape (df : DataFrame σ) : Nat × Nat := (df.nrows, σ.length)
+
+/-- Avalia uma expressão como coluna (como `df.select(e).to_series()`). -/
+def eval {t : DType} (df : DataFrame σ) (e : Expr σ t) : Column t df.nrows := e.evalCol df
+
+end DataFrame
+end Frame
