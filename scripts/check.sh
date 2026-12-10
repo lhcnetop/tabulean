@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Suíte de verificação antes de cada commit: compila tudo, roda os testes e confere a
+# leitura contra o pyarrow. Sai com erro na primeira falha.
+# Uso (dentro de frame/): PY=caminho/do/python scripts/check.sh [--rapido]
+set -euo pipefail
+PY=${PY:-python}
+D=../bench/data
+T=$(mktemp -d)
+B=.lake/build/bin
+lake build 2>&1 | grep -E "error|Build completed" | grep -v "^warning"
+lake build frame-tests mem-check api-tests api-teoremas taxi-read taxi-bench 2>&1 | grep -E "error|Build completed"
+$B/frame-tests > $T/ft.txt || { echo "FALHOU: frame-tests"; tail $T/ft.txt; exit 1; }
+$B/mem-check | tail -1 | grep -q ok || { echo "FALHOU: mem-check"; exit 1; }
+$PY -I scripts/gen_taxi.py > /dev/null
+$B/api-tests testdata/taxi.parquet testdata/zones.parquet > $T/api.txt 2>/dev/null
+$PY -I scripts/api_diff.py $T/api.txt | tee $T/apid.txt | tail -1
+grep -q "20/20" $T/apid.txt || { echo "FALHOU: api-tests"; exit 1; }
+$B/api-teoremas testdata/taxi.parquet testdata/zones.parquet > /dev/null || { echo "FALHOU: api-teoremas"; exit 1; }
+FILES="yellow_tripdata_2023-01 yellow_tripdata_2023-02 taxi_2023q1_snappy"
+[ "${1:-}" = "--rapido" ] && FILES="yellow_tripdata_2023-02"
+for f in $FILES; do
+  $B/taxi-read $D/$f.parquet --reps 1 > $T/a.txt
+  grep -q "checksums iguais" $T/a.txt || { echo "FALHOU: pedaços $f"; exit 1; }
+  $PY -I scripts/taxi_ref.py $D/$f.parquet --no-time > $T/b.txt
+  diff <(grep -E "^rows=|nulls=" $T/a.txt) <(grep -E "^rows=|nulls=" $T/b.txt) > /dev/null || { echo "FALHOU: leitura $f difere do pyarrow"; exit 1; }
+  echo "leitura $f: igual ao pyarrow"
+done
+rm -rf $T
+echo "TUDO OK"
