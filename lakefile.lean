@@ -24,3 +24,6 @@ lean_exe «taxi-read» where
 
 lean_exe «kern-prof» where
   root := `Tests.KernProf
+
+lean_exe «snappy-check» where
+  root := `Tests.SnappyCheck
