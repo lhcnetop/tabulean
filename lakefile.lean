@@ -27,3 +27,6 @@ lean_exe «mem-bench» where
 
 lean_exe «mem-check» where
   root := `Tests.MemCheck
+
+lean_exe «taxi-bench» where
+  root := `Tests.TaxiBench

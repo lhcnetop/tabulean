@@ -1,0 +1,121 @@
+import Frame
+open Frame
+
+/-! Benchmark NY taxi: mesmas consultas de `../bench/ref_bench.py` (polars/pyarrow/duckdb/pandas).
+
+Uso: `taxi-bench <threads> <arquivo.parquet> [reps]`.
+`threads = 1`: leitura sem tarefas e kernels com `T = 1`; `threads > 1`: leitura paralela e `T = threads`.
+Saída: uma linha JSON por consulta, `{engine, threads, query, ms, check}` (melhor de `reps`).
+
+Consultas (ver bench/README.md). `Q0s` lê só as 7 colunas usadas por Q1–Q6, porque o leitor
+ainda não decodifica todas as 19 colunas do arquivo (string/timestamp chegam com a frente de disco). -/
+
+abbrev S : Schema :=
+  [("VendorID", .int64), ("passenger_count", .float64), ("trip_distance", .float64),
+   ("PULocationID", .int64), ("fare_amount", .float64), ("tip_amount", .float64),
+   ("total_amount", .float64)]
+
+/-- Mede `f ()` (melhor de `reps`). `f` é uma closure opaca para impedir que o compilador
+tire o cálculo de dentro da região cronometrada. -/
+@[noinline, nospecialize] def bench {α : Type} (reps : Nat) (f : Nat → α) (use : α → Nat) : IO (Float × α) := do
+  let mut best : Nat := 1000000000000000
+  let a ← IO.monoNanosNow
+  let mut out := f 0
+  if use out == 123456789 then IO.println ""
+  let b ← IO.monoNanosNow
+  best := b - a
+  for k in [1:reps] do
+    let a ← IO.monoNanosNow
+    let r := f k
+    if use r == 123456789 then IO.println ""   -- força a avaliação
+    let b ← IO.monoNanosNow
+    best := min best (b - a)
+    out := r
+  return (best.toFloat / 1e6, out)
+
+def jf (x : Float) : String := if x.isNaN then "null" else toString x
+def jo (x : Option Float) : String := match x with | some v => jf v | none => "null"
+def jl (xs : List String) : String := "[" ++ ", ".intercalate xs ++ "]"
+
+def emit (T : Nat) (q : String) (ms : Float) (check : String) : IO Unit :=
+  IO.println s!"\{\"engine\": \"lean\", \"threads\": {T}, \"query\": \"{q}\", \"ms\": {ms}, \"check\": {check}}"
+
+def rdU32 (b : ByteArray) (j : Nat) : Nat :=
+  (b.get! (4*j)).toNat ||| ((b.get! (4*j+1)).toNat <<< 8) ||| ((b.get! (4*j+2)).toNat <<< 16) |||
+    ((b.get! (4*j+3)).toNat <<< 24)
+
+def colList {t : DType} {n : Nat} (c : Column t n) : List (Option t.Val) := List.ofFn c.get
+
+def main (args : List String) : IO UInt32 := do
+  let T := (args.getD 0 "1").toNat!
+  let path := args.getD 1 "../bench/data/taxi_2023_01_snappy.parquet"
+  let reps := (args.getD 2 "5").toNat!
+  let par := T > 1
+  let bs ← IO.FS.readBinFile path
+  -- Q0s: leitura das colunas usadas
+  let (ms, r) ← bench reps (fun _ => Parquet.readBytes S bs (parallel := par))
+    (fun r => match r with | .ok d => d.nrows | .error _ => 0)
+  let df ← match r with
+    | .ok d => pure d
+    | .error e => throw (IO.userError e)
+  emit T "Q0s" ms s!"{df.nrows}"
+  -- Q1: group by VendorID: count
+  let (ms, g) ← bench reps (fun _ => do
+      let g ← df.groupIdx "VendorID" T
+      let ks := g.keys (df.col "VendorID")
+      let ns := g.size T
+      pure ((colList ks).zip (colList ns)))
+    (fun o => o.map (·.length) |>.getD 0)
+  let rows := (g.getD []).map (fun (k, n) => (k.getD 0, n.getD 0))
+  let rows := rows.mergeSort (fun a b => a.1 ≤ b.1)
+  emit T "Q1" ms (jl (rows.map fun (k, n) => s!"[{k}, {n}]"))
+  -- Q2: group by passenger_count: mean(total_amount)
+  let (ms, g) ← bench reps (fun _ => do
+      let g ← df.groupIdx "passenger_count" T
+      pure ((colList (g.keys (df.col "passenger_count"))).zip (colList (g.meanF64 (df.col "total_amount") T))))
+    (fun o => o.map (·.length) |>.getD 0)
+  let rows := (g.getD []).mergeSort (fun a b => match a.1, b.1 with
+    | some x, some y => x ≤ y | some _, none => true | none, _ => false)
+  emit T "Q2" ms (jl (rows.map fun (k, m) => s!"[{jo k}, {jo m}]"))
+  -- Q3: filtro trip_distance > 5 ∧ fare_amount > 0: count, sum(tip_amount)
+  let (ms, (cnt, s)) ← bench reps (fun _ =>
+      let td := df.col "trip_distance"
+      let fa := df.col "fare_amount"
+      let f := df.filterIdxT (fun i => td.validAt i && fa.validAt i &&
+        DType.load .float64 td.data i > 5 && DType.load .float64 fa.data i > 0) T
+      (f.nrows, Column.sumF64 (f.col "tip_amount") T))
+    (fun p => p.1)
+  emit T "Q3" ms s!"[{cnt}, {jf s}]"
+  -- Q4: group by PULocationID: sum(total_amount), count; top 10 pela soma
+  let (ms, top) ← bench reps (fun _ => Id.run do
+      let some g := df.groupIdx "PULocationID" T | return []
+      let ks := colList (g.keys (df.col "PULocationID"))
+      let ss := colList (g.sumF64 (df.col "total_amount") T)
+      let ns := colList (g.size T)
+      let rows := (ks.zip (ss.zip ns)).map fun (k, s, n) => (k.getD 0, s.getD 0, n.getD 0)
+      return (rows.mergeSort (fun a b => a.2.1 ≥ b.2.1)).take 10)
+    (·.length)
+  emit T "Q4" ms (jl (top.map fun (k, s, n) => s!"[{k}, {jf s}, {n}]"))
+  -- Q5: ordena por total_amount desc (nulos no fim): soma dos 1000 primeiros
+  let (ms, s5) ← bench reps (fun _ =>
+      let c := df.col "total_amount"
+      match c.argsortFast (descending := true) with
+      | none => (0 : Float)
+      | some perm => Id.run do
+        let mut s : Float := 0
+        for j in [0:min 1000 df.nrows] do
+          let i := rdU32 perm j
+          if h : i < df.nrows then
+            s := s + (c.get ⟨i, h⟩).getD 0
+        return s)
+    (fun s => s.toUInt64.toNat)
+  emit T "Q5" ms (jf s5)
+  -- Q6: mean(tip_amount / fare_amount) onde fare_amount > 0
+  let (ms, m6) ← bench reps (fun _ =>
+      let f := df.filterBy "fare_amount" (fun x => x > 0) T
+      let q := Column.zipWith (f.col "tip_amount") (f.col "fare_amount") (u := .float64) (v := .float64)
+        (fun a b => a / b) f.small
+      Column.meanF64 q T)
+    (fun o => if o.isSome then 1 else 0)
+  emit T "Q6" ms (jo m6)
+  return 0
