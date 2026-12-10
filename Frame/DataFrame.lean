@@ -50,6 +50,23 @@ def row : {σ : Schema} → {n : Nat} → Cols σ n → Fin n → Row σ
   | nil => rfl
   | cons nm c rest ih => simp only [gather, row, ih, Column.get_gather]; rfl
 
+/-- `gather` com uma tarefa por coluna (`T > 1`). -/
+@[specialize] def gatherT : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Nat → Cols σ m
+  | [], _, _, .nil, _, _, _ => .nil
+  | _ :: _, _, _, .cons nm c rest, idx, h, T =>
+    if T ≤ 1 then .cons nm (c.gather idx h) (rest.gatherT idx h T)
+    else
+      let tk := Task.spawn fun _ => c.gather idx h
+      let rest' := rest.gatherT idx h T
+      .cons nm tk.get rest'
+
+/-- O paralelismo não muda o resultado. -/
+theorem gatherT_eq {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m → Fin n) (h) (T : Nat) :
+    cs.gatherT idx h T = cs.gather idx h := by
+  induction cs with
+  | nil => rfl
+  | cons nm c rest ih => simp only [gatherT, gather, ih]; split <;> rfl
+
 def snoc : {σ : Schema} → {n : Nat} → Cols σ n → (nm : String) → {t : DType} → Column t n → Cols (σ ++ [(nm, t)]) n
   | [], _, .nil, nm, _, c => .cons nm c .nil
   | _ :: _, _, .cons k c0 rest, nm, _, c => .cons k c0 (rest.snoc nm c)
@@ -154,6 +171,15 @@ theorem row_get (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (
     (df.take idx h).row j = df.row (idx j) := by
   simp [take, row]
 
+/-- `take` com uma tarefa por coluna; igual a `take` (`takeT_eq`). -/
+@[inline] def takeT (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) (T : Nat) :
+    DataFrame σ :=
+  { nrows := m, cols := df.cols.gatherT idx h T, small := h }
+
+theorem takeT_eq (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) (T : Nat) :
+    df.takeT idx h T = df.take idx h := by
+  simp [takeT, take, Cols.gatherT_eq]
+
 /-- Índices das linhas que satisfazem `p`, em ordem. -/
 def selIdx (n : Nat) (p : Fin n → Bool) : Array (Fin n) := (Array.finRange n).filter p
 
@@ -188,6 +214,18 @@ def filter (df : DataFrame σ) (p : Row σ → Bool) : DataFrame σ :=
 /-- Filtra por uma máscara booleana (nulo conta como falso, como no polars). -/
 def filterMask (df : DataFrame σ) (mask : Column .bool df.nrows) : DataFrame σ :=
   df.filterIdx (fun i => mask.maskAt i)
+
+/-- `filterMask` com gather paralelo por coluna (`T` tarefas); igual a `filterMask`. -/
+@[inline] def filterIdxT (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) : DataFrame σ :=
+  df.takeT (fun j : Fin (selIdx df.nrows p).size => (selIdx df.nrows p)[j])
+    (by have := selIdx_size_le df.nrows p; have := df.small; omega) T
+
+def filterMaskT (df : DataFrame σ) (mask : Column .bool df.nrows) (T : Nat) : DataFrame σ :=
+  df.filterIdxT (fun i => mask.maskAt i) T
+
+theorem filterMaskT_eq (df : DataFrame σ) (mask : Column .bool df.nrows) (T : Nat) :
+    df.filterMaskT mask T = df.filterMask mask := by
+  simp only [filterMaskT, filterIdxT, filterMask, filterIdx, takeT_eq]
 
 /-- O que `filterMask` significa: mantém as linhas onde a máscara é `some true`. -/
 theorem filterMask_spec (df : DataFrame σ) (mask : Column .bool df.nrows) :

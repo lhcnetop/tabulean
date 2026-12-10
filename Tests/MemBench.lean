@@ -147,31 +147,37 @@ def main (args : List String) : IO UInt32 := do
     let df := mkMain n h
     let rt := mkRight n h
     let ts := if tmax ≤ 1 then [1] else [1, tmax]
-    -- filtros
-    if want "filter_gt" then
-      let (ns, r) ← timeBest reps fun _ => pure <|
-        df.filterMask (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
-      report "filter_gt" 1 ns r.nrows (dfCS r)
-    if want "mask_gt" then
-      let (ns, r) ← timeBest reps fun _ => pure <|
-        (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
-      report "mask_gt" 1 ns n (dfCS ((DataFrame.empty n h).withColumn "m" r))
-    if want "sel_gt" then
-      let m := (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
-      let (ns, r) ← timeBest reps fun _ => pure <| DataFrame.selIdx n (fun i => m.maskAt i)
-      report "sel_gt" 1 ns r.size {}
-    if want "filter_eq" then
-      let (ns, r) ← timeBest reps fun _ => pure <|
-        df.filterMask (Column.map (df.col "g") (u := .bool) (fun x => x == 42) df.small)
-      report "filter_eq" 1 ns r.nrows (dfCS r)
-    -- take (permutação)
-    if want "take" then
-      let perm : Array (Fin n) := Array.ofFn fun (j : Fin n) => ⟨(j.val * 7919) % n, Nat.mod_lt _ (by have := j.isLt; omega)⟩
-      have hp : perm.size = n := by simp [perm]
-      let (ns, r) ← timeBest reps fun _ => pure <|
-        df.take (m := n) (fun j => perm[j.val]'(by rw [hp]; exact j.isLt)) h
-      report "take" 1 ns r.nrows (dfCS r)
-    -- ordenação
+    -- filtros, take, sort
+    for T in ts do
+      if want "filter_gt" then
+        let (ns, r) ← timeBest reps fun _ => pure <|
+          df.filterMaskT (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small) T
+        report "filter_gt" T ns r.nrows (dfCS r)
+      if want "seltake_gt" then
+        let m := (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
+        let sel := DataFrame.selIdx n (fun i => m.maskAt i)
+        have hs : sel.size * 8 < USize.size := Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 8 (DataFrame.selIdx_size_le n _)) h
+        let (ns, r) ← timeBest reps fun _ => pure <| df.takeT (fun j : Fin sel.size => sel[j]) hs T
+        report "seltake_gt" T ns r.nrows {}
+      if want "filter_eq" then
+        let (ns, r) ← timeBest reps fun _ => pure <|
+          df.filterMaskT (Column.map (df.col "g") (u := .bool) (fun x => x == 42) df.small) T
+        report "filter_eq" T ns r.nrows (dfCS r)
+      if want "take" then
+        let perm : Array (Fin n) := Array.ofFn fun (j : Fin n) => ⟨(j.val * 7919) % n, Nat.mod_lt _ (by have := j.isLt; omega)⟩
+        have hp : perm.size = n := by simp [perm]
+        let (ns, r) ← timeBest reps fun _ => pure <|
+          df.takeT (m := n) (fun j => perm[j.val]'(by rw [hp]; exact j.isLt)) h T
+        report "take" T ns r.nrows (dfCS r)
+      if want "sort_k" then
+        let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "k" (T := T))
+        report "sort_k" T ns r.nrows (dfCS r)
+      if want "sort_x_desc" then
+        let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "x" (descending := true) (T := T))
+        report "sort_x_desc" T ns r.nrows (dfCS r)
+      if want "sort_y" then
+        let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "y" (T := T))
+        report "sort_y" T ns r.nrows (dfCS r)
     if want "sortspec_k" then
       let (ns, r) ← timeBest reps fun _ => pure (df.sortBy "k")
       report "sortspec_k" 1 ns r.nrows (dfCS r)
@@ -181,15 +187,10 @@ def main (args : List String) : IO UInt32 := do
     if want "argsort_x" then
       let (ns, r) ← timeBest reps fun _ => pure ((df.col "x").argsortFast)
       report "argsort_x" 1 ns (r.map (·.size)).get! {}
-    if want "sort_k" then
-      let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "k")
-      report "sort_k" 1 ns r.nrows (dfCS r)
-    if want "sort_x_desc" then
-      let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "x" (descending := true))
-      report "sort_x_desc" 1 ns r.nrows (dfCS r)
-    if want "sort_y" then
-      let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "y")
-      report "sort_y" 1 ns r.nrows (dfCS r)
+    if want "mask_gt" then
+      let (ns, r) ← timeBest reps fun _ => pure <|
+        (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
+      report "mask_gt" 1 ns n (dfCS ((DataFrame.empty n h).withColumn "m" r))
     -- agregações
     for T in ts do
       if want "sum_k" then
@@ -225,6 +226,16 @@ def main (args : List String) : IO UInt32 := do
       if want "groupby_p" then
         let (ns, r) ← timeBest reps fun _ => pure (groupP df T)
         report "groupby_p" T ns r.nrows (dfCS (r.sortByFast "p"))
+      if want "join_inner" then
+        let (ns, r) ← timeBest reps fun _ => pure (df.innerJoin rt "jk" "rk" T)
+        match r with
+        | some r => report "join_inner" T ns r.nrows (dfCS r)
+        | none => IO.println "join_inner falhou"
+      if want "join_left" then
+        let (ns, r) ← timeBest reps fun _ => pure (df.leftJoin rt "jk" "rk" T)
+        match r with
+        | some r => report "join_left" T ns r.nrows (dfCS r)
+        | none => IO.println "join_left falhou"
     -- map / zipWith
     if want "map_x" then
       let (ns, r) ← timeBest reps fun _ => pure <|
@@ -234,7 +245,6 @@ def main (args : List String) : IO UInt32 := do
       let (ns, r) ← timeBest reps fun _ => pure <|
         Column.zipWith (df.col "x") (df.col "y") (v := .float64) (fun x y => x + y) df.small
       report "zip_xy" 1 ns n (dfCS ((DataFrame.empty n h).withColumn "m" r))
-    let _ := rt
     return 0
   else
     IO.eprintln "n grande demais"; return 1

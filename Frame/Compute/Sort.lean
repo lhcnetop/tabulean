@@ -169,18 +169,18 @@ namespace DataFrame
 variable {σ : Schema}
 
 /-- Linhas na ordem dada por uma permutação em `UInt32` (índices fora de faixa viram 0). -/
-@[inline] def takePerm (df : DataFrame σ) (perm : ByteArray) : DataFrame σ :=
-  df.take (m := df.nrows) (fun j =>
+@[inline] def takePerm (df : DataFrame σ) (perm : ByteArray) (T : Nat := 1) : DataFrame σ :=
+  df.takeT (m := df.nrows) (fun j =>
     let v := (rd32 perm (USize.ofNat j.val)).toNat
-    if h : v < df.nrows then ⟨v, h⟩ else ⟨0, Nat.lt_of_le_of_lt (Nat.zero_le _) j.isLt⟩) df.small
+    if h : v < df.nrows then ⟨v, h⟩ else ⟨0, Nat.lt_of_le_of_lt (Nat.zero_le _) j.isLt⟩) df.small T
 
 /-- Ordenação estável por uma coluna, nulos no fim — radix sort para tipos numéricos
 (cai em `sortBy` para os demais). Mesmo resultado de `sortBy` (teste diferencial; ver
 dívida de prova no topo do arquivo). -/
-def sortByFast (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (descending : Bool := false) :
-    DataFrame σ :=
+def sortByFast (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (descending : Bool := false)
+    (T : Nat := 1) : DataFrame σ :=
   match (df.col nm).argsortFast descending with
-  | some perm => df.takePerm perm
+  | some perm => df.takePerm perm T
   | none => df.sortBy nm descending
 
 end DataFrame

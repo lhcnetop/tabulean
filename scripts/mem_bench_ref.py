@@ -330,7 +330,7 @@ def main():
             if chk != "ok":
                 bad += 1
                 print(f"<!-- {op}: lean={L1} refs={refs} LN={LN} -->", file=sys.stderr)
-        print(f"| {op} | {ms(L1)} | {ms(LN) if LN and Tn != 1 else "-"} | {ms(refs[0])} | {ms(refs[1])} | "
+        print(f"| {op} | {ms(L1)} | {ms(LN) if LN and Tn != 1 else '-'} | {ms(refs[0])} | {ms(refs[1])} | "
               f"{ms(refs[2])} | {ms(refs[3])} | {chk} |")
     if bad:
         print(f"\n{bad} operação(ões) com checksum diferente!")

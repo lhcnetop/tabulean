@@ -18,3 +18,6 @@ lean_exe «col-prof» where
 
 lean_exe «mem-bench» where
   root := `Tests.MemBench
+
+lean_exe «mem-check» where
+  root := `Tests.MemCheck
