@@ -20,6 +20,16 @@ lake build && lake build frame-tests && .lake/build/bin/frame-tests
 | `Frame.Parquet` | leitor Parquet: PLAIN/dicionário/RLE-bool, páginas V1/V2, nulos (maxDef ≤ 1), snappy em Lean puro, uma `Task` por coluna; `Parquet.read σ path` valida nomes e tipos contra `σ` | — (decodificação total, sem `partial`; erros viram `Except`) |
 | `Frame.Ops` | `empty`, `withColumn`, `withArray`, `head`, `sortBy` (estável, nulos por último), `map`, `zipWith`, `show'` | `get_map` |
 
+## API (frente "API", `Frame.Api`)
+
+Usamos um modelo polars-like tipado, com expressões `Expr σ t` com denotação; `select`/`withColumns`/`filterE`/`sort`/`groupBy().agg`/`join`; um LazyFrame (`Plan`) com otimizador provado; e dados checados (`Checked`, `AllRows`).
+Decisão: [docs/API-decisao.md](docs/API-decisao.md). Notas, teoremas e pontos de ligação: [NOTAS-api.md](NOTAS-api.md). Nomes: [docs/nomes.md](docs/nomes.md).
+
+```lean
+(df.filterE (col "fare_amount" >. 10.0 &&& col "passenger_count" >=. 2)).sort [desc (col "fare_amount")]
+(df.groupBy ["PULocationID"]).agg aggs![s := (col "fare_amount").sum, n := len]
+```
+
 ## Estado e próximos passos
 
 - [x] M1 núcleo: tipos, buffers, colunas, dataframe tipado, filtro com especificação provada.

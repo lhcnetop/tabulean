@@ -182,6 +182,10 @@ theorem toRows_ofRows (σ : Schema) (rs : List (Row σ)) (h : rs.length ≤ maxR
 theorem maxRows_of_small {n : Nat} (h : n * 8 < USize.size) : n ≤ maxRows := by
   unfold maxRows; omega
 
+/-- Troca o schema por um igual por definição — normaliza p.ex. `[] ++ [a] ++ [b]` (vindo de
+`withColumn`/`withArray`) para `[a, b]`, que as instâncias de schema sabem percorrer. -/
+def as (τ : Schema) (df : DataFrame σ) (h : σ = τ := by rfl) : DataFrame τ := h ▸ df
+
 theorem length_toRows (df : DataFrame σ) : df.toRows.length = df.nrows := by simp [toRows]
 
 end DataFrame

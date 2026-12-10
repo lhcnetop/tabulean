@@ -31,7 +31,36 @@ def dumpDF {σ : Schema} [DumpRow σ] (name : String) (df : DataFrame σ) : IO U
   IO.println ("|".intercalate df.columnNames)
   for r in df.toRows do IO.println ("|".intercalate (DumpRow.dump r))
 
+def medir {α : Type} (label : String) (f : Unit → α) (sz : α → Nat) : IO Unit := do
+  let t0 ← IO.monoNanosNow
+  let r := f ()
+  let n := sz r
+  let t1 ← IO.monoNanosNow
+  IO.println s!"{label}: {(t1 - t0) / 1000000} ms ({n})"
+
+/-- Medições grosseiras das versões de referência (1M linhas). -/
+def bench : IO Unit := do
+  let n := 1000000
+  let xs : Array (Option Int64) := Array.ofFn (n := n) fun i => some (Int64.ofNat ((i.val * 7919) % 1000003))
+  let gs : Array (Option Int64) := Array.ofFn (n := n) fun i => some (Int64.ofNat (i.val % 50))
+  let fs : Array (Option Float) := Array.ofFn (n := n) fun i => some (Float.ofNat ((i.val * 31) % 997) / 7.0)
+  let .ok d1 := (DataFrame.empty n).withArray "k" .int64 xs | return
+  let .ok d2 := d1.withArray "g" .int64 gs | return
+  let .ok df := d2.withArray "x" .float64 fs | return
+  -- `withArray` produz `[] ++ [...] ++ ...`; normaliza para uma lista literal:
+  let df := df.as [("k", .int64), ("g", .int64), ("x", .float64)]
+  medir "filterE (k % 2 == 0)" (fun _ => df.filterE ((col "k" % 2) ==. 0)) (·.nrows)
+  medir "filterMask equivalente" (fun _ =>
+    df.filterMask (Column.map (df.col "k") (u := .bool) (fun x => x % 2 == 0) df.small)) (·.nrows)
+  medir "withColumns y := x * 2.0 + 1" (fun _ => df.withColumns sel![y := col "x" * 2.0 + 1.0]) (·.nrows)
+  medir "sort [asc k]" (fun _ => df.sort [asc (col "k")]) (·.nrows)
+  medir "sortBy k (existente)" (fun _ => df.sortBy "k") (·.nrows)
+  let small := df.head' 100000
+  medir "groupBy g (50 grupos) agg sum/mean, 100k linhas" (fun _ =>
+    (small.groupBy ["g"]).agg aggs![s := (col "x").sum, m := (col "k").mean]) (·.nrows)
+
 def main (args : List String) : IO UInt32 := do
+  if args == ["--bench"] then bench; return 0
   let [taxiPath, zonesPath] := args | IO.eprintln "uso: api-tests taxi.parquet zones.parquet"; return 2
   let df ← Parquet.read Taxi taxiPath
   let zones ← Parquet.read Zones zonesPath
