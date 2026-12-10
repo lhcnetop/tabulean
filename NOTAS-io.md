@@ -1,0 +1,210 @@
+# NOTAS-io: leitura e escrita Parquet (branch `io`)
+
+Frente de I/O de disco da lib `frame`. Tudo é Lean 4 puro, sem FFI, sem `partial` e sem `sorry`. Os erros são `Except`.
+Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
+
+## Resumo
+
+- **Leitura** dos 5 arquivos NY taxi disponíveis: **checksums idênticos aos do pyarrow** nas 19 colunas.
+  - Os checksums são sensíveis à posição: nulos, Σu e Σ(i+1)·u mod 2⁶⁴; para strings, FNV-1a mais o total de bytes.
+  - Arquivos: 2023-01 GZIP; 2023-02/03 ZSTD (parquet-cpp 8 e 12); recodificados snappy com 1 e 9,4 M linhas.
+- **Descompressores em Lean puro:**
+  - GZIP/DEFLATE ~390–480 MB/s, com CRC-32 slicing-by-8 a ~2,3 GB/s.
+  - ZSTD ~360–410 MB/s (FSE, Huffman, sequências, XXH64).
+  - Snappy ~1,2–1,5 GB/s.
+- **Escritor Parquet em Lean puro:**
+  - PLAIN e dicionário (`RLE_DICTIONARY`), níveis de definição RLE/bit-packed, páginas V1 e V2;
+  - codecs UNCOMPRESSED e SNAPPY (compressor snappy próprio);
+  - estatísticas min/max/null_count e CRC-32 por página;
+  - metadados Thrift (incluindo `column_orders` e `logicalType`).
+  - Validação: **pyarrow, polars e duckdb** leem os arquivos com checksums iguais, inclusive na matriz de 72 casos de borda, e a ida e volta Lean→Lean confere.
+  - Taxi jan/2023: **538 ms em 1 thread e 101 ms em paralelo, contra 973 ms do pyarrow e 145 ms do polars.**
+- **Novos tipos** (mudança aditiva em `DType`): `utf8` (offsets int32 Arrow), `float32` e `timestamp` (micros int64).
+
+## Arquivos
+
+| Arquivo | Conteúdo |
+|---|---|
+| `Frame/IO/Bytes.lean` | leituras e escritas LE com índice `Nat` e `USize`; lema `fits` (checagem de limites só em `USize`); `lzCopy`; CRC-32 (`crc32`, `crc32Pieces`) |
+| `Frame/IO/Inflate.lean` | DEFLATE, gzip (multi-membro, CRC e ISIZE conferidos) e zlib |
+| `Frame/IO/Zstd.lean` | ZSTD (RFC 8878): frames, blocos raw/RLE/compressed, FSE, Huffman de 1 e 4 streams, repeat offsets, XXH64 |
+| `Frame/IO/Snappy.lean` | descompressor (USize, cópias curtas em 2 palavras) e compressor (guloso, hash de 2¹⁴) |
+| `Frame/IO/Kernels.lean` | kernels de leitura: híbrido RLE/bit-packed, gather de dicionário, níveis → bitmap, scatter de nulos, strings |
+| `Frame/IO/Encode.lean` | kernels de escrita: compactação de não nulos, dicionários com hash aberto (fixos e strings), híbrido, PLAIN de strings, estatísticas |
+| `Frame/IO/ParquetWrite.lean` | `Parquet.writeBytes`/`Parquet.write` com `WriteOpts` |
+| `Frame/Parquet.lean` | leitor (reescrito): footer, páginas V1/V2, codecs 0/1/2/6, tipos novos, paralelismo |
+| `Frame/Thrift.lean` | + codificador compact (`Thrift.W`) |
+| `Frame/Utf8.lean` | `StrBuf n`: coluna utf8 Arrow; `build` e o teorema `load_build` |
+| `Frame/Timestamp.lean` | `Timestamp` (micros `Int64`), conversão civil e ISO |
+| `Frame/Column.lean`, `Frame/Ops.lean` | **mudanças mínimas e aditivas** (ver "Riscos de merge") |
+| `Tests/TaxiRead.lean` (`taxi-read`) | checksums e tempos de leitura; `--phases`, `--cols`; escrita com `--write out [--v2] [--plain] [--codec 0\|1] [--rg N] [--wcols]` |
+| `Tests/ParquetCopy.lean` (`parquet-copy`) | lê qualquer Parquet plano suportado (schema vindo do arquivo) e o reescreve; confere a ida e volta Lean→Lean bit a bit |
+| `Tests/InflateCheck.lean` (`inflate-check`) | vetores .gz/.zst; `--corrupt N` aplica mutações |
+| `Tests/SnappyCheck.lean` (`snappy-check`) | ida e volta e vazão do snappy; grava `.sz` para conferência no pyarrow |
+| `Tests/KernProf.lean` (`kern-prof`) | microbenchmarks dos kernels |
+| `scripts/taxi_ref.py` | checksums de referência (pyarrow) e tempos pyarrow/polars em 1 thread e multi-thread |
+| `scripts/check_written.py` | lê o arquivo escrito com pyarrow, polars e duckdb e confere checksums e estatísticas por row group; `--bench-write` mede a escrita do pyarrow e do polars |
+| `scripts/gen_edge.py`, `scripts/edge_matrix.sh` | matriz de casos de borda do escritor |
+| `scripts/fuzz_read.py` | fuzz do leitor (mutações) |
+| `scripts/gen_gz.py`, `scripts/gen_zst.py` | geram os vetores de teste de gzip e zstd |
+
+## Benchmarks
+
+Máquina com 16 threads lógicas, Windows. Outras frentes rodavam ao mesmo tempo, então os números são o melhor de 5 a 7 execuções. Antes e depois foram medidos na mesma janela.
+Leitura = decodificação a partir do `ByteArray` já em memória; a leitura do disco leva 8–32 ms à parte. pyarrow 23 e polars 1.x, no mesmo processo Python.
+
+### Leitura (ms)
+
+| arquivo | linhas | Lean 1 thread | Lean paralelo | pyarrow 1 thread | pyarrow multi | polars 1 thread | polars multi |
+|---|---|---|---|---|---|---|---|
+| yellow 2023-01 (GZIP, 1 RG) | 3 066 766 | 372 | 61 | 308 | 57 | 169 | 45 |
+| yellow 2023-02 (ZSTD) | 2 913 955 | 387 | 59 | 177 | 50 | 93 | 34 |
+| yellow 2023-03 (ZSTD) | 3 403 766 | 456 | 68 | 208 | 57 | 107 | 39 |
+| taxi_2023_01_snappy (4 RG) | 3 066 766 | 171 | 46 | 60 | 36 | 75 | 23 |
+| taxi_2023q1_snappy (9 RG) | 9 384 487 | 642 | 199 | 208 | 114 | 235 | 69 |
+
+Só a descompressão, 1 thread / paralelo:
+
+| arquivo | 1 thread | paralelo |
+|---|---|---|
+| gzip jan | 249 ms | 29 ms |
+| zstd fev | 266 ms | 28 ms |
+| zstd mar | 313 ms | 33 ms |
+| snappy jan | 44 ms | 6,6 ms |
+| snappy Q1 | 134 ms | 19 ms |
+
+Progressão no arquivo de janeiro (GZIP), 1 thread / paralelo:
+
+| etapa | 1 thread | paralelo |
+|---|---|---|
+| primeira versão correta | 1019 ms | 163 ms |
+| cursores USize | 702 ms | 116 ms |
+| kernels fundidos | 472 ms | 90 ms |
+| decodificação direto no buffer final | ~410 ms | ~76 ms |
+| lema `fits` | 372 ms | 61 ms |
+
+No snappy de janeiro, 1 thread: 265 → 171 ms.
+
+Leituras:
+- Em paralelo, o Lean fica perto do pyarrow nos arquivos de 1 row group: 61 contra 57 ms em gzip, 59 contra 50 em zstd.
+- Em 1 thread, o Lean perde por 1,2–2,5×. O custo é a descompressão: o inflate e o zstd em Lean rodam a ~400 MB/s, contra ~1 GB/s+ em C.
+- No snappy Q1 em paralelo (199 contra 114 ms) o gargalo não é descompressão nem decodificação (ver "Limitações").
+
+### Escrita (yellow 2023-01 em memória → `ByteArray`, 3 066 766 × 19, row groups de 1 Mi linhas)
+
+| escritor | 1 thread | paralelo | tamanho |
+|---|---|---|---|
+| **Lean**, dicionário + snappy, V1 | **538 ms** | **101 ms** | 64,8 MB |
+| **Lean**, dicionário + snappy, V2 | 527 ms | 99 ms | 64,9 MB |
+| **Lean**, PLAIN, sem compressão | 391 ms | 117 ms | 454 MB |
+| pyarrow, snappy, V1 (padrão) | 973 ms | — | 62,8 MB |
+| pyarrow, snappy, V2 | 1002 ms | — | 62,8 MB |
+| pyarrow, sem compressão | 931 ms | — | 80,5 MB |
+| polars, snappy | — | 145 ms | — |
+
+Gravar no disco leva mais 30–60 ms (comprimido) ou ~250 ms (454 MB).
+Progressão do escritor Lean, dicionário + snappy, 1 thread / paralelo: 769/135 → 538/101 ms.
+- O híbrido RLE/bit-packed ficou pré-alocado e sem `push`: 64 → 3,9 ms em 3 M índices.
+- As estatísticas deixaram de usar closures (floats boxeados): 29 → 5 ms.
+
+### Codecs (vetores de teste, MB/s)
+
+| codec | Lean | pyarrow/C |
+|---|---|---|
+| inflate (texto, doubles) | 390–480 | — |
+| zstd nível 3 (texto, timestamps) | 360–410 | — |
+| snappy, descompressão | 1230–1550 | — |
+| snappy, compressão | 300–430 | 850–1700 |
+
+O compressor Lean comprime mais (texto 1,42 MB contra 1,87 MB) porque sempre estende os casamentos.
+
+## Decisões (e por quê)
+
+1. **Checagem de limites só em `USize`**, com o lema `Bytes.fits`. Esta foi a maior lição de desempenho.
+   - O padrão `if h : i.toNat + 8 ≤ a.size` (ou `a.size < USize.size`) compila para **comparações de bignum por acesso**: `USize.size` é `2^64`, que não cabe num escalar.
+   - Agora a condição é `i + 8 ≤ a.usize ∧ i ≤ i + 8` (duas comparações de máquina), e `fits` prova a partir dela o `i.toNat + 8 ≤ a.size` que `ugetUInt64LE` exige.
+   - Ganho: 1019 → 702 ms (USize) e mais ~10% (`fits`).
+   - **Aviso à frente de memória:** `Frame.Word.W32/W64.read/write` ainda usam `a.size < USize.size` e pagam esse custo.
+2. **Laços com cursores `USize` e combustível `Nat`.** Funções totais sem `termination_by` complicado, compiladas para laços C sem boxing. Ler antes de escrever evita cópias não exclusivas: o padrão `wr8 (wr8 b …) … (gb b …)` era quadrático.
+3. **Decodificação direto no buffer final**: uma `Task` por coluna percorre as páginas em ordem. A descompressão é uma `Task` por página e o dicionário uma `Task` por row group. Strings vão em fragmentos por página, montados no fim.
+   - **Tentativa rejeitada:** decodificar cada row group num buffer local, em paralelo, e concatenar no fim. Piorou: snappy Q1 em paralelo foi de 199 para 268 ms, e 1 thread de 174 para 197 ms. A cópia extra e as páginas novas custam mais que o paralelismo ganho.
+4. **Política de UTF-8:**
+   - O leitor **valida** BYTE_ARRAY/STRING: `ByteArray.validateUTF8` no buffer inteiro, mais a checagem de que nenhum valor começa num byte de continuação. Dado inválido vira erro, nunca resultado silenciosamente errado.
+   - A denotação `StrBuf.load` é com perdas (U+FFFD por byte inválido) só para ser total.
+5. **`StrBuf.build`**:
+   - Offsets por somas prefixadas, mais uma conferência em runtime (`Utf8.allFin`). Assim `load_build` é um teorema sem hipóteses extras.
+   - Se a conferência falha ou os bytes passam de 2³¹, `build` cai na forma `boxed`.
+6. **Timestamps:** só `TIMESTAMP(MICROS)` vira `.timestamp`. MILLIS e NANOS são lidos como `int64` crus; o escritor grava `MICROS, isAdjustedToUTC=false`, como o pyarrow faz para timestamps sem fuso.
+7. **Escritor:**
+   - Todas as colunas são `OPTIONAL`, como o pyarrow faz com campos anuláveis.
+   - Níveis de definição: um run RLE se a página não tem nulos; senão o **próprio bitmap Arrow** vira um run bit-packed, sem trabalho por linha. Por isso páginas e row groups têm múltiplos de 8 linhas.
+   - Dicionário por column chunk: tenta construir até `maxDictBytes` (1 MiB); se não cabe, usa PLAIN no chunk inteiro (o pyarrow troca no meio do chunk).
+   - Booleanos são sempre PLAIN.
+   - Cada column chunk é uma `Task`. As páginas viram "pedaços" (`Pieces`), copiados uma única vez para o buffer final de tamanho exato.
+   - Estatísticas: `min_value`/`max_value` com `column_orders = TypeDefinedOrder`; NaN ignorado; zeros gravados como −0.0 (min) e +0.0 (max), como recomenda a especificação; strings em ordem de bytes sem sinal.
+8. **FFI:** não usei. A diferença restante está nos codecs, ~2–3× em relação ao C. O ganho possível com zlib/zstd em C seria de ~200 ms (1 thread) por arquivo, que não pareceu "enorme" diante do custo de perder o 100% Lean.
+9. **Kernel provado do spike** (`../spike/Proven2.lean`): **não foi integrado**. Os kernels de `Kernels.lean` seguem a mesma ideia (sem `partial`, limites checados uma vez por acesso), mas sem as provas de "nunca fora dos limites" do spike. Portá-lo seria o próximo passo para o gather de dicionário de int32.
+
+## Como reproduzir
+
+Os comandos rodam a partir de `wt-io/`, com `PY` = o python do venv (sempre `-I`).
+
+```bash
+lake build taxi-read parquet-copy inflate-check snappy-check kern-prof parquet-check
+
+# leitura: checksums Lean contra pyarrow (as linhas "rows=" e "col: nulls=" têm de ser iguais)
+.lake/build/bin/taxi-read ../bench/data/yellow_tripdata_2023-01.parquet --reps 5 [--phases] [--cols]
+$PY -I scripts/taxi_ref.py ../bench/data/yellow_tripdata_2023-01.parquet --reps 5   # checksums + tempos pyarrow/polars
+
+# escrita do taxi, conferida por pyarrow/polars/duckdb (o ref vem do taxi_ref.py do original)
+.lake/build/bin/taxi-read ../bench/data/yellow_tripdata_2023-01.parquet --reps 3 --write /tmp/w.parquet [--v2] [--plain] [--codec 0]
+$PY -I scripts/check_written.py /tmp/w.parquet ref01.txt
+$PY -I scripts/check_written.py --bench-write ../bench/data/yellow_tripdata_2023-01.parquet --reps 3
+
+# casos de borda do escritor (0/1/7/8/9/1000/200003 linhas; nulos, NaN, ±0, inf, unicode,
+# colunas só de nulos, alta cardinalidade, fixtures) × 6 combinações de opções = 72 casos
+scripts/edge_matrix.sh $PY /tmp/pasta
+
+# codecs e robustez
+.lake/build/bin/inflate-check vetores/*.gz vetores/*.zst --corrupt 200
+.lake/build/bin/snappy-check vetores/*
+$PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.parquet...
+```
+
+## Robustez
+
+- **Fuzz do leitor:** 400 arquivos mutados deram 232 lidos e 168 erros `Except`, com **0 pânicos, crashes ou travamentos**.
+- **Mutações nos codecs** (`inflate-check --corrupt`): gzip detecta tudo via CRC e ISIZE.
+- **ZSTD:** detecta com o checksum XXH64 quando ele existe. O zstd do Parquet normalmente vem sem checksum, e aí algumas mutações produzem saída diferente sem erro. O teste reporta esses casos à parte.
+
+## Limitações
+
+- **Leitura:**
+  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_*, BYTE_STREAM_SPLIT, LZ4/LZ4_RAW/BROTLI, INT96, FIXED_LEN_BYTE_ARRAY/decimal, date32 ou tipos lógicos de int8/16 e uint.
+  - O leitor não confere o CRC das páginas: mutações em dados não comprimidos (ou zstd sem checksum) passam silenciosamente. É uma limitação do formato quando não há CRC.
+- **Paralelismo no Q1 snappy** (199 ms contra 114 do pyarrow e 69 do polars): o paralelismo é por coluna (19 tarefas de decodificação). A hipótese principal é o custo de faltas de página e alocação de buffers grandes no Windows (cada leitura aloca ~1,4 GB); medir com um alocador que reaproveite buffers.
+- **Escrita:**
+  - Ainda não há dicionário para booleanos, nem fallback de dicionário no meio do chunk, estatísticas por página, page index (column/offset index), bloom filters, `ARROW:schema` em key_value_metadata, gzip ou zstd.
+  - Uma coluna utf8 na forma `boxed` (rara) é convertida antes de escrever.
+- **Compressor snappy:** ~2–4× mais lento que o C.
+
+## Próximos passos
+
+1. Conferir o CRC das páginas na leitura quando o campo existe (o escritor Lean já grava).
+2. Inflate e zstd mais rápidos: decodificar vários literais por consulta de tabela e fazer o refill sem ramificação.
+3. Paralelismo dentro da coluna sem cópia extra (exige um buffer final compartilhado: estudar `ByteArray` com regiões disjuntas ou montagem por `copySlice` só onde vale).
+4. Portar o kernel provado do spike para o gather de dicionário.
+5. Escritor: zstd e gzip (compressores), fallback de dicionário por página, page index, metadados `ARROW:schema`.
+6. Arrow IPC/Feather v2 (opcional da tarefa), **não feito**.
+
+## Riscos de merge
+
+- **`Frame/Column.lean`:**
+  - `DType` ganhou três construtores no fim (`utf8 | float32 | timestamp`), com `Val`/`Store`, instâncias, `load`, `gather`, `canon` e `build`.
+  - As provas `load_gather` e `load_build` incluem `StrBuf.load_build` no `simp`.
+  - Todo `match` exaustivo sobre `DType` em outros módulos (frente de memória) precisa dos três casos novos.
+- **`Frame/Ops.lean`:** `DType.le` ganhou os três casos.
+- **Módulos novos:** `Frame/Utf8.lean` e `Frame/Timestamp.lean`, importados por `Column.lean`.
+- **`Frame.lean`:** importa `Frame.IO.ParquetWrite`.
+- **`lakefile.lean`:** novos executáveis (`inflate-check`, `taxi-read`, `kern-prof`, `snappy-check`, `parquet-copy`).
+- **Fora do meu escopo:** `Buf`, `Bitmap`, `Word` e `DataFrame` não foram tocados.
