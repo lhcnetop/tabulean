@@ -12,7 +12,7 @@ Hoje a API (`Frame/Api`) é a **especificação executável**. `filterE`, `selec
 - `sort(e).head(k)` vai para `topK`.
 
 **Questão de semântica a decidir.** Para trocar a referência pelo kernel com `@[csimp]`, é preciso uma prova `rápido = referência`. Em `Int64` e nas contagens isso é viável. Já a soma de `Float` do kernel é feita **em blocos** (como no polars, que também não soma em ordem sequencial), enquanto a especificação da API soma sequencialmente. Há três caminhos:
-1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Recomendado.**
+1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Adotado em 10/dez** (`blockSumF` em `Frame/Api/Agg.lean`; `mem-check` confere API = `groupAgg`/`sumF64` bit a bit). Próximo passo: provar `groupAgg = spec` e trocar via `@[csimp]`.
 2. Manter a especificação sequencial e oferecer o kernel como `aggFast`, só com teste diferencial.
 3. Somas exatas de `Float` (acumulador de Kahan/Neumaier ou soma exata): mais lentas e ainda sem igualdade bit a bit com o polars.
 
