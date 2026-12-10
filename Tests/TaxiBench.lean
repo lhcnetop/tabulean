@@ -93,14 +93,16 @@ def main (args : List String) : IO UInt32 := do
     | some x, some y => x ≤ y | some _, none => true | none, _ => false)
   emit T "Q2" ms (jl (rows.map fun (k, m) => s!"[{jo k}, {jo m}]"))
   -- Q3: filtro trip_distance > 5 ∧ fare_amount > 0: count, sum(tip_amount)
-  let (ms, (cnt, s)) ← bench reps (fun _ =>
+  -- kernel fundido: filtro e agregado numa passada, sem materializar as linhas filtradas
+  let (ms, r3) ← bench reps (fun _ =>
       let td := df.col "trip_distance"
       let fa := df.col "fare_amount"
-      let f := df.filterIdxT (fun i => td.validAt i && fa.validAt i &&
-        DType.load .float64 td.data i > 5 && DType.load .float64 fa.data i > 0) T
-      (f.nrows, Column.sumF64 (f.col "tip_amount") T))
-    (fun p => p.1)
-  emit T "Q3" ms s!"[{cnt}, {jf s}]"
+      let tp := df.col "tip_amount"
+      cntSumWhere (fun i => td.validAt i && fa.validAt i &&
+          DType.load .float64 td.data i > 5 && DType.load .float64 fa.data i > 0)
+        (fun i => if tp.validAt i then DType.load .float64 tp.data i else 0) T)
+    (fun p => p.cnt)
+  emit T "Q3" ms s!"[{r3.cnt}, {jf r3.sum}]"
   -- Q4: group by PULocationID: sum(total_amount), count; top 10 pela soma
   let (ms, top) ← bench reps (fun _ => Id.run do
       let some g := df.groupIdx "PULocationID" T | return []
@@ -126,11 +128,13 @@ def main (args : List String) : IO UInt32 := do
     (fun s => s.toUInt64.toNat)
   emit T "Q5" ms (jf s5)
   -- Q6: mean(tip_amount / fare_amount) onde fare_amount > 0
+  -- fundido: média de tip/fare nas linhas com fare > 0 e tip não nulo
   let (ms, m6) ← bench reps (fun _ =>
-      let f := df.filterBy "fare_amount" (fun x => x > 0) T
-      let q := Column.zipWith (f.col "tip_amount") (f.col "fare_amount") (u := .float64) (v := .float64)
-        (fun a b => a / b) f.small
-      Column.meanF64 q T)
+      let fa := df.col "fare_amount"
+      let tp := df.col "tip_amount"
+      let r := cntSumWhere (fun i => fa.validAt i && tp.validAt i && DType.load .float64 fa.data i > 0)
+        (fun i => DType.load .float64 tp.data i / DType.load .float64 fa.data i) T
+      if r.cnt == 0 then none else some (r.sum / r.cnt.toFloat))
     (fun o => if o.isSome then 1 else 0)
   emit T "Q6" ms (jo m6)
   return 0
