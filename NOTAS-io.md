@@ -118,6 +118,34 @@ Progressão do escritor Lean, dicionário + snappy, 1 thread / paralelo: 769/135
 
 O compressor Lean comprime mais (texto 1,42 MB contra 1,87 MB) porque sempre estende os casamentos.
 
+### Codecs, 2ª rodada (2026-12-10): colunas do taxi, 8 MiB cada, 1 thread
+
+Corpus: `tpep_pickup_datetime` (ts), `fare_amount` (fare), `PULocationID` (pu) como int64/f64 crus,
+comprimidos com gzip nível 6 e zstd nível 3. Referência: zlib e libzstd via Python (pyarrow).
+
+| arquivo | antes | depois | C |
+|---|---|---|---|
+| ts.gz | 24,3 ms (345 MB/s) | 20,7 ms (404) | 16,2 ms (519) |
+| fare.gz | 12,8 ms (654) | 9,6 ms (869) | 11,3 ms (743) |
+| pu.gz | 11,3 ms (743) | 7,7 ms (1083) | 8,4 ms (1004) |
+| ts.zst | 29,3 ms (286) | 21,4 ms (391) | 7,9 ms (1065) |
+| fare.zst | 19,7 ms (426) | 12,9 ms (648) | 5,8 ms (1456) |
+| pu.zst | 21,0 ms (399) | 15,9 ms (527) | 6,2 ms (1354) |
+
+O que mudou:
+- `rd64Slow`/`rd32Slow` `@[noinline]`: o caminho byte a byte perto do fim do buffer era embutido em
+  cada `rdu64` e inchava os laços (o de sequências do zstd caiu de 15 mil para 3 mil linhas de C).
+- zstd: cópia literal+match curta inline (16 bytes, como o wildcopy do libzstd) e os três campos de
+  bits extras (e as três atualizações de estado) lidos de uma só carga de 64 bits. Diagnóstico com
+  `zstd-prof`: 75–95% do tempo está nas sequências, ~11–12 ns por sequência (libzstd ≈ 5–6).
+- inflate: cópia de match curta inline e dois literais por recarga do buffer de bits.
+- CRC-32 slicing-by-16 (agora ~3 GB/s; o gzip gasta ~2,5 ms de CRC a cada 8 MiB).
+- Parquet: 8 bytes de folga no dicionário utf8; `store_and_fwd_flag` 26 → 14 ms (1 thread).
+
+Leitura do arquivo inteiro, 1 thread: gzip (jan) 376 → 327 ms, zstd (fev) 380 → 345 ms, snappy
+169 → 157 ms. O zstd ainda é ~2,5× o C; o próximo passo é o laço de sequências (pré-busca das
+tabelas, estados em registradores, menos verificações por sequência).
+
 ## Decisões (e por quê)
 
 1. **Checagem de limites só em `USize`**, com o lema `Bytes.fits`. Esta foi a maior lição de desempenho.
@@ -191,7 +219,7 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 ## Próximos passos
 
 1. Conferir o CRC das páginas na leitura quando o campo existe (o escritor Lean já grava).
-2. Inflate e zstd mais rápidos: decodificar vários literais por consulta de tabela e fazer o refill sem ramificação.
+2. zstd: laço de sequências ainda ~2,5× o libzstd (ver “Codecs, 2ª rodada”). Inflate já empata com o zlib fora de timestamps.
 3. Paralelismo dentro da coluna sem cópia extra (exige um buffer final compartilhado: estudar `ByteArray` com regiões disjuntas ou montagem por `copySlice` só onde vale).
 4. Portar o kernel provado do spike para o gather de dicionário.
 5. Escritor: zstd e gzip (compressores), fallback de dicionário por página, page index, metadados `ARROW:schema`.
