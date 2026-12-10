@@ -47,3 +47,6 @@ lean_exe «parquet-copy» where
 
 lean_exe «schema-test» where
   root := `Tests.SchemaTest
+
+lean_exe «zstd-prof» where
+  root := `Tests.ZstdProf

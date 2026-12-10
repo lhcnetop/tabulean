@@ -70,13 +70,18 @@ theorem fitsN (a : ByteArray) (i : USize) (n : Nat) (hn : n ≤ 8) (h1 : i + OfN
 theorem fits1 (a : ByteArray) (i : USize) (h : i < a.usize) : i.toNat < a.size := by
   rw [USize.lt_iff_toNat_lt] at h; have := usize_le_size a; omega
 
+/-- Caminhos lentos (perto do fim do buffer) fora de linha: embutidos, inchavam os laços
+quentes com a leitura byte a byte. -/
+@[noinline] def rd64Slow (a : ByteArray) (i : USize) : UInt64 := rd64 a i.toNat
+@[noinline] def rd32Slow (a : ByteArray) (i : USize) : UInt32 := rd32 a i.toNat
+
 @[inline] def gbu (a : ByteArray) (i : USize) : UInt8 := if h : i < a.usize then a.uget i (fits1 a i h) else 0
 @[inline] def wru8 (a : ByteArray) (i : USize) (v : UInt8) : ByteArray :=
   if h : i < a.usize then a.uset i v (fits1 a i h) else a
 @[inline] def rdu64 (a : ByteArray) (i : USize) : UInt64 :=
-  if h : i + 8 ≤ a.usize ∧ i ≤ i + 8 then a.ugetUInt64LE i (fitsN a i 8 (by decide) h.1 h.2) else rd64 a i.toNat
+  if h : i + 8 ≤ a.usize ∧ i ≤ i + 8 then a.ugetUInt64LE i (fitsN a i 8 (by decide) h.1 h.2) else rd64Slow a i
 @[inline] def rdu32 (a : ByteArray) (i : USize) : UInt32 :=
-  if h : i + 4 ≤ a.usize ∧ i ≤ i + 4 then a.ugetUInt32LE i (fitsN a i 4 (by decide) h.1 h.2) else rd32 a i.toNat
+  if h : i + 4 ≤ a.usize ∧ i ≤ i + 4 then a.ugetUInt32LE i (fitsN a i 4 (by decide) h.1 h.2) else rd32Slow a i
 @[inline] def wru64 (a : ByteArray) (i : USize) (v : UInt64) : ByteArray :=
   if h : i + 8 ≤ a.usize ∧ i ≤ i + 8 then a.usetUInt64LE i v (fitsN a i 8 (by decide) h.1 h.2) else a
 @[inline] def wru32 (a : ByteArray) (i : USize) (v : UInt32) : ByteArray :=

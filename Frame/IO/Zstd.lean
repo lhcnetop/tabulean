@@ -310,6 +310,43 @@ def readSeqTab (src : ByteArray) (p e : Nat) (kind mode : Nat) (prev : Option Se
 
 @[inline] def rd (src : ByteArray) (su : USize) (q : USize) (n : UInt64) : UInt64 := getBits src su q n
 
+/-- Três campos consecutivos (para trás) a partir de `q`: os bits `[q-64-n1, q-64)`, depois os
+`n2` abaixo, depois os `n3` abaixo, como três `rd` seguidos. Caminho rápido: uma só carga de 64
+bits (≥ 57 bits válidos abaixo de `q-64`) quando `n1+n2+n3 ≤ 56`. Campos de 0 bits valem 0. -/
+@[inline] def take3 (src : ByteArray) (su q : USize) (n1 n2 n3 : UInt64) : UInt64 × UInt64 × UInt64 :=
+  if q ≥ 128 && n1 + n2 + n3 ≤ 56 then
+    let b := q - 64
+    let j := ((b + 7) >>> 3) - 8
+    let w := rdu64 src (su + j)
+    let v := w <<< ((64 : USize) - (b - (j <<< 3))).toUInt64
+    let x1 := (v >>> (64 - n1)) &&& mask n1
+    let v := v <<< n1
+    let x2 := (v >>> (64 - n2)) &&& mask n2
+    let v := v <<< n2
+    (x1, x2, (v >>> (64 - n3)) &&& mask n3)
+  else
+    (rd src su (q - n1.toUSize) n1, rd src su (q - n1.toUSize - n2.toUSize) n2,
+     rd src su (q - n1.toUSize - n2.toUSize - n3.toUSize) n3)
+
+/-- Executa uma sequência: `ll` literais de `lit[lp..]` em `out[o..]`, depois `ml` bytes de
+`out[o+ll-off..]`. Caminho rápido (sequências curtas, o caso comum): cópias de 8 bytes sem
+chamada, podendo escrever lixo até 16 bytes além do fim, que as próximas sequências
+sobrescrevem (a saída é preenchida em ordem e tem de terminar cheia). Pré-condições
+verificadas pelo chamador: `lp + ll ≤ lit.size`, `o + ll + ml ≤ out.size`, `1 ≤ off ≤ o + ll`. -/
+@[inline] def seqCopy (lit : ByteArray) (lp : USize) (out : ByteArray) (o ll off ml : USize) : ByteArray :=
+  let o2 := o + ll
+  if ll ≤ 16 && ml ≤ 16 && off ≥ 8 && lp + 16 ≤ lit.usize && o2 + 16 ≤ out.usize && o + 16 ≤ out.usize then
+    let a := rdu64 lit lp
+    let b := rdu64 lit (lp + 8)
+    let out := wru64 (wru64 out o a) (o + 8) b
+    let c := rdu64 out (o2 - off)
+    let out := wru64 out o2 c
+    let d := rdu64 out (o2 - off + 8)
+    wru64 out (o2 + 8) d
+  else
+    let out := lit.copySlice lp.toNat out o.toNat ll.toNat false
+    lzCopyU out o2 off ml
+
 /-- Executa `fuel` sequências. Estado em argumentos; devolve o resultado só no fim. -/
 def seqLoop (src : ByteArray) (su : USize) (llT ofT mlT : ByteArray) (lit : ByteArray) (litN : USize)
     (osz : USize) (out : ByteArray) : (q : USize) → (sLL sOF sML : UInt64) → (r1 r2 r3 : USize) →
@@ -321,14 +358,13 @@ def seqLoop (src : ByteArray) (su : USize) (llT ofT mlT : ByteArray) (lit : Byte
     let eML := rdu64 mlT (sML.toUSize <<< 3)
     -- bits extras: offset, match, literais
     let ofB := (eOF >>> 24) &&& 0xff
-    let q := q - ofB.toUSize
-    let ofv := (eOF >>> 32) + rd src su q ofB
     let mlB := (eML >>> 24) &&& 0xff
-    let q := q - mlB.toUSize
-    let ml := ((eML >>> 32) + rd src su q mlB).toUSize
     let llB := (eLL >>> 24) &&& 0xff
-    let q := q - llB.toUSize
-    let ll := ((eLL >>> 32) + rd src su q llB).toUSize
+    let (xo, xm, xl) := take3 src su q ofB mlB llB
+    let q := q - (ofB + mlB + llB).toUSize
+    let ofv := (eOF >>> 32) + xo
+    let ml := ((eML >>> 32) + xm).toUSize
+    let ll := ((eLL >>> 32) + xl).toUSize
     -- offset com repetições
     let (off, r1, r2, r3) :=
       if ofv > 3 then let off := (ofv - 3).toUSize; (off, off, r1, r2)
@@ -343,20 +379,18 @@ def seqLoop (src : ByteArray) (su : USize) (llT ofT mlT : ByteArray) (lit : Byte
     else if ll > osz - o || ml > osz - o - ll then .error "zstd: saída maior que o esperado"
     else if off == 0 || off > o + ll then .error "zstd: offset inválido"
     else
-      let out := lit.copySlice lp.toNat out o.toNat ll.toNat false
-      let out := lzCopyU out (o + ll) off ml
+      let out := seqCopy lit lp out o ll off ml
       if left == 0 then .ok (out, q, r1, r2, r3, lp + ll, o + ll + ml)
       else
         -- atualiza estados: LL, ML, OF
         let nLL := (eLL >>> 16) &&& 0xff
-        let q := q - nLL.toUSize
-        let sLL := (eLL &&& 0xffff) + rd src su q nLL
         let nML := (eML >>> 16) &&& 0xff
-        let q := q - nML.toUSize
-        let sML := (eML &&& 0xffff) + rd src su q nML
         let nOF := (eOF >>> 16) &&& 0xff
-        let q := q - nOF.toUSize
-        let sOF := (eOF &&& 0xffff) + rd src su q nOF
+        let (yl, ym, yo) := take3 src su q nLL nML nOF
+        let q := q - (nLL + nML + nOF).toUSize
+        let sLL := (eLL &&& 0xffff) + yl
+        let sML := (eML &&& 0xffff) + ym
+        let sOF := (eOF &&& 0xffff) + yo
         if q < 64 then .error "zstd: stream de sequências truncado"
         else seqLoop src su llT ofT mlT lit litN osz out q sLL sOF sML r1 r2 r3 (lp + ll) (o + ll + ml) left
 
