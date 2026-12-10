@@ -76,9 +76,9 @@ def main (args : List String) : IO UInt32 := do
   emit T "Q0s" ms s!"{df.nrows}"
   -- Q1: group by VendorID: count
   let (ms, g) ← bench reps (fun _ => do
-      let g ← df.groupIdx "VendorID" T
+      let g ← df.groupLen "VendorID" T   -- agregação parcial por bloco
       let ks := g.keys (df.col "VendorID")
-      let ns := g.size T
+      let ns := g.size
       pure ((colList ks).zip (colList ns)))
     (fun o => o.map (·.length) |>.getD 0)
   let rows := (g.getD []).map (fun (k, n) => (k.getD 0, n.getD 0))
@@ -86,8 +86,8 @@ def main (args : List String) : IO UInt32 := do
   emit T "Q1" ms (jl (rows.map fun (k, n) => s!"[{k}, {n}]"))
   -- Q2: group by passenger_count: mean(total_amount)
   let (ms, g) ← bench reps (fun _ => do
-      let g ← df.groupIdx "passenger_count" T
-      pure ((colList (g.keys (df.col "passenger_count"))).zip (colList (g.meanF64 (df.col "total_amount") T))))
+      let g ← df.groupAgg "passenger_count" (df.col "total_amount") T
+      pure ((colList (g.keys (df.col "passenger_count"))).zip (colList g.mean)))
     (fun o => o.map (·.length) |>.getD 0)
   let rows := (g.getD []).mergeSort (fun a b => match a.1, b.1 with
     | some x, some y => x ≤ y | some _, none => true | none, _ => false)
@@ -105,10 +105,10 @@ def main (args : List String) : IO UInt32 := do
   emit T "Q3" ms s!"[{r3.cnt}, {jf r3.sum}]"
   -- Q4: group by PULocationID: sum(total_amount), count; top 10 pela soma
   let (ms, top) ← bench reps (fun _ => Id.run do
-      let some g := df.groupIdx "PULocationID" T | return []
+      let some g := df.groupAgg "PULocationID" (df.col "total_amount") T | return []
       let ks := colList (g.keys (df.col "PULocationID"))
-      let ss := colList (g.sumF64 (df.col "total_amount") T)
-      let ns := colList (g.size T)
+      let ss := colList g.sum
+      let ns := colList g.size
       let rows := (ks.zip (ss.zip ns)).map fun (k, s, n) => (k.getD 0, s.getD 0, n.getD 0)
       return (rows.mergeSort (fun a b => a.2.1 ≥ b.2.1)).take 10)
     (·.length)
