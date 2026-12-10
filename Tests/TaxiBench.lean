@@ -114,17 +114,9 @@ def main (args : List String) : IO UInt32 := do
     (·.length)
   emit T "Q4" ms (jl (top.map fun (k, s, n) => s!"[{k}, {jf s}, {n}]"))
   -- Q5: ordena por total_amount desc (nulos no fim): soma dos 1000 primeiros
+  -- top-k: os 1000 maiores sem ordenar a coluna (nulos ficariam no fim e somam 0)
   let (ms, s5) ← bench reps (fun _ =>
-      let c := df.col "total_amount"
-      match c.argsortFast (descending := true) with
-      | none => (0 : Float)
-      | some perm => Id.run do
-        let mut s : Float := 0
-        for j in [0:min 1000 df.nrows] do
-          let i := rdU32 perm j
-          if h : i < df.nrows then
-            s := s + (c.get ⟨i, h⟩).getD 0
-        return s)
+      (Column.topKF64 (df.col "total_amount") 1000 T).foldl (· + ·) 0)
     (fun s => s.toUInt64.toNat)
   emit T "Q5" ms (jf s5)
   -- Q6: mean(tip_amount / fare_amount) onde fare_amount > 0
