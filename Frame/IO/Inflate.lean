@@ -150,6 +150,16 @@ structure St where
 @[inline] def take (s : St) (n : UInt64) : UInt64 × St :=
   (s.bb &&& ((1 <<< n) - 1), { s with bb := s.bb >>> n, bc := s.bc - n })
 
+/-- Cópia LZ77 com caminho rápido para matches curtos e distantes (o caso comum): duas
+cópias de 8 bytes sem chamada (pode escrever lixo até `o+16`, sobrescrito depois). -/
+@[inline] def matchCopy (out : ByteArray) (o d l : USize) : ByteArray :=
+  if l ≤ 16 && d ≥ 8 && o + 16 ≤ out.usize && o ≤ o + 16 then
+    let a := rdu64 out (o - d)
+    let out := wru64 out o a
+    let b := rdu64 out (o - d + 8)
+    wru64 out (o + 8) b
+  else lzCopyU out o d l
+
 /-- Laço de um bloco Huffman; estado desmontado em argumentos `USize`/`UInt64` (sem
 alocação por símbolo). `p` = próximo byte a carregar, `o` = bytes escritos. -/
 def huffLoop (src : ByteArray) (lit dist : Huff) (osz : USize) : (fuel : Nat) → (p : USize) → (bb bc : UInt64) →
@@ -165,7 +175,18 @@ def huffLoop (src : ByteArray) (lit dist : Huff) (osz : USize) : (fuel : Nat) �
     let kind := (e >>> 5) &&& 7
     if kind == 0 then
       if h : o < out.usize then
-        huffLoop src lit dist osz fuel p (bb >>> len) (bc - len) (out.uset o (e >>> 16).toUInt8 (fits1 out o h)) (o + 1)
+        let out := out.uset o (e >>> 16).toUInt8 (fits1 out o h)
+        let bb := bb >>> len
+        let bc := bc - len
+        -- segundo literal sem recarregar: restam ≥ 56 - 15 = 41 bits, o bastante para um código
+        let e2 := look lit bb
+        let len2 := (e2 &&& 31).toUInt64
+        if (e2 >>> 5) &&& 7 == 0 then
+          if h2 : o + 1 < out.usize then
+            huffLoop src lit dist osz fuel p (bb >>> len2) (bc - len2)
+              (out.uset (o + 1) (e2 >>> 16).toUInt8 (fits1 out (o + 1) h2)) (o + 2)
+          else huffLoop src lit dist osz fuel p bb bc out (o + 1)
+        else huffLoop src lit dist osz fuel p bb bc out (o + 1)
       else .error "inflate: saída maior que o esperado"
     else if kind == 1 then
       let bb1 := bb >>> len
@@ -181,7 +202,7 @@ def huffLoop (src : ByteArray) (lit dist : Huff) (osz : USize) : (fuel : Nat) �
       let bb4 := bb3 >>> dex
       if d > o then .error "inflate: distância antes do início da saída"
       else if l > osz - o then .error "inflate: saída maior que o esperado"
-      else huffLoop src lit dist osz fuel p bb4 (bc - (len + ex + dlen + dex)) (lzCopyU out o d l) (o + l)
+      else huffLoop src lit dist osz fuel p bb4 (bc - (len + ex + dlen + dex)) (matchCopy out o d l) (o + l)
     else if kind == 2 then .ok { p := p.toNat, bb := bb >>> len, bc := bc - len, out, o := o.toNat }
     else .error "inflate: código Huffman inválido"
 
