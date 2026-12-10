@@ -201,7 +201,9 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
   if t == .utf8 then
     let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
     let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
-      (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate tot 0) false dp.n
+      (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate (tot + 8) 0) false dp.n
+    -- 8 bytes de folga (zeros, UTF-8 válido): `copyBytes` lê sempre uma palavra inteira do
+    -- dicionário; sem a folga, dicionários pequenos caíam na leitura byte a byte em toda linha.
     checkUtf8 data bad
     pure { vals := data, offs, n := dp.n }
   else
