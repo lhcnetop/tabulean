@@ -1,0 +1,95 @@
+"""Valida um Parquet escrito pelo Lean: lê com pyarrow, polars e duckdb e compara os
+checksums (os mesmos de taxi_ref.py) com um arquivo de referência.
+
+uso: python -I scripts/check_written.py escrito.parquet ref.txt
+     python -I scripts/check_written.py --bench-write original.parquet [--reps N]
+       (tempo de escrita do pyarrow: snappy+dicionário e sem compressão, V1 e V2)
+"""
+import sys, os, io, time, importlib.util
+import pyarrow as pa, pyarrow.parquet as pq
+
+
+def load_checksums():
+    # reaproveita a função de taxi_ref.py sem executar main()
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxi_ref.py"), encoding="utf-8").read()
+    src = src.replace("\nmain()", "\n")
+    ns = {}
+    exec(compile(src, "taxi_ref.py", "exec"), ns)
+    return ns["checksums"], ns["best"]
+
+checksums, best = load_checksums()
+
+def norm(lines):
+    return [l for l in lines if l.startswith("rows=") or ": nulls=" in l]
+
+def main():
+    if sys.argv[1] == "--bench-write":
+        path = sys.argv[2]
+        reps = int(sys.argv[sys.argv.index("--reps") + 1]) if "--reps" in sys.argv else 3
+        t = pq.read_table(path)
+        pa.set_cpu_count(os.cpu_count())
+        for comp in ["snappy", "none"]:
+            for ver in ["1.0", "2.0"]:
+                def w():
+                    b = io.BytesIO()
+                    pq.write_table(t, b, compression=comp, data_page_version=ver, row_group_size=1 << 20)
+                    return b
+                ms = best(w, reps)
+                print(f"pyarrow escrita compression={comp} page V{ver[0]}: {ms:.1f} ms, {len(w().getvalue())} B")
+        import polars as pl
+        df = pl.from_arrow(t)
+        ms = best(lambda: df.write_parquet(io.BytesIO(), compression="snappy"), reps)
+        print(f"polars escrita snappy: {ms:.1f} ms")
+        return
+    path, ref = sys.argv[1], sys.argv[2]
+    want = norm(open(ref, encoding="utf-8").read().splitlines())
+    import polars as pl, duckdb
+    readers = {
+        "pyarrow": lambda: pq.read_table(path),
+        "polars": lambda: pl.read_parquet(path).to_arrow(),
+        "duckdb": lambda: duckdb.sql(f"select * from read_parquet('{path}')").arrow(),
+    }
+    bad = 0
+    for nm, f in readers.items():
+        try:
+            t = f()
+            if hasattr(t, "read_all"):
+                t = t.read_all()
+            got = [f"rows={t.num_rows}"] + checksums(t)
+        except Exception as e:
+            print(f"{nm}: ERRO {e}"); bad += 1; continue
+        if got == want:
+            print(f"{nm}: CHECKSUMS OK")
+        else:
+            bad += 1
+            print(f"{nm}: CHECKSUMS DIFEREM")
+            for a, b in zip(got, want):
+                if a != b: print("   lido:", a, "\n   ref: ", b)
+    # estatísticas de todos os row groups conferidas contra pyarrow.compute
+    import pyarrow.compute as pc
+    pf = pq.ParquetFile(path)
+    md = pf.metadata
+    sbad = 0
+    for g in range(md.num_row_groups):
+        tg = pf.read_row_group(g)
+        for i in range(md.num_columns):
+            st = md.row_group(g).column(i).statistics
+            col = tg.column(i)
+            mm = pc.min_max(col)
+            lo, hi = mm["min"].as_py(), mm["max"].as_py()
+            if st is None or st.null_count != col.null_count or (lo is not None and (not st.has_min_max or st.min != lo or st.max != hi)):
+                sbad += 1
+                print(f"  estatística errada rg={g} {tg.column_names[i]}: arquivo={st and (st.min, st.max, st.null_count)} real={(lo, hi, col.null_count)}")
+    print("estatísticas (min/max/null_count) por row group:", "OK" if sbad == 0 else f"{sbad} ERRADAS")
+    bad += sbad
+    # metadados: encodings do primeiro row group
+    rg = md.row_group(0)
+    print(f"row groups={md.num_row_groups}; created_by={md.created_by}")
+    for i in range(rg.num_columns):
+        c = rg.column(i); st = c.statistics
+        print(f"  {c.path_in_schema}: {c.compression} {c.encodings} comp={c.total_compressed_size} "
+              f"min={st.min if st and st.has_min_max else None} max={st.max if st and st.has_min_max else None} "
+              f"nulls={st.null_count if st else None}")
+    sys.exit(1 if bad else 0)
+
+main()

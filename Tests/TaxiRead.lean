@@ -112,6 +112,32 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
   let s ← bestOf reps (run false)
   IO.println s!"Lean 1 thread: {ms s} ms; Lean paralelo: {ms p} ms (melhor de {reps}, decodificação a partir do ByteArray)"
   if args.contains "--phases" then phases bs
+  -- escrita: --write saida.parquet [--v2] [--plain] [--codec 0|1] [--rg N]
+  if let some out := ((args.dropWhile (· != "--write")).drop 1).head? then
+    let codec := ((args.dropWhile (· != "--codec")).drop 1).head?.bind String.toNat? |>.getD 1
+    let rg := ((args.dropWhile (· != "--rg")).drop 1).head?.bind String.toNat? |>.getD 1048576
+    let o : Parquet.WriteOpts := { codec, pageV2 := args.contains "--v2", dictionary := !args.contains "--plain",
+                                   rowGroupRows := rg }
+    let wb := Parquet.writeBytes df o
+    let wp ← bestOf reps fun _ => do
+      let z ← IO.monoNanosNow   -- impede que o termo seja içado para fora do laço
+      let b := Parquet.writeBytes df { o with maxDictBytes := o.maxDictBytes + z % 1 }
+      if b.size == 0 then IO.println "vazio"
+    let ws ← bestOf reps fun _ => do
+      let z ← IO.monoNanosNow
+      let b := Parquet.writeBytes df { o with parallel := false, maxDictBytes := o.maxDictBytes + z % 1 }
+      if b.size == 0 then IO.println "vazio"
+    let t2 ← IO.monoNanosNow
+    IO.FS.writeBinFile out wb
+    let t3 ← IO.monoNanosNow
+    IO.println s!"escrita Lean (codec={codec} v2={o.pageV2} dict={o.dictionary}): {wb.size} B; 1 thread: {ms ws} ms; paralelo: {ms wp} ms; gravação em disco: {ms (t3 - t2)} ms"
+    -- ida e volta Lean → Lean
+    match Parquet.readBytes σ wb with
+    | .error e => IO.println s!"ida-e-volta: ERRO {e}"; return 1
+    | .ok d2 =>
+      let a := statsAll df.cols
+      let b := statsAll d2.cols
+      IO.println (if a == b && d2.nrows == df.nrows then "ida-e-volta Lean→Lean: CHECKSUMS OK" else "ida-e-volta Lean→Lean: DIFEREM")
   if args.contains "--cols" then
     for (nm, t) in σ do
       let ns ← bestOf reps fun _ => do
