@@ -24,6 +24,29 @@ theorem getElem_set!' (a : ByteArray) (i j : Nat) (v : UInt8) (hj : j < (a.set! 
 theorem lt_eq_false {a b : Nat} (h : b ≤ a) : (a < b) = False := by simp; omega
 theorem sub_lt_eq {a b c : Nat} (h : b ≤ a) : (a - b < c) = (a < b + c) := by simp; omega
 
+theorem uget_congr_UInt32 (a : ByteArray) {j k : USize} (e : j = k) (h1 h2) :
+    a.ugetUInt32LE j h1 = a.ugetUInt32LE k h2 := by subst e; rfl
+theorem uset_congr_UInt32 (a : ByteArray) (v : UInt32) {j k : USize} (e : j = k) (h1 h2) :
+    a.usetUInt32LE j v h1 = a.usetUInt32LE k v h2 := by subst e; rfl
+theorem uget_congr_UInt64 (a : ByteArray) {j k : USize} (e : j = k) (h1 h2) :
+    a.ugetUInt64LE j h1 = a.ugetUInt64LE k h2 := by subst e; rfl
+theorem uset_congr_UInt64 (a : ByteArray) (v : UInt64) {j k : USize} (e : j = k) (h1 h2) :
+    a.usetUInt64LE j v h1 = a.usetUInt64LE k v h2 := by subst e; rfl
+
+/-! ### Aritmética de índices `USize` sem estouro (para os laços rápidos) -/
+
+theorem usize_toNat_mul_lt (a b : USize) (h : a.toNat * b.toNat < USize.size) : (a * b).toNat = a.toNat * b.toNat := by
+  rw [USize.toNat_mul]; exact Nat.mod_eq_of_lt h
+theorem usize_toNat_add_lt (a b : USize) (h : a.toNat + b.toNat < USize.size) : (a + b).toNat = a.toNat + b.toNat := by
+  rw [USize.toNat_add]; exact Nat.mod_eq_of_lt h
+theorem usize_toNat_succ (k n : USize) (h : k < n) : (k + 1).toNat = k.toNat + 1 := by
+  have h1 := USize.lt_iff_toNat_lt.mp h; have := n.toNat_lt_size
+  rw [usize_toNat_add_lt _ _ (by simp; omega)]; simp
+theorem usize_toNat_mulc (i : USize) (c : Nat) (hc : c < 2^32) (h : i.toNat * c < USize.size) :
+    (i * USize.ofNat c).toNat = i.toNat * c := by
+  have hc' : (USize.ofNat c).toNat = c := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le hc USize.le_size)
+  rw [usize_toNat_mul_lt _ _ (by rw [hc']; exact h), hc']
+
 /-- Remontagem little-endian de um `UInt32` a partir dos seus bytes (prova bit a bit, sem axiomas nativos). -/
 theorem reassemble_UInt32 (v : UInt32) : (v.toUInt8.toUInt32 ||| (v >>> 8).toUInt8.toUInt32 <<< 8 ||| (v >>> 16).toUInt8.toUInt32 <<< 16 ||| (v >>> 24).toUInt8.toUInt32 <<< 24) = v := by
   apply UInt32.eq_of_toBitVec_eq
@@ -128,6 +151,29 @@ theorem read_write_ne (a : ByteArray) (i j : Nat) (v : UInt32) (hij : i ≠ j) :
     · rfl
   · rfl
 
+/-- Leitura rápida: índice de palavra `USize`, limites provados pelo chamador (sem teste em runtime). -/
+@[inline] def uread (a : ByteArray) (i : USize) (h : i.toNat * 4 + 4 ≤ a.size ∧ a.size < USize.size) : UInt32 :=
+  a.ugetUInt32LE (i * USize.ofNat 4) (by rw [usize_toNat_mulc _ _ (by decide) (by omega)]; exact h.1)
+
+@[inline] def uwrite (a : ByteArray) (i : USize) (v : UInt32) (h : i.toNat * 4 + 4 ≤ a.size ∧ a.size < USize.size) : ByteArray :=
+  a.usetUInt32LE (i * USize.ofNat 4) v (by rw [usize_toNat_mulc _ _ (by decide) (by omega)]; exact h.1)
+
+theorem uidx_eq (i : USize) (h : i.toNat * 4 + 4 ≤ USize.size) : USize.ofNat (i.toNat * 4) = i * USize.ofNat 4 := by
+  apply USize.toNat_inj.mp
+  rw [usize_toNat_mulc _ _ (by decide) (by omega), toNat_ofNat_lt (by omega)]
+
+theorem uread_eq (a : ByteArray) (i : USize) (h : i.toNat * 4 + 4 ≤ a.size ∧ a.size < USize.size) :
+    uread a i h = read a i.toNat := by
+  unfold uread read; rw [dif_pos h]
+  have e := uidx_eq i (by omega)
+  exact uget_congr_UInt32 a e.symm _ _
+
+theorem uwrite_eq (a : ByteArray) (i : USize) (v : UInt32) (h : i.toNat * 4 + 4 ≤ a.size ∧ a.size < USize.size) :
+    uwrite a i v h = write a i.toNat v := by
+  unfold uwrite write; rw [dif_pos h]
+  have e := uidx_eq i (by omega)
+  exact uset_congr_UInt32 a v e.symm _ _
+
 end W32
 
 namespace W64
@@ -218,11 +264,35 @@ theorem read_write_ne (a : ByteArray) (i j : Nat) (v : UInt64) (hij : i ≠ j) :
     · rfl
   · rfl
 
+/-- Leitura rápida: índice de palavra `USize`, limites provados pelo chamador (sem teste em runtime). -/
+@[inline] def uread (a : ByteArray) (i : USize) (h : i.toNat * 8 + 8 ≤ a.size ∧ a.size < USize.size) : UInt64 :=
+  a.ugetUInt64LE (i * USize.ofNat 8) (by rw [usize_toNat_mulc _ _ (by decide) (by omega)]; exact h.1)
+
+@[inline] def uwrite (a : ByteArray) (i : USize) (v : UInt64) (h : i.toNat * 8 + 8 ≤ a.size ∧ a.size < USize.size) : ByteArray :=
+  a.usetUInt64LE (i * USize.ofNat 8) v (by rw [usize_toNat_mulc _ _ (by decide) (by omega)]; exact h.1)
+
+theorem uidx_eq (i : USize) (h : i.toNat * 8 + 8 ≤ USize.size) : USize.ofNat (i.toNat * 8) = i * USize.ofNat 8 := by
+  apply USize.toNat_inj.mp
+  rw [usize_toNat_mulc _ _ (by decide) (by omega), toNat_ofNat_lt (by omega)]
+
+theorem uread_eq (a : ByteArray) (i : USize) (h : i.toNat * 8 + 8 ≤ a.size ∧ a.size < USize.size) :
+    uread a i h = read a i.toNat := by
+  unfold uread read; rw [dif_pos h]
+  have e := uidx_eq i (by omega)
+  exact uget_congr_UInt64 a e.symm _ _
+
+theorem uwrite_eq (a : ByteArray) (i : USize) (v : UInt64) (h : i.toNat * 8 + 8 ≤ a.size ∧ a.size < USize.size) :
+    uwrite a i v h = write a i.toNat v := by
+  unfold uwrite write; rw [dif_pos h]
+  have e := uidx_eq i (by omega)
+  exact uset_congr_UInt64 a v e.symm _ _
+
 end W64
 
 /-- Uma palavra de largura fixa armazenável em bytes, com as leis de leitura após escrita. -/
 class Word (α : Type) where
   width : Nat
+  width_pos : 0 < width
   zero : α
   read : ByteArray → Nat → α
   write : ByteArray → Nat → α → ByteArray
@@ -230,23 +300,38 @@ class Word (α : Type) where
   read_write_self (a : ByteArray) (i : Nat) (v : α) :
     (i + 1) * width ≤ a.size → a.size < USize.size → read (write a i v) i = v
   read_write_ne (a : ByteArray) (i j : Nat) (v : α) : i ≠ j → read (write a i v) j = read a j
+  /-- Versões rápidas (índice `USize`, sem teste de limites em runtime), iguais às de especificação. -/
+  uread (a : ByteArray) (i : USize) : i.toNat * width + width ≤ a.size ∧ a.size < USize.size → α
+  uwrite (a : ByteArray) (i : USize) (v : α) : i.toNat * width + width ≤ a.size ∧ a.size < USize.size → ByteArray
+  uread_eq (a : ByteArray) (i : USize) (h) : uread a i h = read a i.toNat
+  uwrite_eq (a : ByteArray) (i : USize) (v : α) (h) : uwrite a i v h = write a i.toNat v
 
 instance : Word UInt32 where
   width := 4
+  width_pos := by decide
   zero := 0
   read := W32.read
   write := W32.write
   size_write := W32.size_write
   read_write_self := W32.read_write_self
   read_write_ne := W32.read_write_ne
+  uread := W32.uread
+  uwrite := W32.uwrite
+  uread_eq := W32.uread_eq
+  uwrite_eq := W32.uwrite_eq
 
 instance : Word UInt64 where
   width := 8
+  width_pos := by decide
   zero := 0
   read := W64.read
   write := W64.write
   size_write := W64.size_write
   read_write_self := W64.read_write_self
   read_write_ne := W64.read_write_ne
+  uread := W64.uread
+  uwrite := W64.uwrite
+  uread_eq := W64.uread_eq
+  uwrite_eq := W64.uwrite_eq
 
 end Frame

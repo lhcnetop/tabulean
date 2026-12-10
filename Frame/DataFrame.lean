@@ -1,4 +1,5 @@
 import Frame.Column
+import Frame.Compute.Loop
 
 /-! `DataFrame σ`: colunas Arrow com o schema no tipo.
 
@@ -39,7 +40,7 @@ def row : {σ : Schema} → {n : Nat} → Cols σ n → Fin n → Row σ
   | [], _, .nil, _ => ()
   | _ :: _, _, .cons _ c rest, i => (c.get i, rest.row i)
 
-def gather : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Cols σ m
+@[specialize] def gather : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Cols σ m
   | [], _, _, .nil, _, _ => .nil
   | _ :: _, _, _, .cons nm c rest, idx, h => .cons nm (c.gather idx h) (rest.gather idx h)
 
@@ -48,6 +49,23 @@ def gather : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) �
   induction cs with
   | nil => rfl
   | cons nm c rest ih => simp only [gather, row, ih, Column.get_gather]; rfl
+
+/-- `gather` com uma tarefa por coluna (`T > 1`). -/
+@[specialize] def gatherT : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Nat → Cols σ m
+  | [], _, _, .nil, _, _, _ => .nil
+  | _ :: _, _, _, .cons nm c rest, idx, h, T =>
+    if T ≤ 1 then .cons nm (c.gather idx h) (rest.gatherT idx h T)
+    else
+      let tk := Task.spawn fun _ => c.gather idx h
+      let rest' := rest.gatherT idx h T
+      .cons nm tk.get rest'
+
+/-- O paralelismo não muda o resultado. -/
+theorem gatherT_eq {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m → Fin n) (h) (T : Nat) :
+    cs.gatherT idx h T = cs.gather idx h := by
+  induction cs with
+  | nil => rfl
+  | cons nm c rest ih => simp only [gatherT, gather, ih]; split <;> rfl
 
 def snoc : {σ : Schema} → {n : Nat} → Cols σ n → (nm : String) → {t : DType} → Column t n → Cols (σ ++ [(nm, t)]) n
   | [], _, .nil, nm, _, c => .cons nm c .nil
@@ -146,12 +164,21 @@ theorem row_get (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (
     (df.row i).get nm = (df.col nm).get i := HasCol.rowGet_row _ _
 
 /-- Reordena/seleciona linhas por índices (o `take` do Arrow). -/
-def take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) : DataFrame σ :=
+@[inline] def take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) : DataFrame σ :=
   { nrows := m, cols := df.cols.gather idx h, small := h }
 
 @[simp] theorem row_take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) (j : Fin m) :
     (df.take idx h).row j = df.row (idx j) := by
   simp [take, row]
+
+/-- `take` com uma tarefa por coluna; igual a `take` (`takeT_eq`). -/
+@[inline] def takeT (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) (T : Nat) :
+    DataFrame σ :=
+  { nrows := m, cols := df.cols.gatherT idx h T, small := h }
+
+theorem takeT_eq (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) (T : Nat) :
+    df.takeT idx h T = df.take idx h := by
+  simp [takeT, take, Cols.gatherT_eq]
 
 /-- Índices das linhas que satisfazem `p`, em ordem. -/
 def selIdx (n : Nat) (p : Fin n → Bool) : Array (Fin n) := (Array.finRange n).filter p
@@ -160,8 +187,24 @@ theorem selIdx_size_le (n : Nat) (p : Fin n → Bool) : (selIdx n p).size ≤ n 
   unfold selIdx
   exact Nat.le_trans (Array.size_filter_le) (by simp)
 
+/-- Versão rápida de `selIdx`: um único laço (`foldR` → contador `USize`) com `push`. -/
+@[inline] def selIdxF (n : Nat) (p : Fin n → Bool) : Array (Fin n) :=
+  foldR (fun arr i => if p i then arr.push i else arr) 0 n (Array.emptyWithCapacity n)
+
+theorem foldl_push_filter {α : Type} (p : α → Bool) (l : List α) (acc : Array α) :
+    (l.foldl (fun arr i => if p i then arr.push i else arr) acc).toList = acc.toList ++ l.filter p := by
+  induction l generalizing acc with
+  | nil => simp
+  | cons x xs ih => by_cases hx : p x <;> simp [hx, ih]
+
+@[csimp] theorem selIdx_eq_selIdxF : @selIdx = @selIdxF := by
+  funext n p
+  apply Array.toList_inj.mp
+  rw [selIdx, selIdxF, foldR_full, foldl_push_filter, Array.toList_filter]
+  simp [Array.finRange, List.finRange]
+
 /-- Filtra linhas por um predicado (semântico) sobre a linha. -/
-def filterIdx (df : DataFrame σ) (p : Fin df.nrows → Bool) : DataFrame σ :=
+@[inline] def filterIdx (df : DataFrame σ) (p : Fin df.nrows → Bool) : DataFrame σ :=
   df.take (fun j : Fin (selIdx df.nrows p).size => (selIdx df.nrows p)[j])
     (by have := selIdx_size_le df.nrows p; have := df.small; omega)
 
@@ -170,7 +213,12 @@ def filter (df : DataFrame σ) (p : Row σ → Bool) : DataFrame σ :=
 
 /-- Filtra por uma máscara booleana (nulo conta como falso, como no polars). -/
 def filterMask (df : DataFrame σ) (mask : Column .bool df.nrows) : DataFrame σ :=
-  df.filterIdx (fun i => mask.get i == some true)
+  df.filterIdx (fun i => mask.maskAt i)
+
+/-- O que `filterMask` significa: mantém as linhas onde a máscara é `some true`. -/
+theorem filterMask_spec (df : DataFrame σ) (mask : Column .bool df.nrows) :
+    df.filterMask mask = df.filterIdx (fun i => mask.get i == some true) := by
+  simp only [filterMask, Column.maskAt_eq]
 
 theorem toRows_take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) :
     (df.take idx h).toRows = List.ofFn (fun j => df.row (idx j)) := by
