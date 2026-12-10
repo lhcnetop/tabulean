@@ -95,7 +95,7 @@ theorem list8_get (g : Nat → Bool) (q r : Nat) (hr : r < 8) :
   rw [Nat.div_add_mod]
   simp [ext, i.isLt]
 
-def gather {n m : Nat} (b : Bitmap n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Bitmap m :=
+@[inline] def gather {n m : Nat} (b : Bitmap n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Bitmap m :=
   ofFn m (fun i => b.get (idx i)) h
 
 @[simp] theorem get_gather {n m : Nat} (b : Bitmap n) (idx : Fin m → Fin n) (h) (i : Fin m) :

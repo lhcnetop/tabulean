@@ -40,7 +40,7 @@ def row : {σ : Schema} → {n : Nat} → Cols σ n → Fin n → Row σ
   | [], _, .nil, _ => ()
   | _ :: _, _, .cons _ c rest, i => (c.get i, rest.row i)
 
-def gather : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Cols σ m
+@[specialize] def gather : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Cols σ m
   | [], _, _, .nil, _, _ => .nil
   | _ :: _, _, _, .cons nm c rest, idx, h => .cons nm (c.gather idx h) (rest.gather idx h)
 
@@ -147,7 +147,7 @@ theorem row_get (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (
     (df.row i).get nm = (df.col nm).get i := HasCol.rowGet_row _ _
 
 /-- Reordena/seleciona linhas por índices (o `take` do Arrow). -/
-def take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) : DataFrame σ :=
+@[inline] def take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) : DataFrame σ :=
   { nrows := m, cols := df.cols.gather idx h, small := h }
 
 @[simp] theorem row_take (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) (j : Fin m) :

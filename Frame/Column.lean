@@ -113,7 +113,7 @@ theorem maskAt_eq (c : Column .bool n) (i : Fin n) : c.maskAt i = (c.get i == so
   rw [get_eq_validAt, maskAt]
   cases c.validAt i <;> cases DType.load .bool c.data i <;> rfl
 
-def gather {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
+@[specialize] def gather {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
   { data := t.gather c.data idx h, valid := c.valid.map (·.gather idx h) }
 
 @[simp] theorem get_gather {m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h) (i : Fin m) :

@@ -15,3 +15,6 @@ lean_exe «parquet-check» where
 
 lean_exe «col-prof» where
   root := `Tests.ColProf
+
+lean_exe «mem-bench» where
+  root := `Tests.MemBench
