@@ -21,3 +21,6 @@ lean_exe «inflate-check» where
 
 lean_exe «taxi-read» where
   root := `Tests.TaxiRead
+
+lean_exe «kern-prof» where
+  root := `Tests.KernProf

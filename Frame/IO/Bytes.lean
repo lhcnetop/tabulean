@@ -9,8 +9,8 @@ namespace Frame.IO
 
 /-- 8 bytes LE a partir do byte `i`; além do fim completa com zeros (byte a byte, caminho lento). -/
 @[inline] def rd64 (a : ByteArray) (i : Nat) : UInt64 :=
-  if h : i + 8 ≤ a.size ∧ a.size < USize.size then
-    a.ugetUInt64LE (USize.ofNat i) (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
+  let u := USize.ofNat i
+  if h : u.toNat + 8 ≤ a.size ∧ u.toNat = i then a.ugetUInt64LE u h.1
   else
     (gb a i).toUInt64 ||| ((gb a (i+1)).toUInt64 <<< 8) ||| ((gb a (i+2)).toUInt64 <<< 16) |||
     ((gb a (i+3)).toUInt64 <<< 24) ||| ((gb a (i+4)).toUInt64 <<< 32) ||| ((gb a (i+5)).toUInt64 <<< 40) |||
@@ -18,25 +18,37 @@ namespace Frame.IO
 
 /-- 4 bytes LE a partir do byte `i` (zeros além do fim). -/
 @[inline] def rd32 (a : ByteArray) (i : Nat) : UInt32 :=
-  if h : i + 4 ≤ a.size ∧ a.size < USize.size then
-    a.ugetUInt32LE (USize.ofNat i) (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
+  let u := USize.ofNat i
+  if h : u.toNat + 4 ≤ a.size ∧ u.toNat = i then a.ugetUInt32LE u h.1
   else
     (gb a i).toUInt32 ||| ((gb a (i+1)).toUInt32 <<< 8) ||| ((gb a (i+2)).toUInt32 <<< 16) |||
     ((gb a (i+3)).toUInt32 <<< 24)
 
 /-- Escreve 8 bytes LE no byte `i` (nada se não couber). -/
 @[inline] def wr64 (a : ByteArray) (i : Nat) (v : UInt64) : ByteArray :=
-  if h : i + 8 ≤ a.size ∧ a.size < USize.size then
-    a.usetUInt64LE (USize.ofNat i) v (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
-  else a
+  let u := USize.ofNat i
+  if h : u.toNat + 8 ≤ a.size ∧ u.toNat = i then a.usetUInt64LE u v h.1 else a
 
 @[inline] def wr32 (a : ByteArray) (i : Nat) (v : UInt32) : ByteArray :=
-  if h : i + 4 ≤ a.size ∧ a.size < USize.size then
-    a.usetUInt32LE (USize.ofNat i) v (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
-  else a
+  let u := USize.ofNat i
+  if h : u.toNat + 4 ≤ a.size ∧ u.toNat = i then a.usetUInt32LE u v h.1 else a
 
 @[inline] def wr8 (a : ByteArray) (i : Nat) (v : UInt8) : ByteArray :=
   if h : i < a.size then a.set i v h else a
+
+/-! ### Variantes com índice `USize` (laços quentes: aritmética de máquina, sem `Nat`) -/
+
+@[inline] def gbu (a : ByteArray) (i : USize) : UInt8 := if h : i.toNat < a.size then a.uget i h else 0
+@[inline] def wru8 (a : ByteArray) (i : USize) (v : UInt8) : ByteArray :=
+  if h : i.toNat < a.size then a.uset i v h else a
+@[inline] def rdu64 (a : ByteArray) (i : USize) : UInt64 :=
+  if h : i.toNat + 8 ≤ a.size then a.ugetUInt64LE i h else rd64 a i.toNat
+@[inline] def rdu32 (a : ByteArray) (i : USize) : UInt32 :=
+  if h : i.toNat + 4 ≤ a.size then a.ugetUInt32LE i h else rd32 a i.toNat
+@[inline] def wru64 (a : ByteArray) (i : USize) (v : UInt64) : ByteArray :=
+  if h : i.toNat + 8 ≤ a.size then a.usetUInt64LE i v h else a
+@[inline] def wru32 (a : ByteArray) (i : USize) (v : UInt32) : ByteArray :=
+  if h : i.toNat + 4 ≤ a.size then a.usetUInt32LE i v h else a
 
 /-- Cópia LZ77 de `len` bytes de `o - off` para `o` em `out` (sobreposição permitida).
 Pré-condição verificada pelo chamador: `1 ≤ off ≤ o` e `o + len ≤ out.size`.

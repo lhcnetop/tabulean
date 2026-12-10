@@ -197,9 +197,9 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
   if dp.enc != 0 && dp.enc != 2 then throw s!"encoding de dicionário não suportada: {dp.enc}"
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
-    let tot ← IO.K.plainStrTotal b e s 0 dp.n 0
-    let (offs, data, bad) := IO.K.plainStrs b .empty true s 0 dp.n 0
-      (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate tot 0) false
+    let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
+    let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
+      (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate tot 0) false dp.n
     checkUtf8 data bad
     pure { vals := data, offs, n := dp.n }
   else
@@ -246,28 +246,28 @@ def decodePage (t : DType) (optional : Bool) (bs : ByteArray) (codec : Nat) (dic
     | 0 =>
       if (ve - vs) * 8 < pres then throw "página BOOLEAN truncada"
       if dense then pure (mk vb vs)
-      else pure (mk (IO.K.expandBits vb vs valid (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv) 0)
+      else pure (mk (IO.K.expandBits vb vs.toUSize valid (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv.toUSize nv) 0)
     | 3 =>
       let len := (rd32 vb vs).toNat
       if vs + 4 + len > ve then throw "RLE booleano além da página"
       let idx ← IO.K.indices vb (vs + 4) (vs + 4 + len) 1 pres
-      let bits := IO.K.packBits idx (ByteArray.replicate ((pres + 7) / 8) 0) 0 pres
+      let bits := IO.K.packBits idx (ByteArray.replicate ((pres + 7) / 8) 0) 0 pres.toUSize pres
       if dense then pure (mk bits 0)
-      else pure (mk (IO.K.expandBits bits 0 valid (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv) 0)
+      else pure (mk (IO.K.expandBits bits 0 valid (ByteArray.replicate ((nv + 7) / 8) 0) 0 0 nv.toUSize nv) 0)
     | e => throw s!"encoding {e} não suportada para BOOLEAN"
   | .utf8 =>
     let empty := ByteArray.replicate (4 * (nv + 1)) 0
     match pg.enc with
     | 0 =>
-      let tot ← IO.K.plainStrTotal vb ve vs 0 pres 0
-      let (offs, data, bad) := IO.K.plainStrs vb valid dense vs 0 nv 0 empty (ByteArray.replicate tot 0) false
+      let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
+      let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
       checkUtf8 data bad
       pure (mk data 0 offs)
     | 2 | 8 =>
       let some d := dict | throw "página de dicionário ausente"
       let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
-      let tot ← IO.K.dictStrTotal d.offs d.n idx 0 pres 0
-      let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv 0 empty (ByteArray.replicate tot 0)
+      let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+      let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
       pure (mk data 0 offs)
     | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
   | t =>
@@ -277,15 +277,14 @@ def decodePage (t : DType) (optional : Bool) (bs : ByteArray) (codec : Nat) (dic
     | 0 =>
       if ve - vs < pres * w then throw "página PLAIN truncada"
       if dense then pure (mk vb vs)
-      else pure (mk (IO.K.expand w vb vs valid (ByteArray.replicate (nv * w) 0) 0 0 nv) 0)
+      else pure (mk (IO.K.expand w.toUSize vb vs.toUSize valid (ByteArray.replicate (nv * w) 0) 0 0 nv.toUSize nv) 0)
     | 2 | 8 =>
       let some d := dict | throw "página de dicionário ausente"
-      let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
-      let out := ByteArray.replicate (nv * w) 0
-      let out ← if dense then
-          (if w == 8 then IO.K.gatherDense8 d.vals d.n idx out 0 nv else IO.K.gatherDense4 d.vals d.n idx out 0 nv)
-        else IO.K.gatherSparse w d.vals d.n idx valid out 0 0 nv
-      pure (mk out 0)
+      let bw := (gb vb vs).toNat
+      if dense then pure (mk (← IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w nv) 0)
+      else
+        let idx ← IO.K.indices vb (vs + 1) ve bw pres
+        pure (mk (← IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx valid (ByteArray.replicate (nv * w) 0) 0 0 nv.toUSize nv) 0)
     | e => throw s!"encoding de valores não suportada: {e}"
 
 /-! ## Montagem da coluna -/
@@ -309,18 +308,18 @@ def assemble (t : DType) (n : Nat) (frags : List Frag) : Except String ColBufs :
     for f in frags do
       let len := (rd32 f.offs (4 * f.nv)).toNat
       data := f.vals.copySlice 0 data base len false
-      offs := IO.K.shiftOffs f.offs offs row base 1 (f.nv + 1)
+      offs := IO.K.shiftOffs f.offs offs row.toUSize base.toUInt32 1 (f.nv + 1).toUSize (f.nv + 1)
       if anyNull then
-        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv 0
+        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
       base := base + len
       row := row + f.nv
     pure { vals := data, offs, valid := if anyNull then some valid else none }
   | .bool =>
     let mut out := ByteArray.replicate ((n + 7) / 8) 0
     for f in frags do
-      out := IO.K.orBits f.vals f.voff out row f.nv 0
+      out := IO.K.orBits f.vals f.voff out row f.nv
       if anyNull then
-        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv 0
+        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
       row := row + f.nv
     pure { vals := out, offs := .empty, valid := if anyNull then some valid else none }
   | t =>
@@ -329,7 +328,7 @@ def assemble (t : DType) (n : Nat) (frags : List Frag) : Except String ColBufs :
     for f in frags do
       out := f.vals.copySlice f.voff out (row * w) (f.nv * w) false
       if anyNull then
-        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv 0
+        valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
       row := row + f.nv
     pure { vals := out, offs := .empty, valid := if anyNull then some valid else none }
 
