@@ -10,5 +10,6 @@ import Frame.Compute.GroupAgg
 import Frame.Thrift
 import Frame.Parquet
 import Frame.Api
+import Frame.Api.GroupSpec
 import Frame.IO.ParquetWrite
 import Frame.ParquetSchema
