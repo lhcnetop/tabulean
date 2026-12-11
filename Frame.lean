@@ -15,5 +15,6 @@ import Frame.Proof.FloatBits
 import Frame.Proof.RawWords
 import Frame.Proof.GroupMerge
 import Frame.Proof.BlockSum
+import Frame.Proof.GroupAggSpec
 import Frame.IO.ParquetWrite
 import Frame.ParquetSchema
