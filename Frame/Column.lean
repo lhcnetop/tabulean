@@ -54,13 +54,19 @@ instance : (t : DType) → ToString t.Val
   | .float32 => inferInstanceAs (ToString Float32)
   | .timestamp => inferInstanceAs (ToString Timestamp)
 
+/-- Igualdade de valores como no polars: para floats, `NaN == NaN` e `-0.0 == 0.0` (o `==` de
+IEEE não serve para agrupar, deduplicar ou juntar). Vale em `group_by`, `unique`, `join`,
+`is_in` e nos filtros `==`/`!=`. -/
+@[inline] def floatEq (a b : Float) : Bool := (a.isNaN && b.isNaN) || a == b
+@[inline] def float32Eq (a b : Float32) : Bool := (a.isNaN && b.isNaN) || a == b
+
 instance : (t : DType) → BEq t.Val
   | .bool => inferInstanceAs (BEq Bool)
   | .int32 => inferInstanceAs (BEq Int32)
   | .int64 => inferInstanceAs (BEq Int64)
-  | .float64 => inferInstanceAs (BEq Float)
+  | .float64 => ⟨floatEq⟩
   | .utf8 => inferInstanceAs (BEq String)
-  | .float32 => inferInstanceAs (BEq Float32)
+  | .float32 => ⟨float32Eq⟩
   | .timestamp => inferInstanceAs (BEq Timestamp)
 
 @[inline] def load : (t : DType) → {n : Nat} → t.Store n → Fin n → t.Val

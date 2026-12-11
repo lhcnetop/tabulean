@@ -208,6 +208,104 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
          | none => ["null", "null"])
       check errs s!"join left={left} {tag}" (rows j == expect)
 
+/-! ## Chaves de outros tipos (float64, float32, timestamp, utf8)
+
+Floats com a igualdade do polars: todo `NaN` (qualquer payload ou sinal) é um grupo só e
+`-0.0 == 0.0`. Os padrões de bits incluem `NaN` com payload e `-NaN`, que chegam intactos
+ao buffer em tempo de execução. -/
+
+abbrev KS : Schema := [("f", .float64), ("g", .float32), ("ts", .timestamp), ("s", .utf8), ("b", .float64)]
+
+def f64Pool : Array UInt64 := #[0x7FF8000000000000, 0x7FF8000000000123, 0xFFF8000000000000,
+  0x8000000000000000, 0, 0x3FF8000000000000, 0xC002000000000000, 0x7FF0000000000000, 0xFFF0000000000000,
+  0x7FF0000000000001]
+def f32Pool : Array UInt32 := #[0x7FC00000, 0x7FC00123, 0xFFC00000, 0x80000000, 0, 0x3FC00000,
+  0xC0100000, 0x7F800000, 0xFF800000, 0x7F800001]
+def strPool : Array String := #["", "a", "b", "ab", "ç", "a\x00b"]
+
+def mkKS (seed n : Nat) (h : n * 8 < USize.size) : DataFrame KS :=
+  let nullIf (i salt : Nat) : Bool := rnd seed i salt % 8 == 0
+  { nrows := n, small := h,
+    cols := .cons "f" (Column.ofFn n (fun i => if nullIf i.val 21 then none
+                        else some (Float.ofBits f64Pool[rnd seed i.val 22 % f64Pool.size]!)) h)
+      (.cons "g" (Column.ofFn n (fun i => if nullIf i.val 23 then none
+                        else some (Float32.ofBits f32Pool[rnd seed i.val 24 % f32Pool.size]!)) h)
+      (.cons "ts" (Column.ofFn n (fun i => if nullIf i.val 25 then none
+                        else some ⟨Int64.ofInt ((rnd seed i.val 26 % 7 : Nat) * 86400000000 - 200000000000)⟩) h)
+      (.cons "s" (Column.ofFn n (fun i => if nullIf i.val 27 then none
+                        else some strPool[rnd seed i.val 28 % strPool.size]!) h)
+      (.cons "b" (Column.ofFn n (fun i => if rnd seed i.val 29 % 9 == 0 then none
+                        else some (((rnd seed i.val 30 % 23).toFloat - 11.0) / 4.0)) h) .nil)))) }
+
+/-- `group_by(k).agg(n = len, s = b.sum(), m = b.mean())` pela especificação da API. -/
+def apiKS {κ ρ : Schema} (g : GroupBy KS κ) [A : SAppend κ [("n", .int64), ("s", .float64), ("m", .float64)] ρ] :
+    List (Option Int64 × Option Float × Option Float) :=
+  (g.agg aggs![n := len, s := (col "b").sum, m := (col "b").mean]).toRows.map fun r =>
+    let x := A.right r; (x.1, x.2.1, x.2.2.1)
+
+def specOf {t : DType} {n : Nat} (c : Column t n) : List String × List Int64 :=
+  let sp := groupSpec c
+  (sp.map fun p => toString p.1, sp.map fun p => Int64.ofNat p.2.length)
+
+def runKeys (errs : IO.Ref (Array String)) (seed n T : Nat) (h : n * 8 < USize.size) : IO Unit := do
+  let df := mkKS seed n h
+  let tag := s!"seed={seed} n={n} T={T}"
+  let b := df.col "b"
+  let bits : List (Option Float) → List (Option UInt64) := List.map (·.map Float.toBits)
+  for kc in ["f", "g", "ts", "s"] do
+    let (specKeys, specLen) : List String × List Int64 := match kc with
+      | "f" => specOf (df.col "f")
+      | "g" => specOf (df.col "g")
+      | "ts" => specOf (df.col "ts")
+      | _ => specOf (df.col "s")
+    let api : List (Option Int64 × Option Float × Option Float) := match kc with
+      | "f" => apiKS (df.groupBy ["f"])
+      | "g" => apiKS (df.groupBy ["g"])
+      | "ts" => apiKS (df.groupBy ["ts"])
+      | _ => apiKS (df.groupBy ["s"])
+    check errs s!"API group len {kc} {tag}" (api.map (·.1.getD 0) == specLen)
+    let ga := match kc with
+      | "f" => df.groupAgg "f" b T
+      | "g" => df.groupAgg "g" b T
+      | "ts" => df.groupAgg "ts" b T
+      | _ => df.groupAgg "s" b T
+    match ga, kc with
+    | none, "s" => pure ()
+    | none, _ => check errs s!"groupAgg {kc} {tag}" false
+    | some _, "s" => check errs s!"groupAgg utf8 deveria ser none {tag}" false
+    | some g, _ =>
+      let keys := match kc with
+        | "f" => (List.ofFn (g.keys (df.col "f")).get).map toString
+        | "g" => (List.ofFn (g.keys (df.col "g")).get).map toString
+        | _ => (List.ofFn (g.keys (df.col "ts")).get).map toString
+      check errs s!"groupAgg keys {kc} {tag}" (keys == specKeys)
+      check errs s!"groupAgg size {kc} {tag}" ((List.ofFn g.size.get).map (·.getD 0) == specLen)
+      check errs s!"API group sum = groupAgg {kc} {tag}" (bits (api.map (·.2.1)) == bits (List.ofFn g.sum.get))
+      check errs s!"API group mean = groupAgg {kc} {tag}" (bits (api.map (·.2.2)) == bits (List.ofFn g.mean.get))
+
+/-- Caso fixo: `[NaN, NaN com payload, -NaN, -0.0, 0.0, nulo, 1.0]` → 4 grupos `[3, 2, 1, 1]`
+(conferido no polars 1.x/2.2). -/
+def fixedNaN (errs : IO.Ref (Array String)) : IO Unit := do
+  let n := 7
+  have h : n * 8 < USize.size := by have := USize.le_size; omega
+  let ks : Array (Option UInt64) := #[some 0x7FF8000000000000, some 0x7FF8000000000123,
+    some 0xFFF8000000000000, some 0x8000000000000000, some 0, none, some 0x3FF0000000000000]
+  let kcol : Column .float64 n := Column.ofFn n (fun i => (ks[i.val]!).map Float.ofBits) h
+  let bcol : Column .float64 n := Column.ofFnDense n (fun i => (i.val + 1).toFloat) h
+  let df : DataFrame [("k", .float64), ("b", .float64)] :=
+    { nrows := n, small := h, cols := .cons "k" kcol (.cons "b" bcol .nil) }
+  match df.groupAgg "k" (df.col "b") 1 with
+  | some g =>
+    check errs "NaN/-0.0 groupAgg" ((List.ofFn g.size.get).map (·.getD 0) == [3, 2, 1, 1])
+    check errs "NaN/-0.0 groupAgg sum" ((List.ofFn g.sum.get).map (·.getD 0) == [6, 9, 6, 7])
+  | none => check errs "NaN/-0.0 groupAgg" false
+  check errs "NaN/-0.0 API" ((groupSpec (df.col "k")).map (·.2.length) == [3, 2, 1, 1])
+  -- filtro `==` da API (igualdade de `DType`, não o `==` de IEEE)
+  let nan := df.filterE ((col "k").eq (lit (0.0 / 0.0 : Float)))
+  check errs "NaN filtro ==" (nan.nrows == 3)
+  let z := df.filterE ((col "k").eq (lit (0.0 : Float)))
+  check errs "-0.0 filtro ==" (z.nrows == 2)
+
 def main : IO UInt32 := do
   let errs ← IO.mkRef (#[] : Array String)
   for seed in [0:40] do
@@ -215,6 +313,13 @@ def main : IO UInt32 := do
     if h : n * 8 < USize.size ∧ 0 < n then
       runSeed errs seed n 1 h.1 h.2
       runSeed errs seed n 3 h.1 h.2
+      runKeys errs seed n 1 h.1
+      runKeys errs seed n 3 h.1
+  fixedNaN errs
+  for seed in [200:201] do
+    let n := 70001
+    if h : n * 8 < USize.size then
+      for T in [1, 4] do runKeys errs seed n T h
   -- casos grandes: caminhos paralelos (blocos de 65536 linhas)
   for seed in [100:102] do
     let n := 200003

@@ -15,7 +15,8 @@ import Frame.Compute.Raw
 radix LSD é uma ordenação estável sobre `ByteArray` é longa). Há teste diferencial contra
 `sortBy` (`Tests/MemCheck.lean`) e checksum contra polars/pyarrow no benchmark.
 Diferenças conhecidas em relação a `sortBy`: só com `NaN` (onde `≤` de `Float` não é uma
-ordem); aqui `NaN` positivo vai depois de `+∞` e negativo antes de `-∞`. -/
+ordem); aqui todo `NaN` (qualquer sinal ou payload) é normalizado para o `NaN` canônico e
+vai depois de `+∞`, como no polars. -/
 
 namespace Frame
 open Raw
@@ -26,15 +27,19 @@ namespace DType
 @[inline] def keyI32 {n : Nat} (s : Buf UInt32 n) (i : Fin n) : UInt64 :=
   (Buf.get s i).toInt32.toInt64.toUInt64 ^^^ 0x8000000000000000
 @[inline] def keyI64 {n : Nat} (s : Buf UInt64 n) (i : Fin n) : UInt64 := Buf.get s i ^^^ 0x8000000000000000
+/-- `float64`: `-0.0` vira `+0.0` e todo `NaN` vira o canônico (igualdade do polars:
+`NaN == NaN`, `-0.0 == 0.0`; `NaN` maior que tudo). -/
 @[inline] def keyF64 {n : Nat} (s : Buf UInt64 n) (i : Fin n) : UInt64 :=
   let b := Buf.get s i
-  let b := if b == 0x8000000000000000 then 0 else b
+  let b := if b == 0x8000000000000000 then 0
+    else if b &&& 0x7FFFFFFFFFFFFFFF > 0x7FF0000000000000 then 0x7FF8000000000000 else b
   if b >>> 63 == 1 then ~~~b else b ||| 0x8000000000000000
 
-/-- `float32`: mesmo truque de bits que `keyF64`, em 32 bits (−0 vira +0). -/
+/-- `float32`: mesmo truque de bits que `keyF64`, em 32 bits (−0 vira +0, `NaN` canônico). -/
 @[inline] def keyF32 {n : Nat} (s : Buf UInt32 n) (i : Fin n) : UInt64 :=
   let b := Buf.get s i
-  let b := if b == 0x80000000 then 0 else b
+  let b := if b == 0x80000000 then 0
+    else if b &&& 0x7FFFFFFF > 0x7F800000 then 0x7FC00000 else b
   (if b >>> 31 == 1 then ~~~b else b ||| 0x80000000).toUInt64
 
 /-- Chave de ordenação de 64 bits (`none` = tipo sem chave numérica: usa `sortBy`). -/
