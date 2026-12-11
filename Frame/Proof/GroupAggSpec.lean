@@ -121,4 +121,64 @@ theorem merge_tbl (xs ys : List Nat) (b : Nat) (hx : ∀ i ∈ xs, i / blockSize
     rw [this]
     rfl
 
+/-- Uma linha a mais num grupo existente (`upd` do kernel). -/
+def rowUpd (a : Agg) (i : Nat) : Agg :=
+  ⟨a.first, a.len + 1, if vv i then a.sum + vx i else a.sum, a.cnt + if vv i then 1 else 0⟩
+
+/-- Grupo novo a partir da linha `i` (`newGroup` com campos zerados, depois `upd`). -/
+def newAgg (i : Nat) : Agg := rowUpd vv vx ⟨i, 0, 0, 0⟩ i
+
+theorem lsum_snoc (X : List Nat) (i : Nat) :
+    lsum vv vx (X ++ [i]) = if vv i then lsum vv vx X + vx i else lsum vv vx X := by
+  simp only [lsum, localSumO, List.map_append, List.map_cons, List.map_nil, List.foldl_append,
+    List.foldl_cons, List.foldl_nil, addO, optv]
+  split <;> simp_all
+
+/-- Tabela local depois de mais uma linha: atualiza o grupo da chave ou cria um no fim. -/
+theorem tbl_snoc (rs : List Nat) (i : Nat) :
+    tbl kk vv (lsum vv vx) (rs ++ [i]) =
+      if (distinct (rs.map kk)).contains (kk i) then
+        (tbl kk vv (lsum vv vx) rs).map fun e => (e.1, if e.1 == kk i then rowUpd vv vx e.2 i else e.2)
+      else tbl kk vv (lsum vv vx) rs ++ [(kk i, newAgg vv vx i)] := by
+  unfold tbl
+  rw [List.map_append, List.map_cons, List.map_nil, distinct_append_single]
+  split
+  · rename_i hc
+    rw [List.map_map]
+    apply List.map_congr_left
+    intro k hk
+    simp only [Function.comp, Prod.mk.injEq, true_and, List.filter_append, List.filter_cons,
+      List.filter_nil]
+    by_cases e : k = kk i
+    · subst e
+      have hne := (contains_distinct_map kk rs (kk i)).mp hc
+      generalize rs.filter (fun x => kk x == kk i) = X at hne ⊢
+      obtain ⟨x, X', rfl⟩ := List.exists_cons_of_ne_nil hne
+      have hh : (x :: X' ++ [i]).headD 0 = (x :: X').headD 0 := rfl
+      simp only [beq_self_eq_true, ite_true, aggOf, rowUpd, lsum_snoc, hh, List.length_append,
+        List.filter_append, List.length_singleton]
+      congr 1
+      by_cases hv : vv i <;> simp [List.filter_cons, hv]
+    · have e1 : (kk i == k) = false := by simpa using Ne.symm e
+      have e2 : (k == kk i) = false := by simpa using e
+      simp [e1, e2]
+  · rename_i hc
+    rw [List.map_append, List.map_cons, List.map_nil]
+    congr 1
+    · apply List.map_congr_left
+      intro k hk
+      have e1 : (kk i == k) = false := by
+        simp only [beq_eq_false_iff_ne]; intro e; subst e; exact hc (List.contains_iff_mem.mpr hk)
+      simp [List.filter_append, e1]
+    · have hX : rs.filter (kk · == kk i) = [] := by
+        exact Classical.byContradiction fun h => hc ((contains_distinct_map kk rs (kk i)).mpr h)
+      simp only [List.filter_append, hX, List.filter_cons, beq_self_eq_true, ite_true, List.filter_nil,
+        List.nil_append, List.cons.injEq, Prod.mk.injEq, true_and, and_true]
+      simp only [aggOf, newAgg, rowUpd, List.headD_cons, List.length_singleton]
+      have := lsum_snoc vv vx [] i
+      simp only [List.nil_append] at this
+      rw [this]
+      congr 1
+      by_cases hv : vv i <;> simp [hv]
+
 end Frame.GAggSpec
