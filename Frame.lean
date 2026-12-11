@@ -13,5 +13,6 @@ import Frame.Api
 import Frame.Api.GroupSpec
 import Frame.Proof.FloatBits
 import Frame.Proof.RawWords
+import Frame.Proof.GroupMerge
 import Frame.IO.ParquetWrite
 import Frame.ParquetSchema
