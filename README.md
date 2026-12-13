@@ -137,14 +137,6 @@ On Linux and macOS, `lake check` replays all proofs in a separate process. CI ru
 
 Changes go through pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Related work
-
-- [lean-columnar](https://github.com/tripp-smith/lean-columnar): Parquet reader and writer for Lean 4, with optional native codecs, plus Avro, ORC and Arrow IPC readers.
-- [lean-arrow](https://github.com/co-dh/lean-arrow): Arrow columns and tables in Lean 4, with C++ code.
-- [arrow-lean](https://github.com/proofinity-it/arrow-lean): Arrow for Lean 4 implemented in C, with IPC and a Parquet writer.
-- [sqlemma](https://github.com/lgingerich/sqlemma): verified SQL relational algebra laws and a query normalizer.
-- [lean-zip](https://github.com/kim-em/lean-zip) and [lean-zstd](https://github.com/kim-em/lean-zstd): DEFLATE and Zstandard in Lean with formal correctness proofs. The codecs here are separate code and are not verified.
-
 ## Notes (in Portuguese)
 
 [API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md) · [Positioning and gaps](docs/posicionamento.md)
