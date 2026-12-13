@@ -12,7 +12,7 @@ sem `unsafe`, sem `partial`. Os teoremas principais dependem só de
 ## Como reproduzir
 
 ```
-lake build mem-bench mem-check frame-tests
+lake build mem-bench mem-check tabulean-tests
 .lake/build/bin/mem-check                     # testes diferenciais (deve imprimir "ok")
 python -I scripts/mem_bench_ref.py run --n 1000000 --reps 7 --threads 8
 python -I scripts/mem_bench_ref.py run --n 10000000 --reps 3 --threads 8
@@ -187,8 +187,8 @@ count 4,0×, groupby 2,1–2,5×, join 1,8–2,4×, filtro 1,2–1,4×.
 
 | op | antes | depois (1t) | depois (8t) |
 |---|---|---|---|
-| filter (k par, `frame-tests`) | 48 ms | 11 ms | — |
-| sortBy (spec, `frame-tests`) | 461 ms | 399 (comparador sem `Option`, `sortBy_eq_sortByF`) ms | — |
+| filter (k par, `tabulean-tests`) | 48 ms | 11 ms | — |
+| sortBy (spec, `tabulean-tests`) | 461 ms | 399 (comparador sem `Option`, `sortBy_eq_sortByF`) ms | — |
 | sort (radix, `sortByFast`) | — | ver tabela | ver tabela |
 
 ## Dívidas de prova

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Suíte de verificação antes de cada commit: compila tudo, roda os testes e confere a
 # leitura contra o pyarrow. Sai com erro na primeira falha.
-# Uso (dentro de frame/): PY=caminho/do/python scripts/check.sh [--rapido]
+# Uso (na raiz do repositório): PY=caminho/do/python scripts/check.sh [--rapido]
 set -euo pipefail
 PY=${PY:-python}
 D=${BENCH_DATA:-../bench/data}   # Parquets do NY TLC (não versionados)
 T=$(mktemp -d)
 B=.lake/build/bin
 lake build 2>&1 | grep -E "error|Build completed" | grep -v "^warning"
-lake build frame-tests mem-check api-tests api-teoremas taxi-read taxi-bench regressoes parquet-copy 2>&1 | grep -E "error|Build completed"
-$B/frame-tests > $T/ft.txt || { echo "FALHOU: frame-tests"; tail $T/ft.txt; exit 1; }
+lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench regressoes parquet-copy 2>&1 | grep -E "error|Build completed"
+$B/tabulean-tests > $T/ft.txt || { echo "FALHOU: tabulean-tests"; tail $T/ft.txt; exit 1; }
 $B/mem-check | tail -1 | grep -q ok || { echo "FALHOU: mem-check"; exit 1; }
 $PY -I scripts/gen_taxi.py > /dev/null
 # arquivo com a coluna `a` repetida: o leitor tem de recusar, não escolher uma

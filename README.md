@@ -52,8 +52,8 @@ The toolchain is pinned in [`lean-toolchain`](lean-toolchain) (a Lean 4 nightly)
 
 ```bash
 lake build
-lake build frame-tests mem-check
-.lake/build/bin/frame-tests
+lake build tabulean-tests mem-check
+.lake/build/bin/tabulean-tests
 .lake/build/bin/mem-check      # differential tests, takes a few minutes
 ```
 

@@ -7,7 +7,7 @@ package tabulean where
 @[default_target]
 lean_lib Tabulean
 
-lean_exe «frame-tests» where
+lean_exe «tabulean-tests» where
   root := `Tests.Main
 
 lean_exe «parquet-check» where
