@@ -160,35 +160,38 @@ def G.empty : G := { t := { acc := zeros64 320, ng := 0, nullG := 0, hasNull := 
   let acc := wr64 acc (d + 3) (Float.ofBits (rd64 acc (d + 3)) + Float.ofBits (rd64 L (s + 3))).toBits
   wr64 acc (d + 4) (rd64 acc (d + 4) + rd64 L (s + 4))
 
-/-- Funde a tabela de um bloco na global (blocos em ordem ⇒ ordem de 1ª aparição). -/
-def merge (g : G) (L : Tbl) : G := Id.run do
-  let mut acc := g.t.acc
-  let mut ng := g.t.ng
-  let mut nullG := g.t.nullG
-  let mut hasNull := g.t.hasNull
-  let mut slots := g.slots
-  let mut mask := g.mask
-  for ju in [0:L.ng.toNat] do
-    let j := ju.toUSize
+/-- Grupos `[j, L.ng)` da tabela local `L` somados na global. -/
+def mergeGo (L : Tbl) (j : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool)
+    (slots : ByteArray) (mask : USize) : G :=
+  if j < L.ng then
     if L.hasNull && j == L.nullG then
-      if !hasNull then
-        acc := newGroup acc ng 0 (rd64 L.acc (j * 5 + 1))
-        nullG := ng; hasNull := true; ng := ng + 1
-      acc := addInto acc L.acc nullG j
+      if hasNull then mergeGo L (j + 1) (addInto acc L.acc nullG j) ng nullG hasNull slots mask
+      else
+        mergeGo L (j + 1) (addInto (newGroup acc ng 0 (rd64 L.acc (j * 5 + 1))) L.acc ng j) (ng + 1) ng true slots mask
     else
       let k := rd64 L.acc (j * 5)
       let p := probe slots acc k ((mix k).toUSize &&& mask) mask (mask.toNat + 1)
       let s := rd32 slots p
       if s == 0 then
-        acc := addInto (newGroup acc ng k (rd64 L.acc (j * 5 + 1))) L.acc ng j
-        slots := wr32 slots p (ng + 1).toUInt32
-        ng := ng + 1
-        if ng * 2 > mask + 1 then
-          mask := mask * 2 + 1
-          slots := rehash acc 0 ng (if hasNull then nullG else ng) mask (zeros32 (mask.toNat + 1))
-      else
-        acc := addInto acc L.acc (s.toUSize - 1) j
-  return { t := { acc, ng, nullG, hasNull }, slots, mask }
+        let acc := addInto (newGroup acc ng k (rd64 L.acc (j * 5 + 1))) L.acc ng j
+        let slots := wr32 slots p (ng + 1).toUInt32
+        let ng' := ng + 1
+        if ng' * 2 > mask + 1 then
+          let mask' := mask * 2 + 1
+          let slots := rehash acc 0 ng' (if hasNull then nullG else ng') mask' (zeros32 (mask'.toNat + 1))
+          mergeGo L (j + 1) acc ng' nullG hasNull slots mask'
+        else mergeGo L (j + 1) acc ng' nullG hasNull slots mask
+      else mergeGo L (j + 1) (addInto acc L.acc (s.toUSize - 1) j) ng nullG hasNull slots mask
+  else { t := { acc, ng, nullG, hasNull }, slots, mask }
+termination_by L.ng.toNat - j.toNat
+decreasing_by
+  all_goals (have h : j < L.ng := by assumption
+             rw [usize_toNat_succ j L.ng h]; have := USize.lt_iff_toNat_lt.mp h; omega)
+
+/-- Funde a tabela de um bloco na global (blocos em ordem ⇒ ordem de 1ª aparição). -/
+def merge (g : G) (L : Tbl) : G :=
+  let { t := { acc, ng, nullG, hasNull }, slots, mask } := g
+  mergeGo L 0 acc ng nullG hasNull slots mask
 
 end GAgg
 
