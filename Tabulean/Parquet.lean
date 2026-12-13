@@ -204,6 +204,8 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
       (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate (tot + 8) 0) false dp.n
     -- 8 bytes de folga (zeros, UTF-8 válido): `copyBytes` lê sempre uma palavra inteira do
     -- dicionário; sem a folga, dicionários pequenos caíam na leitura byte a byte em toda linha.
+    -- o último valor curto, copiado em palavra inteira, deixa na folga bytes de depois da página
+    let data := wr64 data tot 0
     checkUtf8 data bad
     pure { vals := data, offs, n := dp.n }
   else

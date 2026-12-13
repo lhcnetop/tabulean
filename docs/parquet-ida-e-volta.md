@@ -43,7 +43,9 @@ A igualdade é de **linhas** (`toRows`), não de buffers. Um bitmap sem nenhum n
    - o leitor recusa um arquivo em que a coluna pedida aparece mais de uma vez.
 2. **`codec` inválido.** `WriteOpts.codec` era um `Nat`; com 2, por exemplo, os dados iam sem compressão e o rodapé dizia GZIP. Agora é o tipo `Codec`, só com os dois que o escritor sabe usar.
 
-Com isso, essas duas condições saem de `Writable`: uma virou erro e a outra não pode ser escrita. Restam a boa formação das strings e os limites de tamanho.
+Os casos de borda acharam um terceiro, também corrigido: o leitor recusava arquivos válidos com dicionário de strings sem compressão (validava como UTF-8 alguns bytes depois do dicionário).
+
+Com isso, as duas primeiras condições saem de `Writable`: uma virou erro e a outra não pode ser escrita. Restam a boa formação das strings e os limites de tamanho.
 
 ## O que facilita e o que pesa
 

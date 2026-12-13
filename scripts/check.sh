@@ -8,14 +8,16 @@ D=${BENCH_DATA:-../bench/data}   # Parquets do NY TLC (não versionados)
 T=$(mktemp -d)
 B=.lake/build/bin
 lake build 2>&1 | grep -E "error|Build completed" | grep -v "^warning"
-lake build frame-tests mem-check api-tests api-teoremas taxi-read taxi-bench duplicatas 2>&1 | grep -E "error|Build completed"
+lake build frame-tests mem-check api-tests api-teoremas taxi-read taxi-bench regressoes parquet-copy 2>&1 | grep -E "error|Build completed"
 $B/frame-tests > $T/ft.txt || { echo "FALHOU: frame-tests"; tail $T/ft.txt; exit 1; }
 $B/mem-check | tail -1 | grep -q ok || { echo "FALHOU: mem-check"; exit 1; }
 $PY -I scripts/gen_taxi.py > /dev/null
 # arquivo com a coluna `a` repetida: o leitor tem de recusar, não escolher uma
 $PY -I -c "import sys, pyarrow as pa, pyarrow.parquet as pq
 pq.write_table(pa.Table.from_arrays([pa.array([1]), pa.array([2])], names=['a', 'a']), sys.argv[1])" $T/dup.parquet
-$B/duplicatas $T/dup.parquet > $T/dup.txt || { echo "FALHOU: duplicatas"; cat $T/dup.txt; exit 1; }
+$B/regressoes $T/dup.parquet > $T/reg.txt || { echo "FALHOU: regressoes"; cat $T/reg.txt; exit 1; }
+bash scripts/edge_matrix.sh "$PY" "$T" | tee $T/edge.txt | tail -5
+grep -q "casos=84 falhas=0" $T/edge.txt || { echo "FALHOU: edge_matrix"; exit 1; }
 # parquet_schema% lê testdata/taxi.parquet em tempo de compilação
 lake build schema-test 2>&1 | grep -E "error|Build completed"
 $B/schema-test | grep -q "ok" || { echo "FALHOU: schema-test"; exit 1; }

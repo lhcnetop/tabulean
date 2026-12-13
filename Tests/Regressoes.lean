@@ -1,8 +1,8 @@
 import Tabulean
 open Tabulean
 
-/-! Regressões: nomes de coluna repetidos e codecs do escritor Parquet.
-uso: duplicatas [arquivo-com-coluna-a-repetida.parquet] -/
+/-! Regressões: nomes de coluna repetidos, codecs do escritor e dicionário de strings sem
+compressão. uso: regressoes [arquivo-com-coluna-a-repetida.parquet] -/
 
 def ints (xs : List (Option Int)) (h : xs.length * 8 < USize.size := by frame_small) : Column .int64 xs.length :=
   Column.ofFn xs.length (fun i => xs[i].map Int64.ofInt) h
@@ -71,6 +71,17 @@ def main (args : List String) : IO UInt32 := do
   -- operações de baixo nível ainda podem repetir nomes: gravar é erro, não perda de dados
   let dup := l.withColumn "v" (l.col "id")
   ok := (← check "gravar nomes repetidos é erro" (isError "repetidos: v;" (Parquet.writeBytes dup))) && ok
+  -- Dicionário de strings sem compressão: o leitor validava como UTF-8 também os bytes do arquivo
+  -- que vêm depois do dicionário. Tamanhos e textos variados mudam esses bytes.
+  let mut ruins := 0
+  for k in [1:200] do
+    if h : k * 8 < USize.size then
+      let d : DataFrame [("s", .utf8)] :=
+        { nrows := k, small := h, cols := .cons "s" (Column.ofFn k (fun i => some s!"{i.val % 5}{k % 7}") h) .nil }
+      match (do Parquet.readBytes [("s", .utf8)] (← Parquet.writeBytes d { codec := .uncompressed })) with
+      | .ok d2 => if rows d2 != rows d then ruins := ruins + 1
+      | .error _ => ruins := ruins + 1
+  ok := (← check s!"dicionário de strings sem compressão ({ruins} falhas em 199)" (ruins == 0)) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p
