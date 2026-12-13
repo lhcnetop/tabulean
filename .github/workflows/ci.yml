@@ -53,7 +53,12 @@ jobs:
         run: bash scripts/ci_elan.sh
       - name: Instala o bubblewrap (isolamento usado pelo lake check)
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+          # só os repositórios do Ubuntu: o da Microsoft, que não usamos, às vezes responde 403.
+          # Um comando por linha: em `a && b`, o `set -e` não vê a falha de `a`
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update -q -o Acquire::Retries=3
+          sudo apt-get install -qy -o Acquire::Retries=3 bubblewrap
+          bwrap --version
           # o Ubuntu 24.04 proíbe por padrão os namespaces de usuário de que o bwrap precisa
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: lake check --paranoid
