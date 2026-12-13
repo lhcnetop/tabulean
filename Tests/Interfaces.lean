@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces [pasta de saída]` grava `interfaces.parquet` na pasta
@@ -46,8 +46,17 @@ example := concat [d1, d1.rename "a" "b"]
 #guard_msgs (error, substring := true) in
 example := (d1.withColumn "a" (d1.col "a")).writeParquet "x.parquet"
 
+/-- error: há nomes de coluna repetidos -/
+#guard_msgs (error, substring := true) in
+example := d1.withRowIndex "a"
+
+-- a coluna nova é vista pelas expressões
+def comIndice := d1.withRowIndex.filterE (col "index" >. 0 &&& col "a" >. 1)
+
 #print axioms DataFrame.toRows_concat
 #print axioms DataFrame.writeBytes_eq
+#print axioms DataFrame.toRows_dropNulls
+#print axioms DataFrame.toRows_withRowIndex
 
 /-! ## Execução -/
 
@@ -71,6 +80,15 @@ def basico (dir : System.FilePath) : IO Bool := do
     grande.writeParquet p { codec := c, rowGroupRows := 64 }
     ok := (← checkRows s!"writeParquet e leitura, {repr c}" (← Parquet.read A p) (rows grande)) && ok
     ok := (← checkRows s!"concat de readChunks = read, {repr c}" (concat (← Parquet.readChunks A p).toList) (rows grande)) && ok
+  -- drop_nulls (NaN não é nulo)
+  ok := (← checkRows "dropNulls" d1.dropNulls [["1", "x", "1.500000"]]) && ok
+  ok := (← checkRows "dropNullsIn" (d1.dropNullsIn ["s"]) (r1.take 2)) && ok
+  ok := (← checkRows "dropNullsIn []" (d1.dropNullsIn []) r1) && ok
+  ok := (← checkRows "dropNulls guarda NaN" ((d1.selectCols ["x"]).dropNulls) [["1.500000"], ["2.500000"], ["NaN"]]) && ok
+  -- with_row_index
+  ok := (← checkRows "withRowIndex" ((d1.withRowIndex "i" (offset := 5)).selectCols ["i", "a"])
+    [["5", "1"], ["6", "null"], ["7", "3"]]) && ok
+  ok := (← checkRows "withRowIndex em expressão" (comIndice.selectCols ["index"]) [["2"]]) && ok
   return ok
 
 def main (args : List String) : IO UInt32 := do
