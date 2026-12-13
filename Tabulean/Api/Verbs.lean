@@ -15,6 +15,8 @@ só precisa provar o mesmo `toRows_op` (ou ser ligado por `@[csimp]` à versão 
 | `df.slice/head/tail` | `slice`, `head`, `tail` | `toRows_slice`, `toRows_head'`, `toRows_tail` |
 | `df.sort(...)` | `df.sort [asc e, desc e']` | `toRows_sort` |
 | `df.rename/drop/select(nomes)` | `rename`, `drop`, `dropMany`, `selectCols` | `toRows_rename`, … |
+| `df.drop_nulls(subset)` | `dropNulls`, `dropNullsIn ["a", "b"]` | `toRows_dropNulls`, `toRows_dropNullsIn` |
+| `df.with_row_index(name, offset)` | `withRowIndex` | `toRows_withRowIndex` |
 
 `filterE`: o nome `filter` já é o filtro por predicado de `Tabulean.DataFrame` (frente "memória");
 na integração, a sugestão é renomear aquele para `filterRow` e este para `filter`. -/
@@ -193,6 +195,66 @@ theorem toRows_selectCols {κ : Schema} (df : DataFrame σ) (ks : List String) [
     (df.selectCols ks).toRows = df.toRows.map P.row := by
   show List.ofFn (fun i => (P.cols df.cols).row i) = _
   simp only [P.row_cols, toRows, List.map_ofFn]; rfl
+
+/-! ## drop_nulls -/
+
+/-- A linha `i` não tem nulos (lê só a validade). -/
+def _root_.Tabulean.Cols.noNullsAt : {σ : Schema} → {n : Nat} → Cols σ n → Fin n → Bool
+  | [], _, .nil, _ => true
+  | _ :: _, _, .cons _ c rest, i => c.validAt i && rest.noNullsAt i
+
+/-- A linha não tem nulos. -/
+def _root_.Tabulean.Row.noNulls : {σ : Schema} → Row σ → Bool
+  | [], _ => true
+  | _ :: _, r => r.1.isSome && Row.noNulls r.2
+
+theorem _root_.Tabulean.Cols.noNullsAt_eq {σ : Schema} {n : Nat} (cs : Cols σ n) (i : Fin n) :
+    cs.noNullsAt i = (cs.row i).noNulls := by
+  induction cs with
+  | nil => rfl
+  | cons nm c rest ih =>
+    simp only [Cols.noNullsAt, Cols.row, ih, Row.noNulls, Column.get_eq_validAt]
+    cases c.validAt i <;> rfl
+
+/-- `drop_nulls()`: só as linhas sem nenhum nulo (`NaN` não é nulo). -/
+def dropNulls (df : DataFrame σ) : DataFrame σ := df.filterIdx df.cols.noNullsAt
+
+/-- **Especificação de `dropNulls`**. -/
+theorem toRows_dropNulls (df : DataFrame σ) : df.dropNulls.toRows = df.toRows.filter Row.noNulls := by
+  rw [← toRows_filter]; unfold dropNulls filter
+  congr 2; funext i; exact Cols.noNullsAt_eq _ _
+
+/-- `drop_nulls(subset=ks)`: só as linhas sem nulo nas colunas `ks`. -/
+def dropNullsIn {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] : DataFrame σ :=
+  df.filterIdx (P.cols df.cols).noNullsAt
+
+/-- **Especificação de `dropNullsIn`**. -/
+theorem toRows_dropNullsIn {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] :
+    (df.dropNullsIn ks).toRows = df.toRows.filter (fun r => (P.row r).noNulls) := by
+  rw [← toRows_filter]; unfold dropNullsIn filter
+  congr 2; funext i; rw [Cols.noNullsAt_eq, P.row_cols]; rfl
+
+/-! ## with_row_index -/
+
+/-- `with_row_index(name, offset)`: numera as linhas numa coluna nova, a primeira. É `int64`
+(no polars é `UInt32`, tipo que não temos). Nome já existente não compila (polars: `DuplicateError`). -/
+def withRowIndex (df : DataFrame σ) (name : String := "index") (offset : Nat := 0)
+    (_distinct : Schema.Distinct ((name, .int64) :: σ) := by distinct_columns) : DataFrame ((name, .int64) :: σ) :=
+  { nrows := df.nrows, small := df.small,
+    cols := .cons name (.ofFnDense df.nrows (fun i => Int64.ofNat (offset + i.val)) df.small) df.cols }
+
+theorem zipIdx_ofFn_map {α β : Type} {n : Nat} (f : Fin n → α) (o : Nat) (g : α × Nat → β) :
+    ((List.ofFn f).zipIdx o).map g = List.ofFn fun i => g (f i, o + i.val) := by
+  apply List.ext_getElem <;> simp
+
+/-- **Especificação de `withRowIndex`**: a linha de posição `i` ganha `offset + i` na frente. -/
+theorem toRows_withRowIndex (df : DataFrame σ) (name : String) (offset : Nat) (h) :
+    (df.withRowIndex name offset h).toRows =
+      (df.toRows.zipIdx offset).map (β := Row ((name, .int64) :: σ)) (fun ri => (some (Int64.ofNat ri.2), ri.1)) := by
+  refine Eq.trans ?_ (zipIdx_ofFn_map _ _ _).symm
+  show List.ofFn _ = _
+  congr 1; funext i
+  exact Prod.ext (Column.get_ofFnDense ..) rfl
 
 /-! ## Utilidades -/
 
