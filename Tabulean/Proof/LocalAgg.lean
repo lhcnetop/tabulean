@@ -2,9 +2,9 @@ import Tabulean.Proof.SlotRep
 
 /-! # Um bloco: `aggHash` e `aggDirect` calculam a tabela da especificação
 
-`Good rows t`: a tabela `t` do kernel representa `tbl kk vv (lsum vv vx) rows`, isto é, os
-grupos das linhas `rows` em ordem de primeira aparição, com 1ª linha, contagem, soma e não
-nulos. `aggBlock_good`: o kernel de um bloco, por endereçamento direto ou por hash, produz
+`Good rows t`: a tabela `t` do kernel representa `tbl kk (lacc op vv vx) rows`, isto é, os
+grupos das linhas `rows` em ordem de primeira aparição, com 1ª linha, contagem e par
+acumulado. `aggBlock_good`: o kernel de um bloco, por endereçamento direto ou por hash, produz
 uma tabela `Good` para as linhas `[lo, hi)`. -/
 
 namespace Tabulean.GAggRep
@@ -43,26 +43,26 @@ theorem Meta.skip {ks : List (Option UInt64)} {ng nullG : USize} {hasNull : Bool
       exact absurd (A.nul.mpr (by rw [← e]; exact List.getElem_mem hg)) (by rw [hn]; simp)
 
 section
-variable {n : Nat} (key : Fin n → UInt64) (valid vv : Fin n → Bool) (vx : Fin n → Float)
+variable {n : Nat} (key : Fin n → UInt64) (valid vv : Fin n → Bool) (vx : Fin n → UInt64)
 
 /-- Entradas do kernel vistas como funções de `Nat` (fora de `n`, valores quaisquer). -/
 def kkN (i : Nat) : Option UInt64 := if h : i < n then (if valid ⟨i, h⟩ then some (key ⟨i, h⟩) else none) else none
 def vvN (i : Nat) : Bool := if h : i < n then vv ⟨i, h⟩ else false
-def vxN (i : Nat) : Float := if h : i < n then vx ⟨i, h⟩ else 0
+def vxN (i : Nat) : UInt64 := if h : i < n then vx ⟨i, h⟩ else 0
 end
 
 section
-variable (kk : Nat → Option UInt64) (vv : Nat → Bool) (vx : Nat → Float)
+variable (op : Op) (kk : Nat → Option UInt64) (vv : Nat → Bool) (vx : Nat → UInt64)
 
 /-- Tabela local das linhas `rows`. -/
-abbrev ltbl (rows : List Nat) : List (Option UInt64 × Agg) := tbl kk vv (lsum vv vx) rows
+abbrev ltbl (rows : List Nat) : List (Option UInt64 × Agg) := tbl kk (lacc op vv vx) rows
 /-- Chaves da tabela. -/
 abbrev lks (rows : List Nat) : List (Option UInt64) := distinct (rows.map kk)
 
-theorem ltbl_keys (rows : List Nat) : (ltbl kk vv vx rows).map (·.1) = lks kk rows := by
+theorem ltbl_keys (rows : List Nat) : (ltbl op kk vv vx rows).map (·.1) = lks kk rows := by
   simp [tbl, List.map_map, Function.comp_def]
 
-theorem ltbl_len (rows : List Nat) : (ltbl kk vv vx rows).length = (lks kk rows).length := by
+theorem ltbl_len (rows : List Nat) : (ltbl op kk vv vx rows).length = (lks kk rows).length := by
   simp [tbl]
 
 theorem distinct_len_le {K : Type} [BEq K] [LawfulBEq K] (l : List K) : (distinct l).length ≤ l.length :=
@@ -81,41 +81,41 @@ theorem lks_snoc_new (rows : List Nat) (i : Nat) (h : kk i ∉ lks kk rows) : lk
     ite_eq_right (fun e => h (List.contains_iff_mem.mp e))]
 
 theorem ltbl_snoc_new (rows : List Nat) (i : Nat) (h : kk i ∉ lks kk rows) :
-    ltbl kk vv vx (rows ++ [i]) = ltbl kk vv vx rows ++ [(kk i, newAgg vv vx i)] := by
+    ltbl op kk vv vx (rows ++ [i]) = ltbl op kk vv vx rows ++ [(kk i, newAgg op vv vx i)] := by
   unfold ltbl
   rw [tbl_snoc, ite_eq_right (fun e => h (List.contains_iff_mem.mp e))]
 
 /-- O acumulador e os contadores do kernel representam a tabela das linhas `rows`. -/
 structure Acc (rows : List Nat) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool) : Prop where
-  rep : Rep acc (ltbl kk vv vx rows)
+  rep : Rep acc (ltbl op kk vv vx rows)
   ngEq : ng.toNat = (lks kk rows).length
   nul : hasNull = true ↔ none ∈ lks kk rows
   nulG : hasNull = true → nullG.toNat < (lks kk rows).length ∧ keyAt (lks kk rows) nullG.toNat = none
 
-variable {kk vv vx} {rows : List Nat} {acc : ByteArray} {ng nullG : USize} {hasNull : Bool}
+variable {op kk vv vx} {rows : List Nat} {acc : ByteArray} {ng nullG : USize} {hasNull : Bool}
 
-theorem Acc.lt (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.length + 2640 < USize.size) :
+theorem Acc.lt (A : Acc op kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.length + 2640 < USize.size) :
     acc.size < USize.size := by
   have := A.rep.sz; rw [ltbl_len] at this; have := lks_len_le kk rows; omega
 
-theorem Acc.keysIn (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.length + 2640 < USize.size) :
+theorem Acc.keysIn (A : Acc op kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.length + 2640 < USize.size) :
     KeysIn acc (lks kk rows) := by
   have := A.rep.keysIn (A.lt hb); rwa [ltbl_keys] at this
 
 /-- Linha de um grupo que já existe. -/
-theorem Acc.old (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.length + 2640 < USize.size)
+theorem Acc.old (A : Acc op kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.length + 2640 < USize.size)
     (i : Nat) (g : USize) (hg : g.toNat < (lks kk rows).length) (hk : keyAt (lks kk rows) g.toNat = kk i) :
-    Acc kk vv vx (rows ++ [i]) (upd acc g (vv i) (vx i)) ng nullG hasNull := by
+    Acc op kk vv vx (rows ++ [i]) (upd op acc g (vv i) (vx i)) ng nullG hasNull := by
   have hmem : kk i ∈ lks kk rows := by rw [← hk, keyAt_lt hg]; exact List.getElem_mem hg
   have hks := lks_snoc_mem kk rows i hmem
   refine ⟨?_, by rw [hks]; exact A.ngEq, by rw [hks]; exact A.nul, by rw [hks]; exact A.nulG⟩
-  have hgL : g.toNat < (ltbl kk vv vx rows).length := by rw [ltbl_len]; exact hg
-  apply rep_upd A.rep (A.lt hb) g hgL vv vx i (by rw [ltbl_len, ltbl_len, hks])
+  have hgL : g.toNat < (ltbl op kk vv vx rows).length := by rw [ltbl_len]; exact hg
+  apply rep_upd op A.rep (A.lt hb) g hgL vv vx i (by rw [ltbl_len, ltbl_len, hks])
   intro j hj
-  have hjk : j < (lks kk rows).length := by rw [← ltbl_len kk vv vx]; exact hj
-  have hkey : (ltbl kk vv vx rows)[j].1 = (lks kk rows)[j] := by simp [tbl]
-  have e1 : ltbl kk vv vx (rows ++ [i]) =
-      (ltbl kk vv vx rows).map fun e => (e.1, if e.1 == kk i then rowUpd vv vx e.2 i else e.2) := by
+  have hjk : j < (lks kk rows).length := by rw [← ltbl_len op kk vv vx]; exact hj
+  have hkey : (ltbl op kk vv vx rows)[j].1 = (lks kk rows)[j] := by simp [tbl]
+  have e1 : ltbl op kk vv vx (rows ++ [i]) =
+      (ltbl op kk vv vx rows).map fun e => (e.1, if e.1 == kk i then rowUpd op vv vx e.2 i else e.2) := by
     unfold ltbl; rw [tbl_snoc, ite_eq_left (List.contains_iff_mem.mpr hmem)]
   simp only [e1, List.getElem_map, hkey]
   by_cases e : j = g.toNat
@@ -132,21 +132,21 @@ theorem Acc.old (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * rows.len
     simp only [beq_iff_eq, this, ite_false, e]
     rw [← hkey]
 
-theorem Acc.newRep (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows.length + 1) + 2640 < USize.size)
+theorem Acc.newRep (A : Acc op kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows.length + 1) + 2640 < USize.size)
     (i : Nat) (row : UInt64) (hrow : row = UInt64.ofNat i) (hk : kk i ∉ lks kk rows) :
-    Rep (upd (newGroup acc ng ((kk i).getD 0) row) ng (vv i) (vx i)) (ltbl kk vv vx (rows ++ [i])) ∧
+    Rep (upd op (newGroup acc ng ((kk i).getD 0) row) ng (vv i) (vx i)) (ltbl op kk vv vx (rows ++ [i])) ∧
       (ng + 1).toNat = (lks kk (rows ++ [i])).length := by
   have hle := lks_len_le kk rows
-  rw [ltbl_snoc_new kk vv vx rows i hk, lks_snoc_new kk rows i hk]
+  rw [ltbl_snoc_new op kk vv vx rows i hk, lks_snoc_new kk rows i hk]
   constructor
-  · exact rep_newUpd A.rep ng (by rw [ltbl_len]; exact A.ngEq) (by rw [ltbl_len]; omega) (kk i) row vv vx i hrow
+  · exact rep_newUpd op A.rep ng (by rw [ltbl_len]; exact A.ngEq) (by rw [ltbl_len]; omega) (kk i) row vv vx i hrow
   · have e1 : (1 : USize).toNat = 1 := by simp
     rw [usize_toNat_add_lt _ _ (by rw [e1, A.ngEq]; omega), e1, A.ngEq]; simp
 
 /-- Linha de uma chave (não nula) nova. -/
-theorem Acc.newKey (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows.length + 1) + 2640 < USize.size)
+theorem Acc.newKey (A : Acc op kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows.length + 1) + 2640 < USize.size)
     (i : Nat) (row : UInt64) (hrow : row = UInt64.ofNat i) {k : UInt64} (hki : kk i = some k) (hk : some k ∉ lks kk rows) :
-    Acc kk vv vx (rows ++ [i]) (upd (newGroup acc ng k row) ng (vv i) (vx i)) (ng + 1) nullG hasNull := by
+    Acc op kk vv vx (rows ++ [i]) (upd op (newGroup acc ng k row) ng (vv i) (vx i)) (ng + 1) nullG hasNull := by
   have h := A.newRep hb i row hrow (by rw [hki]; exact hk)
   have hks := lks_snoc_new kk rows i (by rw [hki]; exact hk)
   rw [hki] at h hks
@@ -158,9 +158,9 @@ theorem Acc.newKey (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows
     exact ⟨by simp; omega, this.2⟩
 
 /-- Primeira linha de chave nula. -/
-theorem Acc.newNull (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows.length + 1) + 2640 < USize.size)
+theorem Acc.newNull (A : Acc op kk vv vx rows acc ng nullG hasNull) (hb : 80 * (rows.length + 1) + 2640 < USize.size)
     (i : Nat) (row : UInt64) (hrow : row = UInt64.ofNat i) (hki : kk i = none) (hk : none ∉ lks kk rows) :
-    Acc kk vv vx (rows ++ [i]) (upd (newGroup acc ng 0 row) ng (vv i) (vx i)) (ng + 1) ng true := by
+    Acc op kk vv vx (rows ++ [i]) (upd op (newGroup acc ng 0 row) ng (vv i) (vx i)) (ng + 1) ng true := by
   have h := A.newRep hb i row hrow (by rw [hki]; exact hk)
   have hks := lks_snoc_new kk rows i (by rw [hki]; exact hk)
   rw [hki] at h hks
@@ -170,10 +170,10 @@ theorem Acc.newNull (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * (row
     rw [hks, A.ngEq, keyAt_concat]
     exact ⟨by simp, rfl⟩
 
-theorem Acc.meta (A : Acc kk vv vx rows acc ng nullG hasNull) : Meta (lks kk rows) ng nullG hasNull :=
+theorem Acc.meta (A : Acc op kk vv vx rows acc ng nullG hasNull) : Meta (lks kk rows) ng nullG hasNull :=
   ⟨A.ngEq, A.nul, A.nulG, nodup_distinct _⟩
 
-theorem acc_empty (hs : 2640 < USize.size) : Acc kk vv vx [] (zeros64 320) 0 0 false :=
+theorem acc_empty (hs : 2640 < USize.size) : Acc op kk vv vx [] (zeros64 320) 0 0 false :=
   ⟨rep_empty hs, by simp [distinct], by simp [distinct], by simp⟩
 
 end
@@ -187,11 +187,11 @@ theorem rowsTo_succ (lo i : Nat) (h : lo ≤ i) : rowsTo lo (i + 1) = rowsTo lo 
   simp [show lo + (i - lo) = i by omega]
 
 section
-variable {n : Nat} (key : Fin n → UInt64) (valid vv : Fin n → Bool) (vx : Fin n → Float)
+variable {n : Nat} (op : Op) (key : Fin n → UInt64) (valid vv : Fin n → Bool) (vx : Fin n → UInt64)
 
 /-- A tabela `t` do kernel representa os grupos das linhas `rows`. -/
 def Good (rows : List Nat) (t : Tbl) : Prop :=
-  Acc (kkN key valid) (vvN vv) (vxN vx) rows t.acc t.ng t.nullG t.hasNull
+  Acc op (kkN key valid) (vvN vv) (vxN vx) rows t.acc t.ng t.nullG t.hasNull
 
 /-- Índice hash de um bloco, com tamanho linear no número de grupos e carga ≤ 1/2. O kernel
 não confere a carga ao criar o grupo nulo (que não ocupa slot), daí a folga de um grupo. -/
@@ -241,9 +241,9 @@ theorem HIdx.grow {ks : List (Option UInt64)} {acc slots : ByteArray} {mask ng n
 theorem aggHash_good (lo : Nat) (hi : USize) (hhi : hi.toNat ≤ n) (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) :
     ∀ (r : Nat) (i : USize) (slots : ByteArray) (mask : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool),
       hi.toNat - i.toNat = r → lo ≤ i.toNat → i.toNat ≤ hi.toNat →
-      Good key valid vv vx (rowsTo lo i.toNat) { acc, ng, nullG, hasNull } →
+      Good op key valid vv vx (rowsTo lo i.toNat) { acc, ng, nullG, hasNull } →
       HIdx slots mask (lks (kkN key valid) (rowsTo lo i.toNat)) hasNull →
-      Good key valid vv vx (rowsTo lo hi.toNat) (aggHash key valid vv vx i hi hhi slots mask acc ng nullG hasNull) := by
+      Good op key valid vv vx (rowsTo lo hi.toNat) (aggHash op key valid vv vx i hi hhi slots mask acc ng nullG hasNull) := by
   intro r
   induction r with
   | zero =>
@@ -433,9 +433,9 @@ theorem aggDirect_good (lo : Nat) (hi : USize) (hhi : hi.toNat ≤ n) (hn : 128 
     (mn mx : UInt64) (hkr : ∀ i (h : i < n), lo ≤ i → i < hi.toNat → valid ⟨i, h⟩ = true → mn ≤ key ⟨i, h⟩ ∧ key ⟨i, h⟩ ≤ mx) :
     ∀ (r : Nat) (i : USize) (slots acc : ByteArray) (ng nullG : USize) (hasNull : Bool),
       hi.toNat - i.toNat = r → lo ≤ i.toNat → i.toNat ≤ hi.toNat →
-      Good key valid vv vx (rowsTo lo i.toNat) { acc, ng, nullG, hasNull } →
+      Good op key valid vv vx (rowsTo lo i.toNat) { acc, ng, nullG, hasNull } →
       DIdx slots mn mx (lks (kkN key valid) (rowsTo lo i.toNat)) →
-      Good key valid vv vx (rowsTo lo hi.toNat) (aggDirect key valid vv vx mn i hi hhi slots acc ng nullG hasNull) := by
+      Good op key valid vv vx (rowsTo lo hi.toNat) (aggDirect op key valid vv vx mn i hi hhi slots acc ng nullG hasNull) := by
   intro r
   induction r with
   | zero =>
@@ -560,10 +560,10 @@ theorem keyRange_spec (hi : USize) (hhi : hi.toNat ≤ n) :
 /-- **Um bloco do kernel = a especificação local** das linhas `[lo, hi)`. -/
 theorem aggBlock_good (lo hi : USize) (hhi : hi.toNat ≤ n) (hle : lo.toNat ≤ hi.toNat)
     (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) :
-    Good key valid vv vx (rowsTo lo.toNat hi.toNat) (aggBlock key valid vv vx lo hi hhi) := by
+    Good op key valid vv vx (rowsTo lo.toNat hi.toNat) (aggBlock op key valid vv vx lo hi hhi) := by
   have h0 : rowsTo lo.toNat lo.toNat = [] := by simp [rowsTo]
   have hk0 : lks (kkN key valid) [] = [] := by simp [distinct]
-  have E : Good key valid vv vx (rowsTo lo.toNat lo.toNat) { acc := zeros64 320, ng := 0, nullG := 0, hasNull := false } := by
+  have E : Good op key valid vv vx (rowsTo lo.toNat lo.toNat) { acc := zeros64 320, ng := 0, nullG := 0, hasNull := false } := by
     rw [h0]; exact acc_empty (by omega)
   obtain ⟨_, _, hkr⟩ := keyRange_spec key valid hi hhi _ lo 0xFFFFFFFFFFFFFFFF 0 rfl
   unfold aggBlock
@@ -574,10 +574,10 @@ theorem aggBlock_good (lo hi : USize) (hhi : hi.toNat ≤ n) (hle : lo.toNat ≤
   · rename_i hc
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
     have hr : (mx - mn).toNat < 65536 := by have := UInt64.lt_iff_toNat_lt.mp hc.2; simpa using this
-    apply aggDirect_good key valid vv vx lo.toNat hi hhi hn hn32 mn mx
+    apply aggDirect_good op key valid vv vx lo.toNat hi hhi hn hn32 mn mx
       (fun i h h1 h2 hv => hkr i h h1 h2 hv) _ lo _ _ _ _ _ rfl (Nat.le_refl _) hle E
     rw [h0, hk0]; exact didx_empty mn mx hr
-  · apply aggHash_good key valid vv vx lo.toNat hi hhi hn hn32 _ lo _ _ _ _ _ _ rfl (Nat.le_refl _) hle E
+  · apply aggHash_good op key valid vv vx lo.toNat hi hhi hn hn32 _ lo _ _ _ _ _ _ rfl (Nat.le_refl _) hle E
     rw [h0, hk0]
     have e : (1023 : USize).toNat = 1023 := by simp
     have Z := score_zeros (1023 : USize) [] ⟨10, by rw [e]⟩ (by rw [e]; omega)

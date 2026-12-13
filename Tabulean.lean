@@ -15,7 +15,7 @@ import Tabulean.Api.GroupSpec
 import Tabulean.Proof.FloatBits
 import Tabulean.Proof.RawWords
 import Tabulean.Proof.GroupMerge
-import Tabulean.Proof.BlockSum
+import Tabulean.Compute.GroupOp
 import Tabulean.Proof.GroupAggSpec
 import Tabulean.Proof.HashInv
 import Tabulean.Proof.AccRep

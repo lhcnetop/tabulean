@@ -137,6 +137,34 @@ def testaUnique (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO 
       let cs := r1.map fun v => (v.1, some (Int64.ofNat (d1.toRows.countP fun r => r.1 == v.1)), ())
       confere p s!"contagem direta {nome}" (tudoIgual (σ := [("k", t), ("count", .int64)]) (d1.countFrame "k" 16).toRows cs)
 
+/-! ## group_by com as agregações do kernel -/
+
+abbrev Agr (t : DType) : Schema := [("k", t), ("i", .int64), ("j", .int32), ("f", .float64)]
+
+def agr (t : DType) (n m v : Nat) (nulos : Bool) (h : n * 8 < USize.size) : DataFrame (Agr t) :=
+  ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "i" (coluna .int64 n v 3 nulos h)
+    (.cons "j" (coluna .int32 n v 4 (!nulos) h) (.cons "f" (coluna .float64 n v 5 true h) .nil))), h⟩
+
+/-- Cada agregação sozinha e várias juntas, em ordens que reaproveitam a tabela de uma coluna. -/
+def testaAgg (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let g := (agr t n m v nulos h).groupBy ["k"]
+    let i : Expr (Agr t) .int64 := col "i"
+    let j : Expr (Agr t) .int32 := col "j"
+    let f : Expr (Agr t) .float64 := col "f"
+    let nome := s!"{nomeTipo t} {n} m={m} v={v} nulos={nulos}"
+    let um {α ρ : Schema} [SAppend [("k", t)] α ρ] (rot : String) (as : Aggs (Agr t) α) : IO Unit := do
+      -- a definição é quadrática no tamanho do grupo; acima disso, o caminho por hash, em série
+      let ref := if n ≤ 10000 then g.aggRows as else (g.aggHash as).1.toRows
+      for T in [1, 3, 16] do
+        confere p s!"agg {rot} T={T} {nome}" (tudoIgual (g.agg as T).toRows ref)
+    um "sum i" (.cons "a" i.sum .nil)
+    um "sum j" (.cons "a" j.sum .nil)
+    um "sum f" (.cons "a" f.sum .nil)
+    um "sum de expressão" (.cons "a" (i + i).sum (.cons "b" (j * j).sum .nil))
+    um "count, sum, nulos" (.cons "a" i.count (.cons "b" i.sum (.cons "c" i.nullCount (.cons "d" j.sum
+      (.cons "e" j.count (.cons "g" f.count (.cons "h" f.sum (.cons "l" len .nil))))))))
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   for t in tipos do
@@ -144,6 +172,12 @@ def testes : IO UInt32 := do
       testaUnique p t n m true
       testaUnique p t n m false
     testaUnique p t 70000 12 true
+    for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
+      for v in [5, 300] do
+        testaAgg p t n m v true
+        testaAgg p t n m v false
+    testaAgg p t 140000 12 300 true
+    testaAgg p t 140000 90000 5 false
     for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
       testaJoin p t nl nr m true true
       testaJoin p t nl nr m false false
@@ -194,6 +228,21 @@ def benchUnique (t : DType) (n m : Nat) (ref : Bool) : IO Unit := do
     mede s!"unique 2 colunas {nome}" (o fun _ => DataFrame.ofRows _ (distinct d2.toRows)) (fun T _ => d2.uniqueT T)
     mede s!"valueCounts {nome}" (o fun _ => DataFrame.ofRows _ (d1.countRows "k")) (fun T _ => d1.countFrame "k" T)
 
+/-- `group_by(k)` com uma agregação por vez. -/
+def benchAgg (n m : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("k", .int64), ("i", .int64), ("j", .int32), ("f", .float64)] :=
+      ⟨n, .cons "k" (coluna .int64 n m 11 false h) (.cons "i" (coluna .int64 n 1000 3 false h)
+        (.cons "j" (coluna .int32 n 1000 4 true h) (.cons "f" (coluna .float64 n 1000 5 true h) .nil))), h⟩
+    let g := d.groupBy ["k"]
+    let nome := s!"{n} linhas, {m} grupos"
+    mede s!"len {nome}" none (fun T _ => g.agg (.cons "x" len .nil) T)
+    mede s!"sum float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).sum .nil) T)
+    mede s!"sum int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).sum .nil) T)
+    mede s!"sum int32 {nome}" none (fun T _ => g.agg (.cons "x" (col "j" : Expr _ .int32).sum .nil) T)
+    mede s!"max int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).max .nil) T)
+    mede s!"max float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).max .nil) T)
+
 def bench (n : Nat) : IO Unit := do
   for t in [DType.int64, .utf8] do
     benchUnique t 10000 1000 true
@@ -205,5 +254,9 @@ def bench (n : Nat) : IO Unit := do
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | "--bench-agg" :: rest =>
+    let n := (rest.head?.bind (·.toNat?)).getD 1000000
+    for m in [265, n / 8] do benchAgg n m
+    return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes

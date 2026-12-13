@@ -260,6 +260,28 @@ Suspeito: em `Hash.mix` (`Compute/GroupBy.lean`) as duas metades da constante te
 xor final cancela os bits baixos, que são os que escolhem a posição na tabela. `Chain.mix` evita
 isso com uma segunda multiplicação. Falta medir o efeito em `groupAgg`.
 
+## Soma de inteiros no `groupAgg` (provado)
+
+O kernel acumula em cada grupo um par de palavras, e `Op` (`Compute/GroupOp.lean`) diz como um valor
+entra no par e como se fundem os pares de dois blocos. A prova do kernel (`build_spec`) vale para
+qualquer `Op`; cada agregação só prova o que o par significa (`sumF_pair`, `sum64_pair`,
+`sum32_pair` em `Api/AggCore.lean`). `int32` é somado em 64 bits e truncado no fim.
+
+Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; melhor de 7;
+`.lake/build/bin/execucao --bench-agg`). 1 milhão de linhas, chave `int64`, uma agregação, ms.
+"Antes" é o agrupamento por `Std.HashMap`, sempre em série:
+
+| agregação | grupos | antes | 1 thread | 16 threads |
+|---|---:|---:|---:|---:|
+| `sum` de `int64` | 265 | 85 | 6,1 | 0,9 |
+| `sum` de `int32` (com nulos) | 265 | 82 | 6,9 | 1,0 |
+| `sum` de `int64` | 125 mil | 210 | 51 | 34 |
+| `sum` de `int32` (com nulos) | 125 mil | 230 | 50 | 33 |
+| `sum` de `float64` (com nulos) | 265 | 7,6 | 7,7 | 1,1 |
+
+`Float.toBits` é uma chamada de função no C gerado (`Float.ofBits`, não): por isso a soma de
+`float64` recebe os bits do buffer, sem passar por `Float`. Com a ida e volta ela custava 25% a mais.
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é

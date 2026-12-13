@@ -5,8 +5,8 @@ import Tabulean.Api.GroupChain
 
 `GroupBy.agg` escolhe o caminho e `toRows_agg` garante o mesmo resultado em todos:
 
-* uma coluna-chave de largura fixa e só agregações do kernel (`sum`/`mean` de `float64`,
-  `count`, `null_count`, `len`): kernel paralelo `groupAgg`;
+* uma coluna-chave de largura fixa e só agregações do kernel (`sum` de número, `mean` de
+  `float64`, `count`, `null_count`, `len`): kernel paralelo `groupAgg`;
 * o resto (várias chaves, `utf8`, `min`, `std`, …): grupos por `Std.HashMap`, em série.
 
 `unique` acha a 1ª ocorrência de cada linha por hash, em paralelo (`firstRows`), e `toRows_unique`
@@ -111,16 +111,16 @@ def aggKernel {nm : String} {t : DType} {α ρ : Schema} (df : DataFrame σ) (c 
         | b :: _ => some b
         | [] => match h : c.groupAggLen T with
           | none => none
-          | some g => some ⟨g, none, _, groupAggLen_spec c hn T g h, fun s hs => by cases hs⟩
+          | some g => some ⟨g, none, ⟨_, _, groupAggLen_spec c hn T g h⟩, fun s hs => by cases hs⟩
       match base with
       | none => none
       | some b =>
-        have hb : b.g.ng = (grp c).length := by obtain ⟨_, G, _⟩ := b.ok; exact G.ng
+        have hb : b.g.ng = (grp c).length := by obtain ⟨⟨_, _, G⟩, _⟩ := b.ok; exact G.ng
         have hle : b.g.ng ≤ df.nrows := hb ▸ grp_len_le c
         have hm := small_le hle df.small
         have hfst : ∀ j (h : j < (grp c).length), (b.g.raw j 1).toNat = (grp c)[j].1.val := by
           intro j h
-          obtain ⟨_, G, _⟩ := b.ok
+          obtain ⟨⟨_, _, G⟩, _⟩ := b.ok
           rw [G.first j h]
           have := (grp c)[j].1.isLt
           have := hn.2

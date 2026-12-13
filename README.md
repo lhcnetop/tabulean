@@ -102,7 +102,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, and `sum`/`mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, several times slower.
+- `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum` of `int32`, `int64` and `float64`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, several times slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
 - `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
