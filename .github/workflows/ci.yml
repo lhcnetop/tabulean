@@ -57,3 +57,16 @@ jobs:
           # o Ubuntu 24.04 proíbe por padrão os namespaces de usuário de que o bwrap precisa
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: lake check --paranoid
+
+  # Checagem obrigatória da `main`: só passa se todos os outros trabalhos passarem. Nome fixo.
+  # Trabalho novo entra também em `needs`.
+  verificacao:
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [testes, provas]
+    steps:
+      - env:
+          RESULTADOS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTADOS"
+          for r in $RESULTADOS; do [ "$r" = success ] || exit 1; done
