@@ -71,6 +71,8 @@ You need [elan](https://github.com/leanprover/elan), the Lean toolchain manager.
 
 Write `col "fair"` instead of `col "fare"` and the program does not compile; the error lists the columns and suggests the right one.
 
+[`Examples/Taxi.lean`](Examples/Taxi.lean) is a complete program on the NYC taxi data: it reads several months of Parquet, joins them with the zone table, aggregates, sorts and writes Parquet. It also proves that no trip is lost on the way, given a zone table without repeated ids, which it checks when it runs. The file says where to get the data.
+
 On Windows, keep the project in a folder with a short path: the build writes deeply nested files, and paths over 260 characters fail with `no such file or directory` or `Filename too long`.
 
 ## What is here
@@ -129,7 +131,7 @@ pip install -r scripts/requirements.txt
 bash scripts/check.sh --sem-taxi        # what CI runs
 ```
 
-Without `--sem-taxi`, it also reads three NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
+Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 
