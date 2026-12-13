@@ -191,6 +191,44 @@ count 4,0×, groupby 2,1–2,5×, join 1,8–2,4×, filtro 1,2–1,4×.
 | sortBy (spec, `tabulean-tests`) | 461 ms | 399 (comparador sem `Option`, `sortBy_eq_sortByF`) ms | — |
 | sort (radix, `sortByFast`) | — | ver tabela | ver tabela |
 
+## Join da API por hash (provado)
+
+`df.join`, `semiJoin` e `antiJoin` usam a tabela encadeada de `Compute/Chain.lean`, com prova
+(`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`), para todo tipo de chave. Os kernels
+`innerJoin`/`leftJoin` acima continuam só testados, e a API não os usa.
+
+* A cadeia do balde percorre as linhas da direita em ordem crescente (são inseridas de trás para a
+  frente), que é a ordem de saída. Uma entrada só aponta para uma menor, então a busca termina sem
+  contador de passos.
+* Tipos de largura fixa comparam um código `u64` que decide a igualdade da API; `utf8` compara o
+  hash e depois a string.
+* Com 2^32 linhas ou mais à direita, ou resultado que não cabe num frame, roda a definição.
+* Nos laços paralelos, nada de closures compartilhadas: a contagem atômica de referências deixava
+  16 tarefas mais lentas que uma.
+
+Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; melhor de 7;
+`.lake/build/bin/execucao --bench`). Chave e uma ou duas colunas numéricas em cada lado, ms:
+
+| caso | linhas | definição | 1 thread | 16 threads |
+|---|---|---:|---:|---:|
+| inner, `int64` | 4 mil × 500 | 47 | 0,08 | 0,08 |
+| left, `int64` | 4 mil × 500 | 47 | 0,11 | 0,11 |
+| semi, `int64` | 4 mil × 500 | 120 | 0,04 | 0,04 |
+| inner, `utf8` | 4 mil × 500 | 52 | 2,0 | 2,0 |
+| inner, `int64` | 1 milhão × 125 mil | — | 29 | 24 |
+| left, `int64` | 1 milhão × 125 mil | — | 34 | 30 |
+| semi, `int64` | 1 milhão × 125 mil | — | 14 | 9 |
+| inner, `utf8` | 1 milhão × 125 mil | — | 366 | 263 |
+| left, `utf8` | 1 milhão × 125 mil | — | 434 | 345 |
+| semi, `utf8` | 1 milhão × 125 mil | — | 277 | 186 |
+
+Abaixo de 65536 linhas (soma dos dois lados) roda uma tarefa só. A definição é quadrática: não foi
+medida com 1 milhão de linhas. Copiar uma coluna `utf8` custa ~200 ms por milhão de linhas
+(`StrBuf.build`, do núcleo: decodifica e confere cada string) e domina os casos de texto.
+
+**Limite conhecido:** uma chave muito repetida à direita que divida o balde com outra chave
+alonga a busca dessa outra. O resultado não muda, só o tempo.
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é

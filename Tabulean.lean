@@ -7,6 +7,7 @@ import Tabulean.Compute.Filter
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
+import Tabulean.Compute.Chain
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
@@ -22,6 +23,7 @@ import Tabulean.Proof.SlotRep
 import Tabulean.Proof.LocalAgg
 import Tabulean.Proof.MergeAgg
 import Tabulean.Proof.FloatKey
+import Tabulean.Proof.Chain
 import Tabulean.Proof.ThriftVarint
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
