@@ -29,3 +29,5 @@ import Tabulean.Proof.ParquetThrift
 import Tabulean.Proof.ParquetHeaders
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
+import Tabulean.IO.ParquetScan
+import Tabulean.Proof.ParquetSkip
