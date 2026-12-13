@@ -41,6 +41,19 @@ jobs:
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
       - run: scripts/check.sh --sem-taxi
 
+  # Um projeto novo que usa o Tabulean como dependência, com os arquivos que o README manda criar.
+  dependencia:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      - run: bash scripts/ci_dependencia.sh
+
   # Compila do zero, sem cache, e reconfere todas as provas fora do processo que as compilou.
   provas:
     runs-on: ubuntu-24.04
@@ -68,7 +81,7 @@ jobs:
   verificacao:
     runs-on: ubuntu-24.04
     if: always()
-    needs: [testes, provas]
+    needs: [testes, dependencia, provas]
     steps:
       - env:
           RESULTADOS: ${{ join(needs.*.result, ' ') }}
