@@ -82,6 +82,17 @@ def main (args : List String) : IO UInt32 := do
       | .ok d2 => if rows d2 != rows d then ruins := ruins + 1
       | .error _ => ruins := ruins + 1
   ok := (← check s!"dicionário de strings sem compressão ({ruins} falhas em 199)" (ruins == 0)) && ok
+  -- `orBits` copiava bits além dos `c` pedidos: colunas booleanas com página ou row group de
+  -- tamanho não múltiplo de 8 voltavam com valores errados, sem erro.
+  let mut ruinsB := 0
+  let src : ByteArray := ⟨#[0xA5, 0xFF, 0x3C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]⟩
+  for row in [0:20] do
+    for c in [0:28] do
+      let out := Tabulean.IO.K.orBits src 0 (ByteArray.replicate 12 0) row c
+      for i in [0:88] do
+        let quer := row ≤ i && i < row + c && Tabulean.IO.K.bitAt src (i - row)
+        if Tabulean.IO.K.bitAt out i != quer then ruinsB := ruinsB + 1
+  ok := (← check s!"orBits copia só os bits pedidos ({ruinsB} bits errados)" (ruinsB == 0)) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p

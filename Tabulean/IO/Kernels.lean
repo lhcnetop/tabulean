@@ -50,7 +50,7 @@ termination_by stop - r
 def orBitsGo (src dst : ByteArray) (sb q : USize) (s : UInt8) (c j : UInt64) : Nat → ByteArray
   | 0 => dst
   | f + 1 =>
-    if j < c then
+    if j * 8 < c then
       let raw := gbu src (sb + j.toUSize)
       let rem := c - j * 8
       let v : UInt8 := if rem ≥ 8 then raw else raw &&& ((1 <<< rem.toUInt8) - 1)
