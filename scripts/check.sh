@@ -60,6 +60,9 @@ passo "API contra polars" "$PY" -I scripts/api_diff.py "$T/api.txt"
 grep -q "20/20" "$T/log.txt" || { echo "FALHOU: api-tests"; cat "$T/log.txt"; exit 1; }
 passo "api-teoremas" $B/api-teoremas $TAXI
 for exe in $EXTRAS; do passo "$exe" $B/$exe $TAXI; done
+# leitura seletiva: linhas, blocos pulados e arquivos com os bytes dispensáveis destruídos
+passo "leitura seletiva contra pyarrow" "$PY" -I Tests/parquet_seletivo.py $B/parquet-seletivo "$T/seletivo"
+grep -qE "^consultas=[1-9][0-9]* .* falhas=0" "$T/log.txt" || { echo "FALHOU: leitura seletiva"; tail "$T/log.txt"; exit 1; }
 
 # Examples/Taxi.lean: dados sintéticos sempre; os meses reais quando há arquivos de táxi
 exemplo() { # NOME ZONAS MÊS...
