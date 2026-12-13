@@ -21,6 +21,7 @@ import Tabulean.Proof.AccRep
 import Tabulean.Proof.SlotRep
 import Tabulean.Proof.LocalAgg
 import Tabulean.Proof.MergeAgg
+import Tabulean.Proof.FloatKey
 import Tabulean.Proof.ThriftVarint
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
