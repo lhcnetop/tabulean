@@ -4,6 +4,7 @@
 # Uso (na raiz do repositório): PY=caminho/do/python scripts/check.sh [--rapido | --sem-taxi]
 #   --rapido    lê um arquivo de táxi em vez de três
 #   --sem-taxi  não usa os arquivos de táxi (é o que o CI roda)
+# TAXI_ZONES: tabela de zonas em Parquet para o exemplo com os meses reais (sem ela, nomes fictícios)
 set -euo pipefail
 PY=${PY:-python}
 export PYTHONIOENCODING=utf-8
@@ -43,7 +44,7 @@ passo "dados de teste" "$PY" -I scripts/gen_taxi.py
 passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
-  regressoes parquet-copy schema-test $EXTRAS
+  regressoes parquet-copy schema-test taxi-example $EXTRAS
 
 passo "tabulean-tests" $B/tabulean-tests
 passo "mem-check" $B/mem-check
@@ -59,6 +60,25 @@ passo "API contra polars" "$PY" -I scripts/api_diff.py "$T/api.txt"
 grep -q "20/20" "$T/log.txt" || { echo "FALHOU: api-tests"; cat "$T/log.txt"; exit 1; }
 passo "api-teoremas" $B/api-teoremas $TAXI
 for exe in $EXTRAS; do passo "$exe" $B/$exe $TAXI; done
+
+# Examples/Taxi.lean: dados sintéticos sempre; os meses reais quando há arquivos de táxi
+exemplo() { # NOME ZONAS MÊS...
+  local nome=$1 zonas=$2; shift 2
+  passo "exemplo de táxi, $nome" $B/taxi-example "$T/resumo.parquet" "$zonas" "$@"
+  passo "exemplo de táxi contra polars, $nome" "$PY" -I scripts/taxi_example.py check "$T/resumo.parquet" "$zonas" "$@"
+}
+passo "dados do exemplo" "$PY" -I scripts/taxi_example.py gen "$T/ex"
+exemplo "dados sintéticos" "$T/ex/zones.parquet" "$T/ex/month1.parquet" "$T/ex/month2.parquet"
+if $B/taxi-example "$T/nao.parquet" "$T/ex/zones_repeated.parquet" "$T/ex/month1.parquet" > "$T/log.txt" 2>&1 \
+  || ! grep -q "repeats a LocationID" "$T/log.txt"; then
+  echo "FALHOU: o exemplo de táxi aceitou zonas repetidas"; cat "$T/log.txt"; exit 1
+fi
+Y=$D/yellow_tripdata_2023
+case "${1:-}" in
+  --sem-taxi) ;;
+  --rapido) exemplo "2 meses reais" "${TAXI_ZONES:-$T/ex/zones_265.parquet}" $Y-01.parquet $Y-02.parquet ;;
+  *) exemplo "3 meses reais" "${TAXI_ZONES:-$T/ex/zones_265.parquet}" $Y-01.parquet $Y-02.parquet $Y-03.parquet ;;
+esac
 
 for f in $FILES; do
   $B/taxi-read "$D/$f.parquet" --reps 1 > "$T/a.txt"
