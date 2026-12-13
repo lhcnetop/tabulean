@@ -19,6 +19,12 @@ acrescentar construtores (utf8, float32, timestamp, …). -/
 
 namespace Tabulean
 
+/-- Fecha `Schema.Distinct σ` para schemas literais. -/
+macro "distinct_columns" : tactic => `(tactic| first
+  | assumption
+  | (unfold Schema.Distinct; decide +kernel)
+  | fail "há nomes de coluna repetidos (ou o schema não é literal).\nUse `rename`, ou passe a prova de `Schema.Distinct`.")
+
 /-- Posição tipada de uma coluna num schema. -/
 inductive Idx : Schema → DType → Type where
   | here {nm : String} {t : DType} {σ : Schema} : Idx ((nm, t) :: σ) t
