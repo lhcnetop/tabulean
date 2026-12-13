@@ -128,6 +128,10 @@ Without `--sem-taxi`, it also reads three NYC TLC yellow taxi files from the fol
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 
+## Contributing
+
+Changes go through pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Related work
 
 - [lean-columnar](https://github.com/tripp-smith/lean-columnar): Parquet reader and writer for Lean 4, with optional native codecs, plus Avro, ORC and Arrow IPC readers.
