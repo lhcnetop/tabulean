@@ -139,7 +139,7 @@ Changes go through pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Notes (in Portuguese)
 
-[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md) · [Positioning and gaps](docs/posicionamento.md)
+[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md)
 
 ## Authorship and license
 
