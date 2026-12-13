@@ -1,6 +1,6 @@
 # Nomes para a lib
 
-> **Atualização (13/dez/2026):** o repositório foi publicado como **Narvalean** (Narval + Lean). O namespace do código continua `Frame`. O texto abaixo é o levantamento original.
+> **Atualização (13/dez/2026):** o nome escolhido é **Tabulean** (*tabular* + Lean). O repositório foi publicado primeiro como Narvalean. O namespace do código e o pacote Lake continuam `Frame`/`frame`. O texto abaixo é o levantamento original, anterior à escolha.
 
 Verificação rápida feita em 10/dez/2026 com a busca de repositórios do GitHub (`gh api search/repositories`). Não é uma busca de marca registrada. Antes de publicar, convém checar também o Reservoir (Lean), o PyPI e o crates.io.
 

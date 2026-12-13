@@ -1,6 +1,13 @@
-# Narvalean
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-escuro.svg">
+    <img alt="Tabulean" src="assets/wordmark-claro.svg" height="72">
+  </picture>
+</p>
 
-Typed dataframes in pure Lean 4: Arrow memory layout, Parquet reader and writer, a polars-style API, and theorems about the data and the pipelines.
+<p align="center"><b>Typed dataframes for Lean 4, with machine-checked proofs.</b></p>
+
+Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C. The schema is part of the type, so a missing column is a compile error. Columns use the Apache Arrow memory layout, Parquet is read and written in pure Lean, and the API follows the style of polars.
 
 > **Status: early work in progress.** The API is unstable, the Lean namespace is still `Frame`, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
 
