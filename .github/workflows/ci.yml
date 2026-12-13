@@ -76,7 +76,7 @@ jobs:
   verificacao:
     runs-on: ubuntu-24.04
     if: always()
-    needs: [testes, provas]
+    needs: [testes, dependencia, provas]
     steps:
       - env:
           RESULTADOS: ${{ join(needs.*.result, ' ') }}
