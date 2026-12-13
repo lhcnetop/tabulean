@@ -1,0 +1,5 @@
+# Versões com que os testes são conferidos (Python 3.12)
+duckdb==2.0.1
+numpy==2.5.5
+polars==2.2.0
+pyarrow==26.0.1
