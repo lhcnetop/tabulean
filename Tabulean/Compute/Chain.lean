@@ -1,7 +1,7 @@
 import Tabulean.Compute.GroupBy
 import Tabulean.Compute.Filter
 
-/-! # Tabela hash encadeada: pares do join
+/-! # Tabela hash encadeada: pares do join e 1ª ocorrência de cada linha
 
 Cada balde guarda uma lista ligada de entradas; a entrada `s` (`s ≥ 1`; `0` = fim) aponta para
 uma entrada **menor** (`chainL`). Com isso a busca termina sem contador de passos e a prova só
@@ -11,6 +11,8 @@ a mais velha (`Proof/Chain.lean`). Colisões custam comparações, nunca o resul
 * **Join** (`Right`): as linhas da direita entram da última para a primeira, uma entrada por
   linha (a entrada `s` é a linha `n - s`). A cadeia percorre as linhas em ordem crescente, que é
   a ordem de saída do join, mesmo com chaves repetidas. A sondagem (`pairsGo`) é paralela.
+* **1ª ocorrência** (`firstsGo`): só entram linhas ainda não vistas. Em paralelo, cada tarefa
+  cuida das linhas de uma parte do espaço de hashes e as partes não se cruzam.
 
 Custo do encadeamento: se uma chave muito repetida à direita divide o balde com outra chave,
 cada busca da outra percorre as repetições. Com uma entrada ou mais de balde por linha isso é raro. -/
@@ -162,6 +164,60 @@ decreasing_by
   else false
 termination_by s.toNat
 decreasing_by exact R.step_lt _ _ (pos_of_sub_lt nU s hr)
+
+/-! ## 1ª ocorrência -/
+
+/-- Alguma entrada da cadeia `s` satisfaz `p`? A entrada `s` é a linha `firsts[s-1]`. -/
+@[specialize] def seen {n : Nat} (p : Fin n → Bool) (firsts : Array (Fin n)) (next : Array Nat) (s : Nat) : Bool :=
+  if h : 0 < s ∧ s - 1 < firsts.size then
+    if p (firsts[s - 1]'h.2) then true
+    else
+      if hs : next.getD (s - 1) 0 < s then seen p firsts next (next.getD (s - 1) 0) else false
+  else false
+termination_by s
+decreasing_by simpa using hs
+
+/-- Linhas de `[i, hi)` que passam em `mine` e não são iguais a nenhuma anterior. -/
+@[specialize] def firstsGo {n : Nat} (hash : Fin n → UInt64) (mine : Fin n → Bool) (same : Fin n → Fin n → Bool)
+    (mask : USize) (hi : USize) (hhi : hi.toNat ≤ n) (i : USize) (head : ByteArray) (firsts : Array (Fin n)) (next : Array Nat) :
+    Array (Fin n) :=
+  if h : i < hi then
+    let fi : Fin n := ⟨i.toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi⟩
+    if mine fi then
+      let b := slot mask (hash fi)
+      let s := (rd32 head b).toNat
+      if seen (fun r => same r fi) firsts next s then
+        firstsGo hash mine same mask hi hhi (i + 1) head firsts next
+      else
+        firstsGo hash mine same mask hi hhi (i + 1) (wr32 head b (UInt32.ofNat (firsts.size + 1))) (firsts.push fi) (next.push s)
+    else firstsGo hash mine same mask hi hhi (i + 1) head firsts next
+  else firsts
+termination_by n - i.toNat
+decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
+
+/-- Parte `t` de `T` do espaço de hashes (usa bits que `slot` não usa). -/
+@[inline] def part (T : UInt64) (h : UInt64) : UInt64 := (mix h >>> 33) % T
+
+@[specialize] def firstsPart {n : Nat} (hash : Fin n → UInt64) (same : Fin n → Fin n → Bool) (M : Nat) (h : n < USize.size)
+    (T t : Nat) : Array (Fin n) :=
+  firstsGo hash (fun i => part (UInt64.ofNat T) (hash i) == UInt64.ofNat t) same (USize.ofNat (M - 1)) (USize.ofNat n)
+    (Nat.le_of_eq (toNat_ofNat_lt h)) 0 (zeros32 M) #[] #[]
+
+/-- Marca com `1` as posições de `xs`. -/
+def mark {n : Nat} (xs : Array (Fin n)) (a : ByteArray) : ByteArray := xs.foldl (fun a i => W8.write a i.val 1) a
+
+/-- Linhas que são a 1ª ocorrência, em ordem. -/
+@[specialize] def firsts {n : Nat} (hash : Fin n → UInt64) (same : Fin n → Fin n → Bool) (h : n < USize.size) (T : Nat) :
+    Array (Fin n) :=
+  if T ≤ 1 then
+    firstsGo hash (fun _ => true) same (USize.ofNat (buckets n - 1)) (USize.ofNat n)
+      (Nat.le_of_eq (toNat_ofNat_lt h)) 0 (zeros32 (buckets n)) #[] #[]
+  else
+    let T := min T 1024
+    let M := buckets (n / T)
+    let ts : Array (Task (Array (Fin n))) := Array.ofFn (n := T) fun t => Task.spawn fun _ => firstsPart hash same M h T t.val
+    let m := ts.foldl (fun a t => mark t.get a) (ByteArray.replicate n 0)
+    DataFrame.selIdxT n (fun i => W8.read m i.val == 1) T
 
 end Chain
 end Tabulean
