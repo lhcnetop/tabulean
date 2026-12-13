@@ -184,7 +184,7 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 
 ## Limitações e próximos passos
 
-- `join` só com uma chave, sem sufixo `_right` (colunas homônimas fora da chave ficam duplicadas); não há right/outer/cross.
+- `join` só com uma chave; não há right/outer/cross. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
 - Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
 - Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
 - Lazy: faltam `scanParquet`, pushdown de projeção, pushdown por estatísticas de row group, filtro através de `sort`/`group_by`/`join` e paralelismo.

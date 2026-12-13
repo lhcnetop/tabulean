@@ -1,0 +1,79 @@
+import Frame
+open Frame
+
+/-! Regressões: nomes de coluna repetidos e codecs do escritor Parquet.
+uso: duplicatas [arquivo-com-coluna-a-repetida.parquet] -/
+
+def ints (xs : List (Option Int)) (h : xs.length * 8 < USize.size := by frame_small) : Column .int64 xs.length :=
+  Column.ofFn xs.length (fun i => xs[i].map Int64.ofInt) h
+
+abbrev L : Schema := [("id", .int64), ("v", .int64)]
+abbrev R : Schema := [("id", .int64), ("v", .int64), ("w", .int64)]
+
+def l : DataFrame L :=
+  { nrows := 3, cols := .cons "id" (ints [some 1, some 2, some 3]) (.cons "v" (ints [some 10, some 20, some 30]) .nil),
+    small := by frame_small }
+def r : DataFrame R :=
+  { nrows := 2, small := by frame_small,
+    cols := .cons "id" (ints [some 1, some 2]) (.cons "v" (ints [some 77, some 88]) (.cons "w" (ints [some 5, some 6]) .nil)) }
+
+/-! ## O schema do `join`, conferido na compilação -/
+
+-- o nome com sufixo é o literal esperado (igual por definição)
+example : DataFrame [("id", .int64), ("v", .int64), ("v_right", .int64), ("w", .int64)] := l.join r "id"
+
+-- e as expressões o encontram
+def soma := (l.join r "id").withColumns sel![s := col "v" + col "v_right"]
+
+/-- error: coluna "v_rigth" não existe no schema.
+Colunas disponíveis: [id, v, v_right, w]
+Você quis dizer "v_right"? -/
+#guard_msgs (error, substring := true) in
+example := (l.join r "id").filterE (col "v_rigth" >. 5)
+
+-- sufixo que colide de novo: não compila (polars: DuplicateError)
+/-- error: join: o resultado teria nomes de coluna repetidos, mesmo com o sufixo `_right`. -/
+#guard_msgs (error, substring := true) in
+example := l.join (r.rename "w" "v_right") "id"
+
+/-- error: join: o resultado teria nomes de coluna repetidos, mesmo com o sufixo `_right`. -/
+#guard_msgs (error, substring := true) in
+example (a : DataFrame [("id", .int64), ("v", .int64), ("v_right", .int64)]) := a.join r "id"
+
+/-! ## Execução -/
+
+def rows {σ : Schema} (df : DataFrame σ) : List (List String) := df.toRows.map Row.toStrings
+
+def check (nome : String) (ok : Bool) : IO Bool := do
+  IO.println s!"{if ok then "ok    " else "FALHOU"} {nome}"
+  return ok
+
+def isError {α : Type} (parte : String) : Except String α → Bool
+  | .error e => (e.splitOn parte).length > 1
+  | .ok _ => false
+
+def main (args : List String) : IO UInt32 := do
+  let mut ok := true
+  let inner := l.join r "id"
+  let left := l.join r "id" (how := .left)
+  -- valores conferidos com o polars 2.2.0
+  ok := (← check "inner join" (rows inner == [["1", "10", "77", "5"], ["2", "20", "88", "6"]])) && ok
+  ok := (← check "left join" (rows left ==
+    [["1", "10", "77", "5"], ["2", "20", "88", "6"], ["3", "30", "null", "null"]])) && ok
+  ok := (← check "nomes" (left.cols.names == ["id", "v", "v_right", "w"])) && ok
+  ok := (← check "coluna v_right em expressão" ((rows soma).map (·.getLast?) == [some "87", some "108"])) && ok
+  for c in [Parquet.Codec.uncompressed, .snappy] do
+    for v2 in [false, true] do
+      let back := do Parquet.readBytes [("id", .int64), ("v", .int64), ("v_right", .int64), ("w", .int64)]
+                       (← Parquet.writeBytes left { codec := c, pageV2 := v2 })
+      ok := (← check s!"ida e volta do join, {repr c}, v2={v2}"
+        (match back with | .ok d => rows d == rows left | .error _ => false)) && ok
+  -- operações de baixo nível ainda podem repetir nomes: gravar é erro, não perda de dados
+  let dup := l.withColumn "v" (l.col "id")
+  ok := (← check "gravar nomes repetidos é erro" (isError "repetidos: v;" (Parquet.writeBytes dup))) && ok
+  -- arquivo de outra ferramenta com a coluna `a` repetida
+  if let some p := args.head? then
+    let bs ← IO.FS.readBinFile p
+    ok := (← check "ler coluna ambígua é erro" (isError "mais de uma vez" (Parquet.readBytes [("a", .int64)] bs))) && ok
+  IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
+  return if ok then 0 else 1

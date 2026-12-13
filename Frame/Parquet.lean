@@ -376,6 +376,7 @@ dicionários); devolve a `Task` que decodifica as páginas em ordem direto no bu
 def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool)
     (nm : String) (t : DType) : Except String (Task (Except String ColBufs)) := do
   let some leaf := fm.leaves.find? (·.name == nm) | throw s!"coluna '{nm}' não existe no arquivo"
+  if fm.leaves.countP (·.name == nm) > 1 then throw s!"coluna '{nm}' aparece mais de uma vez no arquivo"
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
   let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo físico {physName leaf.phys} ainda não suportado"

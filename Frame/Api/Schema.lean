@@ -183,4 +183,60 @@ instance SAppend.cons {p : String × DType} {σ τ ρ : Schema} [A : SAppend σ 
   right r := A.right r.2
   right_row r s := A.right_row r.2 s
 
+/-! ## `Suffixed σ τ τ'`: sufixo `_right` nas colunas de `τ` que já existem em `σ`
+
+A resolução de instâncias não concatena literais, mas sabe ver `"v"` como `String.ofList ['v']`.
+O nome com sufixo é montado na lista de caracteres, e `col "v_right"` o encontra.
+Quem garante que o resultado não tem nomes repetidos é a hipótese `Schema.Distinct` de `join`,
+não a ordem em que as instâncias são tentadas. -/
+
+class StrEq (a : String) (b : semiOutParam String) where
+  eq : a = b
+
+instance StrEq.refl {a : String} : StrEq a a := ⟨rfl⟩
+
+class CharsAppend (a b : List Char) (c : outParam (List Char)) where
+  eq : a ++ b = c
+
+instance CharsAppend.nil {b : List Char} : CharsAppend [] b b := ⟨rfl⟩
+
+instance CharsAppend.cons {x : Char} {a b c : List Char} [h : CharsAppend a b c] :
+    CharsAppend (x :: a) b (x :: c) := ⟨congrArg (x :: ·) h.eq⟩
+
+/-- `nm' = nm ++ "_right"`, com `nm'` calculado em tempo de compilação. -/
+class RightName (nm : String) (nm' : outParam String) where
+  eq : nm' = nm ++ "_right"
+
+instance RightName.mk' {nm : String} {l c : List Char} [h : StrEq nm (String.ofList l)]
+    [a : CharsAppend l ['_', 'r', 'i', 'g', 'h', 't'] c] : RightName nm (String.ofList c) :=
+  ⟨by rw [h.eq, ← a.eq, String.ofList_append]⟩
+
+class Suffixed (σ τ : Schema) (τ' : outParam Schema) where
+  cols : {n : Nat} → Cols τ n → Cols τ' n
+  row : Row τ → Row τ'
+  row_cols : ∀ {n : Nat} (cs : Cols τ n) (i : Fin n), (cols cs).row i = row (cs.row i)
+
+instance Suffixed.nil {σ : Schema} : Suffixed σ [] [] := ⟨id, id, fun _ _ => rfl⟩
+
+instance (priority := high) Suffixed.clash {σ τ τ' : Schema} {nm nm' : String} {t u : DType} [HasIdx σ nm u]
+    [RightName nm nm'] [S : Suffixed σ τ τ'] : Suffixed σ ((nm, t) :: τ) ((nm', t) :: τ') where
+  cols := fun | .cons _ c rest => .cons nm' c (S.cols rest)
+  row r := (r.1, S.row r.2)
+  row_cols cs i := by cases cs with | cons _ c rest => exact congrArg (Prod.mk _) (S.row_cols rest i)
+
+instance (priority := low) Suffixed.keep {σ τ τ' : Schema} {nm : String} {t : DType} [S : Suffixed σ τ τ'] :
+    Suffixed σ ((nm, t) :: τ) ((nm, t) :: τ') where
+  cols := fun | .cons _ c rest => .cons nm c (S.cols rest)
+  row r := (r.1, S.row r.2)
+  row_cols cs i := by cases cs with | cons _ c rest => exact congrArg (Prod.mk _) (S.row_cols rest i)
+
+/-- Mostra `String.ofList ['v', '_', …]` como `"v_…"` nos tipos e nas mensagens. -/
+@[app_unexpander String.ofList] def unexpandOfList : Lean.PrettyPrinter.Unexpander
+  | `($_ [$cs,*]) => do
+    let some l := cs.getElems.toList.mapM fun c => (⟨c.raw⟩ : Lean.TSyntax `char).raw.isCharLit?
+      | throw ()
+    if l.isEmpty then throw ()
+    return Lean.Syntax.mkStrLit (String.ofList l)
+  | _ => throw ()
+
 end Frame

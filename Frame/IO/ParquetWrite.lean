@@ -20,9 +20,23 @@ import Frame.IO.Encode
 namespace Frame.Parquet
 open Frame.IO Frame.Thrift
 
+/-- Codecs que o escritor sabe usar (o leitor aceita também GZIP e ZSTD). -/
+inductive Codec where
+  | uncompressed | snappy
+  deriving DecidableEq, Repr
+
+/-- Número do codec no formato Parquet (`CompressionCodec`). -/
+def Codec.id : Codec → Nat
+  | .uncompressed => 0
+  | .snappy => 1
+
+def Codec.ofId? : Nat → Option Codec
+  | 0 => some .uncompressed
+  | 1 => some .snappy
+  | _ => none
+
 structure WriteOpts where
-  /-- 0 = UNCOMPRESSED, 1 = SNAPPY. -/
-  codec : Nat := 1
+  codec : Codec := .snappy
   rowGroupRows : Nat := 1048576
   /-- Linhas por página (arredondado para múltiplo de 8). -/
   pageRows : Nat := 131072
@@ -105,8 +119,10 @@ structure ChunkOut where
 
 def toI32 (x : UInt32) : Int := if x < 0x80000000 then x.toNat else (x.toNat : Int) - 0x100000000
 
-def compressBody (codec : Nat) (b : ByteArray) : ByteArray :=
-  if codec == 1 then Snappy.compress b else b
+def compressBody (codec : Codec) (b : ByteArray) : ByteArray :=
+  match codec with
+  | .uncompressed => b
+  | .snappy => Snappy.compress b
 
 /-- Cabeçalho + corpo de uma página. Devolve (pedaços, tamanho descomprimido total). -/
 def page (o : WriteOpts) (typ : Nat) (usize : Nat) (body : Pieces) (sub : Nat × W) : Pieces × Nat :=
@@ -119,11 +135,11 @@ def dataPage (o : WriteOpts) (nrows nnull enc : Nat) (lv vals : ByteArray) : Pie
   if o.pageV2 then
     page o 3 (lv.size + vals.size) #[lv, compressBody o.codec vals]
       (8, .struct #[(1, .i32 nrows), (2, .i32 nnull), (3, .i32 nrows), (4, .i32 enc),
-                    (5, .i32 lv.size), (6, .i32 0), (7, .bool (o.codec != 0))])
+                    (5, .i32 lv.size), (6, .i32 0), (7, .bool (o.codec != .uncompressed))])
   else
     let pre := wr32 (ByteArray.replicate 4 0) 0 lv.size.toUInt32 ++ lv
     let usz := pre.size + vals.size
-    let body : Pieces := if o.codec == 0 then #[pre, vals] else #[compressBody o.codec (pre ++ vals)]
+    let body : Pieces := if o.codec == .uncompressed then #[pre, vals] else #[compressBody o.codec (pre ++ vals)]
     page o 0 usz body (5, .struct #[(1, .i32 nrows), (2, .i32 enc), (3, .i32 3), (4, .i32 3)])
 
 def statsW (nulls : Nat) (mm : Option (ByteArray × ByteArray)) : W :=
@@ -222,11 +238,11 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
 
 /-! ## Arquivo -/
 
-def columnChunk (c : RawCol) (codec : Nat) (ch : ChunkOut) (off : Nat) : W :=
+def columnChunk (c : RawCol) (codec : Codec) (ch : ChunkOut) (off : Nat) : W :=
   let dataOff := off + ch.dictLen.getD 0
   let md : Array (Nat × W) :=
     #[(1, .i32 (physOf c.t)), (2, .list 5 (ch.encodings.map fun (e : Nat) => W.i32 (e : Int))), (3, .list 8 #[.str c.name]),
-      (4, .i32 codec), (5, .i64 ch.numValues), (6, .i64 ch.usize), (7, .i64 ch.size),
+      (4, .i32 codec.id), (5, .i64 ch.numValues), (6, .i64 ch.usize), (7, .i64 ch.size),
       (9, .i64 dataOff)] ++
     (if ch.dictLen.isSome then #[(11, .i64 off)] else #[]) ++ #[(12, ch.stats)]
   .struct #[(2, .i64 off), (3, .struct md)]
@@ -274,10 +290,18 @@ def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray :
   out := magic.copySlice 0 out (q + fmd.size + 4) 4 false
   return out
 
-def writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts := {}) : ByteArray :=
-  writeRaw (rawCols df.cols #[]) df.nrows o
+/-- Serializa `df`. Nomes de coluna repetidos são erro: o leitor acha colunas pelo nome, e a
+segunda se perderia (o polars também não aceita). -/
+def writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts := {}) : Except String ByteArray :=
+  if σ.Distinct then .ok (writeRaw (rawCols df.cols #[]) df.nrows o)
+  else
+    let nms := σ.map Prod.fst
+    let rep := (nms.filter fun nm => nms.count nm > 1).eraseDups
+    .error s!"nomes de coluna repetidos: {", ".intercalate rep}; use `rename` antes de gravar"
 
 def write {σ : Schema} (path : System.FilePath) (df : DataFrame σ) (o : WriteOpts := {}) : IO Unit :=
-  IO.FS.writeBinFile path (writeBytes df o)
+  match writeBytes df o with
+  | .ok bs => IO.FS.writeBinFile path bs
+  | .error e => throw (IO.userError s!"{path}: {e}")
 
 end Frame.Parquet

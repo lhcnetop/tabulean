@@ -9,7 +9,8 @@ import Frame.Compute.GroupBy
   direita) **na ordem das linhas da esquerda e, dentro delas, das da direita**. No left join,
   linhas sem par saem com o lado direito nulo. Chaves nulas nunca casam (como polars).
 * O resultado tem schema `σ ++ τ` (colunas da esquerda e depois as da direita, inclusive a
-  chave direita).
+  chave direita), sem renomear: nomes iguais nos dois lados ficam repetidos, e o escritor Parquet
+  os recusa. O `join` da API acrescenta o sufixo `_right`.
 
 Semântica (especificação em `Tests/MemCheck.lean`, `joinSpec`):
 `inner = [(i, j) | i ← esquerda, j ← direita, kᵢ = kⱼ ≠ null]` (compreensão de listas, nessa

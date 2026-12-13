@@ -18,7 +18,7 @@ B e C esbarram na spec. Ela é um texto em prosa com um arquivo Thrift, não uma
 
 ```
 theorem read_write (df : DataFrame σ) (o : WriteOpts) (h : Writable df o) :
-    ∃ df', readBytes σ (writeBytes df o) = .ok df' ∧ df'.toRows = df.toRows
+    ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs = .ok df' ∧ df'.toRows = df.toRows
 ```
 
 A igualdade é de **linhas** (`toRows`), não de buffers. Um bitmap sem nenhum nulo volta como "sem bitmap", por exemplo, e isso não muda os dados.
@@ -27,18 +27,23 @@ A igualdade é de **linhas** (`toRows`), não de buffers. Um bitmap sem nenhum n
 
 | Caso | Resultado | Consequência |
 |---|---|---|
-| Nomes de coluna repetidos | **Volta diferente, sem erro** | Defeito real, ver abaixo |
-| `codec` fora de 0 e 1 | Grava um arquivo que não abre, sem avisar | Defeito real no escritor |
+| Nomes de coluna repetidos | **Voltava diferente, sem erro** | Defeito real, corrigido (ver abaixo) |
+| `codec` fora de 0 e 1 | Gravava um arquivo que não abre, sem avisar | Defeito real, corrigido |
 | Strings com offsets além dos dados | Volta diferente | Só com buffers montados à mão; hipótese |
 | Strings com offsets decrescentes ou UTF-8 inválido | Erro na leitura | Idem |
 | 2 GiB ou mais de texto numa coluna | Erro na leitura (pelo código; não executado) | Hipótese de tamanho |
 | Zero linhas, zero colunas, nome vazio, nome com ponto | Igual | |
 | NaN com payload e `-0.0` (só na configuração padrão) | Igual | |
 
-### Defeitos que a avaliação achou
+### Defeitos que a avaliação achou (corrigidos em 13/dez/2026)
 
-1. **Perda silenciosa de dados com nomes repetidos.** O leitor procura a coluna pelo nome e fica com a primeira. A API produz esse caso: um `join` entre tabelas com uma coluna `v` em cada lado gera duas colunas `v`. Depois de gravar e reler, a da direita volta com os valores da esquerda. O polars evita isso com o sufixo `_right`.
-2. **`codec` inválido.** `WriteOpts.codec` é um `Nat`; com 2, por exemplo, os dados vão sem compressão e o rodapé diz GZIP. Um tipo enumerado elimina o caso.
+1. **Perda silenciosa de dados com nomes repetidos.** O leitor procura a coluna pelo nome e ficava com a primeira. Um `join` entre tabelas com uma coluna `v` em cada lado gerava duas colunas `v`; depois de gravar e reler, a da direita voltava com os valores da esquerda. Agora:
+   - o `join` acrescenta `_right` à coluna da direita, calculado na compilação, e não compila se ainda sobrar nome repetido;
+   - `writeBytes` devolve erro para nomes repetidos, que operações de baixo nível (`withColumn`, `innerJoin`) ainda podem produzir;
+   - o leitor recusa um arquivo em que a coluna pedida aparece mais de uma vez.
+2. **`codec` inválido.** `WriteOpts.codec` era um `Nat`; com 2, por exemplo, os dados iam sem compressão e o rodapé dizia GZIP. Agora é o tipo `Codec`, só com os dois que o escritor sabe usar.
+
+Com isso, essas duas condições saem de `Writable`: uma virou erro e a outra não pode ser escrita. Restam a boa formação das strings e os limites de tamanho.
 
 ## O que facilita e o que pesa
 

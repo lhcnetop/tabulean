@@ -3,13 +3,13 @@ import Frame.Api.Agg
 /-! # Joins (referência)
 
 `df.join other "id" (how := .left)`: o schema de saída é `σ ++ (τ sem "id")`, calculado por
-instâncias (`DropCol`, `SAppend`). Chaves nulas não casam (polars: `nulls_equal=False`).
+instâncias (`DropCol`, `Suffixed`, `SAppend`). Uma coluna da direita cujo nome já existe à esquerda
+ganha o sufixo `_right`, como no polars; se ainda assim sobrar nome repetido, o `join` não compila
+(o polars dá `DuplicateError`). Chaves nulas não casam (polars: `nulls_equal=False`).
 Ordem: linhas da esquerda na ordem original; para cada uma, os pares da direita na ordem
 original (como `maintain_order="left_right"`).
 
-Limitações desta versão: uma coluna-chave; colunas não-chave com o mesmo nome nos dois lados
-ficam duplicadas no schema (o polars acrescenta o sufixo `_right`); `col` resolve para a da
-esquerda. Use `rename` antes.
+Limitação desta versão: uma coluna-chave.
 
 **Ponto de ligação**: um hash join rápido deve provar `toRows_join` (contrato em listas). -/
 
@@ -89,23 +89,29 @@ end
 namespace DataFrame
 variable {σ τ : Schema}
 
+/-- Fecha `Schema.Distinct ρ` para schemas literais. -/
+macro "distinct_names" : tactic => `(tactic| first
+  | assumption
+  | (unfold Schema.Distinct; decide +kernel)
+  | fail "join: o resultado teria nomes de coluna repetidos, mesmo com o sufixo `_right`.\nUse `rename` antes do `join`.")
+
 /-- Linhas do join (semântica). -/
-def joinList {τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    (how : JoinHow := .inner) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ']
+def joinList {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
+    (how : JoinHow := .inner) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
     [A : SAppend σ τ' ρ] : List (Row ρ) :=
-  joinRows how (·.getIdx hl.idx) (·.getIdx hr.idx) D.row A.row df.toRows other.toRows
+  joinRows how (·.getIdx hl.idx) (·.getIdx hr.idx) (fun r => S.row (D.row r)) A.row df.toRows other.toRows
 
 /-- `join` (inner/left) por uma coluna-chave de mesmo nome e tipo nos dois lados. -/
-def join {τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    (how : JoinHow := .inner) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ']
-    [A : SAppend σ τ' ρ] : DataFrame ρ :=
+def join {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
+    (how : JoinHow := .inner) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
+    [A : SAppend σ τ' ρ] (_distinct : ρ.Distinct := by distinct_names) : DataFrame ρ :=
   ofRows ρ (df.joinList other on how)
 
 /-- **Especificação de `join`** (vale sempre que o resultado cabe: < 2^61 linhas em 64 bits). -/
-theorem toRows_join {τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    (how : JoinHow) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ'] [A : SAppend σ τ' ρ]
-    (hsize : (df.joinList other on how).length ≤ maxRows) :
-    (df.join other on how).toRows = (df.joinList other on how).map Row.canon :=
+theorem toRows_join {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
+    (how : JoinHow) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ]
+    {hd : ρ.Distinct} (hsize : (df.joinList other on how).length ≤ maxRows) :
+    (df.join other on how hd).toRows = (df.joinList other on how).map Row.canon :=
   toRows_ofRows _ _ hsize
 
 /-- A chave é única em `other`. -/
@@ -133,10 +139,10 @@ instance {t : DType} [LawfulBEq t.Val] (other : DataFrame τ) (on : String) [hr 
     · intro h k _; exact h k)
 
 /-- **Left join com chave única à direita preserva o número de linhas** (no frame). -/
-theorem nrows_join_left {τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ'] [A : SAppend σ τ' ρ]
-    (huniq : other.KeyUnique on) :
-    (df.join other on .left).nrows = df.nrows := by
+theorem nrows_join_left {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
+    [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ]
+    {hd : ρ.Distinct} (huniq : other.KeyUnique on) :
+    (df.join other on .left hd).nrows = df.nrows := by
   have hlen : (df.joinList other on .left).length = df.nrows := by
     rw [joinList, length_joinRows_left, length_toRows]
     intro l _

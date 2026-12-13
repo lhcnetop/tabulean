@@ -19,11 +19,13 @@ def main (args : List String) : IO UInt32 := do
   let df ← match Parquet.readBytes σ bs with
     | .ok d => pure d
     | .error e => IO.eprintln s!"leitura: {e}"; return 1
+  let some codec := Parquet.Codec.ofId? ((opt args "--codec").getD 1)
+    | IO.eprintln "--codec: só 0 (sem compressão) e 1 (snappy)"; return 2
   let o : Parquet.WriteOpts := {
-    codec := (opt args "--codec").getD 1, pageV2 := args.contains "--v2", dictionary := !args.contains "--plain",
+    codec, pageV2 := args.contains "--v2", dictionary := !args.contains "--plain",
     rowGroupRows := (opt args "--rg").getD 1048576, pageRows := (opt args "--page").getD 131072,
     maxDictBytes := (opt args "--dict-bytes").getD 1048576 }
-  let wb := Parquet.writeBytes df o
+  let wb ← IO.ofExcept (Parquet.writeBytes df o)
   IO.FS.writeBinFile out wb
   -- ida e volta Lean
   match Parquet.readBytes σ wb with

@@ -22,6 +22,9 @@ lean_exe «api-tests» where
 lean_exe «api-teoremas» where
   root := `Tests.ApiTeoremas
 
+lean_exe «duplicatas» where
+  root := `Tests.Duplicatas
+
 lean_exe «mem-bench» where
   root := `Tests.MemBench
 

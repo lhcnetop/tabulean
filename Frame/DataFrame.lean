@@ -14,6 +14,11 @@ macro "frame_small" : tactic => `(tactic| exact Nat.lt_of_lt_of_le (by decide) U
 abbrev Schema := List (String × DType)
 
 namespace Schema
+
+/-- Nomes de coluna todos diferentes. -/
+def Distinct (σ : Schema) : Prop := (σ.map Prod.fst).Nodup
+
+instance (σ : Schema) : Decidable σ.Distinct := inferInstanceAs (Decidable (List.Nodup _))
 def has : Schema → String → Bool
   | [], _ => false
   | (k, _) :: σ, nm => k == nm || has σ nm

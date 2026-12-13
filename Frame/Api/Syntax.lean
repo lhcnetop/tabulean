@@ -18,6 +18,16 @@ import Frame.Api.Expr
 namespace Frame
 open Lean Elab Term Meta
 
+/-- Nome de coluna: literal, ou com sufixo do `join` (`RightName`: `String.ofList ['v', '_', …]`). -/
+def columnName? (e : Lean.Expr) : MetaM (Option String) := do
+  let e ← instantiateMVars e
+  if e.isAppOfArity ``String.ofList 1 then
+    let some (_, cs) := e.appArg!.listLit? | return none
+    return (cs.mapM fun (c : Lean.Expr) => (c.appArg!.rawNatLit?).map Char.ofNat).map String.ofList
+  match ← whnfD e with
+  | .lit (.strVal s) => return some s
+  | _ => return none
+
 /-- Nomes e tipos de um schema literal (para mensagens de erro). -/
 partial def schemaNames (σ : Lean.Expr) : MetaM (List String) := do
   let σ ← whnfD (← instantiateMVars σ)
@@ -25,9 +35,7 @@ partial def schemaNames (σ : Lean.Expr) : MetaM (List String) := do
     let p ← whnfD (σ.getArg! 1)
     let rest ← schemaNames (σ.getArg! 2)
     if p.isAppOfArity ``Prod.mk 4 then
-      match (← whnfD (p.getArg! 2)) with
-      | .lit (.strVal s) => return s :: rest
-      | _ => return "?" :: rest
+      return (← columnName? (p.getArg! 2)).getD "?" :: rest
     else return "?" :: rest
   else return []
 

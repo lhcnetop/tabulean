@@ -163,23 +163,24 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
   if args.contains "--phases" then phases bs
   -- escrita: --write saida.parquet [--v2] [--plain] [--codec 0|1] [--rg N]
   if let some out := ((args.dropWhile (· != "--write")).drop 1).head? then
-    let codec := ((args.dropWhile (· != "--codec")).drop 1).head?.bind String.toNat? |>.getD 1
+    let some codec := Parquet.Codec.ofId? (((args.dropWhile (· != "--codec")).drop 1).head?.bind String.toNat? |>.getD 1)
+      | IO.eprintln "--codec: só 0 (sem compressão) e 1 (snappy)"; return 2
     let rg := ((args.dropWhile (· != "--rg")).drop 1).head?.bind String.toNat? |>.getD 1048576
     let o : Parquet.WriteOpts := { codec, pageV2 := args.contains "--v2", dictionary := !args.contains "--plain",
                                    rowGroupRows := rg }
-    let wb := Parquet.writeBytes df o
+    let wb ← IO.ofExcept (Parquet.writeBytes df o)
     let wp ← bestOf reps fun _ => do
       let z ← IO.monoNanosNow   -- impede que o termo seja içado para fora do laço
-      let b := Parquet.writeBytes df { o with maxDictBytes := o.maxDictBytes + z % 1 }
+      let b ← IO.ofExcept <| Parquet.writeBytes df { o with maxDictBytes := o.maxDictBytes + z % 1 }
       if b.size == 0 then IO.println "vazio"
     let ws ← bestOf reps fun _ => do
       let z ← IO.monoNanosNow
-      let b := Parquet.writeBytes df { o with parallel := false, maxDictBytes := o.maxDictBytes + z % 1 }
+      let b ← IO.ofExcept <| Parquet.writeBytes df { o with parallel := false, maxDictBytes := o.maxDictBytes + z % 1 }
       if b.size == 0 then IO.println "vazio"
     let t2 ← IO.monoNanosNow
     IO.FS.writeBinFile out wb
     let t3 ← IO.monoNanosNow
-    IO.println s!"escrita Lean (codec={codec} v2={o.pageV2} dict={o.dictionary}): {wb.size} B; 1 thread: {ms ws} ms; paralelo: {ms wp} ms; gravação em disco: {ms (t3 - t2)} ms"
+    IO.println s!"escrita Lean (codec={codec.id} v2={o.pageV2} dict={o.dictionary}): {wb.size} B; 1 thread: {ms ws} ms; paralelo: {ms wp} ms; gravação em disco: {ms (t3 - t2)} ms"
     if args.contains "--wcols" then
       let raws := Parquet.rawCols df.cols #[]
       for c in raws do
@@ -189,7 +190,7 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
           if ch.size == 0 then IO.println "vazio"
         let tn ← bestOf reps fun _ => do
           let z ← IO.monoNanosNow
-          let ch := Parquet.encodeChunk { o with codec := 0, maxDictBytes := o.maxDictBytes + z % 1 } c 0 df.nrows
+          let ch := Parquet.encodeChunk { o with codec := .uncompressed, maxDictBytes := o.maxDictBytes + z % 1 } c 0 df.nrows
           if ch.size == 0 then IO.println "vazio"
         let ch := Parquet.encodeChunk o c 0 df.nrows
         IO.println s!"  {c.name}: {ms tc} ms (sem compressão {ms tn} ms) dict={ch.dictLen.isSome} {ch.size} B"
