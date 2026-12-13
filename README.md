@@ -7,6 +7,8 @@
 
 <p align="center"><b>Typed dataframes for Lean 4, with machine-checked proofs.</b></p>
 
+<p align="center"><a href="https://github.com/lhcnetop/tabulean/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lhcnetop/tabulean/actions/workflows/ci.yml/badge.svg?branch=main"></a></p>
+
 Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C. The schema is part of the type, so a missing column is a compile error. Columns use the Apache Arrow memory layout, Parquet is read and written in pure Lean, and the API follows the style of polars.
 
 > **Status: early work in progress.** The API is unstable, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
@@ -15,6 +17,61 @@ Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C
 (df.filterE (col "fare_amount" >. 10.0 &&& col "passenger_count" >=. 2)).sort [desc (col "fare_amount")]
 (df.groupBy ["PULocationID"]).agg aggs![s := (col "fare_amount").sum, n := len]
 ```
+
+## Getting started
+
+You need [elan](https://github.com/leanprover/elan), the Lean toolchain manager. In an empty folder:
+
+1. Copy [`lean-toolchain`](lean-toolchain) from this repository. Tabulean needs this exact Lean version, a nightly.
+2. Create `lakefile.toml`:
+
+   ```toml
+   name = "trips"
+   defaultTargets = ["trips"]
+
+   [[require]]
+   name = "tabulean"
+   git = "https://github.com/lhcnetop/tabulean"
+   rev = "main"
+
+   [[lean_exe]]
+   name = "trips"
+   root = "Main"
+   ```
+
+3. Create `Main.lean`:
+
+   ```lean
+   import Tabulean
+   open Tabulean DataFrame
+
+   abbrev Trips : Schema := [("zone", .int64), ("fare", .float64), ("passengers", .int64)]
+
+   def trips : DataFrame Trips := ofRows Trips [
+     (some 1, some 12.5, some 2, ()),
+     (some 2, some 8.0, some 1, ()),
+     (some 1, some 30.0, some 3, ()),
+     (some 2, none, some 2, ())]
+
+   def main : IO Unit := do
+     Parquet.write "trips.parquet" trips
+     let df ← Parquet.read Trips "trips.parquet"
+     IO.println ((df.filterE (col "fare" >. 10.0 &&& col "passengers" >=. 2)).sort [desc (col "fare")]).show'
+     IO.println ((df.groupBy ["zone"]).agg aggs![total := (col "fare").sum, n := len]).show'
+   ```
+
+4. Run `lake exe trips`. The first run downloads Lean and compiles the library. The second table should be:
+
+   ```text
+   │ zone │ total     │ n │
+   ├──────┼───────────┼───┤
+   │ 1    │ 42.500000 │ 2 │
+   │ 2    │ 8.000000  │ 2 │
+   ```
+
+Write `col "fair"` instead of `col "fare"` and the program does not compile; the error lists the columns and suggests the right one.
+
+On Windows, keep the project in a folder with a short path: the build writes deeply nested files, and paths over 260 characters fail with `no such file or directory` or `Filename too long`.
 
 ## What is here
 
@@ -25,7 +82,7 @@ Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C
 
 ## What is proved, and what is only tested
 
-There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the library.
+There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the library, and the proofs use only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`). [`scripts/Axiomas.lean`](scripts/Axiomas.lean) checks this on every pull request.
 
 **Proved**
 - Read-after-write laws for the byte buffers, and the meaning of `filter`, `take` and the API verbs on rows.
@@ -51,13 +108,29 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 The toolchain is pinned in [`lean-toolchain`](lean-toolchain) (a Lean 4 nightly). There are no Lake dependencies.
 
 ```bash
-lake build
+git clone https://github.com/lhcnetop/tabulean
+cd tabulean
+lake build                              # compiles the library and checks every proof
+lake env lean scripts/Axiomas.lean      # fails on any axiom beyond Lean's three standard ones
 lake build tabulean-tests mem-check
 .lake/build/bin/tabulean-tests
-.lake/build/bin/mem-check      # differential tests, takes a few minutes
+.lake/build/bin/mem-check               # differential tests of the kernels, a few seconds
 ```
 
-`scripts/check.sh` runs the full suite, including the comparisons with pyarrow and polars. It needs Python with `pyarrow` and `polars`, and the NYC TLC yellow taxi files in the folder given by `BENCH_DATA` (not included here).
+The full suite also compares results with pyarrow, polars and duckdb. It needs Python 3.12:
+
+```bash
+pip install -r scripts/requirements.txt
+bash scripts/check.sh --sem-taxi        # what CI runs
+```
+
+Without `--sem-taxi`, it also reads three NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
+
+On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
+
+## Contributing
+
+Changes go through pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Related work
 
