@@ -72,8 +72,8 @@ theorem forIn_range'_states' {σ : Type} {m : Type → Type} [Monad m] [LawfulMo
     (h : ∀ i, i < n → f (a + i) (st i) = pure (.yield (st (i + 1)))) :
     forIn (List.range' a n) s0 f = pure (st n) := hs ▸ forIn_range'_states f st a n h
 
-/-- A folha que o leitor deve ver para cada coluna gravada. -/
-def leafOf (c : RawCol) : Leaf :=
+/-- A folha que `schemaLeaves` deve ver para cada coluna gravada. -/
+def leafRaw (c : RawCol) : Leaf :=
   { name := c.name, phys := physOf c.t, rep := 1, conv := (schemaElem c).toVal.getNat 6,
     logical := (schemaElem c).toVal.field 10, nested := false }
 
@@ -93,7 +93,7 @@ theorem schemaElem_rep (c : RawCol) : (schemaElem c).toVal.getNat 3 = some 1 := 
 
 theorem schemaLeaves_spec (n : Nat) (cols : List RawCol) :
     schemaLeaves ((W.struct #[(4, .str "schema"), (5, .i32 (n : Int))]).toVal ::
-      cols.map fun c => (schemaElem c).toVal).toArray = (cols.map leafOf).toArray := by
+      cols.map fun c => (schemaElem c).toVal).toArray = (cols.map leafRaw).toArray := by
   have hr : (W.struct #[(4, .str "schema"), (5, .i32 (n : Int))]).toVal.getNat 5 = some n := by
     simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]
   generalize (W.struct #[(4, .str "schema"), (5, .i32 (n : Int))]).toVal = root at *
@@ -102,20 +102,23 @@ theorem schemaLeaves_spec (n : Nat) (cols : List RawCol) :
     simp [Std.Legacy.Range.size]
   unfold schemaLeaves
   simp only [Id.run, Std.Legacy.Range.forIn_eq_forIn_range', h0, hz, Option.getD_some]
-  rw [forIn_range'_states' (fun i => ([n - i], ((cols.take i).map leafOf).toArray)) (by simp)]
+  rw [forIn_range'_states' (fun i => ([n - i], ((cols.take i).map leafRaw).toArray)) (by simp)]
   · simp; rfl
   · intro i hi
     have hg : (root :: cols.map fun c => (schemaElem c).toVal).toArray[1 + i]! = (schemaElem cols[i]).toVal := by
       rw [Nat.add_comm]; simp [hi]
-    have ht : (cols.take (i + 1)).map leafOf = (cols.take i).map leafOf ++ [leafOf cols[i]] := by
+    have ht : (cols.take (i + 1)).map leafRaw = (cols.take i).map leafRaw ++ [leafRaw cols[i]] := by
       rw [List.take_succ_eq_append_getElem hi, List.map_append]; rfl
     simp only [hg, schemaElem_getNat5, schemaElem_name, schemaElem_phys, schemaElem_rep, Option.getD_none,
       Option.getD_some, ht]
     have : n - i - 1 = n - (i + 1) := by omega
     rw [this]
     generalize n - (i + 1) = k
-    generalize (cols.take i).map leafOf = pre
-    cases k <;> simp [Std.Legacy.Range.size, leafOf] <;> rfl
+    generalize (cols.take i).map leafRaw = pre
+    cases k <;> simp [Std.Legacy.Range.size, leafRaw] <;> rfl
+
+/-- A folha completa: o escritor declara a ordem do tipo em `column_orders`. -/
+def leafOf (c : RawCol) : Leaf := { leafRaw c with typeOrder := true }
 
 /-! ## Row groups e chunks -/
 
@@ -123,7 +126,9 @@ theorem schemaLeaves_spec (n : Nat) (cols : List RawCol) :
 def chunkMeta (codec : Codec) (c : RawCol) (ch : ChunkOut) (off : Nat) : ColMeta :=
   { name := c.name, physType := physOf c.t, codec := codec.id, numValues := ch.numValues,
     dataPageOffset := off + ch.dictLen.getD 0, dictPageOffset := ch.dictLen.map fun _ => off,
-    totalCompressed := ch.size }
+    totalCompressed := ch.size
+    stats := { nullCount := ch.stats.toVal.getInt 3, min := (ch.stats.toVal.field 6).bind Val.bin?
+               max := (ch.stats.toVal.field 5).bind Val.bin? } }
 
 theorem toVals_map (xs : List W) : toVals xs = xs.map toVal := by
   induction xs with
@@ -136,7 +141,7 @@ theorem colMetaOf_columnChunk (c : RawCol) (codec : Codec) (ch : ChunkOut) (off 
     have h : Val.str? (Val.bin c.name.toUTF8) = some c.name := fromUTF8?_toUTF8 c.name
     simp only [List.filterMap_cons, h, List.filterMap_nil]
     simp
-  unfold columnChunk colMetaOf chunkMeta
+  unfold columnChunk colMetaOf chunkMeta rawStats
   cases ch.dictLen <;>
     simp [toVal, toFields, toVals, Val.getNat, Val.getInt, Val.getList, Val.list?, Val.field, Val.int?, W.str]
   · exact hn
@@ -286,11 +291,16 @@ theorem fileMetaOf_fields (cols : Array RawCol) (n : Nat) (rgs : Array W) :
     fileMetaOf (W.struct (fileMetaFields cols n rgs)).toVal =
       { numRows := n, leaves := cols.map leafOf, rowGroups := (rgs.toList.map (groupMetaOf ∘ toVal)).toArray } := by
   have h := schemaLeaves_spec cols.size cols.toList
-  have e : (cols.toList.map leafOf).toArray = cols.map leafOf := by rw [← Array.toList_map]
+  have e : (cols.toList.map leafRaw).toArray = cols.map leafRaw := by rw [← Array.toList_map]
   rw [e] at h
   unfold fileMetaFields fileMetaOf
   simp [toVal, toFields, toVals_map, Val.getNat, Val.getInt, Val.getList, Val.list?, Val.field, Val.int?]
-  simpa [toVal, toFields, Function.comp_def] using h
+  simp [toVal, toFields, Function.comp_def] at h ⊢
+  rw [h]
+  apply Array.ext (by simp)
+  intro i h1 h2
+  have hi : i < cols.size := by simpa using h2
+  simp [leafOf, hi]
 
 /-! ## O arquivo de `writeRaw` -/
 

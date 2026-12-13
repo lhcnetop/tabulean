@@ -7,7 +7,9 @@ import Tabulean.Proof.RawWords
 * `Tbl M hd nx k P`: com `k` entradas, a cadeia do balde `b` são as entradas `p < k` com `P b p`,
   da mais nova para a mais velha. Vale na tabela vazia e se mantém ao inserir (`Tbl.insert`).
 * `build_rchain`: no join, a cadeia do balde `b` são as linhas válidas com hash em `b`, em ordem.
-* `pairs_spec`: os pares do join, sem depender do número de tarefas. `anyGo_matches`: semi join. -/
+* `pairs_spec`: os pares do join. `firsts_spec`: as linhas que são 1ª ocorrência.
+
+Nenhum dos dois depende do número de tarefas. -/
 
 namespace Tabulean
 namespace Chain
@@ -513,5 +515,297 @@ theorem anyGo_matches {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {ha
 
 end
 
+/-! ## 1ª ocorrência -/
+
+section
+variable {n : Nat}
+
+/-- Nenhuma linha anterior é igual a `i`. -/
+def isFirst (same : Fin n → Fin n → Bool) (i : Fin n) : Bool := !(List.finRange n).any fun r => decide (r.val < i.val) && same r i
+
+theorem isFirst_iff (same : Fin n → Fin n → Bool) (i : Fin n) : isFirst same i = true ↔ ∀ r : Fin n, r.val < i.val → same r i = false := by
+  simp [isFirst]
+
+/-- O que o chamador garante: `same` é uma equivalência e linhas iguais têm o mesmo hash. -/
+structure Equiv (hash : Fin n → UInt64) (same : Fin n → Fin n → Bool) : Prop where
+  refl : ∀ i, same i i = true
+  symm : ∀ i j, same i j = true → same j i = true
+  trans : ∀ i j k, same i j = true → same j k = true → same i k = true
+  hash_eq : ∀ i j, same i j = true → hash i = hash j
+
+/-- Toda linha tem uma 1ª ocorrência igual a ela. -/
+theorem Equiv.exists_first {hash : Fin n → UInt64} {same : Fin n → Fin n → Bool} (S : Equiv hash same) (i : Fin n) :
+    ∃ r : Fin n, r.val ≤ i.val ∧ same r i = true ∧ isFirst same r = true := by
+  induction e : i.val using Nat.strongRecOn generalizing i with
+  | _ m ih =>
+    subst e
+    by_cases h : isFirst same i = true
+    · exact ⟨i, Nat.le_refl _, S.refl i, h⟩
+    · have : ∃ r : Fin n, r.val < i.val ∧ same r i = true := by
+        simpa [isFirst] using h
+      obtain ⟨r, h1, h2⟩ := this
+      obtain ⟨q, h3, h4, h5⟩ := ih _ h1 r rfl
+      exact ⟨q, by omega, S.trans _ _ _ h4 h2, h5⟩
+
+theorem seen_spec (p : Fin n → Bool) (firsts : Array (Fin n)) (next : Array Nat) (s : Nat) (hs : s ≤ firsts.size) :
+    seen p firsts next s = (chainL (fun g => next.getD g 0) s).any fun g => firsts[g]?.any p := by
+  induction s using Nat.strongRecOn with
+  | _ s ih =>
+    rw [seen.eq_def, chainL.eq_def]
+    by_cases h0 : 0 < s
+    · have h1 : s - 1 < firsts.size := by omega
+      simp only [h0, h1, and_self, dite_true, List.any_cons, Array.getElem?_eq_getElem h1, Option.any_some]
+      by_cases h2 : next.getD (s - 1) 0 < s
+      · simp only [h2, dite_true]
+        rw [ih _ h2 (by omega)]
+        cases p firsts[s - 1] <;> simp
+      · simp only [h2, dite_false]
+        cases p firsts[s - 1] <;> simp
+    · simp [h0]
+
+/-- A entrada `g` é do balde `b`. -/
+def entF (hash : Fin n → UInt64) (mask : USize) (firsts : Array (Fin n)) (b g : Nat) : Bool :=
+  firsts[g]?.any fun r => (slot mask (hash r)).toNat == b
+
+/-- Estado de `firstsGo` antes da linha `i`. -/
+structure FInv (hash : Fin n → UInt64) (Q : Fin n → Bool) (M : Nat) (i : Nat) (head : ByteArray) (firsts : Array (Fin n))
+    (next : Array Nat) : Prop where
+  hsz : head.size = M * 4
+  nsz : next.size = firsts.size
+  le : firsts.size ≤ i
+  mem : ∀ r, r ∈ firsts ↔ r.val < i ∧ Q r = true
+  tbl : Tbl M (hdF head) (fun g => next.getD g 0) firsts.size (entF hash (USize.ofNat (M - 1)) firsts)
+
+theorem FInv.skip {hash : Fin n → UInt64} {Q : Fin n → Bool} {M i : Nat} {head : ByteArray} {firsts : Array (Fin n)}
+    {next : Array Nat} (H : FInv hash Q M i head firsts next) (hi : i < n) (hQ : Q ⟨i, hi⟩ = false) :
+    FInv hash Q M (i + 1) head firsts next := by
+  refine ⟨H.hsz, H.nsz, by have := H.le; omega, fun r => ?_, H.tbl⟩
+  rw [H.mem r]
+  constructor
+  · rintro ⟨h1, h2⟩; exact ⟨by omega, h2⟩
+  · rintro ⟨h1, h2⟩
+    refine ⟨?_, h2⟩
+    rcases Nat.lt_or_ge r.val i with h | h
+    · exact h
+    · have : r = ⟨i, hi⟩ := Fin.ext (by show r.val = i; omega)
+      rw [this, hQ] at h2; cases h2
+
+theorem toNat_u32 {k n : Nat} (h : n < 2 ^ 32) (hk : k ≤ n) : (UInt32.ofNat k).toNat = k := by
+  rw [UInt32.toNat_ofNat']; exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hk h)
+
+theorem getD_push (a : Array Nat) (x g : Nat) : (a.push x).getD g 0 = if g = a.size then x else a.getD g 0 := by
+  rw [Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_push]
+  split <;> rfl
+
+theorem any_push (p : Fin n → Bool) (firsts : Array (Fin n)) (i : Fin n) : (firsts.push i)[firsts.size]?.any p = p i := by
+  rw [Array.getElem?_push, ite_eq_left rfl, Option.any_some]
+
+-- `any_push` é à parte porque, por `rfl`, o kernel abriria as constantes de `mix` como naturais
+theorem entF_push (hash : Fin n → UInt64) (mask : USize) (firsts : Array (Fin n)) (i : Fin n) (b : Nat) :
+    entF hash mask (firsts.push i) b firsts.size = ((slot mask (hash i)).toNat == b) :=
+  any_push (fun r => (slot mask (hash r)).toNat == b) firsts i
+
+theorem hdF_wr (head : ByteArray) (b : USize) (v : UInt32) (M : Nat) (hsz : head.size = M * 4) (hMs : M * 4 < USize.size)
+    (hb : b.toNat < M) (b' : Nat) (hb' : b' < M) : hdF (wr32 head b v) b' = if b' = b.toNat then v.toNat else hdF head b' := by
+  have h0 := b.toNat_lt_size
+  have h1 : b' < USize.size := Nat.lt_of_le_of_lt (Nat.le_mul_of_pos_right b' (by decide)) (Nat.lt_trans (Nat.mul_lt_mul_of_pos_right hb' (by decide : 0 < 4)) hMs)
+  have h3 : b.toNat * 4 + 4 ≤ head.size := by rw [hsz, ← Nat.succ_mul]; exact Nat.mul_le_mul_right 4 hb
+  have h2 := rd32_wr32 head b (USize.ofNat b') v (hsz ▸ hMs) h3
+  show (rd32 (wr32 head b v) (USize.ofNat b')).toNat = if b' = b.toNat then v.toNat else (rd32 head (USize.ofNat b')).toNat
+  rw [h2]
+  by_cases h : b' = b.toNat
+  · have : b = USize.ofNat b' := by rw [h]; exact (USize.toNat_inj.mp (toNat_ofNat_lt h0)).symm
+    rw [ite_eq_left this, ite_eq_left h]
+  · have : ¬ b = USize.ofNat b' := fun e => h (by rw [e, toNat_ofNat_lt h1])
+    rw [ite_eq_right this, ite_eq_right h]
+
+theorem FInv.push {hash : Fin n → UInt64} {Q : Fin n → Bool} {M i : Nat} {head : ByteArray} {firsts : Array (Fin n)}
+    {next : Array Nat} (H : FInv hash Q M i head firsts next) (hM : 0 < M) (hMs : M * 4 < USize.size) (hn32 : n < 2 ^ 32)
+    (hi : i < n) (hQ : Q ⟨i, hi⟩ = true) :
+    FInv hash Q M (i + 1) (wr32 head (slot (USize.ofNat (M - 1)) (hash ⟨i, hi⟩)) (UInt32.ofNat (firsts.size + 1)))
+      (firsts.push ⟨i, hi⟩) (next.push (rd32 head (slot (USize.ofNat (M - 1)) (hash ⟨i, hi⟩))).toNat) := by
+  have hsl := slot_lt M hM hMs (hash ⟨i, hi⟩)
+  have hle := H.le
+  have hsz := H.hsz
+  have hnsz := H.nsz
+  generalize hb : slot (USize.ofNat (M - 1)) (hash ⟨i, hi⟩) = b at hsl ⊢
+  have hbb : USize.ofNat b.toNat = b := USize.toNat_inj.mp (toNat_ofNat_lt b.toNat_lt_size)
+  have hs1 : head.size < USize.size := hsz ▸ hMs
+  have hs2 : b.toNat * 4 + 4 ≤ head.size := by rw [hsz]; clear hn32; omega
+  refine ⟨by simpa using hsz, by simp [hnsz], by simp; omega, fun r => ?_, ?_⟩
+  · rw [Array.mem_push, H.mem r]
+    constructor
+    · rintro (⟨h1, h2⟩ | rfl)
+      · exact ⟨by omega, h2⟩
+      · exact ⟨Nat.lt_succ_self _, hQ⟩
+    · rintro ⟨h1, h2⟩
+      rcases Nat.lt_or_ge r.val i with h | h
+      · exact Or.inl ⟨h, h2⟩
+      · exact Or.inr (Fin.ext (by show r.val = i; omega))
+  · rw [Array.size_push]
+    have T : Tbl M (hdF head) (fun g => next.getD g 0) firsts.size
+        (entF hash (USize.ofNat (M - 1)) (firsts.push ⟨i, hi⟩)) := H.tbl.congr fun b' p hp => by
+      unfold entF; rw [Array.getElem?_push, ite_eq_right (Nat.ne_of_lt hp)]
+    refine T.insert b.toNat hsl (fun b' => ?_) (fun p hp => ?_) ?_ (fun b' hb' => ?_)
+    · rw [entF_push, hb, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff]; exact eq_comm
+    · show (next.push _).getD p 0 = _
+      rw [getD_push, ite_eq_right (by rw [hnsz]; exact Nat.ne_of_lt hp)]
+    · show (next.push _).getD firsts.size 0 = _
+      rw [getD_push, ite_eq_left hnsz.symm]
+      unfold hdF; rw [hbb]
+    · rw [hdF_wr head b _ M hsz hMs hsl b' hb', toNat_u32 hn32 (Nat.lt_of_le_of_lt hle hi)]
+
+theorem firstsGo_spec {hash : Fin n → UInt64} {same : Fin n → Fin n → Bool} (S : Equiv hash same) (mine : Fin n → Bool)
+    (hmine : ∀ i j, same i j = true → mine i = mine j) (M : Nat) (hM : 0 < M) (hMs : M * 4 < USize.size) (hn32 : n < 2 ^ 32)
+    (hi : USize) (hhi : hi.toNat ≤ n) (i : USize) (head : ByteArray) (firsts : Array (Fin n)) (next : Array Nat)
+    (H : FInv hash (fun r => mine r && isFirst same r) M i.toNat head firsts next) :
+    firstsGo hash mine same (USize.ofNat (M - 1)) hi hhi i head firsts next =
+      foldR (fun arr r => if mine r && isFirst same r then arr.push r else arr) i.toNat hi.toNat firsts := by
+  induction e : n - i.toNat generalizing i head firsts next with
+  | zero =>
+    have : ¬ i < hi := fun h => by have := USize.lt_iff_toNat_lt.mp h; omega
+    rw [firstsGo.eq_def, foldR_stop _ _ _ _ (by omega)]; simp [this]
+  | succ m ih =>
+    rw [firstsGo.eq_def]
+    by_cases h : i < hi
+    · have h' := USize.lt_iff_toNat_lt.mp h
+      have hin : i.toNat < n := by omega
+      have hsucc := usize_toNat_succ i hi h
+      rw [foldR_step _ _ _ _ h' hin, ← hsucc]
+      simp only [h, dite_true]
+      cases hm : mine ⟨i.toNat, hin⟩ with
+      | false =>
+        simp only [Bool.false_eq_true, ite_false, Bool.false_and]
+        exact ih (i + 1) _ _ _ (by rw [hsucc]; exact H.skip hin (by simp [hm])) (by omega)
+      | true =>
+        have hsl := slot_lt M hM hMs (hash ⟨i.toNat, hin⟩)
+        obtain ⟨t1, t2⟩ := H.tbl _ hsl
+        have hb : USize.ofNat (slot (USize.ofNat (M - 1)) (hash ⟨i.toNat, hin⟩)).toNat = slot (USize.ofNat (M - 1)) (hash ⟨i.toNat, hin⟩) :=
+          USize.toNat_inj.mp (toNat_ofNat_lt (USize.toNat_lt_size _))
+        unfold hdF at t1 t2
+        rw [hb] at t1 t2
+        have hseen : seen (fun r => same r ⟨i.toNat, hin⟩) firsts next
+            (rd32 head (slot (USize.ofNat (M - 1)) (hash ⟨i.toNat, hin⟩))).toNat = !isFirst same ⟨i.toNat, hin⟩ := by
+          rw [seen_spec _ _ _ _ t1, t2, Bool.eq_iff_iff]
+          rw [Bool.not_eq_true', ← Bool.not_eq_true, isFirst_iff]
+          simp only [List.any_eq_true, List.mem_reverse, List.mem_filter, List.mem_range]
+          constructor
+          · rintro ⟨g, ⟨hg, _⟩, hs⟩ hall
+            rw [Array.getElem?_eq_getElem hg, Option.any_some] at hs
+            have := (H.mem _).mp (Array.getElem_mem hg)
+            rw [hall _ this.1] at hs; cases hs
+          · intro hne
+            have : ∃ r : Fin n, r.val < i.toNat ∧ same r ⟨i.toNat, hin⟩ = true := by simpa using hne
+            obtain ⟨r, h1, h2⟩ := this
+            obtain ⟨q, h3, h4, h5⟩ := S.exists_first r
+            have h6 := S.trans _ _ _ h4 h2
+            have hq : q ∈ firsts := (H.mem q).mpr ⟨by omega, by simp [hmine _ _ h6, hm, h5]⟩
+            obtain ⟨g, hg, rfl⟩ := Array.mem_iff_getElem.mp hq
+            refine ⟨g, ⟨hg, ?_⟩, ?_⟩
+            · unfold entF; rw [Array.getElem?_eq_getElem hg, Option.any_some, S.hash_eq _ _ h6]; simp
+            · rw [Array.getElem?_eq_getElem hg, Option.any_some]; exact h6
+        simp only [ite_true, hseen, Bool.true_and]
+        cases hf : isFirst same ⟨i.toNat, hin⟩ with
+        | false =>
+          simp only [Bool.not_false, ite_true, Bool.false_eq_true, ite_false]
+          exact ih (i + 1) _ _ _ (by rw [hsucc]; exact H.skip hin (by simp [hf])) (by omega)
+        | true =>
+          simp only [Bool.not_true, Bool.false_eq_true, ite_false, ite_true]
+          exact ih (i + 1) _ _ _ (by rw [hsucc]; exact H.push hM hMs hn32 hin (by simp [hm, hf])) (by omega)
+    · rw [foldR_stop _ _ _ _ (fun h' => h (USize.lt_iff_toNat_lt.mpr h'.1))]; simp [h]
+
+theorem firstsGo_full {hash : Fin n → UInt64} {same : Fin n → Fin n → Bool} (S : Equiv hash same) (mine : Fin n → Bool)
+    (hmine : ∀ i j, same i j = true → mine i = mine j) (M : Nat) (hM : 0 < M) (hMs : M * 4 < USize.size) (hn32 : n < 2 ^ 32)
+    (hn : n < USize.size) :
+    firstsGo hash mine same (USize.ofNat (M - 1)) (USize.ofNat n) (Nat.le_of_eq (toNat_ofNat_lt hn)) 0 (zeros32 M) #[] #[] =
+      DataFrame.selIdx n fun r => mine r && isFirst same r := by
+  rw [firstsGo_spec S mine hmine M hM hMs hn32 _ _ 0 _ _ _
+    ⟨by simp, by simp, by simp, by simp, Tbl.empty _ _ _ _ fun b hb => by unfold hdF; rw [rd32_zeros _ _ hMs]; rfl⟩,
+    DataFrame.selIdx_eq_selIdxF, toNat_ofNat_lt hn]
+  unfold DataFrame.selIdxF
+  simp
+
+theorem mem_selIdx (p : Fin n → Bool) (i : Fin n) : i ∈ DataFrame.selIdx n p ↔ p i = true := by
+  have : i ∈ DataFrame.selIdx n p ↔ i ∈ (DataFrame.selIdx n p).toList := by simp
+  rw [this, DataFrame.selIdx, Array.toList_filter, List.mem_filter]
+  simp [Array.finRange]
+
+theorem mark_spec (xs : Array (Fin n)) (a : ByteArray) (ha : a.size = n) (hn : n < USize.size) :
+    (mark xs a).size = n ∧ ∀ i : Fin n, W8.read (mark xs a) i.val = if i ∈ xs then 1 else W8.read a i.val := by
+  unfold mark
+  rw [← Array.foldl_toList]
+  have hmem : ∀ i : Fin n, i ∈ xs ↔ i ∈ xs.toList := fun i => by simp
+  simp only [hmem]
+  generalize xs.toList = l
+  induction l generalizing a with
+  | nil => exact ⟨ha, fun i => by simp⟩
+  | cons x l ih =>
+    have hs : (W8.write a x.val 1).size = n := by rw [W8.write, ByteArray.size_set!]; exact ha
+    obtain ⟨h1, h2⟩ := ih _ hs
+    refine ⟨h1, fun i => ?_⟩
+    rw [List.foldl_cons, h2 i]
+    by_cases e : i = x
+    · subst e
+      rw [W8.read_write_self _ _ _ (by have := i.isLt; omega) (by omega)]; simp
+    · rw [W8.read_write_ne _ _ _ _ (fun h => e (Fin.ext h.symm))]; simp [e]
+
+theorem marks_spec (l : List (Array (Fin n))) (a : ByteArray) (ha : a.size = n) (hn : n < USize.size) (i : Fin n) :
+    W8.read (l.foldl (fun a t => mark t a) a) i.val = if ∃ t ∈ l, i ∈ t then 1 else W8.read a i.val := by
+  induction l generalizing a with
+  | nil => simp
+  | cons t l ih =>
+    obtain ⟨h1, h2⟩ := mark_spec t a ha hn
+    rw [List.foldl_cons, ih _ h1, h2]
+    by_cases h3 : i ∈ t <;> by_cases h4 : ∃ t ∈ l, i ∈ t <;> simp [h3, h4]
+
+/-- **`firsts` são as linhas que são 1ª ocorrência, em ordem**, qualquer que seja o número de tarefas. -/
+theorem firsts_spec {hash : Fin n → UInt64} {same : Fin n → Fin n → Bool} (S : Equiv hash same) (hn32 : n < 2 ^ 32)
+    (hn : n < USize.size) (T : Nat) : firsts hash same hn T = DataFrame.selIdx n (isFirst same) := by
+  unfold firsts
+  split
+  · rw [firstsGo_full S (fun _ => true) (fun _ _ _ => rfl) _ (buckets_pos n) (buckets_lt n) hn32 hn]
+    simp
+  · rename_i hT
+    simp only [DataFrame.selIdxT_eq]
+    congr 1
+    funext i
+    have hT0 : 0 < min T 1024 := by omega
+    have hT1 : min T 1024 ≤ 1024 := by omega
+    generalize min T 1024 = T at hT0 hT1
+    have hTn : (UInt64.ofNat T).toNat = T := UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
+    have hpart : ∀ t : Nat, firstsPart hash same (buckets (n / T)) hn T t =
+        DataFrame.selIdx n fun r => (part (UInt64.ofNat T) (hash r) == UInt64.ofNat t) && isFirst same r := fun t =>
+      firstsGo_full S _ (fun i j h => by rw [S.hash_eq i j h]) _ (buckets_pos _) (buckets_lt _) hn32 hn
+    have hfold : (Array.ofFn (n := T) fun t => Task.spawn fun _ => firstsPart hash same (buckets (n / T)) hn T t.val).foldl
+        (fun a t => mark t.get a) (ByteArray.replicate n 0) =
+        ((List.finRange T).map fun t => firstsPart hash same (buckets (n / T)) hn T t.val).foldl (fun a t => mark t a)
+          (ByteArray.replicate n 0) := by
+      rw [← Array.foldl_toList, List.foldl_map]
+      rw [show (Array.ofFn (n := T) fun t => Task.spawn fun _ => firstsPart hash same (buckets (n / T)) hn T t.val).toList =
+        (List.finRange T).map fun t => Task.spawn fun _ => firstsPart hash same (buckets (n / T)) hn T t.val by
+          apply List.ext_getElem <;> simp, List.foldl_map]
+      rfl
+    rw [hfold, marks_spec _ _ (Buf.size_replicate _ _) hn]
+    have h0 : W8.read (ByteArray.replicate n 0) i.val = 0 := by
+      unfold W8.read; split
+      · exact getElem_replicate _ _ _ _
+      · rfl
+    rw [h0]
+    have hex : (∃ t ∈ (List.finRange T).map fun t => firstsPart hash same (buckets (n / T)) hn T t.val, i ∈ t) ↔
+        isFirst same i = true := by
+      constructor
+      · rintro ⟨t, ht, hi⟩
+        obtain ⟨t, _, rfl⟩ := List.mem_map.mp ht
+        rw [hpart, mem_selIdx] at hi
+        simp at hi; exact hi.2
+      · intro h
+        have hlt : (part (UInt64.ofNat T) (hash i)).toNat < T := by
+          unfold part; rw [UInt64.toNat_mod, hTn]; exact Nat.mod_lt _ hT0
+        refine ⟨_, List.mem_map.mpr ⟨⟨_, hlt⟩, List.mem_finRange _, rfl⟩, ?_⟩
+        rw [hpart, mem_selIdx]; simp [h]
+    simp only [hex]
+    cases isFirst same i <;> decide
+
+end
 end Chain
 end Tabulean

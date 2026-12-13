@@ -54,5 +54,11 @@ lean_exe «schema-test» where
 lean_exe «zstd-prof» where
   root := `Tests.ZstdProf
 
+lean_exe «parquet-seletivo» where
+  root := `Tests.ParquetSeletivo
+
+lean_exe «interfaces» where
+  root := `Tests.Interfaces
+
 lean_exe «execucao» where
   root := `Tests.Execucao

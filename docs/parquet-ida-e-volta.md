@@ -69,7 +69,7 @@ Cada etapa já dá um teorema publicável. O tamanho é estimativa minha; como r
    - `Tabulean/Proof/ParquetHeaders.lean`: `pageHeader_roundtrip` e `fileMeta_roundtrip`, os mesmos valores que `page` e `writeRaw` gravam, com hipóteses só de tamanho (menos de 2⁶⁴).
    - Não foi preciso reescrever os laços do leitor.
 2. **Largura fixa, sem nulos, PLAIN, sem compressão: em andamento.** Primeiro `read_write` de ponta a ponta. Grande; vai por grupos de lemas, cada um num PR.
-   - **Feito: formato do arquivo e rodapé.** `writeRaw_eq` (`Tabulean/Proof/ParquetFooter.lean`) diz quais são os bytes do arquivo; `readFooter_writeRaw` diz que o leitor tira dele as linhas, as colunas (nome e tipo) e a posição exata de cada chunk. Valem para todos os tipos e todas as opções, com limites de tamanho como hipótese (`FooterFits`). Dela, `ChunkOK` é fato sobre o codificador: provado sem dicionário (`chunkOK_plain`), dadas as estatísticas.
+   - **Feito: formato do arquivo e rodapé.** `writeRaw_eq` (`Tabulean/Proof/ParquetFooter.lean`) diz quais são os bytes do arquivo; `readFooter_writeRaw` diz que o leitor tira dele as linhas, as colunas (nome e tipo), a posição exata e as estatísticas de cada chunk, como foram gravadas. Valem para todos os tipos e todas as opções, com limites de tamanho como hipótese (`FooterFits`). Dela, `ChunkOK` é fato sobre o codificador: provado sem dicionário (`chunkOK_plain`), dadas as estatísticas.
    - Falta: `scanChunk` percorre os cabeçalhos de página até o fim do chunk.
    - Falta: cada página lida devolve os bytes que o codificador copiou (níveis de definição de uma página sem nulos e cópia dos valores).
    - Falta: a montagem, dos bytes das páginas às linhas (`toRows`).

@@ -229,6 +229,37 @@ medida com 1 milhão de linhas. Copiar uma coluna `utf8` custa ~200 ms por milh�
 **Limite conhecido:** uma chave muito repetida à direita que divida o balde com outra chave
 alonga a busca dessa outra. O resultado não muda, só o tempo.
 
+## unique e valueCounts da API por hash (provado)
+
+`df.unique` guarda as linhas que são a 1ª ocorrência de seu valor (`Chain.firsts`, `firsts_spec`),
+para qualquer schema (`toRows_unique`, `toRows_uniqueT`). Com várias tarefas, cada uma cuida de uma
+parte do espaço de hashes, então as tabelas não precisam ser fundidas. `df.valueCounts` é um
+`group_by` com `len` (`toRows_valueCounts`): kernel `groupAgg` nas chaves de largura fixa,
+`Std.HashMap` em série em `utf8`.
+
+Mesma medição provisória da seção anterior, em ms:
+
+| caso | linhas | valores | definição | 1 thread | 16 threads |
+|---|---|---|---:|---:|---:|
+| unique, `int64` | 10 mil | mil | 36 | 0,07 | 0,07 |
+| unique, `utf8` | 10 mil | mil | 175 | 1,3 | 1,2 |
+| valueCounts, `int64` | 10 mil | mil | 45 | 0,12 | 0,12 |
+| valueCounts, `utf8` | 10 mil | mil | 61 | 1,5 | 1,5 |
+| unique, `int64` | 1 milhão | 265 | — | 6,5 | 7,2 |
+| unique, `int64` | 1 milhão | 250 mil | — | 26 | 11 |
+| unique, duas `int64` | 1 milhão | 501 mil pares | — | 46 | 18 |
+| unique, `utf8` | 1 milhão | 265 | — | 106 | 56 |
+| unique, `utf8` | 1 milhão | 250 mil | — | 185 | 114 |
+| valueCounts, `int64` | 1 milhão | 265 | — | 3,8 | 0,6 |
+| valueCounts, `int64` | 1 milhão | 250 mil | — | 61 | 54 |
+| valueCounts, `utf8` | 1 milhão | 265 | — | 114 | 112 |
+| valueCounts, `utf8` | 1 milhão | 250 mil | — | 814 | 939 |
+
+`valueCounts` com muitos valores distintos quase não escala: é o `groupAgg` com muitos grupos.
+Suspeito: em `Hash.mix` (`Compute/GroupBy.lean`) as duas metades da constante terminam em `01`, e o
+xor final cancela os bits baixos, que são os que escolhem a posição na tabela. `Chain.mix` evita
+isso com uma segunda multiplicação. Falta medir o efeito em `groupAgg`.
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é

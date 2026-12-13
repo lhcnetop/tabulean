@@ -31,3 +31,5 @@ import Tabulean.Proof.ParquetLayout
 import Tabulean.Proof.ParquetFooter
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
+import Tabulean.IO.ParquetScan
+import Tabulean.Proof.ParquetSkip
