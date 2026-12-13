@@ -1,0 +1,32 @@
+# Contributing
+
+`main` always builds, passes the tests and has no `sorry`. Every change reaches it through a pull request.
+
+## Branches and pull requests
+
+1. Branch from `main` and name the branch by kind: `feat/`, `fix/`, `perf/`, `proof/`, `docs/` or `ci/`, e.g. `perf/join-hash`.
+2. Keep one subject per PR. Refactoring that a feature needs goes first, in its own PR.
+3. If a PR depends on another open one, branch from it and say so in the description.
+4. PRs are squash-merged: each becomes one commit on `main`, with the PR title as its message. Write the title as a short imperative sentence. English and Portuguese are both fine.
+5. The branch is deleted after the merge.
+
+## What a change needs
+
+- **Build and tests.** `lake build` and the tests described in the [README](README.md#build-and-test) pass.
+- **No shortcuts in the library.** `sorry`, `native_decide`, `bv_decide`, `implemented_by` and `unsafe` are not allowed under `Tabulean/`. Theorems may depend only on `propext`, `Classical.choice` and `Quot.sound`.
+- **A specification for each public operation.** New API operations come with a theorem that describes the resulting rows (`toRows_*`). A simple, correct implementation is enough for a first version.
+- **Proof before speed in the API.** A fast path is used by the API only when it is proved equal to the specification. A faster kernel without a proof can live in `Tabulean/Compute`, clearly marked as tested only.
+- **Honest claims.** The PR says what is proved, what is only tested and what is not covered. Performance numbers state the data size, the number of threads and the machine, with before and after.
+- **Regression tests for bugs.** A fix comes with a test that fails without it.
+
+## Changes that need discussion first
+
+Open an issue before changing any of these, because most of the code depends on them:
+
+- the core modules `Word`, `Buf`, `Bitmap`, `Column`, `DataFrame`, `Ops`, `Utf8` and `Timestamp`, including new column types;
+- the signature of a public operation, or the statement of a public theorem;
+- the toolchain, or any new dependency.
+
+## Versions
+
+Versions follow `0.MINOR.PATCH` while the API is unstable. A minor version may break code; the changelog says what broke and how to adapt. Releases are tags on `main`.

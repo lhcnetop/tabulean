@@ -59,6 +59,10 @@ lake build tabulean-tests mem-check
 
 `scripts/check.sh` runs the full suite, including the comparisons with pyarrow and polars. It needs Python with `pyarrow` and `polars`, and the NYC TLC yellow taxi files in the folder given by `BENCH_DATA` (not included here).
 
+## Contributing
+
+Changes go through pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Related work
 
 - [lean-columnar](https://github.com/tripp-smith/lean-columnar): Parquet reader and writer for Lean 4, with optional native codecs, plus Avro, ORC and Arrow IPC readers.
