@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -121,10 +121,65 @@ def texto : IO Bool := do
     "FILTER col(\"s\").str.contains[\"a\"]()")) && ok
   return ok
 
+/-! ## Data -/
+
+abbrev T : Schema := [("t", .timestamp)]
+
+def micros : List (Option Int) :=
+  [some 0, some (-1), some (-86400000001), some 951782400000000, some 1709164799999999, some 1735603200000000,
+   some 1735689599999999, none, some (-62135596800000000), some 1483228800000000]
+
+def dt : DataFrame T :=
+  { nrows := 10, small := by frame_small,
+    cols := .cons "t" (colOf .timestamp (micros.map (·.map fun x => ⟨Int64.ofInt x⟩))) .nil }
+
+/-- Calendário por contagem: confere `civil` e `daysOf` dia a dia, de 0001-01-01 a 4000-12-31. -/
+def calendario : Nat := Id.run do
+  let bissexto (y : Nat) := y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+  let mut dia : Int := -719162
+  let mut erros := 0
+  for y in [1:4001] do
+    for m in [1:13] do
+      let n := if m == 2 then (if bissexto y then 29 else 28) else if m == 4 || m == 6 || m == 9 || m == 11 then 30 else 31
+      for d in [1:n+1] do
+        if Timestamp.civil dia != ((y : Int), m, d) || Timestamp.daysOf y m d != dia then erros := erros + 1
+        dia := dia + 1
+  return erros
+
+def datas : IO Bool := do
+  let mut ok := true
+  ok := (← check "calendário 1 a 4000" (calendario == 0)) && ok
+  ok := (← checkCol "dt.year" (dt.select sel![y := (col "t").dt.year])
+    ["1970", "1969", "1969", "2000", "2024", "2024", "2024", "null", "1", "2017"]) && ok
+  ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
+    ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
+  let z := fun (l : List String) => l.map fun s => if s == "null" || s.length > 10 then s else s ++ " 00:00:00"
+  let casos : List (Timestamp.Every × List String) := [
+    (.us 1, ["1970-01-01", "1969-12-31 23:59:59.999999", "1969-12-30 23:59:59.999999", "2000-02-29", "2024-02-28 23:59:59.999999", "2024-12-31", "2024-12-31 23:59:59.999999", "null", "0001-01-01", "2017-01-01"]),
+    (.h 0, ["1970-01-01", "1969-12-31 23:59:59.999999", "1969-12-30 23:59:59.999999", "2000-02-29", "2024-02-28 23:59:59.999999", "2024-12-31", "2024-12-31 23:59:59.999999", "null", "0001-01-01", "2017-01-01"]),
+    (.ms 1, ["1970-01-01", "1969-12-31 23:59:59.999000", "1969-12-30 23:59:59.999000", "2000-02-29", "2024-02-28 23:59:59.999000", "2024-12-31", "2024-12-31 23:59:59.999000", "null", "0001-01-01", "2017-01-01"]),
+    (.s 1, ["1970-01-01", "1969-12-31 23:59:59", "1969-12-30 23:59:59", "2000-02-29", "2024-02-28 23:59:59", "2024-12-31", "2024-12-31 23:59:59", "null", "0001-01-01", "2017-01-01"]),
+    (.m 15, ["1970-01-01", "1969-12-31 23:45:00", "1969-12-30 23:45:00", "2000-02-29", "2024-02-28 23:45:00", "2024-12-31", "2024-12-31 23:45:00", "null", "0001-01-01", "2017-01-01"]),
+    (.h 3, ["1970-01-01", "1969-12-31 21:00:00", "1969-12-30 21:00:00", "2000-02-29", "2024-02-28 21:00:00", "2024-12-31", "2024-12-31 21:00:00", "null", "0001-01-01", "2017-01-01"]),
+    (.d 2, ["1970-01-01", "1969-12-30", "1969-12-30", "2000-02-29", "2024-02-27", "2024-12-31", "2024-12-31", "null", "0001-01-01", "2016-12-31"]),
+    (.w 1, ["1969-12-29", "1969-12-29", "1969-12-29", "2000-02-28", "2024-02-26", "2024-12-30", "2024-12-30", "null", "0001-01-01", "2016-12-26"]),
+    (.w 2, ["1969-12-22", "1969-12-22", "1969-12-22", "2000-02-21", "2024-02-19", "2024-12-23", "2024-12-23", "null", "0001-01-01", "2016-12-19"]),
+    (.mo 1, ["1970-01-01", "1969-12-01", "1969-12-01", "2000-02-01", "2024-02-01", "2024-12-01", "2024-12-01", "null", "0001-01-01", "2017-01-01"]),
+    (.mo 3, ["1970-01-01", "1969-10-01", "1969-10-01", "2000-01-01", "2024-01-01", "2024-10-01", "2024-10-01", "null", "0001-01-01", "2017-01-01"]),
+    (.q 1, ["1970-01-01", "1969-10-01", "1969-10-01", "2000-01-01", "2024-01-01", "2024-10-01", "2024-10-01", "null", "0001-01-01", "2017-01-01"]),
+    (.y 1, ["1970-01-01", "1969-01-01", "1969-01-01", "2000-01-01", "2024-01-01", "2024-01-01", "2024-01-01", "null", "0001-01-01", "2017-01-01"])]
+  for (e, esperado) in casos do
+    ok := (← checkCol s!"dt.truncate {e.toStr}" (dt.select sel![t := (col "t").dt.truncate e]) (z esperado)) && ok
+  ok := (← checkCol "literal de data em filtro"
+    (dt.filterE (col "t" >=. lit (Timestamp.datetime 2024 12 31))) (z ["2024-12-31", "2024-12-31 23:59:59.999999"])) && ok
+  return ok
+
 #print axioms StrExpr.eval_contains
+#print axioms Timestamp.truncate_fixed
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
+  ok := (← datas) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
