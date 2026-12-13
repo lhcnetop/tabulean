@@ -37,6 +37,7 @@ First public version.
 - Parquet page headers and the file footer are read back as written by the Thrift decoder (`pageHeader_roundtrip`, `fileMeta_roundtrip`). This does not yet cover the column data or how the reader uses the fields. ([#6](https://github.com/lhcnetop/tabulean/pull/6))
 - Skipping row groups with a safe test, such as `mayLt` or `mayEq` for the matching filter, loses no row that the filter keeps (`readChunksWhere_filter`). This assumes that the statistics in the file are correct; it does not check them against the data. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - Parallel sums, counts and filters do not depend on the number of tasks. The lazy optimizer preserves the meaning of a plan.
+- The exact bytes of a written Parquet file (`writeRaw_eq`), and that the reader gets from its footer the row count, the columns, and the position and statistics of each column chunk (`readFooter_writeRaw`), within size limits. It does not yet cover the values. ([#20](https://github.com/lhcnetop/tabulean/pull/20))
 
 ### Tested only
 
