@@ -7,6 +7,8 @@
 
 <p align="center"><b>Typed dataframes for Lean 4, with machine-checked proofs.</b></p>
 
+<p align="center"><a href="https://github.com/lhcnetop/tabulean/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lhcnetop/tabulean/actions/workflows/ci.yml/badge.svg?branch=main"></a></p>
+
 Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C. The schema is part of the type, so a missing column is a compile error. Columns use the Apache Arrow memory layout, Parquet is read and written in pure Lean, and the API follows the style of polars.
 
 > **Status: early work in progress.** The API is unstable, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
