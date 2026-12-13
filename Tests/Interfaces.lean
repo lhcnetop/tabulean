@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces [pasta de saída]` grava `interfaces.parquet` na pasta
@@ -91,8 +91,41 @@ def basico (dir : System.FilePath) : IO Bool := do
   ok := (← checkRows "withRowIndex em expressão" (comIndice.selectCols ["index"]) [["2"]]) && ok
   return ok
 
+/-! ## Texto -/
+
+abbrev S : Schema := [("s", .utf8)]
+
+def ds : DataFrame S :=
+  { nrows := 7, small := by frame_small,
+    cols := .cons "s" (colOf .utf8 [some "Ação", some "ß İ Σ ΑΣ", some "", none, some "a.c", some "abc", some "Éa😀b"]) .nil }
+
+/-- Uma coluna só, como lista de textos. -/
+def col1 {nm : String} {t : DType} (df : DataFrame [(nm, t)]) : List String := (rows df).flatten
+
+def checkCol (nome : String) {nm : String} {t : DType} (df : DataFrame [(nm, t)]) (esperado : List String) : IO Bool := do
+  unless col1 df == esperado do IO.println s!"       veio {col1 df}"
+  check nome (col1 df == esperado)
+
+def texto : IO Bool := do
+  let mut ok := true
+  ok := (← checkCol "str.lenChars" (ds.select sel![n := (col "s").str.lenChars])
+    ["4", "8", "0", "null", "3", "3", "4"]) && ok
+  ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
+    ["false", "false", "false", "null", "true", "false", "false"]) && ok
+  ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])
+    ["true", "true", "true", "null", "true", "true", "true"]) && ok
+  ok := (← checkCol "str.contains acento, em filtro" (ds.filterE ((col "s").str.contains "çã")) ["Ação"]) && ok
+  ok := (← checkRows "literal de texto em filtro" (d1.filterE (col "s" ==. lit "ação")) [["null", "ação", "2.500000"]]) && ok
+  ok := (← checkRows "sort por utf8" ((d1.sort [desc (col "s") (nullsLast := true)]).selectCols ["s"]) [["x"], ["ação"], ["null"]]) && ok
+  ok := (← check "explain de .str" ((ds.lazy.filter ((col "s").str.contains "a")).explain.startsWith
+    "FILTER col(\"s\").str.contains[\"a\"]()")) && ok
+  return ok
+
+#print axioms StrExpr.eval_contains
+
 def main (args : List String) : IO UInt32 := do
   let dir : System.FilePath := args.head?.getD ".lake/interfaces"
-  let ok ← basico dir
+  let mut ok ← basico dir
+  ok := (← texto) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
