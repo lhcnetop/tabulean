@@ -210,7 +210,7 @@ for path, c in zip(big[::2], big[1::2]):
 
 qf = os.path.join(out, "consultas.txt")
 open(qf, "w", encoding="utf-8", newline="\n").write("\n".join(work) + "\n")
-r = subprocess.run([exe, qf], capture_output=True)
+r = subprocess.run([exe, "--consultas", qf], capture_output=True)
 lines = r.stdout.decode("utf-8").splitlines()
 print(lines[0])
 bad = 0 if lines[0].endswith("falhas: 0") else 1

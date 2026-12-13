@@ -1,13 +1,14 @@
 import Tabulean
 open Tabulean Tabulean.Parquet
 
-/-! Leitura seletiva de Parquet: casos duvidosos das estatísticas (sempre) e, com um arquivo de
-consultas, comparação com o pyarrow (feita por `Tests/parquet_seletivo.py`).
+/-! Leitura seletiva de Parquet: casos duvidosos das estatísticas (sempre); consultas seletivas
+contra a leitura completa, em arquivos dados e regravados em row groups pequenos; e, com um arquivo
+de consultas, comparação com o pyarrow (feita por `Tests/parquet_seletivo.py`).
 
-uso: parquet-seletivo                     só os casos internos
-     parquet-seletivo consultas.txt       uma consulta por linha, campos separados por TAB:
-                                          arquivo, colunas (vírgula), coluna do filtro, operador, valor
-Para cada consulta sai `blocos lidos/total`, o número de linhas e os checksums por coluna das linhas
+uso: parquet-seletivo [arquivo.parquet]...           casos internos e leitura seletiva = completa
+     parquet-seletivo --consultas consultas.txt      uma consulta por linha, campos separados por TAB:
+                                                     arquivo, colunas (vírgula), coluna do filtro, operador, valor
+Para cada linha de consultas sai `blocos lidos/total`, o número de linhas e os checksums por coluna das linhas
 filtradas (mesma fórmula de `scripts/taxi_ref.py`). -/
 
 /-! ## Uso com schema fixo: a decisão e o filtro ligados pelo teorema -/
@@ -59,20 +60,21 @@ structure Query (σ : Schema) where
   pass : Row σ → Bool
   safe : Safe keep pass
 
+def mkCmp {σ : Schema} {t : DType} (ix : Idx σ t) (op : String) (x : t.Val) : Option (Query σ) :=
+  match op with
+  | "<" => some ⟨_, _, safe_lt ix x⟩
+  | "<=" => some ⟨_, _, safe_le ix x⟩
+  | ">" => some ⟨_, _, safe_gt ix x⟩
+  | ">=" => some ⟨_, _, safe_ge ix x⟩
+  | "==" => some ⟨_, _, safe_eq ix x⟩
+  | _ => none
+
 def mkQuery {σ : Schema} {t : DType} (ix : Idx σ t) (op v : String) : Option (Query σ) :=
   match op with
   | "all" => some ⟨_, _, Safe.all fun _ => true⟩
   | "isnull" => some ⟨_, _, safe_isNull ix⟩
   | "notnull" => some ⟨_, _, safe_notNull ix (fun r => (r.getIdx ix).isSome) (fun r h => by simp [h])⟩
-  | _ => do
-    let x ← parseVal t v
-    match op with
-    | "<" => some ⟨_, _, safe_lt ix x⟩
-    | "<=" => some ⟨_, _, safe_le ix x⟩
-    | ">" => some ⟨_, _, safe_gt ix x⟩
-    | ">=" => some ⟨_, _, safe_ge ix x⟩
-    | "==" => some ⟨_, _, safe_eq ix x⟩
-    | _ => none
+  | _ => (parseVal t v).bind (mkCmp ix op)
 
 def colSums : (σ : Schema) → List (Row σ) → List String
   | [], _ => []
@@ -82,6 +84,37 @@ def colSums : (σ : Schema) → List (Row σ) → List String
         | some v => let u := u64 t v; (a, s + u, w + u * i, i + 1)
         | none => (a + 1, s, w, i + 1)
     s!"{nm}:{nulls}:{s}:{w}" :: colSums σ (rows.map (·.2))
+
+/-- Nomes e posições das colunas de um schema. -/
+def allIdx : (σ : Schema) → List ((t : DType) × Idx σ t)
+  | [] => []
+  | (_, t) :: σ => ⟨t, .here⟩ :: (allIdx σ).map fun ⟨u, i⟩ => ⟨u, .there i⟩
+
+/-- Em todo filtro de comparação com valores da própria coluna, e em todo teste de nulo, a leitura
+seletiva (em pedaços, sequencial e contígua) dá as linhas da completa. Devolve (consultas, consultas
+que pularam blocos, falhas). -/
+def selfCheck (σ : Schema) (bs : ByteArray) : Except String (Nat × Nat × Nat) := do
+  let dfs ← readChunksBytes σ bs
+  if !statsCheck σ bs dfs then throw "as estatísticas do arquivo não batem com os dados"
+  let rows := chunkRows dfs
+  let arr := rows.toArray
+  let mut n := 0
+  let mut pulou := 0
+  let mut bad := 0
+  for ⟨_, ix⟩ in allIdx σ do
+    let vals := [0, arr.size / 3, arr.size / 2, arr.size - 1].filterMap fun i => arr[i]?.bind (·.getIdx ix)
+    let qs := ["all", "isnull", "notnull"].filterMap (mkQuery ix · "") ++
+      vals.flatMap fun x => ["<", "<=", ">", ">=", "=="].filterMap (mkCmp ix · x)
+    for q in qs do
+      let want := colSums σ (rows.filter q.pass)
+      let sel ← readChunksWhereBytes σ bs q.keep
+      let seq ← readChunksWhereBytes σ bs q.keep (parallel := false)
+      let one ← readWhereBytes σ bs q.keep
+      n := n + 1
+      if sel.size < dfs.size then pulou := pulou + 1
+      if colSums σ ((chunkRows sel).filter q.pass) != want || colSums σ ((chunkRows seq).filter q.pass) != want ||
+          colSums σ (one.filter q.pass).toRows != want then bad := bad + 1
+  pure (n, pulou, bad)
 
 def runQuery (bs : ByteArray) (cols : List String) (fcol op v : String) : Except String String := do
   let fm ← readFooter bs
@@ -155,11 +188,28 @@ def main (args : List String) : IO UInt32 := do
   for (nm, ok) in unit do
     if !ok then IO.println s!"FALHOU {nm}"; bad := bad + 1
   IO.println s!"casos internos: {unit.length}, falhas: {bad}"
-  if let some qs := args.head? then
+  if let ["--consultas", qs] := args then
     for line in (← IO.FS.lines qs) do
       let [path, cols, fcol, op, v] := line.splitOn "\t" | IO.eprintln s!"linha inválida: {line}"; return 2
       let bs ← IO.FS.readBinFile path
       match runQuery bs (cols.splitOn ",") fcol op v with
       | .ok s => IO.println s
       | .error e => IO.println s!"ERRO {e}"; bad := bad + 1
+  else
+    for path in args do
+      let bs ← IO.FS.readBinFile path
+      let r := do
+        let fm ← readFooter bs
+        let σ : Schema := fm.leaves.toList.filterMap fun (l : Leaf) => l.dtype?.map (l.name, ·)
+        let df ← readBytes σ bs
+        let a ← selfCheck σ bs
+        -- regravado com uns 25 row groups, para haver o que pular
+        let b ← selfCheck σ (← writeBytes df { rowGroupRows := df.nrows / 25 })
+        pure (a, b)
+      match r with
+      | .error e => IO.println s!"FALHOU {path}: {e}"; bad := bad + 1
+      | .ok ((n, p, f), (n', p', f')) =>
+        IO.println s!"{path}: {n} consultas ({p} pularam blocos), falhas {f}; regravado: {n'} ({p'} pularam), falhas {f'}"
+        bad := bad + f + f'
+        if p' == 0 then IO.println "FALHOU: nenhum bloco pulado no arquivo regravado"; bad := bad + 1
   return if bad == 0 then 0 else 1
