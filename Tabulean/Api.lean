@@ -7,3 +7,6 @@ import Tabulean.Api.Agg
 import Tabulean.Api.Join
 import Tabulean.Api.Lazy
 import Tabulean.Api.Checked
+import Tabulean.Api.Concat
+import Tabulean.Api.Write
+import Tabulean.Api.Str
