@@ -41,6 +41,7 @@ First public version.
 - Skipping row groups with a safe test, such as `mayLt` or `mayEq` for the matching filter, loses no row that the filter keeps (`readChunksWhere_filter`). This assumes that the statistics in the file are correct; it does not check them against the data. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - Parallel sums, counts and filters do not depend on the number of tasks. The lazy optimizer preserves the meaning of a plan.
 - The exact bytes of a written Parquet file (`writeRaw_eq`), and that the reader gets from its footer the row count, the columns, and the position and statistics of each column chunk (`readFooter_writeRaw`), within size limits. It does not yet cover the values. ([#20](https://github.com/lhcnetop/tabulean/pull/20))
+- The reader finds every page of a written column chunk, with the right position, size and first row (`scanChunk_pages`); for chunks written without a dictionary, whatever the type and codec, this follows from size limits (`scanChunk_encodeChunk`). ([#21](https://github.com/lhcnetop/tabulean/pull/21))
 
 ### Tested only
 
