@@ -4,7 +4,11 @@ open Tabulean
 /-! Testes diferenciais dos kernels rápidos sem prova contra especificações simples por listas.
 
 Para cada semente: dados aleatórios (com nulos, repetidos, negativos, tamanhos 0..300) e
-um caso grande (200k linhas) que exercita os caminhos paralelos (`T = 4`).
+casos grandes (70 mil e 200 mil linhas) que exercitam os caminhos paralelos (`T = 4`).
+
+As especificações por listas (`groupSpec`, `joinSpec`) são quadráticas. Nos casos grandes usam-se
+as versões `groupSpecA` e `joinSpecH`, conferidas contra as primeiras em todos os casos pequenos.
+As fases independentes rodam em paralelo; o tempo de cada uma sai em stderr.
 Saída: `ok` ou a lista de falhas; código de saída 1 se algo falhar. -/
 
 abbrev S : Schema := [("a", .int64), ("b", .float64), ("c", .int32), ("d", .bool), ("e", .int64)]
@@ -48,6 +52,19 @@ def mkRBig (seed n : Nat) (h : n * 8 < USize.size) : DataFrame R :=
 
 def rows {σ : Schema} (df : DataFrame σ) : List (List String) := df.toRows.map Row.toStrings
 
+/-- Igualdade de linhas, bit a bit nos `Float` (mais forte que comparar os textos). -/
+def rowEq : {σ : Schema} → Row σ → Row σ → Bool
+  | [], _, _ => true
+  | (_, t) :: _, a, b => (match t, a.1, b.1 with
+      | _, none, none => true
+      | .float64, some x, some y => x.toBits == y.toBits
+      | .float32, some x, some y => x.toBits == y.toBits
+      | _, some x, some y => x == y
+      | _, _, _ => false) && rowEq a.2 b.2
+
+def dfEq {σ : Schema} (a b : DataFrame σ) : Bool :=
+  if h : a.nrows = b.nrows then (List.finRange a.nrows).all fun i => rowEq (a.row i) (b.row (i.cast h)) else false
+
 /-! ### Especificações por listas -/
 
 /-- Grupos em ordem de primeira aparição (igualdade de `Option`, com `BEq`). -/
@@ -64,6 +81,26 @@ def joinSpec {n m : Nat} (a : Column .int64 n) (b : Column .int64 m) (left : Boo
       | _, _ => false
     if js.isEmpty then (if left then [(i.val, none)] else []) else js.map fun j => (i.val, some j.val)
 
+
+/-- `groupSpec` com vetores: linear para poucos grupos. -/
+def groupSpecA {t : DType} {n : Nat} (c : Column t n) : List (Option t.Val × List (Fin n)) :=
+  let gs := (List.finRange n).foldl (init := (#[] : Array (Option t.Val × Array (Fin n)))) fun gs i =>
+    let k := c.get i
+    match gs.findIdx? (·.1 == k) with
+    | some j => gs.modify j fun (k', is) => (k', is.push i)
+    | none => gs.push (k, #[i])
+  gs.toList.map fun (k, is) => (k, is.toList)
+
+/-- `joinSpec` com um índice das linhas da direita por chave. -/
+def joinSpecH {n m : Nat} (a : Column .int64 n) (b : Column .int64 m) (left : Bool) : Array (Fin n × Option (Fin m)) :=
+  let ix : Std.HashMap Int64 (Array (Fin m)) := (List.finRange m).foldl (init := {}) fun ix j =>
+    match b.get j with
+    | some y => ix.alter y fun o => some ((o.getD #[]).push j)
+    | none => ix
+  (List.finRange n).foldl (init := #[]) fun out i =>
+    match (a.get i).bind (ix[·]?) with
+    | some js => js.foldl (fun out j => out.push (i, some j)) out
+    | none => if left then out.push (i, none) else out
 
 def check (errs : IO.Ref (Array String)) (name : String) (ok : Bool) : IO Unit := do
   if !ok then errs.modify (·.push name)
@@ -197,6 +234,8 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
   let rt := mkR seed m hm
   for left in [false, true] do
     let spec := joinSpec (df.col "a") (rt.col "rk") left
+    check errs s!"joinSpecH {left} {tag}"
+      ((joinSpecH (df.col "a") (rt.col "rk") left).toList.map (fun p => (p.1.val, p.2.map (·.val))) == spec)
     let res := if left then df.leftJoin rt "a" "rk" T else df.innerJoin rt "a" "rk" T
     match res with
     | none => check errs s!"join {left} {tag}" false
@@ -244,15 +283,27 @@ def apiKS {κ ρ : Schema} (g : GroupBy KS κ) [A : SAppend κ [("n", .int64), (
     let x := A.right r; (x.1, x.2.1, x.2.2.1)
 
 def specOf {t : DType} {n : Nat} (c : Column t n) : List String × List Int64 :=
-  let sp := groupSpec c
+  let sp := groupSpecA c
   (sp.map fun p => toString p.1, sp.map fun p => Int64.ofNat p.2.length)
 
-def runKeys (errs : IO.Ref (Array String)) (seed n T : Nat) (h : n * 8 < USize.size) : IO Unit := do
+/-- As duas versões da especificação de grupos concordam (chaves como texto, posições). -/
+def sameSpec {t : DType} {n : Nat} (c : Column t n) : Bool :=
+  let f : List (Option t.Val × List (Fin n)) → List (String × List Nat) := List.map fun p => (toString p.1, p.2.map (·.val))
+  f (groupSpecA c) == f (groupSpec c)
+
+def runKeys (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n * 8 < USize.size)
+    (kcs : List String := ["f", "g", "ts", "s"]) : IO Unit := do
   let df := mkKS seed n h
-  let tag := s!"seed={seed} n={n} T={T}"
   let b := df.col "b"
   let bits : List (Option Float) → List (Option UInt64) := List.map (·.map Float.toBits)
-  for kc in ["f", "g", "ts", "s"] do
+  for kc in kcs do
+    let tag := s!"seed={seed} n={n}"
+    if n ≤ 300 then
+      check errs s!"groupSpecA {kc} {tag}" (match kc with
+        | "f" => sameSpec (df.col "f")
+        | "g" => sameSpec (df.col "g")
+        | "ts" => sameSpec (df.col "ts")
+        | _ => sameSpec (df.col "s"))
     let (specKeys, specLen) : List String × List Int64 := match kc with
       | "f" => specOf (df.col "f")
       | "g" => specOf (df.col "g")
@@ -264,24 +315,26 @@ def runKeys (errs : IO.Ref (Array String)) (seed n T : Nat) (h : n * 8 < USize.s
       | "ts" => apiKS (df.groupBy ["ts"])
       | _ => apiKS (df.groupBy ["s"])
     check errs s!"API group len {kc} {tag}" (api.map (·.1.getD 0) == specLen)
-    let ga := match kc with
-      | "f" => df.groupAgg "f" b T
-      | "g" => df.groupAgg "g" b T
-      | "ts" => df.groupAgg "ts" b T
-      | _ => df.groupAgg "s" b T
-    match ga, kc with
-    | none, "s" => pure ()
-    | none, _ => check errs s!"groupAgg {kc} {tag}" false
-    | some _, "s" => check errs s!"groupAgg utf8 deveria ser none {tag}" false
-    | some g, _ =>
-      let keys := match kc with
-        | "f" => (List.ofFn (g.keys (df.col "f")).get).map toString
-        | "g" => (List.ofFn (g.keys (df.col "g")).get).map toString
-        | _ => (List.ofFn (g.keys (df.col "ts")).get).map toString
-      check errs s!"groupAgg keys {kc} {tag}" (keys == specKeys)
-      check errs s!"groupAgg size {kc} {tag}" ((List.ofFn g.size.get).map (·.getD 0) == specLen)
-      check errs s!"API group sum = groupAgg {kc} {tag}" (bits (api.map (·.2.1)) == bits (List.ofFn g.sum.get))
-      check errs s!"API group mean = groupAgg {kc} {tag}" (bits (api.map (·.2.2)) == bits (List.ofFn g.mean.get))
+    for T in Ts do
+      let tag := s!"{tag} T={T}"
+      let ga := match kc with
+        | "f" => df.groupAgg "f" b T
+        | "g" => df.groupAgg "g" b T
+        | "ts" => df.groupAgg "ts" b T
+        | _ => df.groupAgg "s" b T
+      match ga, kc with
+      | none, "s" => pure ()
+      | none, _ => check errs s!"groupAgg {kc} {tag}" false
+      | some _, "s" => check errs s!"groupAgg utf8 deveria ser none {tag}" false
+      | some g, _ =>
+        let keys := match kc with
+          | "f" => (List.ofFn (g.keys (df.col "f")).get).map toString
+          | "g" => (List.ofFn (g.keys (df.col "g")).get).map toString
+          | _ => (List.ofFn (g.keys (df.col "ts")).get).map toString
+        check errs s!"groupAgg keys {kc} {tag}" (keys == specKeys)
+        check errs s!"groupAgg size {kc} {tag}" ((List.ofFn g.size.get).map (·.getD 0) == specLen)
+        check errs s!"API group sum = groupAgg {kc} {tag}" (bits (api.map (·.2.1)) == bits (List.ofFn g.sum.get))
+        check errs s!"API group mean = groupAgg {kc} {tag}" (bits (api.map (·.2.2)) == bits (List.ofFn g.mean.get))
 
 /-! ## Os caminhos de `agg` contra a definição (`aggRows`, linha a linha)
 
@@ -348,78 +401,69 @@ def fixedNaN (errs : IO.Ref (Array String)) : IO Unit := do
   let z := df.filterE ((col "k").eq (lit (0.0 : Float)))
   check errs "-0.0 filtro ==" (z.nrows == 2)
 
-def main : IO UInt32 := do
-  let errs ← IO.mkRef (#[] : Array String)
-  for seed in [0:40] do
-    let n := rnd seed 0 99 % 300 + 1
-    if h : n * 8 < USize.size ∧ 0 < n then
-      runSeed errs seed n 1 h.1 h.2
-      runSeed errs seed n 3 h.1 h.2
-      runKeys errs seed n 1 h.1
-      runKeys errs seed n 3 h.1
-  fixedNaN errs
-  for seed in [300:320] do
-    let n := if seed = 300 then 0 else rnd seed 0 98 % 300 + 1
-    if h : n * 8 < USize.size then runPaths errs seed n h
-  -- acima de `minParRows`: kernel em paralelo
-  if h : 70003 * 8 < USize.size then
-    same errs "a 70003" ((mkS 320 70003 h).groupBy ["a"]) aggs![n := len, s := (col "b").sum, m := (col "b").mean,
-      z := (col "a").nullCount, sx := ((col "b") * (lit (2.0 : Float))).sum]
-  for seed in [200:201] do
-    let n := 70001
-    if h : n * 8 < USize.size then
-      for T in [1, 4] do runKeys errs seed n T h
-  -- casos grandes: caminhos paralelos (blocos de 65536 linhas)
-  for seed in [100:102] do
-    let n := 200003
-    if h : n * 8 < USize.size then
-      for T in [1, 4] do
-        let df := mkS seed n h
-        let tag := s!"seed={seed} n={n} T={T}"
-        check errs s!"big sort a {tag}" (rows (df.sortByFast "a" (T := T)) == rows (df.sortBy "a"))
-        check errs s!"big sort b desc {tag}" (rows (df.sortByFast "b" true T) == rows (df.sortBy "b" true))
-        let a := df.col "a"
-        let avals := (List.ofFn a.get).filterMap id
-        check errs s!"big sumI64 {tag}" (a.sumI64 T == avals.foldl (· + ·) 0)
-        let b := df.col "b"
-        let bvals := (List.ofFn b.get).filterMap id
-        check errs s!"big topK {tag}" ((b.topKF64 1000 T).toList.map (·.toBits) ==
-          ((bvals.mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits))
-        match df.groupIdx "e" T, df.groupIdx "e" 1 with
-        | some g, some g1 =>
-          check errs s!"big group e {tag}" (g.ng == g1.ng &&
-            List.ofFn (g.keys (df.col "e")).get == List.ofFn (g1.keys (df.col "e")).get &&
-            List.ofFn (g.sumI64 a T).get == List.ofFn (g1.sumI64 a 1).get)
-        | _, _ => check errs s!"big group e {tag}" false
-        match df.groupAgg "e" (df.col "b") T, df.groupAgg "e" (df.col "b") 1 with
-        | some g, some g1 =>
-          -- soma em blocos (4 blocos de 65536) por grupo, contra `blockSumF` da API
-          let idx : Std.HashMap Int64 Nat := (List.finRange g.ng).foldl
-            (fun m j => match (g.keys (df.col "e")).get j with | some k => m.insert k j.val | none => m) {}
-          let nullG := (List.finRange g.ng).find? (fun j => ((g.keys (df.col "e")).get j).isNone) |>.map (·.val)
-          let lists := (List.finRange n).foldl (fun (acc : Array (Array (Option Float × Nat))) i =>
-            let gid := match (df.col "e").get i with | some k => idx.getD k 0 | none => nullG.getD 0
-            acc.modify gid (·.push ((df.col "b").get i, i.val))) (Array.replicate g.ng #[])
-          check errs s!"big groupAgg sum = blockSumF {tag}" ((List.ofFn g.sum.get).map (·.map Float.toBits) ==
-            lists.toList.map (fun l => some (blockSumF l.toList).toBits))
-          check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == (blockSumF (List.ofFn b.get).zipIdx).toBits)
-          check errs s!"big groupAgg e {tag}" (g.ng == g1.ng &&
-            List.ofFn (g.keys (df.col "e")).get == List.ofFn (g1.keys (df.col "e")).get &&
-            List.ofFn g.size.get == List.ofFn g1.size.get &&
-            (List.ofFn g.sum.get).map (·.map Float.toBits) == (List.ofFn g1.sum.get).map (·.map Float.toBits))
-          match df.groupIdx "e" 1 with
-          | some gi => check errs s!"big groupAgg = groupIdx {tag}" (g.ng == gi.ng &&
-              List.ofFn (g.keys (df.col "e")).get == List.ofFn (gi.keys (df.col "e")).get &&
-              List.ofFn g.size.get == List.ofFn (gi.size 1).get)
-          | none => check errs s!"big groupIdx {tag}" false
-        | _, _ => check errs s!"big groupAgg e {tag}" false
-        let m := n / 3
-        have hm : m * 8 < USize.size := by omega
-        let rt := mkRBig seed m hm
-        match df.leftJoin rt "e" "rk" T, df.leftJoin rt "e" "rk" 1 with
-        | some j, some j1 => check errs s!"big join {tag}" (j.nrows == j1.nrows && rows j == rows j1)
-        | _, _ => check errs s!"big join {tag}" false
-  -- chave nula + chave válida com bits 0 (Int64.min) depois de vários rehash
+/-- Casos grandes (200 mil linhas): 4 blocos de 65536, todos os caminhos paralelos. As
+especificações não dependem de `T` e são calculadas uma vez por semente. -/
+def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n * 8 < USize.size) : IO Unit := do
+  let df := mkS seed n h
+  let a := df.col "a"
+  let b := df.col "b"
+  let e := df.col "e"
+  let sortA := df.sortBy "a"
+  let sortB := df.sortBy "b" true
+  let sumA := ((List.ofFn a.get).filterMap id).foldl (· + ·) 0
+  let topB := ((((List.ofFn b.get).filterMap id).mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits)
+  -- valores espalhados: os maiores vêm de todos os blocos (em "b" há só 23 valores distintos)
+  let w : Column .float64 n := Column.ofFn n (fun i => if i.val % 10 == 0 then none else (e.get i).map (·.toFloat)) h
+  let topW := ((((List.ofFn w.get).filterMap id).mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits)
+  let sumB := (blockSumF (List.ofFn b.get).zipIdx).toBits
+  -- join à esquerda pela especificação, já como linhas
+  let m := n / 3
+  have hm : m * 8 < USize.size := by omega
+  let rt := mkRBig seed m hm
+  let pairs := joinSpecH e (rt.col "rk") true
+  -- grupos de "e" (centenas de milhares): índice por hash das chaves, em ordem de 1ª aparição
+  let (_, groups) : Std.HashMap (Option Int64) Nat × Array (Option Int64 × Array (Fin n)) :=
+    (List.finRange n).foldl (init := ({}, #[])) fun (ix, gs) i =>
+      let k := e.get i
+      match ix[k]? with
+      | some j => (ix, gs.modify j fun (k', is) => (k', is.push i))
+      | none => (ix.insert k gs.size, gs.push (k, #[i]))
+  let gkeys := groups.toList.map (·.1)
+  let gsize := groups.toList.map fun p => some (Int64.ofNat p.2.size)
+  let gsumA := groups.toList.map fun p => some (p.2.foldl (fun s i => s + (a.get i).getD 0) 0)
+  let gsumB := groups.toList.map fun p => some (blockSumF (p.2.toList.map fun i => (b.get i, i.val))).toBits
+  for T in Ts do
+    let tag := s!"seed={seed} n={n} T={T}"
+    check errs s!"big sort a {tag}" (dfEq (df.sortByFast "a" (T := T)) sortA)
+    check errs s!"big sort b desc {tag}" (dfEq (df.sortByFast "b" true T) sortB)
+    check errs s!"big sumI64 {tag}" (a.sumI64 T == sumA)
+    check errs s!"big topK {tag}" ((b.topKF64 1000 T).toList.map (·.toBits) == topB)
+    check errs s!"big topK espalhado {tag}" ((w.topKF64 1000 T).toList.map (·.toBits) == topW)
+    check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == sumB)
+    match df.groupIdx "e" T with
+    | some g =>
+      check errs s!"big groupIdx keys {tag}" (List.ofFn (g.keys e).get == gkeys)
+      check errs s!"big groupIdx size {tag}" (List.ofFn (g.size T).get == gsize)
+      check errs s!"big groupIdx sumI64 {tag}" (List.ofFn (g.sumI64 a T).get == gsumA)
+    | none => check errs s!"big groupIdx {tag}" false
+    match df.groupAgg "e" b T with
+    | some g =>
+      check errs s!"big groupAgg keys {tag}" (List.ofFn (g.keys e).get == gkeys)
+      check errs s!"big groupAgg size {tag}" (List.ofFn g.size.get == gsize)
+      check errs s!"big groupAgg sum = blockSumF {tag}" ((List.ofFn g.sum.get).map (·.map Float.toBits) == gsumB)
+    | none => check errs s!"big groupAgg {tag}" false
+    match df.leftJoin rt "e" "rk" T with
+    | some j => check errs s!"big join {tag}" (j.nrows == pairs.size && (List.finRange j.nrows).all fun k =>
+        match pairs[k.val]? with
+        | some (i, oj) =>
+          let l := df.row i
+          let r : Row R := match oj with | some x => rt.row x | none => (none, none, ())
+          rowEq (j.row k) (l.1, l.2.1, l.2.2.1, l.2.2.2.1, l.2.2.2.2.1, r)
+        | none => false)
+    | none => check errs s!"big join {tag}" false
+
+/-- Chave nula + chave válida com bits 0 (`Int64.min`) depois de vários rehash. -/
+def nullVsZero (errs : IO.Ref (Array String)) : IO Unit := do
   let nz := 5000
   if hz : nz * 8 < USize.size then
     let col : Column .int64 nz := Column.ofFn nz (fun i =>
@@ -434,6 +478,47 @@ def main : IO UInt32 := do
       check errs "nulo vs chave 0: groupIdx" (gi.ng == spec.length &&
         (List.ofFn (gi.size 1).get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
     | _, _ => check errs "nulo vs chave 0" false
+
+/-- Uma fase em sua própria tarefa; o tempo dela sai em stderr. -/
+def phase (name : String) (act : IO Unit) : IO (Task (Except IO.Error Unit)) :=
+  IO.asTask (prio := .dedicated) do
+    let t0 ← IO.monoMsNow
+    act
+    IO.eprintln s!"  {name}: {(← IO.monoMsNow) - t0} ms"
+
+def main : IO UInt32 := do
+  let errs ← IO.mkRef (#[] : Array String)
+  let mut ts := #[]
+  -- 40 sementes pequenas, repartidas em 4 tarefas
+  for w in [0:4] do
+    ts := ts.push (← phase s!"pequenos {w}" do
+      for s in [0:10] do
+        let seed := 4 * s + w
+        let n := rnd seed 0 99 % 300 + 1
+        if h : n * 8 < USize.size ∧ 0 < n then
+          runSeed errs seed n 1 h.1 h.2
+          runSeed errs seed n 3 h.1 h.2
+          runKeys errs seed n [1, 3] h.1)
+  ts := ts.push (← phase "NaN e nulo vs 0" do fixedNaN errs; nullVsZero errs)
+  ts := ts.push (← phase "caminhos de agg" do
+    for seed in [300:320] do
+      let n := if seed = 300 then 0 else rnd seed 0 98 % 300 + 1
+      if h : n * 8 < USize.size then runPaths errs seed n h)
+  -- acima de `minParRows`: kernel em paralelo
+  if h : 70003 * 8 < USize.size then
+    ts := ts.push (← phase "agg 70003" do
+      same errs "a 70003" ((mkS 320 70003 h).groupBy ["a"]) aggs![n := len, s := (col "b").sum, m := (col "b").mean,
+        z := (col "a").nullCount, sx := ((col "b") * (lit (2.0 : Float))).sum])
+  if h : 70001 * 8 < USize.size then
+    for kc in ["f", "g", "ts", "s"] do
+      ts := ts.push (← phase s!"chaves 70001 {kc}" (runKeys errs 200 70001 [1, 4] h [kc]))
+  if h : 200003 * 8 < USize.size then
+    for seed in [100:102] do
+      ts := ts.push (← phase s!"grande 200003 {seed}" (runBig errs seed 200003 [1, 4] h))
+  for t in ts do
+    match t.get with
+    | .ok _ => pure ()
+    | .error e => check errs s!"exceção: {e}" false
   let e ← errs.get
   if e.isEmpty then
     IO.println "ok"; return 0
