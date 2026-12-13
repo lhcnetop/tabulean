@@ -4,8 +4,9 @@
 
 ## Antes de publicar
 
-- [ ] CI verde na `main`
-- [ ] `join` e `unique` rápidos na API, com prova (frente Execução)
+- [ ] CI verde no commit da tag
+- [x] `join` rápido na API, com prova (#18)
+- [ ] `unique` e `valueCounts` rápidos na API, com prova (#22, aberto)
 - [ ] `concat` e gravação na API (frentes Interfaces e Parquet)
 - [ ] Exemplo completo com dados de táxi (depende dos dois itens acima)
 - [ ] Conferir cada afirmação do texto contra o código da tag e trocar `rev = "main"` pela tag no README. O CI (`scripts/ci_dependencia.sh`) substitui `rev = "main"` pelo commit testado e precisa mudar junto
@@ -17,7 +18,7 @@
 
 Tabulean is a dataframe library written entirely in Lean 4: typed schemas, Arrow-layout columns, a Parquet reader and writer, and an API in the style of polars.
 
-What sets it apart is that fast code is tied to its meaning by theorems. `groupBy(...).agg(...)` runs a parallel hash kernel, and a machine-checked proof says it returns exactly the rows of a simple row-by-row definition, for any number of threads.
+What sets it apart is that fast code is tied to its meaning by theorems. `groupBy(...).agg(...)` runs a parallel hash kernel, and a machine-checked proof says it returns exactly the rows of a simple row-by-row definition, for any number of threads. The same holds for `join`.
 
 You do not have to take our word for it:
 
@@ -29,6 +30,6 @@ lake env lean scripts/Axiomas.lean
 
 The second command checks every proof. The third confirms that they rest only on Lean's three standard axioms.
 
-**Not proved yet.** The Parquet reader and writer, the codecs, radix sort, hash join and top-k are only tested, against pyarrow, polars, duckdb and simple list specifications.
+**Not proved yet.** Apart from its metadata, the Parquet reader and writer are only tested. So are the codecs, radix sort and top-k. The tests compare them with pyarrow, polars, duckdb and simple list specifications.
 
 **Limits.** The API will change. Tabulean needs a specific Lean nightly, reading Parquet is slower than polars, and nested columns and some encodings are not supported. The full list is in the README.

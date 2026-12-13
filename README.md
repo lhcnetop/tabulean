@@ -90,15 +90,18 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The lazy optimizer preserves the meaning of a plan.
 - The fast group-by kernel (`groupAgg`: hash table, direct addressing, parallel merge) computes its list-level specification for any number of tasks: same groups, same order, same counts, and bit-identical sums. See `build_spec` in [`Tabulean/Proof/MergeAgg.lean`](Tabulean/Proof/MergeAgg.lean). It assumes fewer than 2^31 rows and buffers that fit in the address space.
 - The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
+- The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
+- Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
 
 **Tested only**
-- The Parquet reader and writer and the codecs: checked against pyarrow, with edge cases and fuzzing.
-- Radix sort, hash join, top-k and the older `groupIdx` kernel: differential tests against simple list specifications.
+- The rest of the Parquet reader and writer, and the codecs: checked against pyarrow, with edge cases and fuzzing.
+- Radix sort, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
 
 - `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, and `sum`/`mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, several times slower.
-- `join` and `unique` in the API still run the slow reference versions.
+- `unique`, `valueCounts` and the `nUnique` aggregation still run simple reference versions, which compare each row with every distinct value found so far.
+- `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
 - Reading Parquet is still slower than polars.
 - Nested columns, `DELTA_*` encodings, decimals, INT96 and page CRC checks are not supported.
 - NaN follows polars in equality (`NaN == NaN`), but not yet in `<` and `>`.
