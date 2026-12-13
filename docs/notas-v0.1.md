@@ -6,9 +6,9 @@
 
 - [ ] CI verde no commit da tag
 - [x] `join` rápido na API, com prova (#18)
-- [ ] `unique` e `valueCounts` rápidos na API, com prova (#22, aberto)
-- [ ] `concat` e gravação na API (frentes Interfaces e Parquet)
-- [ ] Exemplo completo com dados de táxi (depende dos dois itens acima)
+- [x] `unique` e `valueCounts` rápidos na API, com prova (#22)
+- [x] `concat` e gravação na API (#9)
+- [ ] Exemplo completo com dados de táxi (já pode ser feito: não depende de mais nada acima)
 - [ ] Conferir cada afirmação do texto contra o código da tag e trocar `rev = "main"` pela tag no README. O CI (`scripts/ci_dependencia.sh`) substitui `rev = "main"` pelo commit testado e precisa mudar junto
 - [ ] Mover o "Unreleased" do `CHANGELOG.md` para `0.1.0`, com a data
 
@@ -18,7 +18,7 @@
 
 Tabulean is a dataframe library written entirely in Lean 4: typed schemas, Arrow-layout columns, a Parquet reader and writer, and an API in the style of polars.
 
-What sets it apart is that fast code is tied to its meaning by theorems. `groupBy(...).agg(...)` runs a parallel hash kernel, and a machine-checked proof says it returns exactly the rows of a simple row-by-row definition, for any number of threads. The same holds for `join`.
+What sets it apart is that fast code is tied to its meaning by theorems. `groupBy(...).agg(...)` runs a parallel hash kernel, and a machine-checked proof says it returns exactly the rows of a simple row-by-row definition, for any number of threads. The same holds for `join`, `unique` and `valueCounts`.
 
 You do not have to take our word for it:
 

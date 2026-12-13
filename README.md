@@ -77,7 +77,7 @@ On Windows, keep the project in a folder with a short path: the build writes dee
 
 - **Columns and dataframes.** `DataFrame σ` carries its schema in the type, so column names and types are checked at compile time. Buffers follow the Arrow layout (values, validity bitmap, string offsets).
 - **Parquet.** Reader and writer for flat tables, with Snappy, GZIP and ZSTD decompression written in Lean. There is no FFI and no C. `parquet_schema%` reads a file's schema at compile time.
-- **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `groupBy`/`agg`, `join`, and a small lazy plan with a proved optimizer.
+- **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `groupBy`/`agg`, `join`, `unique`, `concat`, and a small lazy plan with a proved optimizer.
 - **Parallel kernels.** Filter, aggregation, radix sort, hash group-by and hash join.
 
 ## What is proved, and what is only tested
@@ -91,6 +91,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The fast group-by kernel (`groupAgg`: hash table, direct addressing, parallel merge) computes its list-level specification for any number of tasks: same groups, same order, same counts, and bit-identical sums. See `build_spec` in [`Tabulean/Proof/MergeAgg.lean`](Tabulean/Proof/MergeAgg.lean). It assumes fewer than 2^31 rows and buffers that fit in the address space.
 - The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
 - The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
+- `unique` and `valueCounts` also run on hash tables and return exactly the rows of their definition (`toRows_unique`, `toRows_valueCounts`). `concat` returns the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
 
 **Tested only**
@@ -100,7 +101,8 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 ## Known limitations
 
 - `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, and `sum`/`mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, several times slower.
-- `unique`, `valueCounts` and the `nUnique` aggregation still run simple reference versions, which compare each row with every distinct value found so far.
+- The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
+- `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
 - `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
 - Reading Parquet is still slower than polars.
 - Nested columns, `DELTA_*` encodings, decimals, INT96 and page CRC checks are not supported.
