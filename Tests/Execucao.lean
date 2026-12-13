@@ -1,0 +1,209 @@
+import Tabulean
+
+/-! # Testes da execução por hash contra a definição
+
+`toRows_joinT`, `semiAntiT_eq` etc. já provam a igualdade; aqui se confere o **código compilado**
+(buffers, tarefas e `@[extern]` de `Float`/`String`, que a prova supõe corretos). Compara bit a bit,
+com todos os tipos de chave, nulos, `NaN` com cargas diferentes, `-0.0`, strings vazias, tabelas
+vazias e tamanhos que ativam o paralelismo. A definição é quadrática: um dos lados é pequeno.
+
+Uso: `execucao` roda os testes; `execucao --bench [N]` mede (N linhas, padrão 1 milhão). -/
+
+open Tabulean
+
+/-! ## Dados -/
+
+/-- O `k`-ésimo valor de um tipo. Os primeiros são os casos difíceis; `k` e `k'` grandes dão
+valores diferentes. -/
+def valor : (t : DType) → Nat → t.Val
+  | .bool, k => k % 2 == 1
+  | .int32, k => match k with
+    | 0 => 0 | 1 => -1 | 2 => Int32.minValue | 3 => Int32.maxValue
+    | k => Int32.ofNat (k * 7919)
+  | .int64, k => match k with
+    | 0 => 0 | 1 => -1 | 2 => Int64.minValue | 3 => Int64.maxValue | 4 => Int64.ofNat (2 ^ 32)
+    | k => Int64.ofNat (k * 1099511627791)
+  | .float64, k => match k with
+    | 0 => 0.0 | 1 => -0.0 | 2 => Float.ofBits 0x7FF8000000000000 | 3 => Float.ofBits 0xFFF8000000000001
+    | 4 => Float.ofBits 0x7FF0000000000000 | 5 => Float.ofBits 0xFFF0000000000000 | 6 => Float.ofBits 1
+    | 7 => Float.ofBits 0x7FF0000000000001
+    | k => k.toFloat / 8
+  | .float32, k => match k with
+    | 0 => 0.0 | 1 => -0.0 | 2 => Float32.ofBits 0x7FC00000 | 3 => Float32.ofBits 0xFFC00001
+    | 4 => Float32.ofBits 0x7F800000 | 5 => Float32.ofBits 0xFF800000 | 6 => Float32.ofBits 1
+    | 7 => Float32.ofBits 0x7F800001
+    | k => k.toFloat.toFloat32 / 8
+  | .timestamp, k => ⟨Int64.ofNat (k * 86400000000) - 5⟩
+  | .utf8, k => match k with
+    | 0 => "" | 1 => "a" | 2 => "aa" | 3 => "ação €😀" | 4 => String.ofList (List.replicate 300 'x')
+    | k => s!"chave-{k}"
+
+/-- Espalha `i` em `[0, m)`. -/
+def mistura (i m seed : Nat) : Nat := ((i + seed) * 2654435761 % 4294967291 / 7) % m
+
+/-- Coluna de `n` linhas com `m` valores distintos; com `nulos`, um quinto delas é nulo. -/
+def coluna (t : DType) (n m seed : Nat) (nulos : Bool) (h : n * 8 < USize.size) : Column t n :=
+  if nulos then Column.ofFn n (fun i => if mistura i.val 5 (seed + 3) == 0 then none else some (valor t (mistura i.val m seed))) h
+  else Column.ofFnDense n (fun i => valor t (mistura i.val m seed)) h
+
+abbrev Esq (t : DType) : Schema := [("k", t), ("v", .int64), ("s", .utf8)]
+abbrev Dir (t : DType) : Schema := [("v", .float64), ("k", t), ("w", .bool)]
+
+def esq (t : DType) (n m seed : Nat) (nulos : Bool) (h : n * 8 < USize.size) : DataFrame (Esq t) :=
+  ⟨n, .cons "k" (coluna t n m seed nulos h) (.cons "v" (coluna .int64 n n 1 false h) (.cons "s" (coluna .utf8 n 9 2 true h) .nil)), h⟩
+
+def dir (t : DType) (n m seed : Nat) (nulos : Bool) (h : n * 8 < USize.size) : DataFrame (Dir t) :=
+  ⟨n, .cons "v" (coluna .float64 n 20 5 true h) (.cons "k" (coluna t n m seed nulos h) (.cons "w" (coluna .bool n 2 7 false h) .nil)), h⟩
+
+/-! ## Comparação bit a bit -/
+
+def nomeTipo (t : DType) : String := ((repr t).pretty.splitOn ".").getLast!
+
+def bits : (t : DType) → t.Val → UInt64 ⊕ String
+  | .float64, x => .inl x.toBits
+  | .float32, x => .inl x.toBits.toUInt64
+  | t, x => t.enc x
+
+def linhaIgual : {σ : Schema} → Row σ → Row σ → Bool
+  | [], _, _ => true
+  | (_, t) :: _, a, b => (a.1.map (bits t) == b.1.map (bits t)) && linhaIgual a.2 b.2
+
+def tudoIgual {σ : Schema} (a b : List (Row σ)) : Bool :=
+  a.length == b.length && (a.zip b).all fun p => linhaIgual p.1 p.2
+
+structure Placar where
+  casos : Nat := 0
+  falhas : Nat := 0
+
+def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
+  p.modify fun s => { casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
+  unless ok do IO.println s!"FALHOU: {nome}"
+
+def tipos : List DType := [.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8]
+
+/-! ## Joins -/
+
+def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l := esq t nl m 11 nulosL h.1
+    let r := dir t nr m 5 nulosR h.2
+    let nome := s!"{nomeTipo t} {nl}x{nr} m={m} nulos={nulosL},{nulosR}"
+    for how in [JoinHow.inner, .left] do
+      let ref := l.joinList r "k" how
+      for T in [1, 3, 16] do
+        confere p s!"join {if how == .inner then "inner" else "left"} T={T} {nome}" (tudoIgual (l.joinT r "k" how T).toRows ref)
+    let ls := l.toRows
+    let rs := r.toRows
+    let par := ls.map fun x => !(joinMatches (·.getIdx (HasIdx.idx "k")) (·.getIdx (HasIdx.idx "k")) x rs).isEmpty
+    let com := ((ls.zip par).filter (·.2)).map (·.1)
+    let sem := ((ls.zip par).filter (!·.2)).map (·.1)
+    for T in [1, 16] do
+      confere p s!"semi T={T} {nome}" (tudoIgual (l.semiAntiT r "k" true T).toRows com)
+      confere p s!"anti T={T} {nome}" (tudoIgual (l.semiAntiT r "k" false T).toRows sem)
+    -- os mesmos pares com tarefas, mesmo em tabelas pequenas (a API usa uma tarefa só)
+    let a := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 1
+    let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
+    confere p s!"pares T=1 e T=5 {nome}" (a.1 == b.1 && a.2 == b.2)
+
+/-! ## unique e value_counts -/
+
+/-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
+def testaUnique (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let k := coluna t n m 11 nulos h
+    let s := coluna .utf8 n 3 2 true h
+    let f := coluna .float64 n 2 9 nulos h
+    let nome := s!"{nomeTipo t} {n} m={m} nulos={nulos}"
+    let d1 : DataFrame [("k", t)] := ⟨n, .cons "k" k .nil, h⟩
+    let d2 : DataFrame [("k", t), ("s", .utf8)] := ⟨n, .cons "k" k (.cons "s" s .nil), h⟩
+    let d3 : DataFrame [("f", .float64), ("s", .utf8), ("k", t)] := ⟨n, .cons "f" f (.cons "s" s (.cons "k" k .nil)), h⟩
+    let r1 := distinct d1.toRows
+    let r2 := distinct d2.toRows
+    let r3 := distinct d3.toRows
+    for T in [1, 3, 16] do
+      confere p s!"unique T={T} {nome}" (tudoIgual (d1.uniqueT T).toRows r1)
+      confere p s!"unique k,s T={T} {nome}" (tudoIgual (d2.uniqueT T).toRows r2)
+      confere p s!"unique f,s,k T={T} {nome}" (tudoIgual (d3.uniqueT T).toRows r3)
+    -- as mesmas linhas com tarefas, mesmo em tabelas pequenas (a API usa uma tarefa só)
+    confere p s!"1ª ocorrência T=1 e T=5 {nome}" (firstRows d3.cols h 1 == firstRows d3.cols h 5)
+    confere p s!"contagem T=1 e T=16 {nome}" (tudoIgual (d1.countFrame "k" 1).toRows (d1.countFrame "k" 16).toRows)
+    -- a definição da contagem é quadrática no tamanho do grupo
+    if n ≤ 10000 then
+      confere p s!"contagem {nome}" (tudoIgual (d1.countFrame "k" 1).toRows (d1.countRows "k"))
+      confere p s!"valueCounts {nome}" (tudoIgual (d1.valueCounts "k").toRows (d1.valueCountsList "k"))
+      confere p s!"valueCounts sort {nome}" (tudoIgual (d1.valueCounts "k" (sort := true)).toRows (d1.valueCountsList "k" (sort := true)))
+    else
+      -- contagem direta por valor distinto
+      let cs := r1.map fun v => (v.1, some (Int64.ofNat (d1.toRows.countP fun r => r.1 == v.1)), ())
+      confere p s!"contagem direta {nome}" (tudoIgual (σ := [("k", t), ("count", .int64)]) (d1.countFrame "k" 16).toRows cs)
+
+def testes : IO UInt32 := do
+  let p ← IO.mkRef ({} : Placar)
+  for t in tipos do
+    for (n, m) in [(0, 1), (1, 1), (9, 20), (400, 12), (600, 900)] do
+      testaUnique p t n m true
+      testaUnique p t n m false
+    testaUnique p t 70000 12 true
+    for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
+      testaJoin p t nl nr m true true
+      testaJoin p t nl nr m false false
+    -- acima do limite de paralelismo e com vários blocos
+    testaJoin p t 70000 12 40 true false
+  let s ← p.get
+  IO.println s!"casos={s.casos} falhas={s.falhas}"
+  return if s.falhas == 0 then 0 else 1
+
+/-! ## Medição -/
+
+/-- Melhor tempo (ms) de `reps` execuções. -/
+def melhor {α : Type} (reps : Nat) (f : Nat → α) (tam : α → Nat) : IO String := do
+  let mut b := 1000000000000000
+  let mut s := 0
+  for r in [0:reps] do
+    let t0 ← IO.monoNanosNow
+    let x ← (pure (f r) : IO α)
+    s := tam x
+    let t1 ← IO.monoNanosNow
+    b := min b (t1 - t0)
+  return s!"{(b / 10000).toFloat / 100.0} ms ({s} linhas)"
+
+def mede (nome : String) {σ : Schema} (antes : Option (Nat → DataFrame σ)) (depois : Nat → Nat → DataFrame σ) : IO Unit := do
+  if let some f := antes then IO.println s!"{nome}: definição {← melhor 1 f (·.nrows)}"
+  for T in [1, 16] do IO.println s!"{nome}: T={T} {← melhor 7 (depois T) (·.nrows)}"
+  (← IO.getStdout).flush
+
+/-- Sem a coluna de texto `s` à esquerda: o gather de `utf8` (~200 ms por milhão de linhas) esconderia o join. -/
+def benchJoin (t : DType) (nl nr m : Nat) (ref : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l := (esq t nl m 11 false h.1).drop "s"
+    let r := dir t nr m 5 false h.2
+    let nome := s!"{nomeTipo t} {nl}x{nr}"
+    let o {α : Type} (f : Nat → α) : Option (Nat → α) := if ref then some f else none
+    mede s!"inner {nome}" (o fun _ => DataFrame.ofRows _ (l.joinList r "k" .inner)) (fun T _ => l.joinT r "k" .inner T)
+    mede s!"left  {nome}" (o fun _ => DataFrame.ofRows _ (l.joinList r "k" .left)) (fun T _ => l.joinT r "k" .left T)
+    mede s!"semi  {nome}" (o fun _ => l.filter fun x =>
+      !(joinMatches (·.getIdx (HasIdx.idx "k")) (·.getIdx (HasIdx.idx "k")) x r.toRows).isEmpty) (fun T _ => l.semiAntiT r "k" true T)
+
+def benchUnique (t : DType) (n m : Nat) (ref : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d1 : DataFrame [("k", t)] := ⟨n, .cons "k" (coluna t n m 11 false h) .nil, h⟩
+    let d2 : DataFrame [("k", t), ("g", .int64)] := ⟨n, .cons "k" (coluna t n m 11 false h) (.cons "g" (coluna .int64 n 5 3 false h) .nil), h⟩
+    let nome := s!"{nomeTipo t} {n} linhas, {m} valores"
+    let o {α : Type} (f : Nat → α) : Option (Nat → α) := if ref then some f else none
+    mede s!"unique {nome}" (o fun _ => DataFrame.ofRows _ (distinct d1.toRows)) (fun T _ => d1.uniqueT T)
+    mede s!"unique 2 colunas {nome}" (o fun _ => DataFrame.ofRows _ (distinct d2.toRows)) (fun T _ => d2.uniqueT T)
+    mede s!"valueCounts {nome}" (o fun _ => DataFrame.ofRows _ (d1.countRows "k")) (fun T _ => d1.countFrame "k" T)
+
+def bench (n : Nat) : IO Unit := do
+  for t in [DType.int64, .utf8] do
+    benchUnique t 10000 1000 true
+    benchUnique t n 265 false
+    benchUnique t n (n / 4) false
+  for t in [DType.int64, .utf8] do
+    benchJoin t 4000 500 500 true
+    benchJoin t n (n / 8) (n / 8) false
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
+  | _ => testes
