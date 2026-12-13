@@ -23,5 +23,7 @@ import Tabulean.Proof.LocalAgg
 import Tabulean.Proof.MergeAgg
 import Tabulean.Proof.FloatKey
 import Tabulean.Proof.ThriftVarint
+import Tabulean.Proof.ParquetThrift
+import Tabulean.Proof.ParquetHeaders
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema

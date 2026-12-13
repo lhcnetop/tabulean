@@ -124,10 +124,15 @@ def compressBody (codec : Codec) (b : ByteArray) : ByteArray :=
   | .uncompressed => b
   | .snappy => Snappy.compress b
 
+/-- `PageHeader`: tipo, tamanhos (descomprimido e comprimido), CRC e o cabeçalho específico. -/
+def pageHeader (typ usize csize : Nat) (crc : Option UInt32) (sub : Nat × W) : Array (Nat × W) :=
+  #[(1, .i32 typ), (2, .i32 usize), (3, .i32 csize)] ++
+    (match crc with | some c => #[(4, .i32 (toI32 c))] | none => #[]) ++ #[sub]
+
 /-- Cabeçalho + corpo de uma página. Devolve (pedaços, tamanho descomprimido total). -/
 def page (o : WriteOpts) (typ : Nat) (usize : Nat) (body : Pieces) (sub : Nat × W) : Pieces × Nat :=
-  let crcF : Array (Nat × W) := if o.crc then #[(4, .i32 (toI32 (crc32Pieces body)))] else #[]
-  let hdr := W.encode (.struct (#[(1, .i32 typ), (2, .i32 usize), (3, .i32 (Pieces.size body))] ++ crcF ++ #[sub]))
+  let crc := if o.crc then some (crc32Pieces body) else none
+  let hdr := W.encode (.struct (pageHeader typ usize (Pieces.size body) crc sub))
   (#[hdr] ++ body, hdr.size + usize)
 
 /-- Página de dados com os níveis `lv` e os valores `vals` (já codificados). -/
@@ -247,6 +252,17 @@ def columnChunk (c : RawCol) (codec : Codec) (ch : ChunkOut) (off : Nat) : W :=
     (if ch.dictLen.isSome then #[(11, .i64 off)] else #[]) ++ #[(12, ch.stats)]
   .struct #[(2, .i64 off), (3, .struct md)]
 
+/-- `RowGroup`: colunas, bytes descomprimidos, linhas, início, bytes no arquivo e ordem. -/
+def rowGroupW (ccs : Array W) (usize rows start size g : Nat) : W :=
+  .struct #[(1, .list 12 ccs), (2, .i64 usize), (3, .i64 rows), (5, .i64 start), (6, .i64 size), (7, .i32 g)]
+
+/-- `FileMetaData` (o rodapé). -/
+def fileMetaFields (cols : Array RawCol) (n : Nat) (rgs : Array W) : Array (Nat × W) :=
+  let schema : Array W := #[.struct #[(4, .str "schema"), (5, .i32 cols.size)]] ++ cols.map schemaElem
+  #[(1, .i32 2), (2, .list 12 schema), (3, .i64 n), (4, .list 12 rgs),
+    (6, .str "tabulean (Lean 4) parquet writer"),
+    (7, .list 12 (cols.map fun _ => .struct #[(1, .empty)]))]
+
 /-- Serializa colunas já extraídas (`n` linhas). -/
 def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray := Id.run do
   let rg := max 8 (o.rowGroupRows / 8 * 8)
@@ -270,12 +286,8 @@ def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray :
       ccs := ccs.push (columnChunk cols[j] o.codec ch pos)
       tot := tot + ch.usize
       pos := pos + ch.size
-    rgs := rgs.push (.struct #[(1, .list 12 ccs), (2, .i64 tot), (3, .i64 (b - a)), (5, .i64 start),
-                                (6, .i64 (pos - start)), (7, .i32 g)])
-  let schema : Array W := #[.struct #[(4, .str "schema"), (5, .i32 cols.size)]] ++ cols.map schemaElem
-  let fmd := W.encode (.struct #[(1, .i32 2), (2, .list 12 schema), (3, .i64 n), (4, .list 12 rgs),
-    (6, .str "tabulean (Lean 4) parquet writer"),
-    (7, .list 12 (cols.map fun _ => .struct #[(1, .empty)]))])
+    rgs := rgs.push (rowGroupW ccs tot (b - a) start (pos - start) g)
+  let fmd := W.encode (.struct (fileMetaFields cols n rgs))
   let magic := "PAR1".toUTF8
   let mut out := ByteArray.replicate (pos + fmd.size + 8) 0
   out := magic.copySlice 0 out 0 4 false
