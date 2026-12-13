@@ -105,9 +105,45 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
     confere p s!"pares T=1 e T=5 {nome}" (a.1 == b.1 && a.2 == b.2)
 
+/-! ## unique e value_counts -/
+
+/-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
+def testaUnique (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let k := coluna t n m 11 nulos h
+    let s := coluna .utf8 n 3 2 true h
+    let f := coluna .float64 n 2 9 nulos h
+    let nome := s!"{nomeTipo t} {n} m={m} nulos={nulos}"
+    let d1 : DataFrame [("k", t)] := ⟨n, .cons "k" k .nil, h⟩
+    let d2 : DataFrame [("k", t), ("s", .utf8)] := ⟨n, .cons "k" k (.cons "s" s .nil), h⟩
+    let d3 : DataFrame [("f", .float64), ("s", .utf8), ("k", t)] := ⟨n, .cons "f" f (.cons "s" s (.cons "k" k .nil)), h⟩
+    let r1 := distinct d1.toRows
+    let r2 := distinct d2.toRows
+    let r3 := distinct d3.toRows
+    for T in [1, 3, 16] do
+      confere p s!"unique T={T} {nome}" (tudoIgual (d1.uniqueT T).toRows r1)
+      confere p s!"unique k,s T={T} {nome}" (tudoIgual (d2.uniqueT T).toRows r2)
+      confere p s!"unique f,s,k T={T} {nome}" (tudoIgual (d3.uniqueT T).toRows r3)
+    -- as mesmas linhas com tarefas, mesmo em tabelas pequenas (a API usa uma tarefa só)
+    confere p s!"1ª ocorrência T=1 e T=5 {nome}" (firstRows d3.cols h 1 == firstRows d3.cols h 5)
+    confere p s!"contagem T=1 e T=16 {nome}" (tudoIgual (d1.countFrame "k" 1).toRows (d1.countFrame "k" 16).toRows)
+    -- a definição da contagem é quadrática no tamanho do grupo
+    if n ≤ 10000 then
+      confere p s!"contagem {nome}" (tudoIgual (d1.countFrame "k" 1).toRows (d1.countRows "k"))
+      confere p s!"valueCounts {nome}" (tudoIgual (d1.valueCounts "k").toRows (d1.valueCountsList "k"))
+      confere p s!"valueCounts sort {nome}" (tudoIgual (d1.valueCounts "k" (sort := true)).toRows (d1.valueCountsList "k" (sort := true)))
+    else
+      -- contagem direta por valor distinto
+      let cs := r1.map fun v => (v.1, some (Int64.ofNat (d1.toRows.countP fun r => r.1 == v.1)), ())
+      confere p s!"contagem direta {nome}" (tudoIgual (σ := [("k", t), ("count", .int64)]) (d1.countFrame "k" 16).toRows cs)
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   for t in tipos do
+    for (n, m) in [(0, 1), (1, 1), (9, 20), (400, 12), (600, 900)] do
+      testaUnique p t n m true
+      testaUnique p t n m false
+    testaUnique p t 70000 12 true
     for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
       testaJoin p t nl nr m true true
       testaJoin p t nl nr m false false
@@ -148,7 +184,21 @@ def benchJoin (t : DType) (nl nr m : Nat) (ref : Bool) : IO Unit := do
     mede s!"semi  {nome}" (o fun _ => l.filter fun x =>
       !(joinMatches (·.getIdx (HasIdx.idx "k")) (·.getIdx (HasIdx.idx "k")) x r.toRows).isEmpty) (fun T _ => l.semiAntiT r "k" true T)
 
+def benchUnique (t : DType) (n m : Nat) (ref : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d1 : DataFrame [("k", t)] := ⟨n, .cons "k" (coluna t n m 11 false h) .nil, h⟩
+    let d2 : DataFrame [("k", t), ("g", .int64)] := ⟨n, .cons "k" (coluna t n m 11 false h) (.cons "g" (coluna .int64 n 5 3 false h) .nil), h⟩
+    let nome := s!"{nomeTipo t} {n} linhas, {m} valores"
+    let o {α : Type} (f : Nat → α) : Option (Nat → α) := if ref then some f else none
+    mede s!"unique {nome}" (o fun _ => DataFrame.ofRows _ (distinct d1.toRows)) (fun T _ => d1.uniqueT T)
+    mede s!"unique 2 colunas {nome}" (o fun _ => DataFrame.ofRows _ (distinct d2.toRows)) (fun T _ => d2.uniqueT T)
+    mede s!"valueCounts {nome}" (o fun _ => DataFrame.ofRows _ (d1.countRows "k")) (fun T _ => d1.countFrame "k" T)
+
 def bench (n : Nat) : IO Unit := do
+  for t in [DType.int64, .utf8] do
+    benchUnique t 10000 1000 true
+    benchUnique t n 265 false
+    benchUnique t n (n / 4) false
   for t in [DType.int64, .utf8] do
     benchJoin t 4000 500 500 true
     benchJoin t n (n / 8) (n / 8) false
