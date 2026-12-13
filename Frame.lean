@@ -17,5 +17,8 @@ import Frame.Proof.GroupMerge
 import Frame.Proof.BlockSum
 import Frame.Proof.GroupAggSpec
 import Frame.Proof.HashInv
+import Frame.Proof.AccRep
+import Frame.Proof.SlotRep
+import Frame.Proof.LocalAgg
 import Frame.IO.ParquetWrite
 import Frame.ParquetSchema
