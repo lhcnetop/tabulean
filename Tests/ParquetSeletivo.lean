@@ -1,0 +1,165 @@
+import Tabulean
+open Tabulean Tabulean.Parquet
+
+/-! Leitura seletiva de Parquet: casos duvidosos das estatísticas (sempre) e, com um arquivo de
+consultas, comparação com o pyarrow (feita por `Tests/parquet_seletivo.py`).
+
+uso: parquet-seletivo                     só os casos internos
+     parquet-seletivo consultas.txt       uma consulta por linha, campos separados por TAB:
+                                          arquivo, colunas (vírgula), coluna do filtro, operador, valor
+Para cada consulta sai `blocos lidos/total`, o número de linhas e os checksums por coluna das linhas
+filtradas (mesma fórmula de `scripts/taxi_ref.py`). -/
+
+/-! ## Uso com schema fixo: a decisão e o filtro ligados pelo teorema -/
+
+abbrev V : Schema := [("id", .int64), ("fare", .float64)]
+def fareIx : Idx V .float64 := .there .here
+
+-- `fare > 100`: decisão e filtro
+def keepFare (g : GroupStats V) : Bool := (g.col "fare").mayGt 100.0
+def passFare (r : Row V) : Bool := (r.getIdx fareIx).any fun v => decide (100.0 < v)
+
+theorem safeFare : Safe keepFare passFare := safe_gt fareIx 100.0
+
+example (bs : ByteArray) (dfs : Array (DataFrame V)) (h : readChunksBytes V bs = .ok dfs) (hs : StatsSound V bs dfs) :
+    ∃ dfs', readChunksWhereBytes V bs keepFare = .ok dfs' ∧
+      (chunkRows dfs').filter passFare = (chunkRows dfs).filter passFare :=
+  readChunksWhere_filter V bs true keepFare passFare dfs h safeFare hs
+
+/-! ## Consultas em tempo de execução -/
+
+def fnv (b : ByteArray) : UInt64 := b.foldl (fun h x => (h ^^^ x.toUInt64) * 0x100000001b3) 0xcbf29ce484222325
+
+def u64 : (t : DType) → t.Val → UInt64
+  | .bool, b => if b then 1 else 0
+  | .int32, x => x.toInt64.toUInt64
+  | .int64, x => x.toUInt64
+  | .float64, x => x.toBits
+  | .float32, x => x.toBits.toUInt64
+  | .timestamp, x => x.micros.toUInt64
+  | .utf8, s => fnv s.toUTF8
+
+/-- Valor da consulta: inteiros em decimal, floats pelos bits (decimal), texto como está. -/
+def parseVal : (t : DType) → String → Option t.Val
+  | .bool, s => some (s == "1")
+  | .int32, s => s.toInt?.map Int32.ofInt
+  | .int64, s => s.toInt?.map Int64.ofInt
+  | .float64, s => s.toNat?.map fun n => Float.ofBits n.toUInt64
+  | .float32, s => s.toNat?.map fun n => Float32.ofBits n.toUInt32
+  | .timestamp, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
+  | .utf8, s => some s
+
+def findIdx : (σ : Schema) → String → Option ((t : DType) × Idx σ t)
+  | [], _ => none
+  | (k, t) :: σ, nm => if k == nm then some ⟨t, .here⟩ else (findIdx σ nm).map fun ⟨u, i⟩ => ⟨u, .there i⟩
+
+/-- Decisão e filtro de uma consulta, com a prova de que combinam. -/
+structure Query (σ : Schema) where
+  keep : GroupStats σ → Bool
+  pass : Row σ → Bool
+  safe : Safe keep pass
+
+def mkQuery {σ : Schema} {t : DType} (ix : Idx σ t) (op v : String) : Option (Query σ) :=
+  match op with
+  | "all" => some ⟨_, _, Safe.all fun _ => true⟩
+  | "isnull" => some ⟨_, _, safe_isNull ix⟩
+  | "notnull" => some ⟨_, _, safe_notNull ix (fun r => (r.getIdx ix).isSome) (fun r h => by simp [h])⟩
+  | _ => do
+    let x ← parseVal t v
+    match op with
+    | "<" => some ⟨_, _, safe_lt ix x⟩
+    | "<=" => some ⟨_, _, safe_le ix x⟩
+    | ">" => some ⟨_, _, safe_gt ix x⟩
+    | ">=" => some ⟨_, _, safe_ge ix x⟩
+    | "==" => some ⟨_, _, safe_eq ix x⟩
+    | _ => none
+
+def colSums : (σ : Schema) → List (Row σ) → List String
+  | [], _ => []
+  | (nm, t) :: σ, rows =>
+    let (nulls, s, w, _) := rows.foldl (init := ((0 : Nat), (0 : UInt64), (0 : UInt64), (1 : UInt64)))
+      fun (a, s, w, i) r => match r.1 with
+        | some v => let u := u64 t v; (a, s + u, w + u * i, i + 1)
+        | none => (a + 1, s, w, i + 1)
+    s!"{nm}:{nulls}:{s}:{w}" :: colSums σ (rows.map (·.2))
+
+def runQuery (bs : ByteArray) (cols : List String) (fcol op v : String) : Except String String := do
+  let fm ← readFooter bs
+  let σ : Schema ← cols.mapM fun c => do
+    let some l := fm.leaves.find? (·.name == c) | throw s!"sem coluna {c}"
+    let some t := l.dtype? | throw s!"tipo de {c}"
+    pure (c, t)
+  let some ⟨_, ix⟩ := findIdx σ fcol | throw "coluna do filtro fora das colunas lidas"
+  let some q := mkQuery ix op v | throw s!"consulta inválida: {op} {v}"
+  let sel ← readChunksWhereBytes σ bs q.keep
+  let seq ← readChunksWhereBytes σ bs q.keep (parallel := false)
+  let one ← readWhereBytes σ bs q.keep
+  let rows := (chunkRows sel).filter q.pass
+  let out := colSums σ rows
+  if colSums σ ((chunkRows seq).filter q.pass) != out then throw "paralelo ≠ sequencial"
+  if colSums σ (one.filter q.pass).toRows != out then throw "contíguo ≠ pedaços"
+  -- com o arquivo íntegro, confere também contra a leitura completa e confere as estatísticas
+  let full := match readChunksBytes σ bs with
+    | .error _ => "ilegivel"
+    | .ok dfs =>
+      if !statsCheck σ bs dfs then "ESTATISTICA-ERRADA"
+      else if colSums σ ((chunkRows dfs).filter q.pass) == out then "igual" else "DIFERENTE"
+  pure s!"{sel.size}/{fm.rowGroups.size} {full} {rows.length} {" ".intercalate out}"
+
+/-! ## Casos duvidosos -/
+
+def b64 (x : UInt64) : ByteArray := Tabulean.IO.wr64 (ByteArray.replicate 8 0) 0 x
+def b32 (x : UInt32) : ByteArray := Tabulean.IO.wr32 (ByteArray.replicate 4 0) 0 x
+def f64 (x : Float) : ByteArray := b64 x.toBits
+
+def unit : List (String × Bool) :=
+  let none2 {t : DType} (p : Option t.Val × Option t.Val) : Bool := p.1.isNone && p.2.isNone
+  let leaf : Leaf := { name := "x", phys := 1, rep := 1, conv := none, logical := none, nested := false, typeOrder := true }
+  let cm (st : RawStats) : ColMeta := { name := "x", physType := 2, codec := 0, numValues := 10, dataPageOffset := 4,
+                                        dictPageOffset := none, totalCompressed := 0, stats := st }
+  let fm (l : Leaf) : FileMeta := { numRows := 10, leaves := #[l], rowGroups := #[] }
+  let i64 : Leaf := { leaf with phys := 2 }
+  let st : RawStats := { nullCount := some 3, min := some (b64 1), max := some (b64 9) }
+  let cs (l : Leaf) (s : RawStats) : ColStats .int64 := colStats (fm l) (10, #[cm s]) "x" .int64
+  [ ("int64 normal", let s := cs i64 st; s.nulls == some 3 && s.lo == some 1 && s.hi == some 9),
+    ("sem column_orders: sem limites, nulos valem", let s := cs { i64 with typeOrder := false } st
+      s.nulls == some 3 && s.lo.isNone && s.hi.isNone),
+    ("sem estatísticas", let s := cs i64 {}; s.nulls.isNone && s.lo.isNone && s.hi.isNone),
+    ("coluna REQUIRED: zero nulos", (cs { i64 with rep := 0 } {}).nulls == some 0),
+    ("nulos negativos", (cs i64 { st with nullCount := some (-1) }).nulls.isNone),
+    ("nulos demais", (cs i64 { st with nullCount := some 11 }).nulls.isNone),
+    ("uint64 (convertido)", (cs { i64 with conv := some 14 } st).lo.isNone),
+    ("uint64 (lógico)", (cs { i64 with logical := some (.struct #[(10, .struct #[(1, .int 64), (2, .bool false)])]) } st).lo.isNone),
+    ("int64 (lógico)", (cs { i64 with logical := some (.struct #[(10, .struct #[(1, .int 64), (2, .bool true)])]) } st).lo == some 1),
+    ("anotação desconhecida", (cs { i64 with logical := some (.struct #[(99, .struct #[])]) } st).lo.isNone),
+    ("tipo diferente do schema", (colStats (fm i64) (10, #[cm st]) "x" .float64).nulls.isNone),
+    ("coluna inexistente", (colStats (fm i64) (10, #[cm st]) "y" .int64).nulls.isNone),
+    ("min > max", none2 (statBounds .int64 { min := some (b64 5), max := some (b64 4) })),
+    ("int64 truncado", none2 (statBounds .int64 { min := some (b32 1), max := some (b64 4) })),
+    ("int32 comprido", none2 (statBounds .int32 { min := some (b64 1), max := some (b64 4) })),
+    ("só max", let p := statBounds .int32 { max := some (b32 4) }; p.1.isNone && p.2 == some 4),
+    ("min NaN", none2 (statBounds .float64 { min := some (f64 (0.0/0.0)), max := some (f64 1) })),
+    ("max NaN", none2 (statBounds .float64 { min := some (f64 1), max := some (f64 (0.0/0.0)) })),
+    ("+0 no min não exclui -0", let p := statBounds .float64 { min := some (f64 0.0), max := some (f64 1) }
+      (ColStats.mk (t := .float64) none p.1 p.2).mayEq (-0.0)),
+    ("== NaN nunca pula", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayEq (0.0/0.0)),
+    ("utf8 cortado no meio de um caractere", none2 (statBounds .utf8 { min := some "ma".toUTF8, max := some ("maç".toUTF8.extract 0 3) })),
+    ("utf8 truncado em fronteira vale como limite", (statBounds .utf8 { min := some "ab".toUTF8, max := some "b".toUTF8 }).2 == some "b"),
+    ("bool inválido", none2 (statBounds .bool { min := some ⟨#[2]⟩, max := some ⟨#[1]⟩ })),
+    ("formato antigo (campos 1 e 2) é ignorado",
+      let r := rawStats (.struct #[(12, .struct #[(1, .bin (b64 9)), (2, .bin (b64 1)), (3, .int 4)])])
+      r.min.isNone && r.max.isNone && r.nullCount == some 4) ]
+
+def main (args : List String) : IO UInt32 := do
+  let mut bad := 0
+  for (nm, ok) in unit do
+    if !ok then IO.println s!"FALHOU {nm}"; bad := bad + 1
+  IO.println s!"casos internos: {unit.length}, falhas: {bad}"
+  if let some qs := args.head? then
+    for line in (← IO.FS.lines qs) do
+      let [path, cols, fcol, op, v] := line.splitOn "\t" | IO.eprintln s!"linha inválida: {line}"; return 2
+      let bs ← IO.FS.readBinFile path
+      match runQuery bs (cols.splitOn ",") fcol op v with
+      | .ok s => IO.println s
+      | .error e => IO.println s!"ERRO {e}"; bad := bad + 1
+  return if bad == 0 then 0 else 1

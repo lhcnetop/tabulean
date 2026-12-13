@@ -100,6 +100,7 @@ def field (v : Val) (id : Nat) : Option Val :=
   | .struct fs => (fs.find? (·.1 == id)).map (·.2)
   | _ => none
 def int? : Val → Option Int | .int v => some v | _ => none
+def bin? : Val → Option ByteArray | .bin b => some b | _ => none
 def str? : Val → Option String | .bin b => String.fromUTF8? b | _ => none
 def list? : Val → Option (Array Val) | .list xs => some xs | _ => none
 def bool? : Val → Option Bool | .bool b => some b | _ => none

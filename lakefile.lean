@@ -53,3 +53,6 @@ lean_exe «schema-test» where
 
 lean_exe «zstd-prof» where
   root := `Tests.ZstdProf
+
+lean_exe «parquet-seletivo» where
+  root := `Tests.ParquetSeletivo
