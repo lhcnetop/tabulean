@@ -5,19 +5,15 @@ uso: python -I scripts/check_written.py escrito.parquet ref.txt
      python -I scripts/check_written.py --bench-write original.parquet [--reps N]
        (tempo de escrita do pyarrow: snappy+dicionário e sem compressão, V1 e V2)
 """
-import sys, os, io, time, importlib.util
+import sys, os, io, importlib.util
 import pyarrow as pa, pyarrow.parquet as pq
 
 
-def load_checksums():
-    # reaproveita a função de taxi_ref.py sem executar main()
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxi_ref.py"), encoding="utf-8").read()
-    src = src.replace("\nmain()", "\n")
-    ns = {}
-    exec(compile(src, "taxi_ref.py", "exec"), ns)
-    return ns["checksums"], ns["best"]
-
-checksums, best = load_checksums()
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("taxi_ref", os.path.join(os.path.dirname(os.path.abspath(__file__)), "taxi_ref.py"))
+_ref = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ref)
+checksums, best = _ref.checksums, _ref.best
 
 def norm(lines):
     return [l for l in lines if l.startswith("rows=") or ": nulls=" in l]
@@ -42,7 +38,15 @@ def main():
         print(f"polars escrita snappy: {ms:.1f} ms")
         return
     path, ref = sys.argv[1], sys.argv[2]
-    want = norm(open(ref, encoding="utf-8").read().splitlines())
+    sys.exit(1 if check(path, norm(open(ref, encoding="utf-8").read().splitlines())) else 0)
+
+def reference(path):
+    """As linhas de referência do arquivo original, lidas com pyarrow."""
+    t = pq.read_table(path)
+    return [f"rows={t.num_rows}"] + checksums(t)
+
+def check(path, want):
+    """Confere o arquivo com os três leitores; devolve o número de problemas."""
     import polars as pl, duckdb
     readers = {
         "pyarrow": lambda: pq.read_table(path),
@@ -77,6 +81,8 @@ def main():
             col = tg.column(i)
             mm = pc.min_max(col)
             lo, hi = mm["min"].as_py(), mm["max"].as_py()
+            if lo != lo:  # só NaN: o formato manda omitir min/max
+                lo = hi = None
             if st is None or st.null_count != col.null_count or (lo is not None and (not st.has_min_max or st.min != lo or st.max != hi)):
                 sbad += 1
                 print(f"  estatística errada rg={g} {tg.column_names[i]}: arquivo={st and (st.min, st.max, st.null_count)} real={(lo, hi, col.null_count)}")
@@ -84,7 +90,7 @@ def main():
     bad += sbad
     # metadados: encodings do primeiro row group
     if md.num_row_groups == 0:
-        sys.exit(1 if bad else 0)
+        return bad
     rg = md.row_group(0)
     print(f"row groups={md.num_row_groups}; created_by={md.created_by}")
     for i in range(rg.num_columns):
@@ -92,6 +98,7 @@ def main():
         print(f"  {c.path_in_schema}: {c.compression} {c.encodings} comp={c.total_compressed_size} "
               f"min={st.min if st and st.has_min_max else None} max={st.max if st and st.has_min_max else None} "
               f"nulls={st.null_count if st else None}")
-    sys.exit(1 if bad else 0)
+    return bad
 
-main()
+if __name__ == "__main__":
+    main()

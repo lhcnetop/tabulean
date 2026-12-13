@@ -48,6 +48,39 @@ Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
 | `scripts/fuzz_read.py` | fuzz do leitor (mutações) |
 | `scripts/gen_gz.py`, `scripts/gen_zst.py` | geram os vetores de teste de gzip e zstd |
 
+## Leitura seletiva (13/dez/2026)
+
+Em `Tabulean/IO/ParquetScan.lean`; provas em `Tabulean/Proof/ParquetSkip.lean`. É a base física de um `scanParquet`.
+
+**Colunas.** O schema pedido já escolhe as colunas: as páginas das outras não são descomprimidas nem decodificadas. Isso vale para `readBytes`, `readChunksBytes` e as funções abaixo.
+
+**Row groups.** Uma decisão `keep : GroupStats σ → Bool` diz quais blocos ler.
+
+| Função | O que faz |
+|---|---|
+| `readChunksWhereBytes σ bs keep par`, `readChunksWhere σ path keep` | um `DataFrame σ` por row group com `keep = true`. **É a versão com prova** |
+| `readWhereBytes σ bs keep par`, `readWhere σ path keep` | o mesmo num `DataFrame σ` contíguo. Só testada: a igualdade com a versão em pedaços não está provada |
+| `fileStats σ bs` | estatísticas de todos os row groups, lendo só o rodapé (para `explain`) |
+| `GroupStats σ` | `rows` e, por coluna, `ColStats t` = `nulls`, `lo`, `hi`, cada um `Option`; `none` = desconhecido. Acesso por `g.cols.getIdx ix` (o mesmo `Idx` das expressões) ou `g.col "fare"` |
+| `ColStats.mayLt/mayLe/mayGt/mayGe/mayEq x`, `mayNull`, `mayValue rows` | "alguma linha do bloco pode satisfazer isto?" |
+| `statsCheck σ bs dfs` | confere as estatísticas do arquivo contra uma leitura completa |
+
+**Para o otimizador** (frente Interfaces):
+- `Safe keep p`: a decisão só pula blocos em que nenhuma linha passa em `p`. Lemas prontos: `safe_lt`, `safe_le`, `safe_gt`, `safe_ge`, `safe_eq`, `safe_isNull`, `safe_notNull`, `Safe.all`, `Safe.and`, `Safe.or`, `Safe.both`, `Safe.mono`. Cada um fixa o par (decisão, filtro), com o filtro na forma `(r.getIdx ix).any …`.
+- As comparações usam `DType.statLt`/`statLe`, iguais por definição às de `OrdT` nos tipos que a API ordena.
+- **Negação não é automática.** Em `float64`, `!(x > 5)` é verdadeiro para NaN, e a estatística não avisa que há NaN. Para o que não tiver lema, use `Safe.all` (ler tudo).
+- `readChunksWhere_filter`: se a leitura completa dá certo, `Safe keep p` e `StatsSound σ bs dfs`, a leitura seletiva dá certo e as linhas filtradas são as mesmas, na mesma ordem. Sugestão: definir a denotação de `scanParquet` como `chunkRows` da leitura completa.
+- **`StatsSound` é hipótese sobre o arquivo** e deve aparecer no teorema público: um arquivo externo com estatísticas erradas faz qualquer leitor perder linhas. `statsCheck_sound` a troca por uma conferência em runtime.
+
+**Quando a estatística é ignorada (o bloco é lido):** campo ausente; só `min`/`max` do formato antigo; rodapé sem `column_orders`; anotação que pede outra ordem (inteiros sem sinal) ou desconhecida; min ou max que não decodifica (tamanho errado, UTF-8 cortado); NaN; min > max; contagem de nulos negativa ou maior que o bloco. Se um dos dois limites é suspeito, o outro também é descartado. Valores truncados valem como limites.
+
+**Limites:** o arquivo inteiro ainda é lido do disco, porque o `IO.FS.Handle` do Lean não tem `seek`; poupam-se descompressão e decodificação. Um defeito num bloco pulado não é percebido. Não há uso de page index nem de bloom filter.
+
+**Testes:** `parquet-seletivo` (casos duvidosos e consultas) e `Tests/parquet_seletivo.py`, que compara com o pyarrow e repete cada consulta num arquivo com os bytes desnecessários destruídos:
+`$PY -I Tests/parquet_seletivo.py .lake/build/bin/parquet-seletivo.exe PASTA [arquivo.parquet coluna]...`
+
+**Defeito corrigido no caminho:** `IO.K.orBits` copiava bits além dos pedidos. Colunas booleanas com página ou row group de tamanho não múltiplo de 8 podiam voltar com valores errados, sem erro, em `readBytes`. O escritor daqui sempre usa múltiplos de 8, por isso a ida e volta não pegava.
+
 ## Benchmarks
 
 Máquina com 16 threads lógicas, Windows. Outras frentes rodavam ao mesmo tempo, então os números são o melhor de 5 a 7 execuções. Antes e depois foram medidos na mesma janela.
