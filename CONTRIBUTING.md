@@ -8,11 +8,12 @@
 2. Keep one subject per PR. Refactoring that a feature needs goes first, in its own PR.
 3. If a PR depends on another open one, branch from it and say so in the description.
 4. PRs are squash-merged: each becomes one commit on `main`, with the PR title as its message. Write the title as a short imperative sentence. English and Portuguese are both fine.
-5. The branch is deleted after the merge.
+5. After a PR you depend on is merged, merge `main` into your branch. There is no need to force-push.
+6. The branch is deleted after the merge.
 
 ## What a change needs
 
-- **Build and tests.** `lake build` and the tests described in the [README](README.md#build-and-test) pass.
+- **Green CI.** The `verificacao` check is required: it builds from scratch, runs the tests, checks axioms and re-checks the proofs. Run `scripts/check.sh --sem-taxi` locally first.
 - **No shortcuts in the library.** `sorry`, `native_decide`, `bv_decide`, `implemented_by` and `unsafe` are not allowed under `Tabulean/`. Theorems may depend only on `propext`, `Classical.choice` and `Quot.sound`.
 - **A specification for each public operation.** New API operations come with a theorem that describes the resulting rows (`toRows_*`). A simple, correct implementation is enough for a first version.
 - **Proof before speed in the API.** A fast path is used by the API only when it is proved equal to the specification. A faster kernel without a proof can live in `Tabulean/Compute`, clearly marked as tested only.
