@@ -1,5 +1,5 @@
-import Frame.IO.Zstd
-open Frame.IO Frame.IO.Zstd
+import Tabulean.IO.Zstd
+open Tabulean.IO Tabulean.IO.Zstd
 
 /-! Diagnóstico do zstd: tempo dos literais (Huffman) × bloco inteiro, por arquivo.
 Uso: `zstd-prof A.zst…` (frame único, sem dicionário). -/

@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! Benchmark de operações em memória. Mesmos dados e checksums de `scripts/mem_bench_ref.py`.
 

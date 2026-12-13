@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 abbrev S : Schema := [("id", .int64), ("price", .float64), ("qty", .int32), ("flag", .bool)]
 

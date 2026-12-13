@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! Regressões: nomes de coluna repetidos e codecs do escritor Parquet.
 uso: duplicatas [arquivo-com-coluna-a-repetida.parquet] -/

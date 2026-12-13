@@ -1,11 +1,11 @@
 import Lake
 open Lake DSL
 
-package frame where
+package tabulean where
   leanOptions := #[⟨`autoImplicit, false⟩]
 
 @[default_target]
-lean_lib Frame
+lean_lib Tabulean
 
 lean_exe «frame-tests» where
   root := `Tests.Main

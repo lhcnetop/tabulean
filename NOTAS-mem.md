@@ -39,12 +39,12 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
 
 | peça | o quê | ligação com a especificação |
 |---|---|---|
-| `Word.uread`/`uwrite` (`Frame/Word.lean`, `Frame/Bitmap.lean`) | leitura/escrita com índice `USize` e limites provados (sem teste em runtime) | campos novos da classe `Word` com leis `uread_eq`/`uwrite_eq`; instâncias W8/W32/W64 provadas |
-| `Buf.ufill`/`ofFnU`/`getU` (`Frame/Buf.lean`) | laço de construção com contador `USize`; `get` sem teste de limites | `@[csimp] ofFn_eq_ofFnU`, `@[csimp] get_eq_getU` (mesmas escritas, na mesma ordem: indução direta) |
-| `foldR` (`Frame/Compute/Loop.lean`) | laço de dobra sobre `[lo, hi)` — vira `goto` com `USize` | `@[csimp] foldR_eq_foldRF`; lemas `foldR_split`, `foldR_full` (= `List.foldl` sobre `List.finRange`) |
-| `parCombine` (`Frame/Compute/Par.lean`) | blocos ("morsels") de `blockSize = 65536` linhas, `T` tarefas `Task.spawn`, combinação em ordem | `parCombine_eq`: **o resultado não depende de `T`** (vale até para `comb` não associativo); `foldR_blocks` + `foldR_hom`: em blocos = sequencial para operações associativas |
-| `selIdx` (`Frame/DataFrame.lean`) | seleção por um laço com `push` (antes: `Array.finRange` + `filter`) | `@[csimp] selIdx_eq_selIdxF` |
-| `Column.map`/`zipWith` (`Frame/Ops.lean`) | sem `Option` por elemento; validade testada fora do laço (um ramo por combinação de bitmaps) | `@[csimp] map_eq_mapF`, `@[csimp] zipWith_eq_zipWithF` |
+| `Word.uread`/`uwrite` (`Tabulean/Word.lean`, `Tabulean/Bitmap.lean`) | leitura/escrita com índice `USize` e limites provados (sem teste em runtime) | campos novos da classe `Word` com leis `uread_eq`/`uwrite_eq`; instâncias W8/W32/W64 provadas |
+| `Buf.ufill`/`ofFnU`/`getU` (`Tabulean/Buf.lean`) | laço de construção com contador `USize`; `get` sem teste de limites | `@[csimp] ofFn_eq_ofFnU`, `@[csimp] get_eq_getU` (mesmas escritas, na mesma ordem: indução direta) |
+| `foldR` (`Tabulean/Compute/Loop.lean`) | laço de dobra sobre `[lo, hi)` — vira `goto` com `USize` | `@[csimp] foldR_eq_foldRF`; lemas `foldR_split`, `foldR_full` (= `List.foldl` sobre `List.finRange`) |
+| `parCombine` (`Tabulean/Compute/Par.lean`) | blocos ("morsels") de `blockSize = 65536` linhas, `T` tarefas `Task.spawn`, combinação em ordem | `parCombine_eq`: **o resultado não depende de `T`** (vale até para `comb` não associativo); `foldR_blocks` + `foldR_hom`: em blocos = sequencial para operações associativas |
+| `selIdx` (`Tabulean/DataFrame.lean`) | seleção por um laço com `push` (antes: `Array.finRange` + `filter`) | `@[csimp] selIdx_eq_selIdxF` |
+| `Column.map`/`zipWith` (`Tabulean/Ops.lean`) | sem `Option` por elemento; validade testada fora do laço (um ramo por combinação de bitmaps) | `@[csimp] map_eq_mapF`, `@[csimp] zipWith_eq_zipWithF` |
 | `filterMask` | predicado `maskAt` sem `Option` | `filterMask_spec : df.filterMask m = df.filterIdx (fun i => m.get i == some true)` |
 | `sortBy` | comparador sem `Option` | `@[csimp] sortBy_eq_sortByF` |
 | `Cols.gather`, `Column.gather`, `take`, `filterIdx` | `@[specialize]`/`@[inline]`: o índice é especializado dentro do laço | — (mesma função) |
@@ -64,12 +64,12 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
 
 ### Funções novas sem prova (teste diferencial + checksum; ver dívidas)
 
-* `Frame/Compute/Sort.lean` — `DataFrame.sortByFast` / `Column.argsortFast`: argsort radix
+* `Tabulean/Compute/Sort.lean` — `DataFrame.sortByFast` / `Column.argsortFast`: argsort radix
   LSD estável sobre chaves de 64 bits (inteiro: bit de sinal invertido; float: truque IEEE,
   `-0.0` normalizado; descendente = complemento). Redução `k - min`, só as passadas de 11
   bits necessárias, passadas com um único dígito são puladas. Nulos no fim, em ordem.
   Gather final paralelo (`T`).
-* `Frame/Compute/GroupBy.lean` — `DataFrame.groupIdx` → `GroupIdx` (gid `UInt32` por linha,
+* `Tabulean/Compute/GroupBy.lean` — `DataFrame.groupIdx` → `GroupIdx` (gid `UInt32` por linha,
   grupos em ordem de 1ª aparição, `first` = linha da 1ª ocorrência; nulos = um grupo).
   Endereçamento direto quando `max - min < 2²⁰` (caso NY taxi: passenger_count,
   PULocationID), senão hash aberto com sondagem linear em `ByteArray` (×2 a 50%).
@@ -77,11 +77,11 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
   aparição) e gids remapeados em paralelo. Agregações por grupo: `size`, `sumI64`, `sumF64`,
   `countValid`, `meanF64`, `meanI64`, `minI64/maxI64/minF64/maxF64` (parciais por bloco somadas em ordem). Chave do
   resultado = `keys c` (gather pelas primeiras linhas: funciona para qualquer tipo).
-* `Frame/Compute/Join.lean` — `DataFrame.innerJoin`/`leftJoin` (hash join por uma chave de
+* `Tabulean/Compute/Join.lean` — `DataFrame.innerJoin`/`leftJoin` (hash join por uma chave de
   cada lado; saída na ordem das linhas da esquerda e, dentro delas, da direita; chaves nulas
   não casam; schema `σ ++ τ`). Lado direito agrupado + counting sort estável; esquerda em
   duas passadas (contagem, escrita), paralelas por bloco.
-* `Frame/Compute/Raw.lean` — `rd64/wr64/rd32/wr32` com teste de limites barato
+* `Tabulean/Compute/Raw.lean` — `rd64/wr64/rd32/wr32` com teste de limites barato
   (`i < a.usize / w`); fora da faixa lê 0/não escreve (nunca acesso inválido).
 
 ## Decisões (e porquês)
@@ -228,8 +228,8 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
 * `Word` ganhou campos (`width_pos`, `uread`, `uwrite`, `uread_eq`, `uwrite_eq`): qualquer
   instância nova de `Word` (ex.: float32 da frente de disco) precisa deles — copiar o
   padrão de `W32` (são ~15 linhas).
-* `Column.validAt`/`maskAt` foram para `Frame/Column.lean`; `DataFrame.lean` importa
-  `Frame.Compute.Loop`.
+* `Column.validAt`/`maskAt` foram para `Tabulean/Column.lean`; `DataFrame.lean` importa
+  `Tabulean.Compute.Loop`.
 * `match t with` exaustivos (precisam de um ramo por construtor novo de `DType`):
   `DType.sortKey`, `Column.argsortFast`, `DataFrame.groupIdx`, `Column.keyBuf`, e
   `valBits` no benchmark. Para tipos sem chave de 64 bits (utf8), `sortKey` deve devolver

@@ -1,7 +1,7 @@
-import Frame.IO.Encode
-import Frame.IO.Snappy
-import Frame.IO.Kernels
-open Frame.IO
+import Tabulean.IO.Encode
+import Tabulean.IO.Snappy
+import Tabulean.IO.Kernels
+open Tabulean.IO
 
 def timeIt {α : Type} (label : String) (f : Nat → α) (sz : α → Nat) : IO Unit := do
   let mut best := 1000000000000

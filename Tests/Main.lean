@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 def mkDemo : Except String (DataFrame [("id", .int64), ("price", .float64), ("qty", .int32)]) := do
   let df0 := DataFrame.empty 6

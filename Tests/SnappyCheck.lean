@@ -1,6 +1,6 @@
-import Frame.IO.Snappy
+import Tabulean.IO.Snappy
 /-! Compressor/descompressor snappy: ida e volta, vazão, e grava `<arq>.sz` para checar no pyarrow. -/
-open Frame.IO
+open Tabulean.IO
 
 def bestNs (reps : Nat) (f : Nat → IO Unit) : IO Nat := do
   let mut best := 1000000000000

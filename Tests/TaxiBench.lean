@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! Benchmark NY taxi: mesmas consultas de `../bench/ref_bench.py` (polars/pyarrow/duckdb/pandas).
 

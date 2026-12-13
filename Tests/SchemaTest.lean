@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! `parquet_schema%`: o schema vem do arquivo, em tempo de compilação.
 Precisa de `testdata/taxi.parquet` (gerado por `scripts/gen_taxi.py`) na hora de compilar. -/

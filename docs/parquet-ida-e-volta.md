@@ -51,7 +51,7 @@ Com isso, essas duas condições saem de `Writable`: uma virou erro e a outra n�
 - Escritor e leitor são funções totais: nenhum `partial`, nenhum FFI.
 - O paralelismo é transparente: `(Task.spawn f).get = f ()` vale por `rfl`.
 - As leis de leitura e escrita de bytes já existem, e as técnicas do `groupAgg` se aplicam.
-- **Piloto feito:** `varint_roundtrip` e `zigzag_roundtrip` (`Frame/Proof/ThriftVarint.lean`), no meio de um arquivo qualquer, só com os axiomas padrão. É a peça usada em todo cabeçalho e no rodapé.
+- **Piloto feito:** `varint_roundtrip` e `zigzag_roundtrip` (`Tabulean/Proof/ThriftVarint.lean`), no meio de um arquivo qualquer, só com os axiomas padrão. É a peça usada em todo cabeçalho e no rodapé.
 
 **Contra**
 - O leitor usa laços `for` com estado e saída antecipada. O piloto mostrou que dá para provar, mas o casamento de termos é trabalhoso; em alguns pontos compensa reescrever em recursão, como foi feito na fusão do `groupAgg`.

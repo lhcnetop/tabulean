@@ -14,7 +14,7 @@ Status:
 - Teste diferencial: **20/20 consultas iguais ao polars 2.2.0**.
 
 ```
-lake build                                   # lib (inclui Frame.Api)
+lake build                                   # lib (inclui Tabulean.Api)
 python -I scripts/gen_taxi.py                # testdata/taxi.parquet, zones.parquet
 lake build api-tests && .lake/build/bin/api-tests testdata/taxi.parquet testdata/zones.parquet > out.txt
 python -I scripts/api_diff.py out.txt        # compara com o polars
@@ -26,20 +26,20 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 
 | Arquivo | Conteúdo |
 |---|---|
-| `Frame/Api/Core.lean` | Define `Idx σ t` (posição tipada de coluna), `HasIdx` (nome → posição, em compilação), `Row.canon/nulls/beq/append`, `Cols.ofRowFn`, `DataFrame.ofRowFn/ofRows` (materializa linhas) e `DataFrame.as` (normaliza schema). |
-| `Frame/Api/Expr.lean` | Classes `NumT`, `IntT`, `OrdT`, `CastT`, `LitT`; a árvore `Expr`; `eval`, `evalFn` (vetorizado, lê colunas), `evalCol` (materializa); `lower` (transporte entre schemas); construtores e operadores; `Exprs` (saídas nomeadas). |
-| `Frame/Api/Syntax.lean` | Elaborador de `col "x"`, que adia até o schema ser conhecido e dá erro com sugestão; `inSchema%`/`binSchema%`; comparações `==. !=. <. <=. >. >=.`; `when … then … otherwise`; `sel![…]`/`aggs![…]`. |
-| `Frame/Api/Schema.lean` | Schemas de saída calculados por instâncias: `Upsert1`/`Upsert` (with_columns), `Rename`, `DropCol(s)`, `Project` (select por nomes, chaves), `SAppend`. |
-| `Frame/Api/Verbs.lean` | `select`, `withColumns`, `filterE`, `slice`/`head'`/`tail`, `sort` multi-chave, `rename`, `drop(Many)`, `selectCols`, `shape`, `eval`. |
-| `Frame/Api/Agg.lean` | `AggExpr` (sum, mean, std, min, max, count, null_count, n_unique, first, last, `len`), `Aggs`, `groupList`, `GroupBy.agg`, `DataFrame.agg`, `unique`, `valueCounts`, `nullCounts`, `describe`/`describeStats`. |
-| `Frame/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
-| `Frame/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
-| `Frame/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
+| `Tabulean/Api/Core.lean` | Define `Idx σ t` (posição tipada de coluna), `HasIdx` (nome → posição, em compilação), `Row.canon/nulls/beq/append`, `Cols.ofRowFn`, `DataFrame.ofRowFn/ofRows` (materializa linhas) e `DataFrame.as` (normaliza schema). |
+| `Tabulean/Api/Expr.lean` | Classes `NumT`, `IntT`, `OrdT`, `CastT`, `LitT`; a árvore `Expr`; `eval`, `evalFn` (vetorizado, lê colunas), `evalCol` (materializa); `lower` (transporte entre schemas); construtores e operadores; `Exprs` (saídas nomeadas). |
+| `Tabulean/Api/Syntax.lean` | Elaborador de `col "x"`, que adia até o schema ser conhecido e dá erro com sugestão; `inSchema%`/`binSchema%`; comparações `==. !=. <. <=. >. >=.`; `when … then … otherwise`; `sel![…]`/`aggs![…]`. |
+| `Tabulean/Api/Schema.lean` | Schemas de saída calculados por instâncias: `Upsert1`/`Upsert` (with_columns), `Rename`, `DropCol(s)`, `Project` (select por nomes, chaves), `SAppend`. |
+| `Tabulean/Api/Verbs.lean` | `select`, `withColumns`, `filterE`, `slice`/`head'`/`tail`, `sort` multi-chave, `rename`, `drop(Many)`, `selectCols`, `shape`, `eval`. |
+| `Tabulean/Api/Agg.lean` | `AggExpr` (sum, mean, std, min, max, count, null_count, n_unique, first, last, `len`), `Aggs`, `groupList`, `GroupBy.agg`, `DataFrame.agg`, `unique`, `valueCounts`, `nullCounts`, `describe`/`describeStats`. |
+| `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
+| `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
+| `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
 | `Tests/Api.lean` | Exe `api-tests`: 20 consultas no formato canônico e `--bench`. |
 | `Tests/ApiTeoremas.lean` | Exe `api-teoremas`: teoremas sobre um pipeline NY-taxi e um dado checado de ponta a ponta. |
 | `scripts/gen_taxi.py`, `scripts/api_diff.py` | Geração de dados e comparação com o polars. |
 
-Fora dos arquivos novos, mudei só `Frame.lean` (`import Frame.Api`) e `lakefile.lean` (dois `lean_exe`).
+Fora dos arquivos novos, mudei só `Tabulean.lean` (`import Tabulean.Api`) e `lakefile.lean` (dois `lean_exe`).
 
 ## Como fica o código
 
@@ -180,7 +180,7 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 - **Se `Column.get`, `Column.ofFn`, `Cols`, `Row`, `DataFrame.take`, `toRows_take`, `toRows_filter`, `filterIdx` ou `ofFn_getElem_map` mudarem de nome ou de forma** (frente "memória"), as provas daqui precisam ser ajustadas. Elas dependem só desses lemas de especificação, não de detalhes de buffer.
 - **`DType.canon`:** se a frente "memória" mudar a representação de `float64` de modo que `canon` deixe de existir ou vire `rfl`, as provas ficam mais simples (`evalM` = `eval`).
 - **Elaborador `@[term_elab app]` para `col "…"`:** ele intercepta só aplicações cuja cabeça é o identificador `col` com um literal de string. Mesmo assim, qualquer outro `col` aplicado a string literal no mesmo escopo (p.ex. uma função `col` de outra lib) passa por ele; se o tipo esperado não for `Expr σ _`, ele cai no elaborador padrão. `DataFrame.col`/`df.col "x"` (notação de ponto) não é afetado.
-- `Frame.lean` passa a importar `Lean` (por causa de `Frame.Api.Syntax`), o que aumenta o tempo de compilação de quem importa `Frame`. Se incomodar, separe `Frame.Api.Syntax` num módulo opcional.
+- `Tabulean.lean` passa a importar `Lean` (por causa de `Tabulean.Api.Syntax`), o que aumenta o tempo de compilação de quem importa `Tabulean`. Se incomodar, separe `Tabulean.Api.Syntax` num módulo opcional.
 
 ## Limitações e próximos passos
 
@@ -188,5 +188,5 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 - Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
 - Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
 - Lazy: faltam `scanParquet`, pushdown de projeção, pushdown por estatísticas de row group, filtro através de `sort`/`group_by`/`join` e paralelismo.
-- O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Frame.Mathlib`).
+- O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Tabulean.Mathlib`).
 - Dados checados: `KeyUnique` tem checker com prova (`LawfulBEq`; não serve para `Float`). Outros checkers (monotonicidade, intervalos com nulos…) ainda precisam ser escritos.

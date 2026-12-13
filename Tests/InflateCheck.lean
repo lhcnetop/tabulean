@@ -1,6 +1,6 @@
-import Frame.IO.Inflate
-import Frame.IO.Zstd
-open Frame.IO
+import Tabulean.IO.Inflate
+import Tabulean.IO.Zstd
+open Tabulean.IO
 
 /-- uso: inflate-check A.gz… (compara com A sem `.gz`); `--corrupt N` também testa N mutações aleatórias. -/
 def main (args : List String) : IO UInt32 := do

@@ -9,7 +9,7 @@
 
 Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C. The schema is part of the type, so a missing column is a compile error. Columns use the Apache Arrow memory layout, Parquet is read and written in pure Lean, and the API follows the style of polars.
 
-> **Status: early work in progress.** The API is unstable, the Lean namespace is still `Frame`, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
+> **Status: early work in progress.** The API is unstable, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
 
 ```lean
 (df.filterE (col "fare_amount" >. 10.0 &&& col "passenger_count" >=. 2)).sort [desc (col "fare_amount")]
@@ -31,7 +31,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Read-after-write laws for the byte buffers, and the meaning of `filter`, `take` and the API verbs on rows.
 - Parallel sums, counts and filters give the same result as their specification, whatever the number of tasks.
 - The lazy optimizer preserves the meaning of a plan.
-- The fast group-by kernel (`groupAgg`: hash table, direct addressing, parallel merge) computes its list-level specification for any number of tasks: same groups, same order, same counts, and bit-identical sums. See `build_spec` in [`Frame/Proof/MergeAgg.lean`](Frame/Proof/MergeAgg.lean). It assumes fewer than 2^31 rows and buffers that fit in the address space.
+- The fast group-by kernel (`groupAgg`: hash table, direct addressing, parallel merge) computes its list-level specification for any number of tasks: same groups, same order, same counts, and bit-identical sums. See `build_spec` in [`Tabulean/Proof/MergeAgg.lean`](Tabulean/Proof/MergeAgg.lean). It assumes fewer than 2^31 rows and buffers that fit in the address space.
 
 **Tested only**
 - The Parquet reader and writer and the codecs: checked against pyarrow, with edge cases and fuzzing.

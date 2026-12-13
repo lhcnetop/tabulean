@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! Copia um Parquet plano qualquer (tipos suportados) lendo e reescrevendo em Lean.
 O schema vem do próprio arquivo (é um valor `List (String × DType)` comum).

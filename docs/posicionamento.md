@@ -12,7 +12,7 @@
 
 ## O que é só nosso
 
-Nenhum dos outros liga um **kernel rápido e paralelo** a uma especificação por teorema. Desde hoje, `build_spec` (`Frame/Proof/MergeAgg.lean`) faz isso para o `groupAgg`: tabela hash, endereçamento direto, crescimento da tabela e fusão paralela dão os mesmos grupos, na mesma ordem, com as mesmas somas bit a bit, para qualquer número de tarefas.
+Nenhum dos outros liga um **kernel rápido e paralelo** a uma especificação por teorema. Desde hoje, `build_spec` (`Tabulean/Proof/MergeAgg.lean`) faz isso para o `groupAgg`: tabela hash, endereçamento direto, crescimento da tabela e fusão paralela dão os mesmos grupos, na mesma ordem, com as mesmas somas bit a bit, para qualquer número de tarefas.
 
 Duas coisas **não** são exclusividade nossa e não devem ser anunciadas como tal: "Parquet em Lean" (lean-columnar) e "otimizador provado" (sqlemma).
 
@@ -23,7 +23,7 @@ Em ordem de prioridade. "Novo" = não estava no plano.
 1. **API usando o kernel provado.** Hoje o `group_by` da API é quadrático e o kernel rápido é chamado à parte. Falta a ponte por tipo de chave. Sem isso, o teorema não chega a quem usa a biblioteca.
 2. **Teorema de ida e volta do Parquet** (novo): `read (write df) = .ok df`, começando por PLAIN sem compressão. O plano só prevê testes de ida e volta. lean-columnar tem apenas um exemplo com um `int32`. É o resultado mais fácil de explicar a quem não conhece Lean.
 3. **CI público** (novo como entrega): o repositório não tem nenhum workflow. Para um projeto que se vende por provas, a compilação limpa precisa ser conferível por qualquer pessoa, com checagem de axiomas e de `sorry`.
-4. **Ser instalável** (novo): dependemos de uma nightly, e o pacote Lake se chama `frame`. Faltam versão com tag, Lean estável (precisamos da 4.38; a última estável é a 4.36.0), nome definitivo do pacote e presença no Reservoir.
+4. **Ser instalável** (novo): dependemos de uma nightly. Faltam versão com tag, Lean estável (precisamos da 4.38; a última estável é a 4.36.0) e presença no Reservoir.
 5. **Leitura preguiçosa** (`scanParquet`) com projeção e filtro por estatísticas. Já no plano (M6).
 6. **Arrow IPC.** Já no plano (M3); ganha peso porque dois projetos próximos têm.
 7. **Cobertura do Parquet:** `DELTA_*`, `BYTE_STREAM_SPLIT`, CRC e os arquivos do `parquet-testing`. Parcialmente no plano (M2 e M9).

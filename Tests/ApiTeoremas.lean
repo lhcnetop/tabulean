@@ -1,5 +1,5 @@
-import Frame
-open Frame DataFrame
+import Tabulean
+open Tabulean DataFrame
 
 /-! # Teoremas sobre dados, de ponta a ponta (exemplo NY taxi)
 
@@ -94,9 +94,9 @@ example (df : DataFrame Taxi) :
 #print axioms corridas_por_zona
 #print axioms join_zonas_preserva
 #print axioms planoTaxi_otimizado
-#print axioms Frame.Plan.denote_optimize
-#print axioms Frame.Expr.get_evalCol
-#print axioms Frame.DataFrame.filterE_eq_filter
+#print axioms Tabulean.Plan.denote_optimize
+#print axioms Tabulean.Expr.get_evalCol
+#print axioms Tabulean.DataFrame.filterE_eq_filter
 
 /-! ## Níveis 2 e 3: um dataset concreto checado, e a evidência propagada -/
 

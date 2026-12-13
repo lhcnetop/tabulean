@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! Testes diferenciais dos kernels rápidos sem prova contra especificações simples por listas.
 

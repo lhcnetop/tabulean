@@ -1,6 +1,6 @@
 # NOTAS-io: leitura e escrita Parquet (branch `io`)
 
-Frente de I/O de disco da lib `frame`. Tudo é Lean 4 puro, sem FFI, sem `partial` e sem `sorry`. Os erros são `Except`.
+Frente de I/O de disco da lib `tabulean`. Tudo é Lean 4 puro, sem FFI, sem `partial` e sem `sorry`. Os erros são `Except`.
 Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
 
 ## Resumo
@@ -25,18 +25,18 @@ Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
 
 | Arquivo | Conteúdo |
 |---|---|
-| `Frame/IO/Bytes.lean` | leituras e escritas LE com índice `Nat` e `USize`; lema `fits` (checagem de limites só em `USize`); `lzCopy`; CRC-32 (`crc32`, `crc32Pieces`) |
-| `Frame/IO/Inflate.lean` | DEFLATE, gzip (multi-membro, CRC e ISIZE conferidos) e zlib |
-| `Frame/IO/Zstd.lean` | ZSTD (RFC 8878): frames, blocos raw/RLE/compressed, FSE, Huffman de 1 e 4 streams, repeat offsets, XXH64 |
-| `Frame/IO/Snappy.lean` | descompressor (USize, cópias curtas em 2 palavras) e compressor (guloso, hash de 2¹⁴) |
-| `Frame/IO/Kernels.lean` | kernels de leitura: híbrido RLE/bit-packed, gather de dicionário, níveis → bitmap, scatter de nulos, strings |
-| `Frame/IO/Encode.lean` | kernels de escrita: compactação de não nulos, dicionários com hash aberto (fixos e strings), híbrido, PLAIN de strings, estatísticas |
-| `Frame/IO/ParquetWrite.lean` | `Parquet.writeBytes`/`Parquet.write` com `WriteOpts` |
-| `Frame/Parquet.lean` | leitor (reescrito): footer, páginas V1/V2, codecs 0/1/2/6, tipos novos, paralelismo |
-| `Frame/Thrift.lean` | + codificador compact (`Thrift.W`) |
-| `Frame/Utf8.lean` | `StrBuf n`: coluna utf8 Arrow; `build` e o teorema `load_build` |
-| `Frame/Timestamp.lean` | `Timestamp` (micros `Int64`), conversão civil e ISO |
-| `Frame/Column.lean`, `Frame/Ops.lean` | **mudanças mínimas e aditivas** (ver "Riscos de merge") |
+| `Tabulean/IO/Bytes.lean` | leituras e escritas LE com índice `Nat` e `USize`; lema `fits` (checagem de limites só em `USize`); `lzCopy`; CRC-32 (`crc32`, `crc32Pieces`) |
+| `Tabulean/IO/Inflate.lean` | DEFLATE, gzip (multi-membro, CRC e ISIZE conferidos) e zlib |
+| `Tabulean/IO/Zstd.lean` | ZSTD (RFC 8878): frames, blocos raw/RLE/compressed, FSE, Huffman de 1 e 4 streams, repeat offsets, XXH64 |
+| `Tabulean/IO/Snappy.lean` | descompressor (USize, cópias curtas em 2 palavras) e compressor (guloso, hash de 2¹⁴) |
+| `Tabulean/IO/Kernels.lean` | kernels de leitura: híbrido RLE/bit-packed, gather de dicionário, níveis → bitmap, scatter de nulos, strings |
+| `Tabulean/IO/Encode.lean` | kernels de escrita: compactação de não nulos, dicionários com hash aberto (fixos e strings), híbrido, PLAIN de strings, estatísticas |
+| `Tabulean/IO/ParquetWrite.lean` | `Parquet.writeBytes`/`Parquet.write` com `WriteOpts` |
+| `Tabulean/Parquet.lean` | leitor (reescrito): footer, páginas V1/V2, codecs 0/1/2/6, tipos novos, paralelismo |
+| `Tabulean/Thrift.lean` | + codificador compact (`Thrift.W`) |
+| `Tabulean/Utf8.lean` | `StrBuf n`: coluna utf8 Arrow; `build` e o teorema `load_build` |
+| `Tabulean/Timestamp.lean` | `Timestamp` (micros `Int64`), conversão civil e ISO |
+| `Tabulean/Column.lean`, `Tabulean/Ops.lean` | **mudanças mínimas e aditivas** (ver "Riscos de merge") |
 | `Tests/TaxiRead.lean` (`taxi-read`) | checksums e tempos de leitura; `--phases`, `--cols`; escrita com `--write out [--v2] [--plain] [--codec 0\|1] [--rg N] [--wcols]` |
 | `Tests/ParquetCopy.lean` (`parquet-copy`) | lê qualquer Parquet plano suportado (schema vindo do arquivo) e o reescreve; confere a ida e volta Lean→Lean bit a bit |
 | `Tests/InflateCheck.lean` (`inflate-check`) | vetores .gz/.zst; `--corrupt N` aplica mutações |
@@ -152,7 +152,7 @@ tabelas, estados em registradores, menos verificações por sequência).
    - O padrão `if h : i.toNat + 8 ≤ a.size` (ou `a.size < USize.size`) compila para **comparações de bignum por acesso**: `USize.size` é `2^64`, que não cabe num escalar.
    - Agora a condição é `i + 8 ≤ a.usize ∧ i ≤ i + 8` (duas comparações de máquina), e `fits` prova a partir dela o `i.toNat + 8 ≤ a.size` que `ugetUInt64LE` exige.
    - Ganho: 1019 → 702 ms (USize) e mais ~10% (`fits`).
-   - **Aviso à frente de memória:** `Frame.Word.W32/W64.read/write` ainda usam `a.size < USize.size` e pagam esse custo.
+   - **Aviso à frente de memória:** `Tabulean.Word.W32/W64.read/write` ainda usam `a.size < USize.size` e pagam esse custo.
 2. **Laços com cursores `USize` e combustível `Nat`.** Funções totais sem `termination_by` complicado, compiladas para laços C sem boxing. Ler antes de escrever evita cópias não exclusivas: o padrão `wr8 (wr8 b …) … (gb b …)` era quadrático.
 3. **Decodificação direto no buffer final**: uma `Task` por coluna percorre as páginas em ordem. A descompressão é uma `Task` por página e o dicionário uma `Task` por row group. Strings vão em fragmentos por página, montados no fim.
    - **Tentativa rejeitada:** decodificar cada row group num buffer local, em paralelo, e concatenar no fim. Piorou: snappy Q1 em paralelo foi de 199 para 268 ms, e 1 thread de 174 para 197 ms. A cópia extra e as páginas novas custam mais que o paralelismo ganho.
@@ -227,12 +227,12 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 
 ## Riscos de merge
 
-- **`Frame/Column.lean`:**
+- **`Tabulean/Column.lean`:**
   - `DType` ganhou três construtores no fim (`utf8 | float32 | timestamp`), com `Val`/`Store`, instâncias, `load`, `gather`, `canon` e `build`.
   - As provas `load_gather` e `load_build` incluem `StrBuf.load_build` no `simp`.
   - Todo `match` exaustivo sobre `DType` em outros módulos (frente de memória) precisa dos três casos novos.
-- **`Frame/Ops.lean`:** `DType.le` ganhou os três casos.
-- **Módulos novos:** `Frame/Utf8.lean` e `Frame/Timestamp.lean`, importados por `Column.lean`.
-- **`Frame.lean`:** importa `Frame.IO.ParquetWrite`.
+- **`Tabulean/Ops.lean`:** `DType.le` ganhou os três casos.
+- **Módulos novos:** `Tabulean/Utf8.lean` e `Tabulean/Timestamp.lean`, importados por `Column.lean`.
+- **`Tabulean.lean`:** importa `Tabulean.IO.ParquetWrite`.
 - **`lakefile.lean`:** novos executáveis (`inflate-check`, `taxi-read`, `kern-prof`, `snappy-check`, `parquet-copy`).
 - **Fora do meu escopo:** `Buf`, `Bitmap`, `Word` e `DataFrame` não foram tocados.

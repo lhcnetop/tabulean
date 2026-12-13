@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 def timeIt (label : String) (σ : Schema) (bs : ByteArray) : IO Unit := do
   let mut best := 1000000000000
   for _ in [0:7] do

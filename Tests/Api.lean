@@ -1,5 +1,5 @@
-import Frame
-open Frame DataFrame
+import Tabulean
+open Tabulean DataFrame
 
 /-! Testes diferenciais da API contra o polars.
 

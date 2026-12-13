@@ -1,5 +1,5 @@
-import Frame
-open Frame
+import Tabulean
+open Tabulean
 
 /-! Verificação + benchmark de leitura do NY taxi (yellow_tripdata, schema de 2023-01).
 
