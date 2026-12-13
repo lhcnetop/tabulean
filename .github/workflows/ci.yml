@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ELAN_VERSION: v4.5.0
+  ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+
+jobs:
+  # Compila, confere axiomas e roda todos os testes que não usam os arquivos de táxi.
+  testes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/requirements.txt
+      - run: pip install -r scripts/requirements.txt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+          restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
+      - run: scripts/check.sh --sem-taxi
+
+  # Compila do zero, sem cache, e reconfere todas as provas fora do processo que as compilou.
+  provas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      - name: Instala o bubblewrap (isolamento usado pelo lake check)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+          # o Ubuntu 24.04 proíbe por padrão os namespaces de usuário de que o bwrap precisa
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: lake check --paranoid
+
+  # Checagem obrigatória da `main`: só passa se todos os outros trabalhos passarem. Nome fixo.
+  # Trabalho novo entra também em `needs`.
+  verificacao:
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [testes, provas]
+    steps:
+      - env:
+          RESULTADOS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTADOS"
+          for r in $RESULTADOS; do [ "$r" = success ] || exit 1; done
