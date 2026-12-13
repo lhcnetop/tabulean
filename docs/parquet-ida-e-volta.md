@@ -64,7 +64,11 @@ Com isso, as duas primeiras condições saem de `Writable`: uma virou erro e a o
 
 Cada etapa já dá um teorema publicável. O tamanho é estimativa minha; como referência, o `groupAgg` inteiro levou cerca de 2 mil linhas de prova.
 
-1. **Thrift:** `readStruct (encode w) = w` para os valores que o escritor usa. Pequena a média. O piloto cobre a base.
+1. **Thrift: feita em 13/dez/2026.** `readStruct (encode w) = w`, em qualquer posição de um arquivo, com a leitura parando logo depois.
+   - `Tabulean/Proof/ParquetThrift.lean`: `W.readStruct_encode`, para qualquer struct que caiba no formato (`W.WF`: inteiros, tamanhos e números de campo em até 10 bytes de varint, e listas homogêneas). "Igual" quer dizer `W.toVal w`: o leitor não distingue i32 de i64.
+   - `Tabulean/Proof/ParquetHeaders.lean`: `pageHeader_roundtrip` e `fileMeta_roundtrip`, os mesmos valores que `page` e `writeRaw` gravam, com hipóteses só de tamanho (menos de 2⁶⁴).
+   - Não foi preciso reescrever os laços do leitor.
+   - O que falta para a etapa 2 nesta parte: que `readFooter` extrai de `fileMetaFields` os campos certos (nomes, offsets, linhas), e que `scanChunk` percorre os cabeçalhos até o fim do chunk.
 2. **Largura fixa, sem nulos, PLAIN, sem compressão:** primeiro `read_write` de ponta a ponta. Grande, porque inclui rodapé, offsets e montagem.
 3. **Nulos, bool e strings.** Média.
 4. **Dicionário e híbrido RLE.** Grande.
