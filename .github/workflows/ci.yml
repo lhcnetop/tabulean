@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # na main, cada commit tem a sua execução: uma nova não pode cancelar a anterior
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -18,8 +19,30 @@ env:
   ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
 
 jobs:
+  # Documentação não compila nada: os outros trabalhos são pulados e `verificacao` passa em segundos.
+  mudancas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      codigo: ${{ steps.m.outputs.codigo }}
+      readme: ${{ steps.m.outputs.readme }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: m
+        env:
+          MODO: ${{ github.event_name == 'workflow_dispatch' && 'tudo' || '' }}
+        run: |
+          bash scripts/ci_mudancas.sh "$MODO" > saida.txt
+          cat saida.txt
+          cat saida.txt >> "$GITHUB_OUTPUT"
+
   # Compila, confere axiomas e roda todos os testes que não usam os arquivos de táxi.
   testes:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -43,6 +66,8 @@ jobs:
 
   # Um projeto novo que usa o Tabulean como dependência, com os arquivos que o README manda criar.
   dependencia:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true' || needs.mudancas.outputs.readme == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -56,6 +81,8 @@ jobs:
 
   # Compila do zero, sem cache, e reconfere todas as provas fora do processo que as compilou.
   provas:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -76,15 +103,27 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: lake check --paranoid
 
-  # Checagem obrigatória da `main`: só passa se todos os outros trabalhos passarem. Nome fixo.
-  # Trabalho novo entra também em `needs`.
+  # Checagem obrigatória da `main`: só passa se tudo o que a mudança exige passar. Nome fixo.
+  # Trabalho novo entra também em `needs` e na conferência abaixo.
   verificacao:
     runs-on: ubuntu-24.04
     if: always()
-    needs: [testes, dependencia, provas]
+    needs: [mudancas, testes, dependencia, provas]
     steps:
       - env:
-          RESULTADOS: ${{ join(needs.*.result, ' ') }}
+          CODIGO: ${{ needs.mudancas.outputs.codigo }}
+          README: ${{ needs.mudancas.outputs.readme }}
+          MUDANCAS: ${{ needs.mudancas.result }}
+          TESTES: ${{ needs.testes.result }}
+          DEPENDENCIA: ${{ needs.dependencia.result }}
+          PROVAS: ${{ needs.provas.result }}
         run: |
-          echo "$RESULTADOS"
-          for r in $RESULTADOS; do [ "$r" = success ] || exit 1; done
+          echo "codigo=$CODIGO readme=$README mudancas=$MUDANCAS testes=$TESTES dependencia=$DEPENDENCIA provas=$PROVAS"
+          [ "$MUDANCAS" = success ] || exit 1
+          # pulado só vale quando a mudança não exige o trabalho
+          case "$CODIGO/$README" in
+            true/*)      [ "$TESTES/$DEPENDENCIA/$PROVAS" = success/success/success ] ;;
+            false/true)  [ "$TESTES/$DEPENDENCIA/$PROVAS" = skipped/success/skipped ] ;;
+            false/false) [ "$TESTES/$DEPENDENCIA/$PROVAS" = skipped/skipped/skipped ] ;;
+            *) exit 1 ;;
+          esac
