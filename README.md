@@ -71,6 +71,8 @@ You need [elan](https://github.com/leanprover/elan), the Lean toolchain manager.
 
 Write `col "fair"` instead of `col "fare"` and the program does not compile; the error lists the columns and suggests the right one.
 
+[`Examples/Taxi.lean`](Examples/Taxi.lean) is a complete program on the NYC taxi data: it reads several months of Parquet, joins them with the zone table, aggregates, sorts and writes Parquet. It also proves that no trip is lost on the way, given a zone table without repeated ids, which it checks when it runs. The file says where to get the data.
+
 On Windows, keep the project in a folder with a short path: the build writes deeply nested files, and paths over 260 characters fail with `no such file or directory` or `Filename too long`.
 
 ## What is here
@@ -129,7 +131,7 @@ pip install -r scripts/requirements.txt
 bash scripts/check.sh --sem-taxi        # what CI runs
 ```
 
-Without `--sem-taxi`, it also reads three NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
+Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 
@@ -137,17 +139,9 @@ On Linux and macOS, `lake check` replays all proofs in a separate process. CI ru
 
 Changes go through pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Related work
-
-- [lean-columnar](https://github.com/tripp-smith/lean-columnar): Parquet reader and writer for Lean 4, with optional native codecs, plus Avro, ORC and Arrow IPC readers.
-- [lean-arrow](https://github.com/co-dh/lean-arrow): Arrow columns and tables in Lean 4, with C++ code.
-- [arrow-lean](https://github.com/proofinity-it/arrow-lean): Arrow for Lean 4 implemented in C, with IPC and a Parquet writer.
-- [sqlemma](https://github.com/lgingerich/sqlemma): verified SQL relational algebra laws and a query normalizer.
-- [lean-zip](https://github.com/kim-em/lean-zip) and [lean-zstd](https://github.com/kim-em/lean-zstd): DEFLATE and Zstandard in Lean with formal correctness proofs. The codecs here are separate code and are not verified.
-
 ## Notes (in Portuguese)
 
-[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md) · [Positioning and gaps](docs/posicionamento.md)
+[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md)
 
 ## Authorship and license
 

@@ -13,7 +13,7 @@
 
 ## What a change needs
 
-- **Green CI.** The `verificacao` check is required: it builds from scratch, runs the tests, checks axioms and re-checks the proofs. Run `scripts/check.sh --sem-taxi` locally first.
+- **Green CI.** The `verificacao` check is required: it builds from scratch, runs the tests, checks axioms and re-checks the proofs. Run `scripts/check.sh --sem-taxi` locally first. Changes to documentation only skip all that and pass in seconds.
 - **No shortcuts in the library.** `sorry`, `native_decide`, `bv_decide`, `implemented_by` and `unsafe` are not allowed under `Tabulean/`. Theorems may depend only on `propext`, `Classical.choice` and `Quot.sound`.
 - **A specification for each public operation.** New API operations come with a theorem that describes the resulting rows (`toRows_*`). A simple, correct implementation is enough for a first version.
 - **Proof before speed in the API.** A fast path is used by the API only when it is proved equal to the specification. A faster kernel without a proof can live in `Tabulean/Compute`, clearly marked as tested only.
