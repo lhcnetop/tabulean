@@ -469,7 +469,7 @@ def schemaOf (path : System.FilePath) : IO String := do
   match readFooter bs with
   | .ok fm => pure <| "[" ++ ", ".intercalate (fm.leaves.toList.map fun l =>
       match l.dtype? with
-      | some t => s!"(\"{l.name}\", .{(reprStr t).drop 13})" ++ (if l.rep == 1 then "" else " /- required -/")
+      | some t => s!"(\"{l.name}\", .{((reprStr t).splitOn ".").getLast!})" ++ (if l.rep == 1 then "" else " /- required -/")
       | none => s!"/- {l.name}: {physName l.phys} (não suportado) -/") ++ "]"
   | .error e => throw (IO.userError e)
 
