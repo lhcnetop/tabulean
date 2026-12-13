@@ -22,7 +22,7 @@ Em ordem de prioridade. "Novo" = não estava no plano.
 
 1. **API usando o kernel provado.** **Feito em 13/dez/2026** para uma chave de largura fixa com `len`, `count`, `null_count` e `sum`/`mean` de `float64`; os outros casos usam grupos por hash, também provados. Falta levar ao kernel `sum` de inteiros, `min`/`max`, várias chaves e `utf8`.
 2. **Teorema de ida e volta do Parquet** (novo): `read (write df) = .ok df`, começando por PLAIN sem compressão. O plano só prevê testes de ida e volta. lean-columnar tem apenas um exemplo com um `int32`. É o resultado mais fácil de explicar a quem não conhece Lean.
-3. **CI público** (novo como entrega): o repositório não tem nenhum workflow. Para um projeto que se vende por provas, a compilação limpa precisa ser conferível por qualquer pessoa, com checagem de axiomas e de `sorry`.
+3. **CI público.** **Feito em 13/dez/2026**: a cada PR, o GitHub Actions compila, roda os testes, confere axiomas e construções proibidas (`scripts/Axiomas.lean`), segue o README num projeto vazio e reconfere as provas em outro processo com `lake check`.
 4. **Ser instalável** (novo): dependemos de uma nightly. Faltam versão com tag, Lean estável (precisamos da 4.38; a última estável é a 4.36.0) e presença no Reservoir.
 5. **Leitura preguiçosa** (`scanParquet`) com projeção e filtro por estatísticas. Já no plano (M6).
 6. **Arrow IPC.** Já no plano (M3); ganha peso porque dois projetos próximos têm.
