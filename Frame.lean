@@ -20,5 +20,6 @@ import Frame.Proof.HashInv
 import Frame.Proof.AccRep
 import Frame.Proof.SlotRep
 import Frame.Proof.LocalAgg
+import Frame.Proof.MergeAgg
 import Frame.IO.ParquetWrite
 import Frame.ParquetSchema

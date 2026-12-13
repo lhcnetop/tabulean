@@ -1,0 +1,33 @@
+# Onde estamos em relação aos projetos próximos
+
+13/dez/2026. Li o código e os READMEs dos repositórios abaixo, mas não compilei nem medi nenhum deles. As contagens são de `grep` (teoremas = declarações `theorem`/`lemma`).
+
+| Projeto | O que entrega | Teoremas | Onde está à nossa frente | Onde estamos à frente |
+|---|---|---|---|---|
+| [lean-columnar](https://github.com/tripp-smith/lean-columnar) | Parquet (leitura e escrita), leitura de Avro, ORC e Arrow IPC | 2 | `DELTA_*`, `BYTE_STREAM_SPLIT`, CRC de página, criptografia, mmap, CI | Dataframe e API; codecs em Lean (lá são C opcional); provas |
+| [lean-arrow](https://github.com/co-dh/lean-arrow) | Tabelas Arrow por cima de C++ | 0 | Usa a biblioteca Arrow | 100% Lean; tipos no schema; provas |
+| [arrow-lean](https://github.com/proofinity-it/arrow-lean) | Arrow em C para Lean; escreve Parquet, não lê | 0 | IPC e troca sem cópia com outras linguagens | Leitura de Parquet; kernels; provas |
+| [lean-zip](https://github.com/kim-em/lean-zip), [lean-zstd](https://github.com/kim-em/lean-zstd) | DEFLATE e ZSTD com prova | 1.939 e 462 | Codecs **provados**; os nossos são só testados | Não competem: são codecs, não dataframes |
+| [sqlemma](https://github.com/lgingerich/sqlemma) | Leis de álgebra relacional SQL e normalizador provado | 1.155 | Muito mais regras de otimizador, com nulos, joins e subconsultas | Execução rápida sobre colunas e arquivos |
+
+## O que é só nosso
+
+Nenhum dos outros liga um **kernel rápido e paralelo** a uma especificação por teorema. Desde hoje, `build_spec` (`Frame/Proof/MergeAgg.lean`) faz isso para o `groupAgg`: tabela hash, endereçamento direto, crescimento da tabela e fusão paralela dão os mesmos grupos, na mesma ordem, com as mesmas somas bit a bit, para qualquer número de tarefas.
+
+Duas coisas **não** são exclusividade nossa e não devem ser anunciadas como tal: "Parquet em Lean" (lean-columnar) e "otimizador provado" (sqlemma).
+
+## O que falta para ficar à frente
+
+Em ordem de prioridade. "Novo" = não estava no plano.
+
+1. **API usando o kernel provado.** Hoje o `group_by` da API é quadrático e o kernel rápido é chamado à parte. Falta a ponte por tipo de chave. Sem isso, o teorema não chega a quem usa a biblioteca.
+2. **Teorema de ida e volta do Parquet** (novo): `read (write df) = .ok df`, começando por PLAIN sem compressão. O plano só prevê testes de ida e volta. lean-columnar tem apenas um exemplo com um `int32`. É o resultado mais fácil de explicar a quem não conhece Lean.
+3. **CI público** (novo como entrega): o repositório não tem nenhum workflow. Para um projeto que se vende por provas, a compilação limpa precisa ser conferível por qualquer pessoa, com checagem de axiomas e de `sorry`.
+4. **Ser instalável** (novo): dependemos de uma nightly, e o pacote Lake se chama `frame`. Faltam versão com tag, Lean estável (precisamos da 4.38; a última estável é a 4.36.0), nome definitivo do pacote e presença no Reservoir.
+5. **Leitura preguiçosa** (`scanParquet`) com projeção e filtro por estatísticas. Já no plano (M6).
+6. **Arrow IPC.** Já no plano (M3); ganha peso porque dois projetos próximos têm.
+7. **Cobertura do Parquet:** `DELTA_*`, `BYTE_STREAM_SPLIT`, CRC e os arquivos do `parquet-testing`. Parcialmente no plano (M2 e M9).
+8. **Codecs provados** (novo): avaliar reaproveitar a especificação do lean-zip (Apache-2.0) em vez de provar o nosso inflate do zero. Há obstáculos: ele usa outra versão do Lean e traz pequenas primitivas em C, o que conflita com a regra de 100% Lean.
+9. **Provas que faltam nos outros kernels:** hash join, radix sort e top-k.
+
+Criptografia, Avro e ORC ficam de fora: custam caro e não reforçam o que nos diferencia.

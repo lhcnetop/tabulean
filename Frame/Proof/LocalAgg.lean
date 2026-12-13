@@ -10,6 +10,38 @@ uma tabela `Good` para as linhas `[lo, hi)`. -/
 namespace Frame.GAggRep
 open Raw GAgg GAggSpec HashInv
 
+/-- Contadores do kernel coerentes com a lista de chaves `ks`. -/
+structure Meta (ks : List (Option UInt64)) (ng nullG : USize) (hasNull : Bool) : Prop where
+  ngEq : ng.toNat = ks.length
+  nul : hasNull = true ↔ none ∈ ks
+  nulG : hasNull = true → nullG.toNat < ks.length ∧ keyAt ks nullG.toNat = none
+  nd : ks.Nodup
+
+/-- O grupo que `rehash` pula é o da chave nula (ou nenhum). -/
+theorem Meta.skip {ks : List (Option UInt64)} {ng nullG : USize} {hasNull : Bool} (A : Meta ks ng nullG hasNull)
+    (g : Nat) (hg : g < ks.length) : g = (if hasNull then nullG else ng).toNat ↔ keyAt ks g = none := by
+  have hnd := List.pairwise_iff_getElem.mp A.nd
+  cases hn : hasNull with
+  | true =>
+    have h := A.nulG hn
+    simp only [ite_true]
+    constructor
+    · intro e; rw [e]; exact h.2
+    · intro e
+      rw [keyAt_lt hg] at e
+      have e2 := h.2; rw [keyAt_lt h.1] at e2
+      rcases Nat.lt_trichotomy g nullG.toNat with h' | h' | h'
+      · exact absurd (e.trans e2.symm) (hnd _ _ hg h.1 h')
+      · exact h'
+      · exact absurd (e2.trans e.symm) (hnd _ _ h.1 hg h')
+  | false =>
+    simp only [Bool.false_eq_true, ite_false, A.ngEq]
+    constructor
+    · intro e; omega
+    · intro e
+      rw [keyAt_lt hg] at e
+      exact absurd (A.nul.mpr (by rw [← e]; exact List.getElem_mem hg)) (by rw [hn]; simp)
+
 section
 variable {n : Nat} (key : Fin n → UInt64) (valid vv : Fin n → Bool) (vx : Fin n → Float)
 
@@ -138,30 +170,8 @@ theorem Acc.newNull (A : Acc kk vv vx rows acc ng nullG hasNull) (hb : 80 * (row
     rw [hks, A.ngEq, keyAt_concat]
     exact ⟨by simp, rfl⟩
 
-/-- O grupo que `rehash` pula é o da chave nula (ou nenhum). -/
-theorem Acc.skip (A : Acc kk vv vx rows acc ng nullG hasNull) (g : Nat) (hg : g < (lks kk rows).length) :
-    g = (if hasNull then nullG else ng).toNat ↔ keyAt (lks kk rows) g = none := by
-  cases hn : hasNull with
-  | true =>
-    have h := A.nulG hn
-    simp only [ite_true]
-    constructor
-    · intro e; rw [e]; exact h.2
-    · intro e
-      rw [keyAt_lt hg] at e
-      have e2 := h.2; rw [keyAt_lt h.1] at e2
-      have hnd := List.pairwise_iff_getElem.mp (nodup_distinct (rows.map kk))
-      rcases Nat.lt_trichotomy g nullG.toNat with h' | h' | h'
-      · exact absurd (e.trans e2.symm) (hnd _ _ hg h.1 h')
-      · exact h'
-      · exact absurd (e2.trans e.symm) (hnd _ _ h.1 hg h')
-  | false =>
-    simp only [Bool.false_eq_true, ite_false, A.ngEq]
-    constructor
-    · intro e; omega
-    · intro e
-      rw [keyAt_lt hg] at e
-      exact absurd (A.nul.mpr (by rw [← e]; exact List.getElem_mem hg)) (by rw [hn]; simp)
+theorem Acc.meta (A : Acc kk vv vx rows acc ng nullG hasNull) : Meta (lks kk rows) ng nullG hasNull :=
+  ⟨A.ngEq, A.nul, A.nulG, nodup_distinct _⟩
 
 theorem acc_empty (hs : 2640 < USize.size) : Acc kk vv vx [] (zeros64 320) 0 0 false :=
   ⟨rep_empty hs, by simp [distinct], by simp [distinct], by simp⟩
@@ -211,23 +221,21 @@ theorem overload (mask ng : USize) (h1 : ng.toNat * 2 < USize.size) (h2 : mask.t
     usize_toNat_add_lt _ _ (by rw [e1]; exact h2), e1, e2]
 
 /-- Índice depois de um grupo novo, com crescimento da tabela se passar da carga 1/2. -/
-theorem HIdx.grow {kk : Nat → Option UInt64} {vvn : Nat → Bool} {vxn : Nat → Float} {rows : List Nat}
-    {acc slots : ByteArray} {mask ng nullG : USize} {hasNull : Bool}
-    (A : Acc kk vvn vxn rows acc ng nullG hasNull) (hb : 128 * rows.length + 16384 < USize.size)
-    (h32 : rows.length < 2 ^ 31) (C : SCore slots mask (lks kk rows)) (hbig : 1024 ≤ mask.toNat + 1)
-    (hsm : mask.toNat + 1 ≤ 4 * (lks kk rows).length + 1024)
-    (hpre : 2 * (lks kk rows).length ≤ mask.toNat + 5) (hov : ng * 2 > mask + 1) :
+theorem HIdx.grow {ks : List (Option UInt64)} {acc slots : ByteArray} {mask ng nullG : USize} {hasNull : Bool}
+    (A : Meta ks ng nullG hasNull) (KI : KeysIn acc ks) (hb : 128 * ks.length + 16384 < USize.size)
+    (h32 : ks.length < 2 ^ 31) (C : SCore slots mask ks) (hbig : 1024 ≤ mask.toNat + 1)
+    (hsm : mask.toNat + 1 ≤ 4 * ks.length + 1024)
+    (hpre : 2 * ks.length ≤ mask.toNat + 5) (hov : ng * 2 > mask + 1) :
     HIdx (rehash acc 0 ng (if hasNull then nullG else ng) (mask * 2 + 1) (zeros32 ((mask * 2 + 1).toNat + 1)))
-      (mask * 2 + 1) (lks kk rows) hasNull := by
-  have hle := lks_len_le kk rows
+      (mask * 2 + 1) ks hasNull := by
   have hng := A.ngEq
   have hov' := (overload mask ng (by omega) (by omega)).mp hov
   have hM := grow_mask mask (by omega)
   obtain ⟨m, hm⟩ := C.pow
   refine ⟨?_, by omega, fun _ => by omega, by omega, by omega⟩
-  apply rehash_spec (A.keysIn (by omega)) (nodup_distinct _) ng _ hng (fun g hg => A.skip g hg) (by omega) (by omega)
+  apply rehash_spec KI A.nd ng _ hng (fun g hg => A.skip g hg) (by omega) (by omega)
     _ 0 _ rfl (by simp)
-  have Z := score_zeros (mask * 2 + 1) (lks kk rows) ⟨m + 1, by rw [hM, hm, Nat.pow_succ]; omega⟩ (by omega)
+  have Z := score_zeros (mask * 2 + 1) ks ⟨m + 1, by rw [hM, hm, Nat.pow_succ]; omega⟩ (by omega)
   exact ⟨Z.pow, Z.size, Z.lt, inv_congrP Z.inv (fun j _ => by simp)⟩
 
 theorem aggHash_good (lo : Nat) (hi : USize) (hhi : hi.toNat ≤ n) (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) :
@@ -307,7 +315,7 @@ theorem aggHash_good (lo : Nat) (hi : USize) (hhi : hi.toNat ≤ n) (hn : 128 * 
           apply ih _ _ _ _ _ _ _ (by omega) (by omega) (by omega)
           · rw [hs, hsucc]; exact A'
           · rw [hs, hsucc]
-            exact HIdx.grow A' (by simp; omega) (by simp; omega) C' hbg (by omega) (by omega) hov
+            exact HIdx.grow A'.meta (A'.keysIn (by simp; omega)) (by omega) (by omega) C' hbg (by omega) (by omega) hov
         · rename_i hov
           rw [overload _ _ (by omega) (by omega)] at hov
           apply ih _ _ _ _ _ _ _ (by omega) (by omega) (by omega)

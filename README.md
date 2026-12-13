@@ -24,12 +24,13 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Read-after-write laws for the byte buffers, and the meaning of `filter`, `take` and the API verbs on rows.
 - Parallel sums, counts and filters give the same result as their specification, whatever the number of tasks.
 - The lazy optimizer preserves the meaning of a plan.
+- The fast group-by kernel (`groupAgg`: hash table, direct addressing, parallel merge) computes its list-level specification for any number of tasks: same groups, same order, same counts, and bit-identical sums. See `build_spec` in [`Frame/Proof/MergeAgg.lean`](Frame/Proof/MergeAgg.lean). It assumes fewer than 2^31 rows and buffers that fit in the address space.
 
 **Tested only**
 - The Parquet reader and writer and the codecs: checked against pyarrow, with edge cases and fuzzing.
-- Radix sort, hash join and the hash group-by kernels: differential tests against simple list specifications.
+- Radix sort, hash join, top-k and the older `groupIdx` kernel: differential tests against simple list specifications.
 
-**Proof in progress:** that the fast group-by kernel (`groupAgg`) equals the API specification. The list-level model, float bit round trip and linear-probing invariant are done, in [`Frame/Proof`](Frame/Proof) and [`Frame/Api/GroupSpec.lean`](Frame/Api/GroupSpec.lean). The link to the actual `ByteArray` code is not done yet.
+**Proof in progress:** linking the `groupAgg` specification to the API's `groupBy` for each key type, so the API can use the fast kernel.
 
 ## Known limitations
 
@@ -55,11 +56,13 @@ lake build frame-tests mem-check
 
 - [lean-columnar](https://github.com/tripp-smith/lean-columnar): Parquet reader and writer for Lean 4, with optional native codecs, plus Avro, ORC and Arrow IPC readers.
 - [lean-arrow](https://github.com/co-dh/lean-arrow): Arrow columns and tables in Lean 4, with C++ code.
+- [arrow-lean](https://github.com/proofinity-it/arrow-lean): Arrow for Lean 4 implemented in C, with IPC and a Parquet writer.
+- [sqlemma](https://github.com/lgingerich/sqlemma): verified SQL relational algebra laws and a query normalizer.
 - [lean-zip](https://github.com/kim-em/lean-zip) and [lean-zstd](https://github.com/kim-em/lean-zstd): DEFLATE and Zstandard in Lean with formal correctness proofs. The codecs here are separate code and are not verified.
 
 ## Notes (in Portuguese)
 
-[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md)
+[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md) · [Positioning and gaps](docs/posicionamento.md)
 
 ## Authorship and license
 

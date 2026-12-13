@@ -18,8 +18,10 @@ Layout de um grupo: 5 palavras de 64 bits `[chave, 1ª linha, linhas, Σ, não n
 O grupo da chave nula nunca entra na tabela hash: uma chave válida com os mesmos bits
 (`0`) forma outro grupo.
 
-**Dívida de prova**: como `groupIdx`, há teste diferencial contra a especificação por listas
-(`mem-check`) e checks contra o polars no benchmark, mas não há teorema. -/
+**Prova:** `Frame.GAggRep.build_spec` (`Frame/Proof/MergeAgg.lean`) diz que `GroupAgg.build`
+calcula a tabela de grupos da especificação por listas, para qualquer `T`, se `n < 2^31` e
+`128 n + 16384 < USize.size`. Falta ligar essa especificação, por tipo de chave, ao
+`group_by` da API. O `mem-check` segue comparando os dois em execução. -/
 
 namespace Frame
 open Raw
