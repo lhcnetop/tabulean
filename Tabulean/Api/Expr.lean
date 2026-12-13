@@ -94,6 +94,19 @@ instance : OrdT .float64 where
   lt a b := a < b
   le a b := a ≤ b
 
+instance : OrdT .float32 where
+  lt a b := a < b
+  le a b := a ≤ b
+
+/-- Ordem lexicográfica por código Unicode (= ordem dos bytes UTF-8, a do polars). -/
+instance : OrdT .utf8 where
+  lt a b := a < b
+  le a b := !(decide (b < a))
+
+instance : OrdT .timestamp where
+  lt a b := a < b
+  le a b := a ≤ b
+
 /-- Conversão de tipo (não estrita, como `cast(strict=False)` do polars: falha ↦ nulo). -/
 class CastT (t u : DType) where
   cast : t.Val → Option u.Val
@@ -119,6 +132,9 @@ instance : LitT Bool .bool := ⟨id⟩
 instance : LitT Int32 .int32 := ⟨id⟩
 instance : LitT Int64 .int64 := ⟨id⟩
 instance : LitT Float .float64 := ⟨id⟩
+instance : LitT String .utf8 := ⟨id⟩
+instance : LitT Float32 .float32 := ⟨id⟩
+instance : LitT Timestamp .timestamp := ⟨id⟩
 
 /-! ## A árvore -/
 

@@ -68,8 +68,11 @@ Cada etapa já dá um teorema publicável. O tamanho é estimativa minha; como r
    - `Tabulean/Proof/ParquetThrift.lean`: `W.readStruct_encode`, para qualquer struct que caiba no formato (`W.WF`: inteiros, tamanhos e números de campo em até 10 bytes de varint, e listas homogêneas). "Igual" quer dizer `W.toVal w`: o leitor não distingue i32 de i64.
    - `Tabulean/Proof/ParquetHeaders.lean`: `pageHeader_roundtrip` e `fileMeta_roundtrip`, os mesmos valores que `page` e `writeRaw` gravam, com hipóteses só de tamanho (menos de 2⁶⁴).
    - Não foi preciso reescrever os laços do leitor.
-   - O que falta para a etapa 2 nesta parte: que `readFooter` extrai de `fileMetaFields` os campos certos (nomes, offsets, linhas), e que `scanChunk` percorre os cabeçalhos até o fim do chunk.
-2. **Largura fixa, sem nulos, PLAIN, sem compressão:** primeiro `read_write` de ponta a ponta. Grande, porque inclui rodapé, offsets e montagem.
+2. **Largura fixa, sem nulos, PLAIN, sem compressão: em andamento.** Primeiro `read_write` de ponta a ponta. Grande; vai por grupos de lemas, cada um num PR.
+   - **Feito: formato do arquivo e rodapé.** `writeRaw_eq` (`Tabulean/Proof/ParquetFooter.lean`) diz quais são os bytes do arquivo; `readFooter_writeRaw` diz que o leitor tira dele as linhas, as colunas (nome e tipo), a posição exata e as estatísticas de cada chunk, como foram gravadas. Valem para todos os tipos e todas as opções, com limites de tamanho como hipótese (`FooterFits`). Dela, `ChunkOK` é fato sobre o codificador: provado sem dicionário (`chunkOK_plain`), dadas as estatísticas.
+   - **Feito: varredura das páginas.** `scanChunk_pages` (`Tabulean/Proof/ParquetScan.lean`): de uma sequência de páginas gravadas (V1, V2 ou dicionário), em qualquer posição do arquivo, o leitor tira a posição, o tamanho, a contagem e a primeira linha de cada uma. `scanChunk_encodeChunk` aplica isso aos chunks gravados sem dicionário, de qualquer tipo e codec, e `pageBounds_spec` diz que as páginas cobrem todas as linhas.
+   - Falta: cada página lida devolve os bytes que o codificador copiou (níveis de definição de uma página sem nulos e cópia dos valores).
+   - Falta: a montagem, dos bytes das páginas às linhas (`toRows`).
 3. **Nulos, bool e strings.** Média.
 4. **Dicionário e híbrido RLE.** Grande.
 5. **Snappy:** `decompress (compress b) = b`. Média, e independente das outras. Depois dela o teorema cobre a configuração padrão.

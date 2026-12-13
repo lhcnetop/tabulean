@@ -104,6 +104,25 @@ def rawStats (md : Val) : RawStats :=
   | some st => { nullCount := st.getInt 3, min := (st.field 6).bind Val.bin?, max := (st.field 5).bind Val.bin? }
   | none => {}
 
+/-- Metadados de um column chunk. -/
+def colMetaOf (cc : Val) : Option ColMeta := do
+  let md ← cc.field 3
+  let path := (md.getList 3).filterMap Val.str?
+  pure { name := ".".intercalate path.toList, physType := (md.getNat 1).getD 0, codec := (md.getNat 4).getD 0,
+         numValues := (md.getNat 5).getD 0, dataPageOffset := (md.getNat 9).getD 0,
+         dictPageOffset := md.getNat 11, totalCompressed := (md.getNat 7).getD 0,
+         stats := rawStats md }
+
+/-- Linhas e colunas de um row group. -/
+def groupMetaOf (rg : Val) : Nat × Array ColMeta := ((rg.getNat 3).getD 0, (rg.getList 1).filterMap colMetaOf)
+
+/-- O que o leitor usa do `FileMetaData` já decodificado. -/
+def fileMetaOf (fm : Val) : FileMeta :=
+  let orders := (fm.getList 7).map fun o => (o.field 1).isSome
+  { numRows := (fm.getNat 3).getD 0
+    leaves := (schemaLeaves (fm.getList 2)).mapIdx fun i l => { l with typeOrder := orders.getD i false }
+    rowGroups := (fm.getList 4).map groupMetaOf }
+
 def readFooter (bs : ByteArray) : Except String FileMeta := do
   let n := bs.size
   if n < 12 then throw "arquivo pequeno demais"
@@ -111,17 +130,7 @@ def readFooter (bs : ByteArray) : Except String FileMeta := do
   let flen := (rd32 bs (n - 8)).toNat
   if flen + 12 > n then throw "footer maior que o arquivo"
   let (fm, _) ← readStruct bs (n - 8 - flen)
-  let orders := (fm.getList 7).map fun o => (o.field 1).isSome
-  let leaves := (schemaLeaves (fm.getList 2)).mapIdx fun i l => { l with typeOrder := orders.getD i false }
-  let rgs := (fm.getList 4).map fun rg =>
-    ((rg.getNat 3).getD 0, (rg.getList 1).filterMap fun cc => do
-      let md ← cc.field 3
-      let path := (md.getList 3).filterMap Val.str?
-      pure { name := ".".intercalate path.toList, physType := (md.getNat 1).getD 0, codec := (md.getNat 4).getD 0,
-             numValues := (md.getNat 5).getD 0, dataPageOffset := (md.getNat 9).getD 0,
-             dictPageOffset := md.getNat 11, totalCompressed := (md.getNat 7).getD 0,
-             stats := rawStats md })
-  pure { numRows := (fm.getNat 3).getD 0, leaves, rowGroups := rgs }
+  pure (fileMetaOf fm)
 
 /-! ## Páginas -/
 

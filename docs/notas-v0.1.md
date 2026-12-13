@@ -8,7 +8,7 @@
 - [x] `join` rápido na API, com prova (#18)
 - [x] `unique` e `valueCounts` rápidos na API, com prova (#22)
 - [x] `concat` e gravação na API (#9)
-- [ ] Exemplo completo com dados de táxi (já pode ser feito: não depende de mais nada acima)
+- [x] Exemplo completo com dados de táxi (`Examples/Taxi.lean`)
 - [ ] Conferir cada afirmação do texto contra o código da tag e trocar `rev = "main"` pela tag no README. O CI (`scripts/ci_dependencia.sh`) substitui `rev = "main"` pelo commit testado e precisa mudar junto
 - [ ] Mover o "Unreleased" do `CHANGELOG.md` para `0.1.0`, com a data
 
