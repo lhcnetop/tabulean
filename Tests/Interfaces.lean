@@ -133,6 +133,27 @@ def dt : DataFrame T :=
   { nrows := 10, small := by frame_small,
     cols := .cons "t" (colOf .timestamp (micros.map (·.map fun x => ⟨Int64.ofInt x⟩))) .nil }
 
+-- datas e horas que não existem não compilam
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := Timestamp.datetime 2023 13 1
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := Timestamp.datetime 2023 2 29
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := Timestamp.datetime 2023 1 0
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := Timestamp.datetime 2023 1 1 24
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := Timestamp.datetime 300000 1 1
+
+-- valores de execução: o teste serve de prova
+def dataDe (y : Int) (m d : Nat) : Option Timestamp :=
+  if h : Timestamp.ValidDatetime y m d 0 0 0 0 then some (Timestamp.datetime y m d) else none
+
 /-- Calendário por contagem: confere `civil` e `daysOf` dia a dia, de 0001-01-01 a 4000-12-31. -/
 def calendario : Nat := Id.run do
   let bissexto (y : Nat) := y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
@@ -142,7 +163,7 @@ def calendario : Nat := Id.run do
     for m in [1:13] do
       let n := if m == 2 then (if bissexto y then 29 else 28) else if m == 4 || m == 6 || m == 9 || m == 11 then 30 else 31
       for d in [1:n+1] do
-        if Timestamp.civil dia != ((y : Int), m, d) || Timestamp.daysOf y m d != dia then erros := erros + 1
+        if Timestamp.civil dia != ((y : Int), m, d) || Timestamp.daysOf y m d != dia || Timestamp.daysInMonth y m != n then erros := erros + 1
         dia := dia + 1
   return erros
 
@@ -153,6 +174,10 @@ def datas : IO Bool := do
     ["1970", "1969", "1969", "2000", "2024", "2024", "2024", "null", "1", "2017"]) && ok
   ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
     ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
+  ok := (← check "datetime" ((Timestamp.datetime 2024 2 29 23 59 59 999999).micros.toInt == 1709251199999999 &&
+    (Timestamp.datetime (-44) 3 15).micros.toInt == -63549360000000000)) && ok
+  ok := (← check "datetime em execução" ([(2024, 2, 29), (2023, 2, 29), (1900, 2, 29), (2000, 2, 29), (2023, 13, 1), (2023, 4, 31)].map
+    (fun (y, m, d) => (dataDe y m d).isSome) == [true, false, false, true, false, false])) && ok
   let z := fun (l : List String) => l.map fun s => if s == "null" || s.length > 10 then s else s ++ " 00:00:00"
   let casos : List (Timestamp.Every × List String) := [
     (.us 1, ["1970-01-01", "1969-12-31 23:59:59.999999", "1969-12-30 23:59:59.999999", "2000-02-29", "2024-02-28 23:59:59.999999", "2024-12-31", "2024-12-31 23:59:59.999999", "null", "0001-01-01", "2017-01-01"]),
@@ -176,6 +201,7 @@ def datas : IO Bool := do
 
 #print axioms StrExpr.eval_contains
 #print axioms Timestamp.truncate_fixed
+#print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"

@@ -58,7 +58,7 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2` | esqueleto |
 | `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1` | esqueleto |
 
-`Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`.
+`Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 
 ## Janelas, em `Api/Window.lean`
 

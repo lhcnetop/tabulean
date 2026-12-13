@@ -54,9 +54,50 @@ theorem toInt_of_ofInt? {x : Int} {t : Timestamp} (h : ofInt? x = some t) : t.mi
   · cases h; exact Int64.toInt_ofInt_of_le (by omega) (by omega)
   · cases h
 
-/-- `pl.datetime(y, m, d, h, mi, s)`, para literais: `lit (Timestamp.datetime 2023 1 31)`. -/
-def datetime (y : Int) (m d : Nat) (h mi s us : Nat := 0) : Timestamp :=
+/-- Número de dias do mês `m` do ano `y` (gregoriano). -/
+def daysInMonth (y : Int) (m : Nat) : Nat :=
+  if m = 2 then (if y % 4 = 0 ∧ (y % 100 ≠ 0 ∨ y % 400 = 0) then 29 else 28)
+  else if m = 4 ∨ m = 6 ∨ m = 9 ∨ m = 11 then 30 else 31
+
+/-- A data e a hora existem, e o instante cabe em `Int64` (anos de −290 000 a 290 000). -/
+abbrev ValidDatetime (y : Int) (m d h mi s us : Nat) : Prop :=
+  (-290000 ≤ y ∧ y ≤ 290000) ∧ (1 ≤ m ∧ m ≤ 12) ∧ (1 ≤ d ∧ d ≤ daysInMonth y m) ∧
+    h < 24 ∧ mi < 60 ∧ s < 60 ∧ us < 1000000
+
+/-- Fecha `ValidDatetime …` para literais, ou usa uma hipótese do contexto. -/
+macro "valid_datetime" : tactic => `(tactic| first
+  | assumption
+  | decide
+  | fail "data ou hora inválida (ou os valores não são literais).\nPara valores de execução, use `if h : Timestamp.ValidDatetime … then … else …`.")
+
+/-- `pl.datetime(y, m, d, h, mi, s)`, para literais: `lit (Timestamp.datetime 2023 1 31)`.
+Uma data que não existe (`datetime 2023 13 1`) é erro de **compilação**. -/
+def datetime (y : Int) (m d : Nat) (h mi s us : Nat := 0)
+    (_valid : ValidDatetime y m d h mi s us := by valid_datetime) : Timestamp :=
   ⟨Int64.ofInt (daysOf y m d * dayUs + ((h * 3600 + mi * 60 + s) * 1000000 + us : Nat))⟩
+
+/-- **`datetime` é exato**: o instante é o dia mais a hora, sem estouro de `Int64`. -/
+theorem toInt_datetime (y : Int) (m d h mi s us : Nat) (v : ValidDatetime y m d h mi s us) :
+    (datetime y m d h mi s us v).micros.toInt =
+      daysOf y m d * dayUs + ((h * 3600 + mi * 60 + s) * 1000000 + us : Nat) := by
+  obtain ⟨hy, hm, hd, hh⟩ := v
+  have hd' : d ≤ 31 := by have := hd.2; unfold daysInMonth at this; split at this <;> split at this <;> omega
+  have hb : -106700000 ≤ daysOf y m d ∧ daysOf y m d ≤ 106700000 := by
+    unfold daysOf; dsimp only; split <;> omega
+  unfold datetime dayUs
+  exact Int64.toInt_ofInt_of_le (by omega) (by omega)
+
+/-- O dia e a hora de `datetime` são os que foram dados. -/
+theorem days_hour_datetime (y : Int) (m d h mi s us : Nat) (v : ValidDatetime y m d h mi s us) :
+    (datetime y m d h mi s us v).days = daysOf y m d ∧ (datetime y m d h mi s us v).hour.toInt = h := by
+  have e := toInt_datetime y m d h mi s us v
+  obtain ⟨h0, h1, r, hr0, hr1, hs⟩ := hour_spec (datetime y m d h mi s us v)
+  have ⟨_, _, _, hh, hmi, hse, hus⟩ := v
+  rw [e] at hs
+  have hd : (datetime y m d h mi s us v).days = daysOf y m d := by
+    unfold days; rw [e]; unfold dayUs; omega
+  refine ⟨hd, ?_⟩
+  rw [hd] at hs; omega
 
 /-- Duração dos intervalos de `truncate`: `.h 1` é o `"1h"` do polars, `.mo 3` é `"3mo"`. -/
 inductive Every where
