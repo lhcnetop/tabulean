@@ -15,7 +15,7 @@ import numpy as np, pyarrow as pa, pyarrow.parquet as pq
 sys.stdout.reconfigure(encoding="utf-8")
 M = (1 << 64) - 1
 NAN = float("nan")
-exe, out = sys.argv[1], sys.argv[2]
+exe, out = os.path.abspath(sys.argv[1]), sys.argv[2]
 os.makedirs(out, exist_ok=True)
 rng = np.random.default_rng(11)
 rnd = random.Random(11)
