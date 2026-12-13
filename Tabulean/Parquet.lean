@@ -30,6 +30,9 @@ structure Leaf where
   conv : Option Nat
   logical : Option Val
   nested : Bool
+  /-- O rodapé declara a ordem do tipo (`column_orders` = `TypeDefinedOrder`): só assim
+  `min_value`/`max_value` têm significado definido. -/
+  typeOrder : Bool := false
 
 def physName : Nat → String
   | 0 => "BOOLEAN" | 1 => "INT32" | 2 => "INT64" | 3 => "INT96" | 4 => "FLOAT" | 5 => "DOUBLE"
@@ -52,6 +55,15 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 6 => some .utf8
   | _ => none
 
+/-- Estatísticas de um column chunk como estão no rodapé. Os campos antigos (`min`/`max`, 1 e 2)
+são ignorados de propósito: a ordem deles não era definida. Interpretação por tipo em
+`Tabulean.IO.ParquetScan`. -/
+structure RawStats where
+  nullCount : Option Int := none
+  min : Option ByteArray := none     -- min_value (6)
+  max : Option ByteArray := none     -- max_value (5)
+  deriving Inhabited
+
 structure ColMeta where
   name : String
   physType : Nat
@@ -60,6 +72,7 @@ structure ColMeta where
   dataPageOffset : Nat
   dictPageOffset : Option Nat
   totalCompressed : Nat
+  stats : RawStats := {}
 
 structure FileMeta where
   numRows : Nat
@@ -85,6 +98,12 @@ def schemaLeaves (els : Array Val) : Array Leaf := Id.run do
       | _ => break
   return acc
 
+/-- `Statistics` (campo 12 de `ColumnMetaData`); ausente = nada conhecido. -/
+def rawStats (md : Val) : RawStats :=
+  match md.field 12 with
+  | some st => { nullCount := st.getInt 3, min := (st.field 6).bind Val.bin?, max := (st.field 5).bind Val.bin? }
+  | none => {}
+
 def readFooter (bs : ByteArray) : Except String FileMeta := do
   let n := bs.size
   if n < 12 then throw "arquivo pequeno demais"
@@ -92,14 +111,16 @@ def readFooter (bs : ByteArray) : Except String FileMeta := do
   let flen := (rd32 bs (n - 8)).toNat
   if flen + 12 > n then throw "footer maior que o arquivo"
   let (fm, _) ← readStruct bs (n - 8 - flen)
-  let leaves := schemaLeaves (fm.getList 2)
+  let orders := (fm.getList 7).map fun o => (o.field 1).isSome
+  let leaves := (schemaLeaves (fm.getList 2)).mapIdx fun i l => { l with typeOrder := orders.getD i false }
   let rgs := (fm.getList 4).map fun rg =>
     ((rg.getNat 3).getD 0, (rg.getList 1).filterMap fun cc => do
       let md ← cc.field 3
       let path := (md.getList 3).filterMap Val.str?
       pure { name := ".".intercalate path.toList, physType := (md.getNat 1).getD 0, codec := (md.getNat 4).getD 0,
              numValues := (md.getNat 5).getD 0, dataPageOffset := (md.getNat 9).getD 0,
-             dictPageOffset := md.getNat 11, totalCompressed := (md.getNat 7).getD 0 })
+             dictPageOffset := md.getNat 11, totalCompressed := (md.getNat 7).getD 0,
+             stats := rawStats md })
   pure { numRows := (fm.getNat 3).getD 0, leaves, rowGroups := rgs }
 
 /-! ## Páginas -/
@@ -373,16 +394,21 @@ def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) :=
 @[inline] def spawnIf {α : Type} (par : Bool) (f : Unit → α) : Task α :=
   if par then Task.spawn f else Task.pure (f ())
 
-/-- Valida a coluna `nm : t` e dispara as `Task`s de descompressão de suas páginas (e dos
-dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. -/
-def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool)
-    (nm : String) (t : DType) : Except String (Task (Except String ColBufs)) := do
+/-- A coluna `nm : t` existe no arquivo, uma só vez, e o leitor sabe lê-la com o tipo `t`. -/
+def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf := do
   let some leaf := fm.leaves.find? (·.name == nm) | throw s!"coluna '{nm}' não existe no arquivo"
   if fm.leaves.countP (·.name == nm) > 1 then throw s!"coluna '{nm}' aparece mais de uma vez no arquivo"
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
   let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo físico {physName leaf.phys} ainda não suportado"
   if ft != t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
+  pure leaf
+
+/-- Valida a coluna `nm : t` e dispara as `Task`s de descompressão de suas páginas (e dos
+dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. -/
+def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool)
+    (nm : String) (t : DType) : Except String (Task (Except String ColBufs)) := do
+  let leaf ← checkColumn fm nm t
   let optional := leaf.rep == 1
   -- (dicionário do row group, página, página descomprimida)
   let mut jobs : Array (Task (Except String (Option Dict)) × Page × Task (Except String PageBuf)) := #[]
@@ -414,9 +440,12 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMe
     (jobs.toList.map fun (dt, _, _) => dt.map (fun _ => ()))
   pure (if par then Task.mapList finish deps else Task.pure (finish []))
 
-/-- Decodifica as colunas de `σ`: todas as `Task`s são disparadas antes de esperar qualquer uma. -/
-def buildCols (bs : ByteArray) (fm : FileMeta) (n : Nat) (parallel : Bool) (σ : Schema) : Except String (Cols σ n) := do
-  let tasks ← σ.mapM fun (nm, t) => columnTask bs fm fm.rowGroups n parallel nm t
+/-- Decodifica as colunas de `σ` nos row groups `rgs` (`n` linhas ao todo), num buffer só por
+coluna: todas as `Task`s são disparadas antes de esperar qualquer uma. Só as páginas das colunas
+de `σ` são descomprimidas e decodificadas. -/
+def buildCols (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (parallel : Bool)
+    (σ : Schema) : Except String (Cols σ n) := do
+  let tasks ← σ.mapM fun (nm, t) => columnTask bs fm rgs n parallel nm t
   go σ tasks
 where
   go : (σ : Schema) → List (Task (Except String ColBufs)) → Except String (Cols σ n)
@@ -430,26 +459,34 @@ def readBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) : Except 
   let fm ← readFooter bs
   let n := fm.numRows
   if h : n * 8 < USize.size then
-    pure { nrows := n, cols := ← buildCols bs fm n parallel σ, small := h }
+    pure { nrows := n, cols := ← buildCols bs fm fm.rowGroups n parallel σ, small := h }
   else throw "arquivo grande demais para esta plataforma"
 
+/-- Dispara a leitura das colunas de `σ` num row group. -/
+def startGroup (σ : Schema) (bs : ByteArray) (fm : FileMeta) (parallel : Bool) (rg : Nat × Array ColMeta) :
+    Except String (Nat × List (Task (Except String ColBufs))) := do
+  pure (rg.1, ← σ.mapM fun (nm, t) => columnTask bs fm #[rg] rg.1 parallel nm t)
+
+/-- Espera as colunas de um row group e monta o `DataFrame`. -/
+def finishGroup (σ : Schema) (p : Nat × List (Task (Except String ColBufs))) : Except String (DataFrame σ) := do
+  if h : p.1 * 8 < USize.size then
+    pure { nrows := p.1, cols := ← buildCols.go p.1 σ p.2, small := h }
+  else throw "row group grande demais para esta plataforma"
+
+/-- Lê os row groups `rgs`, um `DataFrame` cada. Todas as `Task`s (row group × coluna × página)
+são disparadas antes de esperar qualquer uma. O schema é conferido mesmo que `rgs` seja vazio. -/
+def readGroups (σ : Schema) (bs : ByteArray) (fm : FileMeta) (rgs : List (Nat × Array ColMeta)) (parallel : Bool) :
+    Except String (List (DataFrame σ)) := do
+  σ.forM fun (nm, t) => discard (checkColumn fm nm t)
+  (← rgs.mapM (startGroup σ bs fm parallel)).mapM (finishGroup σ)
+
 /-- Um `DataFrame` por row group, sem concatenar (como o `ChunkedArray` do Arrow).
-Todas as `Task`s (row group × coluna × página) são disparadas antes de esperar qualquer uma:
-o paralelismo deixa de ser limitado pelo número de colunas, e cada buffer tem o tamanho
-de um row group. -/
+O paralelismo não fica limitado pelo número de colunas, e cada buffer tem o tamanho de um row
+group. Para pular row groups: `readChunksWhereBytes` (`Tabulean.IO.ParquetScan`). -/
 def readChunksBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) :
     Except String (Array (DataFrame σ)) := do
   let fm ← readFooter bs
-  let mut pend : Array (Nat × List (Task (Except String ColBufs))) := #[]
-  for rg in fm.rowGroups do
-    let n := rg.1
-    pend := pend.push (n, ← σ.mapM fun (nm, t) => columnTask bs fm #[rg] n parallel nm t)
-  let mut out := #[]
-  for (n, tasks) in pend do
-    if h : n * 8 < USize.size then
-      out := out.push { nrows := n, cols := ← buildCols.go n σ tasks, small := h }
-    else throw "row group grande demais para esta plataforma"
-  pure out
+  pure (← readGroups σ bs fm fm.rowGroups.toList parallel).toArray
 
 /-- Lê um arquivo Parquet como lista de pedaços (um `DataFrame σ` por row group). -/
 def readChunks (σ : Schema) (path : System.FilePath) (parallel : Bool := true) : IO (Array (DataFrame σ)) := do

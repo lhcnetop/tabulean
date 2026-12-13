@@ -4,8 +4,8 @@ open Tabulean DataFrame
 /-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`.
 Os valores esperados foram calculados com o polars 2.2.0.
 
-`lake build interfaces && .lake/build/bin/interfaces [pasta de saída]` grava `interfaces.parquet` na pasta
-(padrão: `.lake/interfaces`). -/
+`lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
+`.lake/interfaces`. Os argumentos que `scripts/check.sh` passa a todos os testes são ignorados. -/
 
 def colOf (t : DType) (xs : List (Option t.Val)) (h : xs.length * 8 < USize.size := by frame_small) :
     Column t xs.length := Column.ofFn xs.length (fun i => xs[i]) h
@@ -123,9 +123,8 @@ def texto : IO Bool := do
 
 #print axioms StrExpr.eval_contains
 
-def main (args : List String) : IO UInt32 := do
-  let dir : System.FilePath := args.head?.getD ".lake/interfaces"
-  let mut ok ← basico dir
+def main (_ : List String) : IO UInt32 := do
+  let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
