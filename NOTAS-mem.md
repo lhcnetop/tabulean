@@ -191,6 +191,75 @@ count 4,0×, groupby 2,1–2,5×, join 1,8–2,4×, filtro 1,2–1,4×.
 | sortBy (spec, `tabulean-tests`) | 461 ms | 399 (comparador sem `Option`, `sortBy_eq_sortByF`) ms | — |
 | sort (radix, `sortByFast`) | — | ver tabela | ver tabela |
 
+## Join da API por hash (provado)
+
+`df.join`, `semiJoin` e `antiJoin` usam a tabela encadeada de `Compute/Chain.lean`, com prova
+(`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`), para todo tipo de chave. Os kernels
+`innerJoin`/`leftJoin` acima continuam só testados, e a API não os usa.
+
+* A cadeia do balde percorre as linhas da direita em ordem crescente (são inseridas de trás para a
+  frente), que é a ordem de saída. Uma entrada só aponta para uma menor, então a busca termina sem
+  contador de passos.
+* Tipos de largura fixa comparam um código `u64` que decide a igualdade da API; `utf8` compara o
+  hash e depois a string.
+* Com 2^32 linhas ou mais à direita, ou resultado que não cabe num frame, roda a definição.
+* Nos laços paralelos, nada de closures compartilhadas: a contagem atômica de referências deixava
+  16 tarefas mais lentas que uma.
+
+Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; melhor de 7;
+`.lake/build/bin/execucao --bench`). Chave e uma ou duas colunas numéricas em cada lado, ms:
+
+| caso | linhas | definição | 1 thread | 16 threads |
+|---|---|---:|---:|---:|
+| inner, `int64` | 4 mil × 500 | 47 | 0,08 | 0,08 |
+| left, `int64` | 4 mil × 500 | 47 | 0,11 | 0,11 |
+| semi, `int64` | 4 mil × 500 | 120 | 0,04 | 0,04 |
+| inner, `utf8` | 4 mil × 500 | 52 | 2,0 | 2,0 |
+| inner, `int64` | 1 milhão × 125 mil | — | 29 | 24 |
+| left, `int64` | 1 milhão × 125 mil | — | 34 | 30 |
+| semi, `int64` | 1 milhão × 125 mil | — | 14 | 9 |
+| inner, `utf8` | 1 milhão × 125 mil | — | 366 | 263 |
+| left, `utf8` | 1 milhão × 125 mil | — | 434 | 345 |
+| semi, `utf8` | 1 milhão × 125 mil | — | 277 | 186 |
+
+Abaixo de 65536 linhas (soma dos dois lados) roda uma tarefa só. A definição é quadrática: não foi
+medida com 1 milhão de linhas. Copiar uma coluna `utf8` custa ~200 ms por milhão de linhas
+(`StrBuf.build`, do núcleo: decodifica e confere cada string) e domina os casos de texto.
+
+**Limite conhecido:** uma chave muito repetida à direita que divida o balde com outra chave
+alonga a busca dessa outra. O resultado não muda, só o tempo.
+
+## unique e valueCounts da API por hash (provado)
+
+`df.unique` guarda as linhas que são a 1ª ocorrência de seu valor (`Chain.firsts`, `firsts_spec`),
+para qualquer schema (`toRows_unique`, `toRows_uniqueT`). Com várias tarefas, cada uma cuida de uma
+parte do espaço de hashes, então as tabelas não precisam ser fundidas. `df.valueCounts` é um
+`group_by` com `len` (`toRows_valueCounts`): kernel `groupAgg` nas chaves de largura fixa,
+`Std.HashMap` em série em `utf8`.
+
+Mesma medição provisória da seção anterior, em ms:
+
+| caso | linhas | valores | definição | 1 thread | 16 threads |
+|---|---|---|---:|---:|---:|
+| unique, `int64` | 10 mil | mil | 36 | 0,07 | 0,07 |
+| unique, `utf8` | 10 mil | mil | 175 | 1,3 | 1,2 |
+| valueCounts, `int64` | 10 mil | mil | 45 | 0,12 | 0,12 |
+| valueCounts, `utf8` | 10 mil | mil | 61 | 1,5 | 1,5 |
+| unique, `int64` | 1 milhão | 265 | — | 6,5 | 7,2 |
+| unique, `int64` | 1 milhão | 250 mil | — | 26 | 11 |
+| unique, duas `int64` | 1 milhão | 501 mil pares | — | 46 | 18 |
+| unique, `utf8` | 1 milhão | 265 | — | 106 | 56 |
+| unique, `utf8` | 1 milhão | 250 mil | — | 185 | 114 |
+| valueCounts, `int64` | 1 milhão | 265 | — | 3,8 | 0,6 |
+| valueCounts, `int64` | 1 milhão | 250 mil | — | 61 | 54 |
+| valueCounts, `utf8` | 1 milhão | 265 | — | 114 | 112 |
+| valueCounts, `utf8` | 1 milhão | 250 mil | — | 814 | 939 |
+
+`valueCounts` com muitos valores distintos quase não escala: é o `groupAgg` com muitos grupos.
+Suspeito: em `Hash.mix` (`Compute/GroupBy.lean`) as duas metades da constante terminam em `01`, e o
+xor final cancela os bits baixos, que são os que escolhem a posição na tabela. `Chain.mix` evita
+isso com uma segunda multiplicação. Falta medir o efeito em `groupAgg`.
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
