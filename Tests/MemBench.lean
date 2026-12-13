@@ -190,6 +190,36 @@ def main (args : List String) : IO UInt32 := do
       if want "sort_y" then
         let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "y" (T := T))
         report "sort_y" T ns r.nrows (dfCS r)
+    -- a API: `group_by().agg()` pelo kernel e por hash (várias chaves, agregação fora do kernel)
+    for T in ts do
+      if want "api_group_g" then
+        let (ns, r) ← timeBest reps fun k => pure <|
+          (df.groupBy ["g"]).agg aggs![sx := (col "x").sum, mx := (col "x").mean, n := len] (T + k - k)
+        report "api_group_g" T ns r.nrows (dfCS r)
+      if want "api_group_2col" then
+        let (ns, r) ← timeBest reps fun k => pure <|
+          (df.groupBy ["g"]).agg aggs![sx := (col "x").sum, my := (col "y").mean, n := len] (T + k - k)
+        report "api_group_2col" T ns r.nrows (dfCS r)
+      if want "api_group_jk" then
+        let (ns, r) ← timeBest reps fun k => pure <|
+          (df.groupBy ["jk"]).agg aggs![sx := (col "x").sum, n := len] (T + k - k)
+        report "api_group_jk" T ns r.nrows (dfCS r)
+    if want "api_group_hash" then
+      let (ns, r) ← timeBest reps fun k => pure <|
+        (df.groupBy ["g", "p"]).agg aggs![sx := (col "x").sum, n := len] (1 + k)
+      report "api_group_hash" 1 ns r.nrows (dfCS r)
+    if want "api_group_min" then
+      let (ns, r) ← timeBest reps fun k => pure <|
+        (df.groupBy ["g"]).agg aggs![mx := (col "x").max, n := len] (1 + k)
+      report "api_group_min" 1 ns r.nrows (dfCS r)
+    -- a definição executada ao pé da letra (só se pedida: é quadrática)
+    if opsArg == "api_group_def" then
+      let (ns, r) ← timeBest reps fun _ => pure <|
+        DataFrame.ofRows _ ((df.groupBy ["g"]).aggRows aggs![sx := (col "x").sum, mx := (col "x").mean, n := len])
+      report "api_group_def" 1 ns r.nrows (dfCS r)
+    if want "api_kern_jk" then
+      let (ns, r) ← timeBest reps fun k => pure <| ((df.groupAgg "jk" (df.col "x") (tmax + k - k)).map (·.ng)).getD 0
+      report "api_kern_jk" tmax ns r {}
     if want "sortspec_k" then
       let (ns, r) ← timeBest reps fun _ => pure (df.sortBy "k")
       report "sortspec_k" 1 ns r.nrows (dfCS r)

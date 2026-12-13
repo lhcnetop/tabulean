@@ -4,15 +4,15 @@
 
 ## 1. Ligar a API aos kernels rápidos (prioridade alta)
 
-Hoje a API (`Tabulean/Api`) é a **especificação executável**. `filterE`, `select` e `withColumns` já são vetorizados. Mas `group_by().agg()`, `join` e `unique` montam listas de linhas e custam O(n·g). No benchmark, os kernels de `Tabulean/Compute` (`groupAgg`, `cntSumWhere`, `topKF64`, hash join) ficam no nível do duckdb. Falta a ponte.
+Hoje a API (`Tabulean/Api`) é a **especificação executável**. `filterE`, `select` e `withColumns` já são vetorizados. `group_by().agg()` passou a usar o kernel provado em 13/dez/2026 (`Tabulean/Api/AggFast.lean`). Mas `join` e `unique` ainda montam listas de linhas. No benchmark, os kernels de `Tabulean/Compute` (`groupAgg`, `cntSumWhere`, `topKF64`, hash join) ficam no nível do duckdb. Falta a ponte.
 
 **Proposta.** A API escolhe o kernel rápido quando a forma da consulta permite e cai na referência no resto:
-- `group_by(k).agg(len, sum, mean, count, min, max)` com chave de largura fixa e valores numéricos vai para `groupAgg`;
+- **feito:** `group_by(k).agg(len, count, null_count, sum e mean de float64)` com uma chave de largura fixa vai para `groupAgg`; o resto vai para grupos por hash. Falta levar ao kernel `sum` de inteiros, `min`, `max`, várias chaves e `utf8`;
 - `filter(p).agg(sum/count/mean)` vai para `cntSumWhere`;
 - `sort(e).head(k)` vai para `topK`.
 
 **Questão de semântica a decidir.** Para trocar a referência pelo kernel com `@[csimp]`, é preciso uma prova `rápido = referência`. Em `Int64` e nas contagens isso é viável. Já a soma de `Float` do kernel é feita **em blocos** (como no polars, que também não soma em ordem sequencial), enquanto a especificação da API soma sequencialmente. Há três caminhos:
-1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Adotado em 10/dez** (`blockSumF` em `Tabulean/Api/Agg.lean`; `mem-check` confere API = `groupAgg`/`sumF64` bit a bit). Próximo passo: provar `groupAgg = spec` e trocar via `@[csimp]`.
+1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Adotado em 10/dez** (`blockSumF` em `Tabulean/Api/Agg.lean`; `mem-check` confere API = `groupAgg`/`sumF64` bit a bit). `groupAgg = spec` está provado (`build_spec`) e a troca foi feita sem `@[csimp]`: `agg` escolhe o caminho e `toRows_agg` garante as mesmas linhas.
 2. Manter a especificação sequencial e oferecer o kernel como `aggFast`, só com teste diferencial.
 3. Somas exatas de `Float` (acumulador de Kahan/Neumaier ou soma exata): mais lentas e ainda sem igualdade bit a bit com o polars.
 

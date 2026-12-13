@@ -1,4 +1,4 @@
-import Tabulean.Api.Agg
+import Tabulean.Api.AggCore
 
 /-! # Caracterização de `groupList`
 

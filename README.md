@@ -32,16 +32,16 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Parallel sums, counts and filters give the same result as their specification, whatever the number of tasks.
 - The lazy optimizer preserves the meaning of a plan.
 - The fast group-by kernel (`groupAgg`: hash table, direct addressing, parallel merge) computes its list-level specification for any number of tasks: same groups, same order, same counts, and bit-identical sums. See `build_spec` in [`Tabulean/Proof/MergeAgg.lean`](Tabulean/Proof/MergeAgg.lean). It assumes fewer than 2^31 rows and buffers that fit in the address space.
+- The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
 
 **Tested only**
 - The Parquet reader and writer and the codecs: checked against pyarrow, with edge cases and fuzzing.
 - Radix sort, hash join, top-k and the older `groupIdx` kernel: differential tests against simple list specifications.
 
-**Proof in progress:** linking the `groupAgg` specification to the API's `groupBy` for each key type, so the API can use the fast kernel.
-
 ## Known limitations
 
-- The API's `groupBy` still runs the reference version, which is quadratic. The fast kernels exist but must be called directly.
+- `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, and `sum`/`mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, several times slower.
+- `join` and `unique` in the API still run the slow reference versions.
 - Reading Parquet is still slower than polars.
 - Nested columns, `DELTA_*` encodings, decimals, INT96 and page CRC checks are not supported.
 - NaN follows polars in equality (`NaN == NaN`), but not yet in `<` and `>`.

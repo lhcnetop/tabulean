@@ -20,7 +20,7 @@ Duas coisas **não** são exclusividade nossa e não devem ser anunciadas como t
 
 Em ordem de prioridade. "Novo" = não estava no plano.
 
-1. **API usando o kernel provado.** Hoje o `group_by` da API é quadrático e o kernel rápido é chamado à parte. Falta a ponte por tipo de chave. Sem isso, o teorema não chega a quem usa a biblioteca.
+1. **API usando o kernel provado.** **Feito em 13/dez/2026** para uma chave de largura fixa com `len`, `count`, `null_count` e `sum`/`mean` de `float64`; os outros casos usam grupos por hash, também provados. Falta levar ao kernel `sum` de inteiros, `min`/`max`, várias chaves e `utf8`.
 2. **Teorema de ida e volta do Parquet** (novo): `read (write df) = .ok df`, começando por PLAIN sem compressão. O plano só prevê testes de ida e volta. lean-columnar tem apenas um exemplo com um `int32`. É o resultado mais fácil de explicar a quem não conhece Lean.
 3. **CI público** (novo como entrega): o repositório não tem nenhum workflow. Para um projeto que se vende por provas, a compilação limpa precisa ser conferível por qualquer pessoa, com checagem de axiomas e de `sorry`.
 4. **Ser instalável** (novo): dependemos de uma nightly. Faltam versão com tag, Lean estável (precisamos da 4.38; a última estável é a 4.36.0) e presença no Reservoir.

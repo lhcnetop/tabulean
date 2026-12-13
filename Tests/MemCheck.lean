@@ -283,6 +283,48 @@ def runKeys (errs : IO.Ref (Array String)) (seed n T : Nat) (h : n * 8 < USize.s
       check errs s!"API group sum = groupAgg {kc} {tag}" (bits (api.map (·.2.1)) == bits (List.ofFn g.sum.get))
       check errs s!"API group mean = groupAgg {kc} {tag}" (bits (api.map (·.2.2)) == bits (List.ofFn g.mean.get))
 
+/-! ## Os caminhos de `agg` contra a definição (`aggRows`, linha a linha)
+
+`toRows_agg` prova a igualdade; aqui se confere o código compilado, bit a bit. -/
+
+def rowBits : {σ : Schema} → Row σ → List String
+  | [], _ => []
+  | (_, t) :: _, r => (match t, r.1 with
+      | _, none => "null"
+      | .float64, some x => toString (Float.toBits x)
+      | .float32, some x => toString (Float32.toBits x)
+      | t, some x => toString (some x : Option t.Val)) :: rowBits r.2
+
+def same {κ α ρ : Schema} {σ : Schema} (errs : IO.Ref (Array String)) (tag : String) (g : GroupBy σ κ)
+    (as : Aggs σ α) [A : SAppend κ α ρ] : IO Unit := do
+  let ref := (g.aggRows as).map rowBits
+  for T in [1, 16] do
+    check errs s!"agg = aggRows {tag} T={T}" ((g.agg as T).toRows.map rowBits == ref)
+
+/-- Todos os tipos de chave, uma e várias; agregações do kernel, de fora dele e misturadas. -/
+def runPaths (errs : IO.Ref (Array String)) (seed n : Nat) (h : n * 8 < USize.size) : IO Unit := do
+  let ds := mkS seed n h
+  let dk := mkKS seed n h
+  let tag := s!"seed={seed} n={n}"
+  let asS : Aggs S _ := aggs![n := len, s := (col "b").sum, m := (col "b").mean, c := (col "b").count,
+    z := (col "a").nullCount, ca := (col "a").count, sx := ((col "b") * (lit (2.0 : Float))).sum, cb := (col "b").nullCount]
+  same errs s!"a {tag}" (ds.groupBy ["a"]) asS
+  same errs s!"c {tag}" (ds.groupBy ["c"]) asS
+  same errs s!"d {tag}" (ds.groupBy ["d"]) asS
+  same errs s!"a,d {tag}" (ds.groupBy ["a", "d"]) asS
+  same errs s!"a len {tag}" (ds.groupBy ["a"]) aggs![n := len]
+  same errs s!"a vazio {tag}" (ds.groupBy ["a"]) (.nil : Aggs S [])
+  let mix : Aggs S _ := aggs![n := len, s := (col "a").sum, lo := (col "b").min, hi := (col "c").max,
+    u := (col "c").nUnique, sd := (col "b").std, f := (col "b").first, l := (col "d").last, t := (col "b").sum]
+  same errs s!"a mistura {tag}" (ds.groupBy ["a"]) mix
+  same errs s!"d,c mistura {tag}" (ds.groupBy ["d", "c"]) mix
+  let asK : Aggs KS _ := aggs![s := (col "b").sum, n := len, m := (col "b").mean, u := (col "s").count, f := (col "f").count]
+  same errs s!"f {tag}" (dk.groupBy ["f"]) asK
+  same errs s!"g {tag}" (dk.groupBy ["g"]) asK
+  same errs s!"ts {tag}" (dk.groupBy ["ts"]) asK
+  same errs s!"s {tag}" (dk.groupBy ["s"]) asK
+  same errs s!"s,f,g,ts {tag}" (dk.groupBy ["s", "f", "g", "ts"]) asK
+
 /-- Caso fixo: `[NaN, NaN com payload, -NaN, -0.0, 0.0, nulo, 1.0]` → 4 grupos `[3, 2, 1, 1]`
 (conferido no polars 1.x/2.2). -/
 def fixedNaN (errs : IO.Ref (Array String)) : IO Unit := do
@@ -316,6 +358,13 @@ def main : IO UInt32 := do
       runKeys errs seed n 1 h.1
       runKeys errs seed n 3 h.1
   fixedNaN errs
+  for seed in [300:320] do
+    let n := if seed = 300 then 0 else rnd seed 0 98 % 300 + 1
+    if h : n * 8 < USize.size then runPaths errs seed n h
+  -- acima de `minParRows`: kernel em paralelo
+  if h : 70003 * 8 < USize.size then
+    same errs "a 70003" ((mkS 320 70003 h).groupBy ["a"]) aggs![n := len, s := (col "b").sum, m := (col "b").mean,
+      z := (col "a").nullCount, sx := ((col "b") * (lit (2.0 : Float))).sum]
   for seed in [200:201] do
     let n := 70001
     if h : n * 8 < USize.size then

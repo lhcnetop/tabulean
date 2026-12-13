@@ -20,8 +20,9 @@ O grupo da chave nula nunca entra na tabela hash: uma chave válida com os mesmo
 
 **Prova:** `Tabulean.GAggRep.build_spec` (`Tabulean/Proof/MergeAgg.lean`) diz que `GroupAgg.build`
 calcula a tabela de grupos da especificação por listas, para qualquer `T`, se `n < 2^31` e
-`128 n + 16384 < USize.size`. Falta ligar essa especificação, por tipo de chave, ao
-`group_by` da API. O `mem-check` segue comparando os dois em execução. -/
+`128 n + 16384 < USize.size`. O `group_by` da API usa este kernel (`Tabulean/Api/AggFast.lean`),
+com a igualdade provada também por tipo de chave. O `mem-check` segue comparando os dois em
+execução. -/
 
 namespace Tabulean
 open Raw
@@ -246,13 +247,13 @@ def mean (g : GroupAgg n) : Column .float64 g.ng :=
 
 end GroupAgg
 
-namespace DataFrame
-variable {σ : Schema}
+namespace Column
+variable {t : DType} {n : Nat}
 
-/-- Despacho pelo tipo da chave; `vv`/`vx` descrevem a coluna de valores. -/
-@[inline] def groupAggWith (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t]
-    (vv : Fin df.nrows → Bool) (vx : Fin df.nrows → Float) (T : Nat) : Option (GroupAgg df.nrows) :=
-  let c := df.col nm
+/-- Agrupa pela coluna `c` (despacho pelo tipo); `vv`/`vx` descrevem a coluna de valores.
+`none` para chave `utf8`. -/
+@[inline] def groupAggWith (c : Column t n) (vv : Fin n → Bool) (vx : Fin n → Float) (T : Nat) :
+    Option (GroupAgg n) :=
   match t, c.data, c.valid with
   | .bool, d, none => some (GroupAgg.build (fun i => DType.keyBool d i) (fun _ => true) vv vx T)
   | .bool, d, some v => some (GroupAgg.build (fun i => DType.keyBool d i) (fun i => v.get i) vv vx T)
@@ -268,17 +269,35 @@ variable {σ : Schema}
   | .timestamp, d, some v => some (GroupAgg.build (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
   | .utf8, _, _ => none
 
+/-- Agrupa por `c` somando a coluna `v`. -/
+def groupAggVal (c : Column t n) (v : Column .float64 n) (T : Nat) : Option (GroupAgg n) :=
+  match v.valid with
+  | none => c.groupAggWith (fun _ => true) (fun i => DType.load .float64 v.data i) T
+  | some b => c.groupAggWith (fun i => b.get i) (fun i => DType.load .float64 v.data i) T
+
+/-- Agrupa por `c` contando as linhas em que `valid` vale (`none` = todas). -/
+def groupAggValid (c : Column t n) (valid : Option (Bitmap n)) (T : Nat) : Option (GroupAgg n) :=
+  match valid with
+  | none => c.groupAggWith (fun _ => true) (fun _ => 0) T
+  | some b => c.groupAggWith (fun i => b.get i) (fun _ => 0) T
+
+/-- Agrupa por `c` contando só as linhas. -/
+def groupAggLen (c : Column t n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith (fun _ => false) (fun _ => 0) T
+
+end Column
+
+namespace DataFrame
+variable {σ : Schema}
+
 /-- `group_by(nm).agg(len, sum(v), count(v), mean(v))` numa passada. `none` para chave utf8. -/
 def groupAgg (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (v : Column .float64 df.nrows)
-    (T : Nat := 1) : Option (GroupAgg df.nrows) :=
-  match v.valid with
-  | none => df.groupAggWith nm (fun _ => true) (fun i => DType.load .float64 v.data i) T
-  | some b => df.groupAggWith nm (fun i => b.get i) (fun i => DType.load .float64 v.data i) T
+    (T : Nat := 1) : Option (GroupAgg df.nrows) := (df.col nm).groupAggVal v T
 
 /-- `group_by(nm).len()` numa passada. -/
 def groupLen (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (T : Nat := 1) :
     Option (GroupAgg df.nrows) :=
-  df.groupAggWith nm (fun _ => false) (fun _ => 0) T
+  (df.col nm).groupAggLen T
 
 end DataFrame
 end Tabulean
