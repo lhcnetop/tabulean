@@ -104,4 +104,5 @@ def main():
     r = subprocess.run([sys.executable, "-I", "-c", code, path], env=env, capture_output=True, text=True)
     print(f"polars 1 thread: {r.stdout.strip()} ms {r.stderr.strip()[-200:]}")
 
-main()
+if __name__ == "__main__":
+    main()
