@@ -56,3 +56,6 @@ lean_exe «zstd-prof» where
 
 lean_exe «parquet-seletivo» where
   root := `Tests.ParquetSeletivo
+
+lean_exe «execucao» where
+  root := `Tests.Execucao
