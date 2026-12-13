@@ -30,6 +30,7 @@ First public version.
 - `unique` and `valueCounts` by hash give the rows of their definition (`toRows_unique`, `toRows_valueCounts`). ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `concat` gives the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`). Writing does not fail when column names are distinct (`writeBytes_eq`). ([#9](https://github.com/lhcnetop/tabulean/pull/9))
 - Parquet page headers and the file footer are read back as written by the Thrift decoder (`pageHeader_roundtrip`, `fileMeta_roundtrip`). This does not yet cover the column data or how the reader uses the fields. ([#6](https://github.com/lhcnetop/tabulean/pull/6))
+- Writing a dataframe to Parquet and reading it back gives the same dataframe (`readBytes_writeBytes`, `read_write`), for `int32`, `int64`, `float32`, `float64` and `timestamp` columns without nulls, written with no dictionary and no compression. The default write options use both, so they are not covered yet. ([#26](https://github.com/lhcnetop/tabulean/pull/26))
 - Parallel sums, counts and filters do not depend on the number of tasks. The lazy optimizer preserves the meaning of a plan.
 - The exact bytes of a written Parquet file (`writeRaw_eq`), and that the reader gets from its footer the row count, the columns, and the position and statistics of each column chunk (`readFooter_writeRaw`), within size limits. It does not yet cover the values. ([#20](https://github.com/lhcnetop/tabulean/pull/20))
 
