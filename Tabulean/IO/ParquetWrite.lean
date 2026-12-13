@@ -263,33 +263,35 @@ def fileMetaFields (cols : Array RawCol) (n : Nat) (rgs : Array W) : Array (Nat 
     (6, .str "tabulean (Lean 4) parquet writer"),
     (7, .list 12 (cols.map fun _ => .struct #[(1, .empty)]))]
 
-/-- Serializa colunas já extraídas (`n` linhas). -/
-def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray := Id.run do
-  let rg := max 8 (o.rowGroupRows / 8 * 8)
-  let groups := pageBounds rg 0 n
-  -- todos os chunks, em paralelo
+/-- Todos os chunks (row group × coluna), em paralelo. -/
+def encodeGroups (cols : Array RawCol) (groups : Array (Nat × Nat)) (o : WriteOpts) : Array (Array ChunkOut) :=
   let tasks : Array (Array (Task ChunkOut)) := groups.map fun (a, b) =>
     cols.map fun c =>
       if o.parallel then Task.spawn fun _ => encodeChunk o c a b
       else .pure (encodeChunk o c a b)
-  let chunks : Array (Array ChunkOut) := tasks.map (·.map Task.get)
-  -- metadados (offsets) primeiro; depois um único buffer do tamanho exato
-  let mut pos := 4
-  let mut rgs : Array W := #[]
-  for h : g in [0:groups.size] do
-    let (a, b) := groups[g]
-    let mut ccs : Array W := #[]
-    let start := pos
-    let mut tot := 0
-    for h2 : j in [0:cols.size] do
-      let ch := (chunks[g]!)[j]!
-      ccs := ccs.push (columnChunk cols[j] o.codec ch pos)
-      tot := tot + ch.usize
-      pos := pos + ch.size
-    rgs := rgs.push (rowGroupW ccs tot (b - a) start (pos - start) g)
-  let fmd := W.encode (.struct (fileMetaFields cols n rgs))
+  tasks.map (·.map Task.get)
+
+/-- Metadados dos chunks de um row group, gravados em sequência a partir de `pos`. Devolve também a
+posição final e o total descomprimido. -/
+def chunkMetas (codec : Codec) : List (RawCol × ChunkOut) → (pos tot : Nat) → Array W → Array W × Nat × Nat
+  | [], pos, tot, acc => (acc, pos, tot)
+  | (c, ch) :: rest, pos, tot, acc =>
+    chunkMetas codec rest (pos + ch.size) (tot + ch.usize) (acc.push (columnChunk c codec ch pos))
+
+/-- Metadados dos row groups (linhas `[a, b)` e chunks), o primeiro com ordem `g` e início `pos`.
+Devolve também a posição final. -/
+def groupMetas (cols : Array RawCol) (codec : Codec) :
+    List ((Nat × Nat) × Array ChunkOut) → (g pos : Nat) → Array W → Array W × Nat
+  | [], _, pos, acc => (acc, pos)
+  | ((a, b), chs) :: rest, g, pos, acc =>
+    let (ccs, stop, tot) := chunkMetas codec (cols.zip chs).toList pos 0 #[]
+    groupMetas cols codec rest (g + 1) stop (acc.push (rowGroupW ccs tot (b - a) pos (stop - pos) g))
+
+/-- O arquivo: "PAR1", os pedaços dos chunks, o rodapé, seu tamanho e "PAR1", num único buffer do
+tamanho exato (`size`). -/
+def assemble (chunks : Array (Array ChunkOut)) (fmd : ByteArray) (size : Nat) : ByteArray := Id.run do
   let magic := "PAR1".toUTF8
-  let mut out := ByteArray.replicate (pos + fmd.size + 8) 0
+  let mut out := ByteArray.replicate size 0
   out := magic.copySlice 0 out 0 4 false
   let mut q := 4
   for cs in chunks do
@@ -301,6 +303,15 @@ def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray :
   out := wr32 out (q + fmd.size) fmd.size.toUInt32
   out := magic.copySlice 0 out (q + fmd.size + 4) 4 false
   return out
+
+/-- Serializa colunas já extraídas (`n` linhas). -/
+def writeRaw (cols : Array RawCol) (n : Nat) (o : WriteOpts := {}) : ByteArray :=
+  let groups := pageBounds (max 8 (o.rowGroupRows / 8 * 8)) 0 n
+  let chunks := encodeGroups cols groups o
+  -- metadados (offsets) primeiro; depois um único buffer do tamanho exato
+  let (rgs, pos) := groupMetas cols o.codec (groups.zip chunks).toList 0 4 #[]
+  let fmd := W.encode (.struct (fileMetaFields cols n rgs))
+  assemble chunks fmd (pos + fmd.size + 8)
 
 /-- Serializa `df`. Nomes de coluna repetidos são erro: o leitor acha colunas pelo nome, e a
 segunda se perderia (o polars também não aceita). -/
