@@ -1,5 +1,7 @@
 # Nomes para a lib
 
+> **Atualização (13/dez/2026):** o repositório foi publicado como **Narvalean** (Narval + Lean). O namespace do código continua `Frame`. O texto abaixo é o levantamento original.
+
 Verificação rápida feita em 10/dez/2026 com a busca de repositórios do GitHub (`gh api search/repositories`). Não é uma busca de marca registrada. Antes de publicar, convém checar também o Reservoir (Lean), o PyPI e o crates.io.
 
 | Nome | Ideia | Conflitos encontrados |

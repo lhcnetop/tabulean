@@ -4,7 +4,7 @@
 # Uso (dentro de frame/): PY=caminho/do/python scripts/check.sh [--rapido]
 set -euo pipefail
 PY=${PY:-python}
-D=../bench/data
+D=${BENCH_DATA:-../bench/data}   # Parquets do NY TLC (não versionados)
 T=$(mktemp -d)
 B=.lake/build/bin
 lake build 2>&1 | grep -E "error|Build completed" | grep -v "^warning"

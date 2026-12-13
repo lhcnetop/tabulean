@@ -1,59 +1,66 @@
-# frame: dataframes 100% Lean com layout Arrow (protótipo M1)
+# Narvalean
 
-Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`. A lib usa `ByteArray.ugetUInt32LE`/… da 4.38.
-Arquitetura e roadmap: [../arquitetura-dataframes.md](../arquitetura-dataframes.md).
+Typed dataframes in pure Lean 4: Arrow memory layout, Parquet reader and writer, a polars-style API, and theorems about the data and the pipelines.
 
-```
-lake build && lake build frame-tests && .lake/build/bin/frame-tests
-```
-
-## Módulos
-
-| Módulo | Conteúdo | Lemas-chave (sem `sorry`, axiomas padrão) |
-|---|---|---|
-| `Frame.Word` | leitura e escrita LE de palavras de 32/64 bits em `ByteArray` | `read_write_self`, `read_write_ne`, `reassemble_UInt32/64` |
-| `Frame.Buf` | buffer de `n` palavras (values buffer); `ofFn`, `gather` | `get_ofFn`, `get_gather` |
-| `Frame.Bitmap` | bitmap LSB (validade Arrow / bool) | `get_ofFn`, `get_gather` |
-| `Frame.Column` | `DType`, `Column t n` (dados + validade); denotação `get : Fin n → Option t.Val` | `get_gather`, `get_ofFn`, `load_build` |
-| `Frame.DataFrame` | `DataFrame σ` (schema no tipo), `Row σ`, `HasCol` (nome checado na compilação), `take`, `filter` | **`toRows_filter`**, `row_take`, `row_get` |
-| `Frame.Thrift` | Thrift compact protocol genérico e total (footer e cabeçalhos de página) | — |
-| `Frame.Parquet` | leitor Parquet: PLAIN/dicionário/RLE-bool, páginas V1/V2, nulos (maxDef ≤ 1), snappy em Lean puro, uma `Task` por coluna; `Parquet.read σ path` valida nomes e tipos contra `σ` | — (decodificação total, sem `partial`; erros viram `Except`) |
-| `Frame.IO.*`, `Frame.Utf8`, `Frame.Timestamp` | I/O: GZIP/ZSTD/snappy em Lean puro, leitor e **escritor** Parquet, tipos utf8/float32/timestamp — ver [NOTAS-io.md](NOTAS-io.md) | `StrBuf.load_build`, `Bytes.fits` |
-| `Frame.Ops` | `empty`, `withColumn`, `withArray`, `head`, `sortBy` (estável, nulos por último), `map`, `zipWith`, `show'` | `get_map` |
-
-## API (frente "API", `Frame.Api`)
-
-Usamos um modelo polars-like tipado, com expressões `Expr σ t` com denotação; `select`/`withColumns`/`filterE`/`sort`/`groupBy().agg`/`join`; um LazyFrame (`Plan`) com otimizador provado; e dados checados (`Checked`, `AllRows`).
-Decisão: [docs/API-decisao.md](docs/API-decisao.md). Notas, teoremas e pontos de ligação: [NOTAS-api.md](NOTAS-api.md). Nomes: [docs/nomes.md](docs/nomes.md).
+> **Status: early work in progress.** The API is unstable, the Lean namespace is still `Frame`, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
 
 ```lean
 (df.filterE (col "fare_amount" >. 10.0 &&& col "passenger_count" >=. 2)).sort [desc (col "fare_amount")]
 (df.groupBy ["PULocationID"]).agg aggs![s := (col "fare_amount").sum, n := len]
 ```
 
-## Estado e próximos passos
+## What is here
 
-- [x] M1 núcleo: tipos, buffers, colunas, dataframe tipado, filtro com especificação provada.
-- [ ] Desempenho M1: `filter` 48 ms e `sortBy` 481 ms em 1M linhas. Ainda é ingênuo (`Option` por elemento, `List.mergeSort`). O plano:
-  - versões rápidas com contadores `USize`, ligadas às versões de especificação por `@[csimp]` (troca provada, sem `implemented_by`);
-  - radix sort para inteiros.
-- [x] M2 (parcial) Parquet leitura: 5 variantes geradas pelo pyarrow (sem compressão/snappy, V1/V2, PLAIN/dicionário, vários row groups, 4 tipos com nulos) dão **checksums idênticos** aos do pyarrow, incluindo uma soma ponderada pela posição que detecta linhas trocadas. Para rodar: `lake build parquet-check && .lake/build/bin/parquet-check testdata/*.parquet` e compare com `scripts/ref_stats.py`.
-  - Desempenho, 200k linhas × 4 colunas (melhor de 5 a 7 execuções):
+- **Columns and dataframes.** `DataFrame σ` carries its schema in the type, so column names and types are checked at compile time. Buffers follow the Arrow layout (values, validity bitmap, string offsets).
+- **Parquet.** Reader and writer for flat tables, with Snappy, GZIP and ZSTD decompression written in Lean. There is no FFI and no C. `parquet_schema%` reads a file's schema at compile time.
+- **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `groupBy`/`agg`, `join`, and a small lazy plan with a proved optimizer.
+- **Parallel kernels.** Filter, aggregation, radix sort, hash group-by and hash join.
 
-    | arquivo | Lean 1 thread | Lean paralelo | pyarrow 1 thread | pyarrow multi-thread |
-    |---|---|---|---|---|
-    | plain, sem compressão, V1 | 3,7 ms | **1,4 ms** | 2,3 ms | 1,1 ms |
-    | plain, snappy, V2 | 10,5 ms | 4,3 ms | 3,6 ms | 1,4 ms |
-    | dicionário, sem compressão, V1 | 6,7 ms | 6,6 ms | 2,7 ms | 1,2 ms |
-    | dicionário, snappy, V1 | 10,3 ms | 10,2 ms | 3,7 ms | 1,4 ms |
-    | dicionário, snappy, V2, 7 row groups | 12,5 ms | 5,7 ms | ~1–4 ms | 1,0 ms |
+## What is proved, and what is only tested
 
-  - Por coluna, em `plain_none`: `id` int64 sem nulos leva **89 µs**, contra 327 µs no pyarrow, porque é só memcpy. Colunas com 5–10% de nulos ficam ~2,5× atrás (scatter linha a linha).
-  - O snappy roda a ~470 MB/s, ~3× atrás do C, com aritmética `Nat` por token.
-  - Pendências:
-    - Por que o paralelo não ganha nos arquivos de dicionário V1? Investigar.
-    - Paralelizar por row group.
-    - Usar contadores `USize` no snappy e no scatter.
-    - Portar o kernel provado do spike para o gather de dicionário.
-- [ ] M2 restante: utf8/BYTE_ARRAY, FLOAT, INT96/timestamps, DELTA_*, gzip/zstd, colunas aninhadas, pushdown por estatísticas.
-- [ ] `utf8`, `select`, `groupBy`/`agg`, `join`.
+There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the library.
+
+**Proved**
+- Read-after-write laws for the byte buffers, and the meaning of `filter`, `take` and the API verbs on rows.
+- Parallel sums, counts and filters give the same result as their specification, whatever the number of tasks.
+- The lazy optimizer preserves the meaning of a plan.
+
+**Tested only**
+- The Parquet reader and writer and the codecs: checked against pyarrow, with edge cases and fuzzing.
+- Radix sort, hash join and the hash group-by kernels: differential tests against simple list specifications.
+
+**Proof in progress:** that the fast group-by kernel (`groupAgg`) equals the API specification. The list-level model, float bit round trip and linear-probing invariant are done, in [`Frame/Proof`](Frame/Proof) and [`Frame/Api/GroupSpec.lean`](Frame/Api/GroupSpec.lean). The link to the actual `ByteArray` code is not done yet.
+
+## Known limitations
+
+- The API's `groupBy` still runs the reference version, which is quadratic. The fast kernels exist but must be called directly.
+- Reading Parquet is still slower than polars.
+- Nested columns, `DELTA_*` encodings, decimals, INT96 and page CRC checks are not supported.
+- NaN follows polars in equality (`NaN == NaN`), but not yet in `<` and `>`.
+
+## Build and test
+
+The toolchain is pinned in [`lean-toolchain`](lean-toolchain) (a Lean 4 nightly). There are no Lake dependencies.
+
+```bash
+lake build
+lake build frame-tests mem-check
+.lake/build/bin/frame-tests
+.lake/build/bin/mem-check      # differential tests, takes a few minutes
+```
+
+`scripts/check.sh` runs the full suite, including the comparisons with pyarrow and polars. It needs Python with `pyarrow` and `polars`, and the NYC TLC yellow taxi files in the folder given by `BENCH_DATA` (not included here).
+
+## Related work
+
+- [lean-columnar](https://github.com/tripp-smith/lean-columnar): Parquet reader and writer for Lean 4, with optional native codecs, plus Avro, ORC and Arrow IPC readers.
+- [lean-arrow](https://github.com/co-dh/lean-arrow): Arrow columns and tables in Lean 4, with C++ code.
+- [lean-zip](https://github.com/kim-em/lean-zip) and [lean-zstd](https://github.com/kim-em/lean-zstd): DEFLATE and Zstandard in Lean with formal correctness proofs. The codecs here are separate code and are not verified.
+
+## Notes (in Portuguese)
+
+[API](NOTAS-api.md) · [I/O and codecs](NOTAS-io.md) · [Kernels](NOTAS-mem.md) · [API decision](docs/API-decisao.md)
+
+## Authorship and license
+
+By [lhcnetop](https://github.com/lhcnetop), developed with Claude Code. Licensed under [Apache-2.0](LICENSE).
