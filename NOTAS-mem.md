@@ -288,20 +288,19 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 
 * Inteiros: o valor com `2^63` somado fica na ordem sem sinal, e o kernel guarda o maior. O mínimo
   guarda os bits invertidos, então o par zero serve de vazio nos dois casos.
-* `float64`: a definição usa o `<` de IEEE em sequência. Um `NaN` no começo do grupo fica até o fim;
-  um `NaN` depois é ignorado; entre `-0.0` e `0.0` fica o primeiro. Um bloco não sabe se começa o
-  grupo, então guarda o melhor valor que não é `NaN` e se o primeiro era `NaN`. Com isso a fusão é
-  associativa (`pickF_assoc`, com a ordem de `Float` tirada do modelo lógico do Lean).
-* A tabela de `min`/`max` de `float64` não conta os não nulos: `count` da mesma coluna faz outra passada.
+* `float64`: a ordem é a do polars (`Proof/FloatOrder.lean`), com `NaN` pior que qualquer valor tanto
+  no `min` quanto no `max`; entre `-0.0` e `0.0` fica o primeiro. É uma ordem fraca, então escolher o
+  melhor é associativo (`pickF_assoc`). O par guarda os bits invertidos: o zero inicial é um `NaN`,
+  que perde de todos, e a 2ª palavra conta os não nulos como nas outras operações.
 
 Mesma medição provisória da seção anterior, em ms:
 
 | agregação | grupos | antes | 1 thread | 16 threads |
 |---|---:|---:|---:|---:|
 | `max` de `int64` | 265 | 88 | 6,4 | 0,9 |
-| `max` de `float64` (com nulos) | 265 | 113 | 8,6 | 1,1 |
+| `max` de `float64` (com nulos) | 265 | 113 | 8,0 | 1,0 |
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
-| `max` de `float64` (com nulos) | 125 mil | 242 | 55 | 33 |
+| `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
 
 ## Dívidas de prova
 

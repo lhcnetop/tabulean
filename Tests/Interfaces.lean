@@ -106,6 +106,14 @@ def checkCol (nome : String) {nm : String} {t : DType} (df : DataFrame [(nm, t)]
   unless col1 df == esperado do IO.println s!"       veio {col1 df}"
   check nome (col1 df == esperado)
 
+/-- Soma de verificação das minúsculas de todos os caracteres. O valor esperado foi calculado com o
+`str.to_lowercase` do polars (só `İ`, que lá vira dois caracteres, foi trocado por `i`). -/
+def somaMinusculas : UInt64 := Id.run do
+  let mut h : UInt64 := 0
+  for n in [0:0x110000] do
+    if n < 0xD800 || 0xE000 ≤ n then h := h * 31 + (lowerChar (Char.ofNat n)).val.toUInt64
+  return h
+
 def texto : IO Bool := do
   let mut ok := true
   ok := (← checkCol "str.lenChars" (ds.select sel![n := (col "s").str.lenChars])
@@ -132,6 +140,10 @@ def texto : IO Bool := do
     (-4, some 2, ["Aç", "Σ ", "", "null", "a", "a", "Éa"])]
   for (o, n, e) in fatias do
     ok := (← checkCol s!"str.slice {o} {n}" (ds.select sel![f := (col "s").str.slice o n]) e) && ok
+  -- no polars, `Σ` no fim da palavra vira `ς` e `İ` vira dois caracteres
+  ok := (← checkCol "str.toLowercase" (ds.select sel![m := (col "s").str.toLowercase])
+    ["ação", "ß i σ ασ", "", "null", "a.c", "abc", "éa😀b"]) && ok
+  ok := (← check "toLowercase em todos os caracteres" (somaMinusculas == 12519783090209140203)) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
     ["false", "false", "false", "null", "true", "false", "false"]) && ok
   ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])
@@ -282,6 +294,7 @@ def janelas : IO Bool := do
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
 #print axioms StrExpr.eval_slice
+#print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
 #print axioms Timestamp.days_hour_datetime
 
