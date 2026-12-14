@@ -1,5 +1,6 @@
 import Tabulean.Api.Partition
 import Tabulean.Api.Take
+import Tabulean.Compute.Shift
 
 /-! # Janelas em buffers
 
@@ -213,6 +214,10 @@ structure WinKern {t u : DType} (f : List (Option t.Val × Nat) → List (Option
   run : {n : Nat} → (Unit → Column t n) → Parts n → n * 8 < USize.size → Nat → Option (Column u n)
   ok : ∀ {n : Nat} (c : Unit → Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) (out : Column u n), run c p h T = some out →
     ∀ i, out.get i = ((f ((p.rows i).map fun r => ((c ()).get r, r.val)))[(p.before i).length]?).join
+  /-- A janela sobre o frame todo, sem numeração. `none`: usa `run`. -/
+  one : {n : Nat} → (Unit → Column t n) → n * 8 < USize.size → Nat → Option (Column u n) := fun _ _ _ => none
+  oneOk : ∀ {n : Nat} (c : Unit → Column t n) (h : n * 8 < USize.size) (T : Nat) (out : Column u n), one c h T = some out →
+    ∀ i, out.get i = ((f ((List.finRange n).map fun r => ((c ()).get r, r.val)))[i.val]?).join := by intro _ _ _ _ _ e; cases e
 
 namespace WinKern
 
@@ -572,9 +577,26 @@ theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts 
     · rw [List.getElem?_eq_none (by rw [List.length_map]; omega)]; rfl
     · rfl
 
+/-- O deslocamento do frame todo, por cópia de bytes. -/
+theorem get_shiftOne {t : DType} (k : Int) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i : Fin n) :
+    (c.shiftWin k.toNat (-k).toNat 0 n h).get i = if 0 ≤ (i.val : Int) - k then (((List.finRange n).map c.get)[((i.val : Int) - k).toNat]?).join else none := by
+  rw [Column.get_shiftWin]
+  simp only [Nat.mul_zero, Nat.zero_add]
+  by_cases hq : 0 ≤ (i.val : Int) - k
+  · have e1 : ((i.val : Int) - k).toNat = i.val + (-k).toNat - k.toNat := by omega
+    rw [ite_eq_left hq, e1, List.getElem?_map]
+    by_cases hv : i.val + (-k).toNat - k.toNat < n
+    · rw [dite_eq_left ⟨by omega, hv⟩, List.getElem?_eq_getElem (by simpa using hv)]; simp
+    · rw [dite_eq_right (by omega), List.getElem?_eq_none (by simpa using hv)]; rfl
+  · rw [ite_eq_right hq, dite_eq_right (by omega)]
+
 def shift {t : DType} (k : Int) : WinKern (t := t) (u := t) (fun vs => shiftList k (vs.map (·.1))) where
   run c := shiftRun k (c ())
   ok c p h T out e i := shiftRun_ok k (c ()) p h T out e i
+  one {n} c h _ := some ((c ()).shiftWin k.toNat (-k).toNat 0 n h)
+  oneOk c h _ out e i := by
+    cases e
+    rw [List.map_map, getElem?_shiftList _ _ _ (by simp), get_shiftOne]; rfl
 
 /-! ### Qualquer função, pelas listas -/
 

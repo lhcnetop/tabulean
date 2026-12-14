@@ -106,7 +106,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Parquet files from other tools, including the `DELTA_BINARY_PACKED`, `DELTA_LENGTH_BYTE_ARRAY`, `DELTA_BYTE_ARRAY` and `BYTE_STREAM_SPLIT` encodings, and files written here when read by other tools; and reading GZIP and ZSTD data compressed by other tools: checked against pyarrow, with edge cases and fuzzing.
 - `dt.truncate` by month, quarter and year.
 - That the results are those of polars, including how `round` treats halves and the Unicode tables of `toLowercase` and `toUppercase`: compared with polars 2.2.0.
-- The low-level radix sort `sortByFast`, the `topKF64` kernel (the API's `topK` does not use it), the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
+- The low-level radix sort `sortByFast`, the `topKF64` kernel (the API's `topK` does not use it), and the older `groupIdx` kernel: differential tests against simple list specifications.
 
 ## Known limitations
 

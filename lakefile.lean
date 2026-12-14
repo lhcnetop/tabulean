@@ -46,6 +46,9 @@ lean_exe «kern-prof» where
 lean_exe «snappy-check» where
   root := `Tests.SnappyCheck
 
+lean_exe «zstd-check» where
+  root := `Tests.ZstdCheck
+
 lean_exe «parquet-copy» where
   root := `Tests.ParquetCopy
 
@@ -67,8 +70,18 @@ lean_exe «execucao» where
 lean_exe «concat-teste» where
   root := `Tests.Concat
 
+-- modelo de custo do estudo de GPU (`docs/gpu.md`): só provas, fora da biblioteca
+lean_lib «gpu-custo» where
+  roots := #[`Tests.GpuCusto]
+
+lean_exe «gpu-perfil» where
+  root := `Tests.GpuPerfil
+
 lean_exe «taxi-example» where
   root := `Examples.Taxi
 
 lean_exe «api-bench» where
   root := `Tests.ApiBench
+
+lean_exe «conc-bench» where
+  root := `Tests.ConcBench

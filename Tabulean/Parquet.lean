@@ -275,7 +275,10 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
   | 0 => if b - a < n then .error "página sem compressão menor que o declarado" else .ok (bs, a, a + n)
   | 1 => (IO.Snappy.decompress bs a b (some n)).map fun o => (o, 0, o.size)
   | 2 => (IO.Inflate.gunzip bs a b n).map fun o => (o, 0, o.size)
-  | 6 => (IO.Zstd.decompress bs a b n).map fun o => (o, 0, o.size)
+  | 6 =>
+    -- numa cópia da página: assim a leitura não depende do que vem depois dela no arquivo
+    let z := bs.extract a b
+    (IO.Zstd.decompress z 0 z.size n).map fun o => (o, 0, o.size)
   | c => .error s!"codec não suportado ainda: {c} (suportados: UNCOMPRESSED, SNAPPY, GZIP, ZSTD)"
 
 /-! ## Dicionário e fragmentos -/

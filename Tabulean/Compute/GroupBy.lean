@@ -1,24 +1,23 @@
 import Tabulean.Compute.Sort
 import Tabulean.Compute.Agg
 
-/-! GroupBy por hash + agregações por grupo.
+/-! Agrupamento por hash (`GroupIdx`).
 
-Fase 1 (`GroupIdx`): cada linha recebe um id de grupo (`gids`, `UInt32`); grupos são
-numerados por **ordem de primeira aparição** (determinístico, igual com 1 ou N threads), e
-`first[g]` é a linha da primeira ocorrência (a coluna-chave do resultado é um `gather` por
-`first`, para qualquer tipo de chave). Nulos formam um grupo próprio (como polars).
+Cada linha recebe um id de grupo (`gids`, `UInt32`); grupos são numerados por **ordem de primeira
+aparição** (determinístico, igual com 1 ou N threads), e `first[g]` é a linha da primeira ocorrência
+(a coluna-chave do resultado é um `gather` por `first`, para qualquer tipo de chave). Nulos formam um
+grupo próprio (como polars).
 * Chaves com faixa pequena (`max - min < 2^20`): endereçamento direto (`slot = k - min`).
 * Caso geral: tabela hash aberta (sondagem linear) em `ByteArray`, crescendo ×2 a 50%.
 * Paralelo: cada tarefa agrupa um bloco de linhas (tabela local); as tabelas locais são
   fundidas em ordem de bloco (preserva a ordem de primeira aparição) e os ids locais
   remapeados para globais.
 
-Fase 2: somas/contagens/médias/mín/máx por grupo; em paralelo, cada tarefa acumula um bloco
-de linhas e as parciais são somadas em ordem de bloco.
+As agregações por grupo estão em `GroupAgg.lean`.
 
-**Dívida de prova**: não há teorema ligando estes kernels à especificação por listas
-(`groupSpec` em `Tests/MemCheck.lean`); há teste diferencial contra ela e checksum contra
-polars/pyarrow no benchmark. -/
+**Dívida de prova**: não há teorema ligando `GroupIdx.build` à especificação por listas (`groupSpec` em
+`Tests/MemCheck.lean`); há teste diferencial contra ela. A API só usa o resultado depois de conferi-lo
+durante a execução (`Api/GroupCode.lean`). -/
 
 namespace Tabulean
 open Raw
@@ -294,137 +293,6 @@ variable {n : Nat}
 /-- Coluna-chave do resultado (valor da primeira ocorrência de cada grupo). -/
 def keys {t : DType} (g : GroupIdx n) (c : Column t n) : Column t g.ng :=
   c.gather (g.firstRow) g.small
-
-/-- Buffer de acumuladores → coluna densa de `ng` valores de 64 bits. -/
-@[inline] def toBuf64 (g : GroupIdx n) (acc : ByteArray) : Buf UInt64 g.ng :=
-  if h : acc.size = g.ng * 8 ∧ acc.size < USize.size then ⟨acc, h.1, h.2⟩
-  else Buf.ofFn g.ng (fun _ => 0) g.small
-
-/-- Laço de acumulação sobre linhas `[i, hi)`: `step acc gid i`. -/
-@[specialize] def accLoop (step : ByteArray → USize → Fin n → ByteArray) (gids : ByteArray)
-    (i hi : USize) (hhi : hi.toNat ≤ n) (acc : ByteArray) : ByteArray :=
-  if h : i < hi then
-    have hi' : i.toNat < n := Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi
-    accLoop step gids (i + 1) hi hhi (step acc (rd32 gids i).toUSize ⟨i.toNat, hi'⟩)
-  else acc
-termination_by n - i.toNat
-decreasing_by rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega
-
-/-- Acumula em `T` blocos de linhas e combina as parciais (em ordem) com `comb`. -/
-@[specialize] def accumulate (g : GroupIdx n) (step : ByteArray → USize → Fin n → ByteArray)
-    (init : ByteArray) (comb : ByteArray → ByteArray → USize → ByteArray) (T : Nat) : ByteArray :=
-  if h : n < USize.size then
-    let nU := USize.ofNat n
-    have hn : nU.toNat ≤ n := Nat.le_of_eq (USize.toNat_ofNat_of_lt' h)
-    if T ≤ 1 || n < 2 * blockSize || g.ng * T > n then
-      accLoop step g.gids 0 nU hn init
-    else
-      let parts := (List.range T).toArray.map fun t =>
-        let lo := USize.ofNat (t * n / T)
-        let hi := USize.ofNat ((t + 1) * n / T)
-        Task.spawn fun _ => if hhi : hi.toNat ≤ n then accLoop step g.gids lo hi hhi init else init
-      parts.foldl (fun acc tk => combAll comb acc tk.get 0 (USize.ofNat g.ng)) init
-  else init
-where
-  combAll (comb : ByteArray → ByteArray → USize → ByteArray) (acc part : ByteArray) (j m : USize) : ByteArray :=
-    if j < m then combAll comb (comb acc part j) part (j + 1) m else acc
-  termination_by m.toNat - j.toNat
-  decreasing_by
-    have h : j < m := by assumption
-    rw [usize_toNat_succ j m h]; have := USize.lt_iff_toNat_lt.mp h; omega
-
-@[inline] def addU64 (acc part : ByteArray) (j : USize) : ByteArray := wr64 acc j (rd64 acc j + rd64 part j)
-@[inline] def addF64 (acc part : ByteArray) (j : USize) : ByteArray :=
-  wr64 acc j (Float.toBits (Float.ofBits (rd64 acc j) + Float.ofBits (rd64 part j)))
-
-/-- Número de linhas por grupo (`pl.len()`). -/
-def size (g : GroupIdx n) (T : Nat := 1) : Column .int64 g.ng :=
-  { data := g.toBuf64 (g.accumulate (fun acc gi _ => wr64 acc gi (rd64 acc gi + 1)) (zeros64 g.ng) addU64 T),
-    valid := none }
-
-/-- Soma por grupo (nulos ignorados; grupo sem válidos soma 0). -/
-def sumI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .int64 g.ng :=
-  let acc := match c.valid with
-    | none => g.accumulate (fun acc gi i => wr64 acc gi (rd64 acc gi + Buf.get c.data i)) (zeros64 g.ng) addU64 T
-    | some v => g.accumulate (fun acc gi i => if v.get i then wr64 acc gi (rd64 acc gi + Buf.get c.data i) else acc)
-        (zeros64 g.ng) addU64 T
-  { data := g.toBuf64 acc, valid := none }
-
-/-- Soma de `Float` por grupo. Com `T > 1` as parciais por bloco são somadas em ordem. -/
-def sumF64 (g : GroupIdx n) (c : Column .float64 n) (T : Nat := 1) : Column .float64 g.ng :=
-  let acc := match c.valid with
-    | none => g.accumulate (fun acc gi i =>
-        wr64 acc gi (Float.toBits (Float.ofBits (rd64 acc gi) + Float.ofBits (Buf.get c.data i)))) (zeros64 g.ng) addF64 T
-    | some v => g.accumulate (fun acc gi i => if v.get i then
-        wr64 acc gi (Float.toBits (Float.ofBits (rd64 acc gi) + Float.ofBits (Buf.get c.data i))) else acc)
-        (zeros64 g.ng) addF64 T
-  { data := g.toBuf64 acc, valid := none }
-
-/-- Número de valores não nulos por grupo. -/
-def countValid {t : DType} (g : GroupIdx n) (c : Column t n) (T : Nat := 1) : Column .int64 g.ng :=
-  match c.valid with
-  | none => g.size T
-  | some v =>
-    { data := g.toBuf64 (g.accumulate (fun acc gi i => if v.get i then wr64 acc gi (rd64 acc gi + 1) else acc)
-        (zeros64 g.ng) addU64 T), valid := none }
-
-/-- Média por grupo (nula se o grupo não tem valores válidos). -/
-def meanF64 (g : GroupIdx n) (c : Column .float64 n) (T : Nat := 1) : Column .float64 g.ng :=
-  let s := g.sumF64 c T
-  let k := g.countValid c T
-  Column.ofFn g.ng (fun j =>
-    let kj := Buf.get k.data j
-    if kj == 0 then none else some (Float.ofBits (Buf.get s.data j) / kj.toFloat)) g.small
-
-/-- Média de uma coluna `Int64` por grupo. -/
-def meanI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .float64 g.ng :=
-  let s := g.sumI64 c T
-  let k := g.countValid c T
-  Column.ofFn g.ng (fun j =>
-    let kj := Buf.get k.data j
-    if kj == 0 then none else some ((Buf.get s.data j).toInt64.toFloat / kj.toFloat)) g.small
-
-/-- Buffer de `ng` palavras iguais a `v`. -/
-@[inline] def fill64 (g : GroupIdx n) (v : UInt64) : ByteArray := (Buf.ofFn (α := UInt64) g.ng (fun _ => v) g.small).bytes
-
-@[inline] def minF (a b : Float) : Float := if b < a then b else a
-@[inline] def maxF (a b : Float) : Float := if a < b then b else a
-
-/-- Mínimo/máximo de `Float` por grupo (nulo se o grupo não tem válidos). -/
-def minmaxF64 (g : GroupIdx n) (c : Column .float64 n) (isMax : Bool) (T : Nat := 1) : Column .float64 g.ng :=
-  let sent : Float := if isMax then -1.0 / 0.0 else 1.0 / 0.0
-  let sel := fun (a b : Float) => if isMax then maxF a b else minF a b
-  let acc := match c.valid with
-    | none => g.accumulate (fun acc gi i =>
-        wr64 acc gi (Float.toBits (sel (Float.ofBits (rd64 acc gi)) (Float.ofBits (Buf.get c.data i)))))
-        (g.fill64 sent.toBits) (fun a p j => wr64 a j (Float.toBits (sel (Float.ofBits (rd64 a j)) (Float.ofBits (rd64 p j))))) T
-    | some v => g.accumulate (fun acc gi i => if v.get i then
-        wr64 acc gi (Float.toBits (sel (Float.ofBits (rd64 acc gi)) (Float.ofBits (Buf.get c.data i)))) else acc)
-        (g.fill64 sent.toBits) (fun a p j => wr64 a j (Float.toBits (sel (Float.ofBits (rd64 a j)) (Float.ofBits (rd64 p j))))) T
-  let k := g.countValid c T
-  let b := g.toBuf64 acc
-  Column.ofFn g.ng (fun j => if Buf.get k.data j == 0 then none else some (Float.ofBits (Buf.get b j))) g.small
-
-def minF64 (g : GroupIdx n) (c : Column .float64 n) (T : Nat := 1) : Column .float64 g.ng := g.minmaxF64 c false T
-def maxF64 (g : GroupIdx n) (c : Column .float64 n) (T : Nat := 1) : Column .float64 g.ng := g.minmaxF64 c true T
-
-/-- Mínimo/máximo de `Int64` por grupo (nulo se o grupo não tem válidos). -/
-def minmaxI64 (g : GroupIdx n) (c : Column .int64 n) (isMax : Bool) (T : Nat := 1) : Column .int64 g.ng :=
-  let sent : Int64 := if isMax then Int64.minValue else Int64.maxValue
-  let sel := fun (a b : Int64) => if isMax then (if a < b then b else a) else (if b < a then b else a)
-  let acc := match c.valid with
-    | none => g.accumulate (fun acc gi i =>
-        wr64 acc gi (sel (rd64 acc gi).toInt64 (Buf.get c.data i).toInt64).toUInt64)
-        (g.fill64 sent.toUInt64) (fun a p j => wr64 a j (sel (rd64 a j).toInt64 (rd64 p j).toInt64).toUInt64) T
-    | some v => g.accumulate (fun acc gi i => if v.get i then
-        wr64 acc gi (sel (rd64 acc gi).toInt64 (Buf.get c.data i).toInt64).toUInt64 else acc)
-        (g.fill64 sent.toUInt64) (fun a p j => wr64 a j (sel (rd64 a j).toInt64 (rd64 p j).toInt64).toUInt64) T
-  let k := g.countValid c T
-  let b := g.toBuf64 acc
-  Column.ofFn g.ng (fun j => if Buf.get k.data j == 0 then none else some (Buf.get b j).toInt64) g.small
-
-def minI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .int64 g.ng := g.minmaxI64 c false T
-def maxI64 (g : GroupIdx n) (c : Column .int64 n) (T : Nat := 1) : Column .int64 g.ng := g.minmaxI64 c true T
 
 end GroupIdx
 end Tabulean
