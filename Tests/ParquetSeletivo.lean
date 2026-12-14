@@ -16,9 +16,9 @@ filtradas (mesma fórmula de `scripts/taxi_ref.py`). -/
 abbrev V : Schema := [("id", .int64), ("fare", .float64)]
 def fareIx : Idx V .float64 := .there .here
 
--- `fare > 100`: decisão e filtro
+-- `fare > 100`: decisão e filtro, com o `>` da API (NaN é maior que 100)
 def keepFare (g : GroupStats V) : Bool := (g.col "fare").mayGt 100.0
-def passFare (r : Row V) : Bool := (r.getIdx fareIx).any fun v => decide (100.0 < v)
+def passFare (r : Row V) : Bool := (r.getIdx fareIx).any fun v => OrdT.lt (t := .float64) 100.0 v
 
 theorem safeFare : Safe keepFare passFare := safe_gt fareIx 100.0
 
@@ -176,6 +176,21 @@ def unit : List (String × Bool) :=
     ("+0 no min não exclui -0", let p := statBounds .float64 { min := some (f64 0.0), max := some (f64 1) }
       (ColStats.mk (t := .float64) none p.1 p.2).mayEq (-0.0)),
     ("== NaN nunca pula", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayEq (0.0/0.0)),
+    -- NaN é maior que tudo e a estatística não o mostra: o máximo não serve para pular em `>` e `≥`
+    ("float: > acima do máximo lê", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGt 5.0),
+    ("float: >= acima do máximo lê", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGe 5.0),
+    ("float32: > e >= acima do máximo leem",
+      let s := ColStats.mk (t := .float32) (some 0) (some 1.0) (some 2.0); s.mayGt 5.0 && s.mayGe 5.0),
+    ("float: nada é > NaN", !(ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGt (0.0/0.0)),
+    ("float: >= NaN lê", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGe (0.0/0.0)),
+    ("float: < NaN e <= NaN leem",
+      let s := ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0); s.mayLt (0.0/0.0) && s.mayLe (0.0/0.0)),
+    ("float: == acima do máximo ou abaixo do mínimo pula",
+      let s := ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0); !s.mayEq 5.0 && !s.mayEq 0.5 && s.mayEq 2.0),
+    ("float: < e <= abaixo do mínimo pulam",
+      let s := ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0); !s.mayLt 1.0 && !s.mayLe 0.5 && s.mayLe 1.0),
+    ("int64: > e >= acima do máximo pulam",
+      let s := ColStats.mk (t := .int64) (some 0) (some 1) (some 2); !s.mayGt 2 && !s.mayGe 3 && s.mayGe 2),
     ("utf8 cortado no meio de um caractere", none2 (statBounds .utf8 { min := some "ma".toUTF8, max := some ("maç".toUTF8.extract 0 3) })),
     ("utf8 truncado em fronteira vale como limite", (statBounds .utf8 { min := some "ab".toUTF8, max := some "b".toUTF8 }).2 == some "b"),
     ("bool inválido", none2 (statBounds .bool { min := some ⟨#[2]⟩, max := some ⟨#[1]⟩ })),
@@ -183,8 +198,26 @@ def unit : List (String × Bool) :=
       let r := rawStats (.struct #[(12, .struct #[(1, .bin (b64 9)), (2, .bin (b64 1)), (3, .int 4)])])
       r.min.isNone && r.max.isNone && r.nullCount == some 4) ]
 
+/-- Cinco row groups de 8 linhas, quatro deles com um NaN que a estatística não mostra. `fare > 100` fica
+só com os NaN, e todo filtro de `selfCheck` (que usa NaN como literal nas linhas 0 e 20) bate com a leitura completa. -/
+def arquivoComNaN : Except String Bool := do
+  let fare : Column .float64 40 := Column.ofFn 40 (fun i => some (if i.val % 10 == 0 then 0.0/0.0 else i.val.toFloat))
+    (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+  let id : Column .int64 40 := Column.ofFn 40 (fun i => some (Int64.ofNat i.val)) (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+  let df : DataFrame V := { nrows := 40, cols := .cons "id" id (.cons "fare" fare .nil), small := Nat.lt_of_lt_of_le (by decide) USize.le_size }
+  let bs ← writeBytes df { rowGroupRows := 8 }
+  let st ← fileStats V bs
+  let sel ← readChunksWhereBytes V bs keepFare
+  let (_, pulou, falhas) ← selfCheck V bs
+  let limites := st.size == 5 && st.all fun g => (g.col "fare" (t := .float64)).hi.isSome
+  pure (limites && ((chunkRows sel).filter passFare).length == 4 && pulou > 0 && falhas == 0)
+
 def main (args : List String) : IO UInt32 := do
   let mut bad := 0
+  match arquivoComNaN with
+  | .ok true => pure ()
+  | .ok false => IO.println "FALHOU arquivo com NaN"; bad := bad + 1
+  | .error e => IO.println s!"FALHOU arquivo com NaN: {e}"; bad := bad + 1
   for (nm, ok) in unit do
     if !ok then IO.println s!"FALHOU {nm}"; bad := bad + 1
   IO.println s!"casos internos: {unit.length}, falhas: {bad}"
