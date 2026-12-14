@@ -32,8 +32,9 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | `Tabulean/Api/Schema.lean` | Schemas de saída calculados por instâncias: `Upsert1`/`Upsert` (with_columns), `Rename`, `DropCol(s)`, `Project` (select por nomes, chaves), `SAppend`. |
 | `Tabulean/Api/Verbs.lean` | `select`, `withColumns`, `filterE`, `slice`/`head'`/`tail`, `sort` multi-chave, `rename`, `drop(Many)`, `selectCols`, `shape`, `eval`. |
 | `Tabulean/Api/Agg.lean` | `AggExpr` (sum, mean, std, min, max, count, null_count, n_unique, first, last, `len`), `Aggs`, `groupList`, `GroupBy.agg`, `DataFrame.agg`, `unique`, `valueCounts`, `nullCounts`, `describe`/`describeStats`. |
-| `Tabulean/Api/JoinKeys.lean` | `JoinOn` e `DropOn`: as chaves de um join, `"id"` ou `["a", "b"]`, com a execução de cada caso e sua prova. |
+| `Tabulean/Api/JoinKeys.lean` | `JoinOn` e `DropOn`: as chaves de um join, `"id"`, `["a", "b"]` ou `leftRight "a" "k"`, com a execução de cada caso e sua prova. |
 | `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
+| `Tabulean/Api/JoinFull.lean` | `fullJoin` e `crossJoin`. |
 | `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
 | `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
 | `Tests/Api.lean` | Exe `api-tests`: 20 consultas no formato canônico e `--bench`. |
@@ -71,7 +72,7 @@ Você quis dizer "fare"?
 1. **Expressões guardam posições (`Idx`), não nomes.** O nome é resolvido em compilação por `HasIdx`. As reescritas do otimizador movem expressões entre schemas, e as provas delas são induções simples sobre `Idx` que não exigem nomes únicos. Com instâncias de `HasCol` isso não daria: duas instâncias para o mesmo nome não são intercambiáveis.
 2. **Schemas de saída calculados por resolução de instâncias.** Essas classes (`Upsert`, `Rename`, `DropCol`, `Project`, `SAppend`) carregam a operação física, a operação em linhas e o lema que as liga. A resolução de instâncias não reduz funções recursivas sobre `String`, mas unifica literais. O resultado é sempre uma lista literal, e `col "x"` continua funcionando depois da operação. Limitação: schemas da forma `σ ++ τ`, vindos do `withColumn` antigo, só funcionam com `HasIdx`, não com `Upsert`/`Rename`… Use `df.as [...]` para normalizar (prova por `rfl`).
 3. **Denotação e materialização (`canon`).** Quando a API foi escrita, `Float.ofBits ∘ Float.toBits` não era provadamente a identidade no Lean. Então toda coluna *calculada* tem a semântica `(eval e r).map DType.canon`. Com o modelo lógico de `Float` da nightly atual, `DType.canon_id` (`Tabulean/Proof/FloatKey.lean`) prova que `canon` é a identidade em todos os tipos; ele ainda aparece nos enunciados, mas pode ser reescrito. `evalM` formaliza isso. Colunas que só passam adiante (`col`) não são copiadas e não sofrem `canon`, e é isso que permite provar o pushdown através de `select`. Em `int`/`bool`, `canon` é `rfl`.
-4. **Avaliação por coluna.** `evalCol` calcula a árvore da folha para a raiz, uma coluna por nó, e é o que `select`, `withColumns` e `filterE` usam. `mapK`, `zipK` e `cmp` levam a versão por coluna da função, com prova (`Kern1`, `Kern2`); `map` e `zip` aceitam qualquer função Lean e a aplicam valor a valor. `evalFn` compõe funções `Fin n → Option t.Val` e serve para ler poucas linhas. `group_by().agg()` usa o kernel paralelo `groupAgg` ou, no resto dos casos, grupos por `Std.HashMap`; `toRows_agg` vale nos dois caminhos. `join` e `unique` ainda são versões de referência sobre listas + `ofRows`: corretas e provadas, mas lentas.
+4. **Avaliação por coluna.** `evalCol` calcula a árvore da folha para a raiz, uma coluna por nó, e é o que `select`, `withColumns` e `filterE` usam. `mapK`, `zipK` e `cmp` levam a versão por coluna da função, com prova (`Kern1`, `Kern2`); `map` e `zip` aceitam qualquer função Lean e a aplicam valor a valor. `evalFn` compõe funções `Fin n → Option t.Val` e serve para ler poucas linhas. `group_by().agg()` usa o kernel paralelo `groupAgg` ou, no resto dos casos, grupos por `Std.HashMap`; `toRows_agg` vale nos dois caminhos. `join` e `unique` rodam sobre a tabela hash de `Compute/Chain.lean`.
 5. **Semântica polars**, verificada por teste diferencial:
    - nulos propagam, e `&&&`/`|||` são de Kleene;
    - `filter` descarta nulo;
@@ -123,6 +124,7 @@ Você quis dizer "fare"?
 - `length_joinRows_inner_le`.
 - `mem_joinRows_inner`: toda linha vem de um par com chaves iguais e não nulas.
 - `toRows_joinOn` (qualquer `on`) e `toRows_join` (uma chave).
+- `toRows_fullJoin`, `toRows_crossJoin` e `nrows_crossJoin`.
 - `keyUnique_iff_count` + `Decidable (KeyUnique …)`.
 
 **Lazy:**
@@ -187,7 +189,7 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 
 As interfaces das operações que faltam (assinatura, teorema e estado) estão em [docs/interfaces.md](docs/interfaces.md).
 
-- No `join`, as chaves têm o mesmo nome nos dois lados; não há right/full/cross. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
+- Não há `how="right"`, nem `coalesce`, `suffix` e `nulls_equal` no `join`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
 - Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
 - Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
 - Lazy: faltam filtro através de `sort`/`group_by`/`join` e paralelismo.

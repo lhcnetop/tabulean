@@ -145,6 +145,13 @@ def testaJoinVarias (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulo
     for how in [JoinHow.inner, .left] do
       confere p s!"join k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinT r ["k", "i"] how 5).toRows (l.joinListOn r ["k", "i"] how))
       confere p s!"join k,s {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinT r ["k", "s"] how 5).toRows (l.joinListOn r ["k", "s"] how))
+    let d := r.drop "w"
+    confere p s!"full k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.fullJoinT d ["k", "i"] 5).toRows (l.fullJoinList d ["k", "i"]))
+    confere p s!"full k {nomeTipo t} {nl}x{nr}" (tudoIgual (l.fullJoinT d "k" 5).toRows (l.fullJoinList d "k"))
+    confere p s!"full s,j = s,j {nomeTipo t} {nl}x{nr}" (tudoIgual (l.fullJoinT d (leftRight ["s", "j"] ["s", "j"]) 1).toRows (l.fullJoinList d ["s", "j"]))
+    if nl * nr ≤ 20000 then
+      for T in [1, 5] do
+        confere p s!"cross T={T} {nomeTipo t} {nl}x{nr}" (tudoIgual (l.crossJoinT d T).toRows (l.crossJoinList d))
     confere p s!"semiJoin k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.semiJoin r ["k", "i"]).toRows
       (ls.filter fun x => rs.any (JoinOn.rel ["k", "i"] x)))
 

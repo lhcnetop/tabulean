@@ -32,6 +32,21 @@ Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele
 | `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | simples | `Api/Verbs.lean` |
 | `df.with_row_index(nm, offset)` | `DataFrame.withRowIndex df (name := "index") (offset := 0)` | `toRows_withRowIndex`: a linha `i` ganha `offset + i` na frente | simples | `Api/Verbs.lean` |
 
+## Joins, em `Api/Join.lean` e `Api/JoinFull.lean`
+
+Em todos, chave nula não casa, `NaN` casa com `NaN`, e a ordem é a de `maintain_order="left_right"`.
+
+| polars | Lean | Teorema | Estado |
+|---|---|---|---|
+| `df.join(o, on="id", how="inner")`, `how="left"` | `df.join o "id" (how := .left)` | `toRows_joinOn`: `df.joinListOn o on how` | rápida |
+| `on=["a", "b"]` | `["a", "b"]` no lugar de `"id"` | o mesmo, para qualquer `on` | rápida |
+| `left_on="a", right_on="k"` | `leftRight (leftOn := "a") (rightOn := "k")` no lugar de `"id"`, com dois nomes ou duas listas | o mesmo | rápida |
+| `how="semi"`, `how="anti"` | `df.semiJoin o on`, `df.antiJoin o on` | `toRows_semiJoinOn`, `toRows_antiJoinOn` | rápida |
+| `how="full"` | `df.fullJoin o on` | `toRows_fullJoin`: as linhas do left join e, no fim, as da direita sem par | rápida |
+| `how="cross"` | `df.crossJoin o` | `toRows_crossJoin`: cada linha da esquerda com todas as da direita | rápida |
+
+Em `inner` e `left`, as chaves da direita saem. Em `fullJoin` elas ficam, como no padrão do polars (`id` e `id_right`).
+
 ## Texto (`.str`), em `Api/Str.lean`
 
 Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `eval_*`: `(e.str.op …).eval r = (e.eval r).map f`, com `f` descrita em termos de `String.toList` (a lista de caracteres).
@@ -120,7 +135,7 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 
 | polars | O que faz | Como fazer hoje, ou o que pesa na decisão |
 |---|---|---|
-| `df.join(how="full")`, `how="cross"` | junção externa completa e produto | só `inner`, `left`, `semi` e `anti` |
+| `df.join(how="full", coalesce=True)` | junção externa com uma só coluna por chave | `fullJoin`, e depois `fillNull` de `id` com `id_right` |
 | `.median()`, `.quantile(q)` | mediana e quantil, no `agg` | o padrão da interpolação é `"nearest"` em `quantile`, mas `median` usa a média dos dois do meio |
 | `.var()` | variância | `std` no `agg`, e o quadrado depois |
 | `df.unique(subset, keep)` | distintos por algumas colunas | `unique` olha a linha toda |
@@ -176,9 +191,11 @@ Aprovadas pelo usuário em 13/dez/2026:
 10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
 11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
 
-Escolhida sem consulta, em 14/dez/2026:
+Escolhidas sem consulta, em 14/dez/2026:
 
 12. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
+13. **`fullJoin` e `crossJoin` são verbos próprios**, como `semiJoin` e `antiJoin`. No polars são valores de `how`, mas aqui o schema do resultado está no tipo e muda com eles.
+14. **`left_on` e `right_on` viram um valor, `leftRight a b`**, passado no lugar de `on`. Assim os dois vêm sempre juntos, sem `on`, e servem a todos os joins. No polars, esquecer um deles ou misturar com `on` é erro ao executar.
 
 ## Limites conhecidos
 
