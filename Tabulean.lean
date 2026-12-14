@@ -41,6 +41,10 @@ import Tabulean.Proof.ParquetColumn
 import Tabulean.Proof.ParquetRoundtrip
 import Tabulean.Proof.ParquetBits
 import Tabulean.Proof.ParquetNulls
+import Tabulean.Proof.ParquetBool
+import Tabulean.Proof.ParquetPages
+import Tabulean.Proof.ParquetBoolCol
+import Tabulean.Proof.ParquetEach
 import Tabulean.Proof.ParquetNullsRoundtrip
 import Tabulean.Proof.ParquetSnappyDecode
 import Tabulean.Proof.ParquetSnappy
