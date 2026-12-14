@@ -1,3 +1,4 @@
+import Tabulean.Api.TextBest
 import Tabulean.Api.AggGroup
 import Tabulean.Compute.WholeAgg
 
@@ -100,8 +101,8 @@ def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) 
       rw [h1, length_distinct_map oneRow (fun a b => (Bool.and_true _).symm), ← h2] at e
       exact congrArg (fun k => some (Int64.ofNat k)) e⟩
   | _, _, .moments .. => none
-  | _, _, .best mx hf => some ⟨bestVal v (v.bestRow mx T), by
-      rw [v.bestRow_eq h31, hf, Column.posVals, List.filterMap_map]; rfl⟩
+  | _, _, .best mx hf => some ⟨bestVal v (v.bestRowT mx T), by
+      rw [v.bestRowT_eq h31, hf, Column.posVals, List.filterMap_map]; rfl⟩
   | _, _, .quant q m conv hf =>
     let p := Parts.one n h
     match p.quantCol q m (conv.run h v) h h31 T with
