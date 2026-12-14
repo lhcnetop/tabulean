@@ -29,7 +29,7 @@ First public version.
 ### Fixed
 
 - Reading Parquet could return wrong `bool` values, with no error, when a page or row group had a number of rows that is not a multiple of 8. Files written by Tabulean were not affected. ([#4](https://github.com/lhcnetop/tabulean/pull/4))
-- Reading Parquet could return empty or wrong strings, with no error, when a single page held 4 GiB of text or more. With a dictionary, a file of a few KB can do that. It is now an error, like any text column over 2 GiB. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- Reading Parquet could return empty or wrong strings, with no error, when a single page held 4 GiB of text or more. With a dictionary, a file of a few KB can do that. It is now an error, like any text column over 2 GiB. ([#53](https://github.com/lhcnetop/tabulean/pull/53))
 
 ### Proved
 
