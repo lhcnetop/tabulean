@@ -32,7 +32,10 @@ def loop (src : ByteArray) (stop osz : USize) : Nat → USize → USize → Byte
     if kind == 0 then
       let l := (tag >>> 2).toUSize
       let (len, q) := if l < 60 then (l + 1, p + 1)
-        else let nb := l - 59; (((rdu32 src (p + 1)).toUSize &&& ((1 <<< (8 * nb)) - 1)) + 1, p + 1 + nb)
+        else
+          -- a máscara é em 32 bits: com `nb = 4`, `1 <<< 32` em `USize` de 32 bits zeraria o tamanho
+          let nb := l - 59; let v := rdu32 src (p + 1)
+          ((if nb == 4 then v else v &&& ((1 <<< (8 * nb.toUInt32)) - 1)).toUSize + 1, p + 1 + nb)
       if q > stop || len > stop - q || len > osz - o then .error "snappy: literal além do fim" else
       loop src stop osz fuel (q + len) (o + len) (lit src q out o len osz)
     else

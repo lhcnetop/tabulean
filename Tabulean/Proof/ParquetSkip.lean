@@ -1,5 +1,5 @@
 import Tabulean.IO.ParquetScan
-import Tabulean.Proof.FloatKey
+import Tabulean.Proof.FloatOrder
 
 /-! # Pular row groups não perde linhas
 
@@ -20,150 +20,59 @@ certo e, depois de filtrar, as linhas são as mesmas, na mesma ordem.
 namespace Tabulean
 open DType
 
-/-! ## Ordem: transitividade, inclusive em floats -/
+/-! ## Ordem
 
-namespace FloatOrd
-open Float.Model
-
-/-- Chave de ordem de um float que não é NaN (ordem lexicográfica). -/
-def key : UnpackedFloat → Int × Int × Int
-  | .infinity .negative => (-2, 0, 0)
-  | .finite .negative m e _ => (-1, -e, -(m : Int))
-  | .zero _ => (0, 0, 0)
-  | .notANumber => (0, 0, 0)
-  | .finite .positive m e _ => (1, e, m)
-  | .infinity .positive => (2, 0, 0)
-
-def keyLt (a b : Int × Int × Int) : Prop :=
-  a.1 < b.1 ∨ (a.1 = b.1 ∧ (a.2.1 < b.2.1 ∨ (a.2.1 = b.2.1 ∧ a.2.2 < b.2.2)))
-
-def keyLe (a b : Int × Int × Int) : Prop := ¬ keyLt b a
-
-theorem cmp_lt (a b : UnpackedFloat) :
-    a.compare b = some .lt ↔ a.isNaN = false ∧ b.isNaN = false ∧ keyLt (key a) (key b) := by
-  rcases a with (_ | _) | _ | (_ | _) | ⟨_ | _, m, e, h⟩ <;>
-  rcases b with (_ | _) | _ | (_ | _) | ⟨_ | _, m', e', h'⟩ <;>
-    first
-    | (simp [UnpackedFloat.compare, UnpackedFloat.isNaN, key, keyLt]; done)
-    | (simp [UnpackedFloat.compare, UnpackedFloat.isNaN, key, keyLt]; decide)
-    | (simp [UnpackedFloat.compare, UnpackedFloat.isNaN, key, keyLt, Ordering.then_eq_lt,
-        Ordering.swap_eq_lt, Ordering.then_eq_gt, Int.compare_eq_lt, Int.compare_eq_gt,
-        Nat.compare_eq_lt, Nat.compare_eq_gt] <;> omega)
-
-theorem cmp_gt (a b : UnpackedFloat) :
-    a.compare b = some .gt ↔ a.isNaN = false ∧ b.isNaN = false ∧ keyLt (key b) (key a) := by
-  rcases a with (_ | _) | _ | (_ | _) | ⟨_ | _, m, e, h⟩ <;>
-  rcases b with (_ | _) | _ | (_ | _) | ⟨_ | _, m', e', h'⟩ <;>
-    first
-    | (simp [UnpackedFloat.compare, UnpackedFloat.isNaN, key, keyLt]; done)
-    | (simp [UnpackedFloat.compare, UnpackedFloat.isNaN, key, keyLt]; decide)
-    | (simp [UnpackedFloat.compare, UnpackedFloat.isNaN, key, keyLt, Ordering.then_eq_lt,
-        Ordering.swap_eq_gt, Ordering.then_eq_gt, Int.compare_eq_lt, Int.compare_eq_gt,
-        Nat.compare_eq_lt, Nat.compare_eq_gt] <;> omega)
-
-theorem cmp_none (a b : UnpackedFloat) : a.compare b = none ↔ a.isNaN = true ∨ b.isNaN = true := by
-  rcases a with (_ | _) | _ | (_ | _) | ⟨_ | _, m, e, h⟩ <;>
-  rcases b with (_ | _) | _ | (_ | _) | ⟨_ | _, m', e', h'⟩ <;>
-    simp [UnpackedFloat.compare, UnpackedFloat.isNaN]
-
-theorem lt_iff (a b : UnpackedFloat) :
-    a.lt b = true ↔ a.isNaN = false ∧ b.isNaN = false ∧ keyLt (key a) (key b) := by
-  rw [← cmp_lt]; simp [UnpackedFloat.lt]
-
-theorem le_iff (a b : UnpackedFloat) :
-    a.le b = true ↔ a.isNaN = false ∧ b.isNaN = false ∧ ¬ keyLt (key b) (key a) := by
-  have hg := cmp_gt a b
-  have hn := cmp_none a b
-  have e : a.le b = true ↔ ¬ a.compare b = none ∧ ¬ a.compare b = some .gt := by
-    unfold UnpackedFloat.le
-    rcases a.compare b with _ | _ | _ | _ <;> simp
-  rw [e, hg, hn]
-  cases a.isNaN <;> cases b.isNaN <;> simp
-
-theorem le_trans {a b c : UnpackedFloat} (h1 : a.le b = true) (h2 : b.le c = true) : a.le c = true := by
-  rw [le_iff] at *; unfold keyLt at *; refine ⟨h1.1, h2.2.1, ?_⟩; have := h1.2.2; have := h2.2.2; omega
-theorem lt_of_le_of_lt {a b c : UnpackedFloat} (h1 : a.le b = true) (h2 : b.lt c = true) : a.lt c = true := by
-  rw [le_iff] at h1; rw [lt_iff] at *; unfold keyLt at *
-  refine ⟨h1.1, h2.2.1, ?_⟩; have := h1.2.2; have := h2.2.2; omega
-theorem lt_of_lt_of_le {a b c : UnpackedFloat} (h1 : a.lt b = true) (h2 : b.le c = true) : a.lt c = true := by
-  rw [le_iff] at h2; rw [lt_iff] at *; unfold keyLt at *
-  refine ⟨h1.1, h2.2.1, ?_⟩; have := h1.2.2; have := h2.2.2; omega
-
-/-- Igualdade da API (`NaN == NaN`) entre não NaN implica `≤` nos dois sentidos. -/
-theorem le_of_beq {a b : UnpackedFloat} (h : ((a.isNaN && b.isNaN) || a.beq b) = true) (hb : b.isNaN = false) :
-    a.le b = true ∧ b.le a = true := by
-  have e : a.compare b = some .eq := by simpa [hb, UnpackedFloat.beq] using h
-  have hg := cmp_gt a b; have hl := cmp_lt a b; have hn := cmp_none a b
-  rw [e] at hg hl hn
-  rw [le_iff, le_iff]
-  cases ha : a.isNaN <;> simp [ha, hb] at hg hl hn ⊢
-  exact ⟨hg, hl⟩
-
-end FloatOrd
+`statLt` é a ordem da API, total a menos de `==`. As leis vêm de `ordLt_trans_false` e `beq_eq_ordLt`. -/
 
 namespace DType
 
-theorem statLe_trans : (t : DType) → {a b c : t.Val} → t.statLe a b = true → t.statLe b c = true →
-    t.statLe a c = true
-  | .bool, a, b, c, h1, h2 => by revert a b c; decide
-  | .int32, _, _, _, h1, h2 => by simp only [statLe, decide_eq_true_eq] at *; exact Int32.le_trans h1 h2
-  | .int64, _, _, _, h1, h2 => by simp only [statLe, decide_eq_true_eq] at *; exact Int64.le_trans h1 h2
-  | .float64, _, _, _, h1, h2 => by
-    simp only [statLe, decide_eq_true_eq] at *; exact FloatOrd.le_trans h1 h2
-  | .utf8, _, _, _, h1, h2 => by simp only [statLe, decide_eq_true_eq] at *; exact Std.le_trans (α := String) h1 h2
-  | .float32, _, _, _, h1, h2 => by
-    simp only [statLe, decide_eq_true_eq] at *; exact FloatOrd.le_trans h1 h2
-  | .timestamp, _, _, _, h1, h2 => by simp only [statLe, decide_eq_true_eq] at *; exact Int64.le_trans h1 h2
+theorem statLe_trans (t : DType) {a b c : t.Val} (h1 : t.statLe a b = true) (h2 : t.statLe b c = true) :
+    t.statLe a c = true := by
+  simp only [statLe, Bool.not_eq_true'] at *; exact t.ordLt_trans_false h2 h1
 
-theorem statLt_of_le_of_lt : (t : DType) → {a b c : t.Val} → t.statLe a b = true → t.statLt b c = true →
-    t.statLt a c = true
-  | .bool, a, b, c, h1, h2 => by revert a b c; decide
-  | .int32, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Int32.lt_of_le_of_lt h1 h2
-  | .int64, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Int64.lt_of_le_of_lt h1 h2
-  | .float64, _, _, _, h1, h2 => by
-    simp only [statLe, statLt, decide_eq_true_eq] at *; exact FloatOrd.lt_of_le_of_lt h1 h2
-  | .utf8, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Std.lt_of_le_of_lt (α := String) h1 h2
-  | .float32, _, _, _, h1, h2 => by
-    simp only [statLe, statLt, decide_eq_true_eq] at *; exact FloatOrd.lt_of_le_of_lt h1 h2
-  | .timestamp, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Int64.lt_of_le_of_lt h1 h2
+theorem statLt_of_le_of_lt (t : DType) {a b c : t.Val} (h1 : t.statLe a b = true) (h2 : t.statLt b c = true) :
+    t.statLt a c = true := by
+  simp only [statLe, statLt, Bool.not_eq_true'] at *
+  cases h : t.ordLt a c with
+  | true => rfl
+  | false => rw [t.ordLt_trans_false h1 h] at h2; cases h2
 
-theorem statLt_of_lt_of_le : (t : DType) → {a b c : t.Val} → t.statLt a b = true → t.statLe b c = true →
-    t.statLt a c = true
-  | .bool, a, b, c, h1, h2 => by revert a b c; decide
-  | .int32, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Int32.lt_of_lt_of_le h1 h2
-  | .int64, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Int64.lt_of_lt_of_le h1 h2
-  | .float64, _, _, _, h1, h2 => by
-    simp only [statLe, statLt, decide_eq_true_eq] at *; exact FloatOrd.lt_of_lt_of_le h1 h2
-  | .utf8, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Std.lt_of_lt_of_le (α := String) h1 h2
-  | .float32, _, _, _, h1, h2 => by
-    simp only [statLe, statLt, decide_eq_true_eq] at *; exact FloatOrd.lt_of_lt_of_le h1 h2
-  | .timestamp, _, _, _, h1, h2 => by simp only [statLe, statLt, decide_eq_true_eq] at *; exact Int64.lt_of_lt_of_le h1 h2
+theorem statLt_of_lt_of_le (t : DType) {a b c : t.Val} (h1 : t.statLt a b = true) (h2 : t.statLe b c = true) :
+    t.statLt a c = true := by
+  simp only [statLe, statLt, Bool.not_eq_true'] at *
+  cases h : t.ordLt a c with
+  | true => rfl
+  | false => rw [t.ordLt_trans_false h h2] at h1; cases h1
 
-/-- Igualdade da API implica `≤` nos dois sentidos, fora NaN. -/
-theorem statLe_of_beq : (t : DType) → {a b : t.Val} → (a == b) = true → t.isNaNV b = false →
-    t.statLe a b = true ∧ t.statLe b a = true
-  | .bool, a, b, h, _ => by revert a b; decide
-  | .int32, _, _, h, _ => by obtain rfl := eq_of_beq (α := Int32) h; simp [statLe]
-  | .int64, _, _, h, _ => by obtain rfl := eq_of_beq (α := Int64) h; simp [statLe]
-  | .float64, _, _, h, hb => by simp only [statLe, decide_eq_true_eq]; exact FloatOrd.le_of_beq h hb
-  | .utf8, _, _, h, _ => by obtain rfl := eq_of_beq (α := String) h; simp [statLe]
-  | .float32, _, _, h, hb => by simp only [statLe, decide_eq_true_eq]; exact FloatOrd.le_of_beq h hb
-  | .timestamp, _, _, h, _ => by obtain rfl := eq_of_beq (α := Timestamp) h; simp [statLe]; exact Int64.le_refl _
+/-- Igualdade da API implica `≤` nos dois sentidos, também entre NaN. -/
+theorem statLe_of_beq (t : DType) {a b : t.Val} (h : (a == b) = true) : t.statLe a b = true ∧ t.statLe b a = true := by
+  rw [beq_eq_ordLt, Bool.and_eq_true] at h; exact ⟨h.2, h.1⟩
 
-/-- Comparar com NaN é sempre falso. -/
-theorem isNaNV_of_le : (t : DType) → {a b : t.Val} → t.statLe a b = true → t.isNaNV a = false ∧ t.isNaNV b = false
-  | .float64, _, _, h => by
-    simp only [statLe, decide_eq_true_eq] at h; have := (FloatOrd.le_iff _ _).mp h; exact ⟨this.1, this.2.1⟩
-  | .float32, _, _, h => by
-    simp only [statLe, decide_eq_true_eq] at h; have := (FloatOrd.le_iff _ _).mp h; exact ⟨this.1, this.2.1⟩
-  | .bool, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ => ⟨rfl, rfl⟩
+theorem isNaNV_of_not_float : (t : DType) → t.isFloat = false → ∀ v : t.Val, t.isNaNV v = false
+  | .bool, _, _ | .int32, _, _ | .int64, _, _ | .utf8, _, _ | .timestamp, _, _ => rfl
 
-theorem isNaNV_of_lt : (t : DType) → {a b : t.Val} → t.statLt a b = true → t.isNaNV a = false ∧ t.isNaNV b = false
-  | .float64, _, _, h => by
-    simp only [statLt, decide_eq_true_eq] at h; have := (FloatOrd.lt_iff _ _).mp h; exact ⟨this.1, this.2.1⟩
-  | .float32, _, _, h => by
-    simp only [statLt, decide_eq_true_eq] at h; have := (FloatOrd.lt_iff _ _).mp h; exact ⟨this.1, this.2.1⟩
-  | .bool, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ => ⟨rfl, rfl⟩
+/-- Nada é maior que NaN. -/
+theorem isNaNV_of_lt : (t : DType) → {a b : t.Val} → t.statLt a b = true → t.isNaNV a = false
+  | .float64, _, _, h => floatLt_nan h
+  | .float32, _, _, h => float32Lt_nan h
+  | .bool, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ => rfl
+
+theorem statLe_nan (t : DType) {a b : t.Val} (h : t.isNaNV b = true) : t.statLe a b = true := by
+  cases e : t.statLe a b with
+  | true => rfl
+  | false => simp only [statLe, Bool.not_eq_false'] at e; rw [t.isNaNV_of_lt e] at h; cases h
+
+/-- Só NaN é maior ou igual a NaN. -/
+theorem isNaNV_of_le : (t : DType) → {a b : t.Val} → t.statLe a b = true → t.isNaNV a = true → t.isNaNV b = true
+  | .float64, a, b, h, ha => by
+    cases hb : b.isNaN with
+    | true => exact hb
+    | false => rw [statLe, show DType.float64.ordLt b a = true from floatLt_nan_right hb ha] at h; cases h
+  | .float32, a, b, h, ha => by
+    cases hb : b.isNaN with
+    | true => exact hb
+    | false => rw [statLe, show DType.float32.ordLt b a = true from float32Lt_nan_right hb ha] at h; cases h
+  | .bool, _, _, _, h | .int32, _, _, _, h | .int64, _, _, _, h | .utf8, _, _, _, h | .timestamp, _, _, _, h => by cases h
 
 end DType
 
@@ -254,7 +163,7 @@ theorem safe_lt (ix : Idx σ t) (x : t.Val) :
     unfold ColStats.mayLt
     cases e : s.lo with
     | none => rfl
-    | some l => exact t.statLt_of_le_of_lt (hs.lo l e v hv (t.isNaNV_of_lt hq).1) hq
+    | some l => exact t.statLt_of_le_of_lt (hs.lo l e v hv (t.isNaNV_of_lt hq)) hq
 
 theorem safe_le (ix : Idx σ t) (x : t.Val) :
     Safe (fun g => (g.cols.getIdx ix).mayLe x) (fun r => (r.getIdx ix).any fun v => t.statLe v x) :=
@@ -262,33 +171,45 @@ theorem safe_le (ix : Idx σ t) (x : t.Val) :
     unfold ColStats.mayLe
     cases e : s.lo with
     | none => rfl
-    | some l => exact t.statLe_trans (hs.lo l e v hv (t.isNaNV_of_le hq).1) hq
+    | some l =>
+      cases hv0 : t.isNaNV v with
+      | false => exact t.statLe_trans (hs.lo l e v hv hv0) hq
+      | true => exact t.statLe_nan (t.isNaNV_of_le hq hv0)
 
 theorem safe_gt (ix : Idx σ t) (x : t.Val) :
     Safe (fun g => (g.cols.getIdx ix).mayGt x) (fun r => (r.getIdx ix).any fun v => t.statLt x v) :=
   safe_of_col ix (·.mayGt x) _ fun s vs hs v hv hq => by
     unfold ColStats.mayGt
-    cases e : s.hi with
-    | none => rfl
-    | some h => exact t.statLt_of_lt_of_le hq (hs.hi h e v hv (t.isNaNV_of_lt hq).2)
+    cases hf : t.isFloat with
+    | true => simp [t.isNaNV_of_lt hq]
+    | false =>
+      cases e : s.hi with
+      | none => rfl
+      | some h => exact t.statLt_of_lt_of_le hq (hs.hi h e v hv (t.isNaNV_of_not_float hf v))
 
 theorem safe_ge (ix : Idx σ t) (x : t.Val) :
     Safe (fun g => (g.cols.getIdx ix).mayGe x) (fun r => (r.getIdx ix).any fun v => t.statLe x v) :=
   safe_of_col ix (·.mayGe x) _ fun s vs hs v hv hq => by
     unfold ColStats.mayGe
-    cases e : s.hi with
-    | none => rfl
-    | some h => exact t.statLe_trans hq (hs.hi h e v hv (t.isNaNV_of_le hq).2)
+    cases hf : t.isFloat with
+    | true => rfl
+    | false =>
+      cases e : s.hi with
+      | none => rfl
+      | some h => exact t.statLe_trans hq (hs.hi h e v hv (t.isNaNV_of_not_float hf v))
 
 theorem safe_eq (ix : Idx σ t) (x : t.Val) :
     Safe (fun g => (g.cols.getIdx ix).mayEq x) (fun r => (r.getIdx ix).any fun v => v == x) :=
   safe_of_col ix (·.mayEq x) _ fun s vs hs v hv hq => by
-    unfold ColStats.mayEq ColStats.mayLe ColStats.mayGe
+    unfold ColStats.mayEq
     cases hx : t.isNaNV x with
     | true => rfl
     | false =>
-      obtain ⟨a, b⟩ := t.statLe_of_beq hq hx
-      have hv0 := (t.isNaNV_of_le a).1
+      obtain ⟨a, b⟩ := t.statLe_of_beq hq
+      have hv0 : t.isNaNV v = false := by
+        cases hv0 : t.isNaNV v with
+        | false => rfl
+        | true => rw [t.isNaNV_of_le a hv0] at hx; cases hx
       have h1 : (s.lo.all fun l => t.statLe l x) = true := by
         cases e : s.lo with
         | none => rfl

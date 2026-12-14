@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet`.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet` e contratos.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -106,10 +106,44 @@ def checkCol (nome : String) {nm : String} {t : DType} (df : DataFrame [(nm, t)]
   unless col1 df == esperado do IO.println s!"       veio {col1 df}"
   check nome (col1 df == esperado)
 
+/-- Soma de verificação das minúsculas de todos os caracteres. O valor esperado foi calculado com o
+`str.to_lowercase` do polars (só `İ`, que lá vira dois caracteres, foi trocado por `i`). -/
+def somaMinusculas : UInt64 := Id.run do
+  let mut h : UInt64 := 0
+  for n in [0:0x110000] do
+    if n < 0xD800 || 0xE000 ≤ n then h := h * 31 + (lowerChar (Char.ofNat n)).val.toUInt64
+  return h
+
 def texto : IO Bool := do
   let mut ok := true
   ok := (← checkCol "str.lenChars" (ds.select sel![n := (col "s").str.lenChars])
     ["4", "8", "0", "null", "3", "3", "4"]) && ok
+  ok := (← checkCol "str.lenBytes" (ds.select sel![n := (col "s").str.lenBytes])
+    ["6", "13", "0", "null", "3", "3", "8"]) && ok
+  for (p, e) in [("a", ["false", "false", "false", "null", "true", "true", "false"]),
+      ("", ["true", "true", "true", "null", "true", "true", "true"]),
+      ("Éa", ["false", "false", "false", "null", "false", "false", "true"])] do
+    ok := (← checkCol s!"str.startsWith {p.quote}" (ds.select sel![b := (col "s").str.startsWith p]) e) && ok
+  for (p, e) in [("ão", ["true", "false", "false", "null", "false", "false", "false"]),
+      ("", ["true", "true", "true", "null", "true", "true", "true"]),
+      ("c", ["false", "false", "false", "null", "true", "true", "false"])] do
+    ok := (← checkCol s!"str.endsWith {p.quote}" (ds.select sel![b := (col "s").str.endsWith p]) e) && ok
+  let fatias : List (Int × Option Nat × List String) := [
+    (1, none, ["ção", " İ Σ ΑΣ", "", "null", ".c", "bc", "a😀b"]),
+    (1, some 2, ["çã", " İ", "", "null", ".c", "bc", "a😀"]),
+    (-2, none, ["ão", "ΑΣ", "", "null", ".c", "bc", "😀b"]),
+    (-2, some 1, ["ã", "Α", "", "null", ".", "b", "😀"]),
+    (-3, some 2, ["çã", " Α", "", "null", "a.", "ab", "a😀"]),
+    (0, some 0, ["", "", "", "null", "", "", ""]),
+    (9, none, ["", "", "", "null", "", "", ""]),
+    (-10, some 8, ["Aç", "ß İ Σ ", "", "null", "a", "a", "Éa"]),
+    (-4, some 2, ["Aç", "Σ ", "", "null", "a", "a", "Éa"])]
+  for (o, n, e) in fatias do
+    ok := (← checkCol s!"str.slice {o} {n}" (ds.select sel![f := (col "s").str.slice o n]) e) && ok
+  -- no polars, `Σ` no fim da palavra vira `ς` e `İ` vira dois caracteres
+  ok := (← checkCol "str.toLowercase" (ds.select sel![m := (col "s").str.toLowercase])
+    ["ação", "ß i σ ασ", "", "null", "a.c", "abc", "éa😀b"]) && ok
+  ok := (← check "toLowercase em todos os caracteres" (somaMinusculas == 12519783090209140203)) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
     ["false", "false", "false", "null", "true", "false", "false"]) && ok
   ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])
@@ -172,6 +206,12 @@ def datas : IO Bool := do
   ok := (← check "calendário 1 a 4000" (calendario == 0)) && ok
   ok := (← checkCol "dt.year" (dt.select sel![y := (col "t").dt.year])
     ["1970", "1969", "1969", "2000", "2024", "2024", "2024", "null", "1", "2017"]) && ok
+  ok := (← checkCol "dt.month" (dt.select sel![m := (col "t").dt.month])
+    ["1", "12", "12", "2", "2", "12", "12", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.day" (dt.select sel![d := (col "t").dt.day])
+    ["1", "31", "30", "29", "28", "31", "31", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.weekday" (dt.select sel![d := (col "t").dt.weekday])
+    ["4", "3", "2", "2", "3", "2", "2", "null", "1", "7"]) && ok
   ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
     ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
   ok := (← check "datetime" ((Timestamp.datetime 2024 2 29 23 59 59 999999).micros.toInt == 1709251199999999 &&
@@ -256,6 +296,89 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+/-! ## rank -/
+
+abbrev R : Schema := [("g", .int64), ("x", .int64), ("f", .float64), ("s", .utf8), ("b", .bool)]
+
+def dr : DataFrame R :=
+  { nrows := 8, small := by frame_small,
+    cols := .cons "g" (colOf .int64 [some 1, some 1, some 2, some 1, some 2, none, none, some 1])
+      (.cons "x" (colOf .int64 [some 3, none, some 5, some 3, some 1, some 2, some 7, some 5])
+      (.cons "f" (colOf .float64 [some 1, some (0.0 / 0.0), none, some (-0.0), some 0, some (0.0 / 0.0), some 2, some (1.0 / 0.0)])
+      (.cons "s" (colOf .utf8 [some "b", some "a", none, some "á", some "B", some "b", some "", some "a"])
+      (.cons "b" (colOf .bool [some true, none, some false, some true, some false, some true, none, some false]) .nil)))) }
+
+/-- A janela `w` sozinha, como coluna. -/
+def um {u : DType} (w : WinExpr R u) : DataFrame [("r", u)] := (dr.withWindows sel![r := w]).select sel![r := col "r"]
+
+def postos : IO Bool := do
+  let mut ok := true
+  let casos := [
+    ("x min", col1 (um ((col "x").rank .min)), ["3", "null", "5", "3", "1", "2", "7", "5"]),
+    ("x min over", col1 (um (((col "x").rank .min).over ["g"])), ["1", "null", "2", "1", "1", "1", "2", "3"]),
+    ("x min desc", col1 (um ((col "x").rank .min (descending := true))), ["4", "null", "2", "4", "7", "6", "1", "2"]),
+    ("x min desc over", col1 (um (((col "x").rank .min (descending := true)).over ["g"])), ["2", "null", "1", "2", "2", "2", "1", "1"]),
+    ("x max", col1 (um ((col "x").rank .max)), ["4", "null", "6", "4", "1", "2", "7", "6"]),
+    ("x max over", col1 (um (((col "x").rank .max).over ["g"])), ["2", "null", "2", "2", "1", "1", "2", "3"]),
+    ("x max desc", col1 (um ((col "x").rank .max (descending := true))), ["5", "null", "3", "5", "7", "6", "1", "3"]),
+    ("x max desc over", col1 (um (((col "x").rank .max (descending := true)).over ["g"])), ["3", "null", "1", "3", "2", "2", "1", "1"]),
+    ("x dense", col1 (um ((col "x").rank .dense)), ["3", "null", "4", "3", "1", "2", "5", "4"]),
+    ("x dense over", col1 (um (((col "x").rank .dense).over ["g"])), ["1", "null", "2", "1", "1", "1", "2", "2"]),
+    ("x dense desc", col1 (um ((col "x").rank .dense (descending := true))), ["3", "null", "2", "3", "5", "4", "1", "2"]),
+    ("x dense desc over", col1 (um (((col "x").rank .dense (descending := true)).over ["g"])), ["2", "null", "1", "2", "2", "2", "1", "1"]),
+    ("x ordinal", col1 (um ((col "x").rank .ordinal)), ["3", "null", "5", "4", "1", "2", "7", "6"]),
+    ("x ordinal over", col1 (um (((col "x").rank .ordinal).over ["g"])), ["1", "null", "2", "2", "1", "1", "2", "3"]),
+    ("x ordinal desc", col1 (um ((col "x").rank .ordinal (descending := true))), ["4", "null", "2", "5", "7", "6", "1", "3"]),
+    ("x ordinal desc over", col1 (um (((col "x").rank .ordinal (descending := true)).over ["g"])), ["2", "null", "1", "3", "2", "2", "1", "1"]),
+    ("x average", col1 (um ((col "x").rankAverage)), ["3.500000", "null", "5.500000", "3.500000", "1.000000", "2.000000", "7.000000", "5.500000"]),
+    ("x average over", col1 (um (((col "x").rankAverage).over ["g"])), ["1.500000", "null", "2.000000", "1.500000", "1.000000", "1.000000", "2.000000", "3.000000"]),
+    ("x average desc", col1 (um ((col "x").rankAverage (descending := true))), ["4.500000", "null", "2.500000", "4.500000", "7.000000", "6.000000", "1.000000", "2.500000"]),
+    ("x average desc over", col1 (um (((col "x").rankAverage (descending := true)).over ["g"])), ["2.500000", "null", "1.000000", "2.500000", "2.000000", "2.000000", "1.000000", "1.000000"]),
+    ("f min", col1 (um ((col "f").rank .min)), ["3", "6", "null", "1", "1", "6", "4", "5"]),
+    ("f min over", col1 (um (((col "f").rank .min).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f min desc", col1 (um ((col "f").rank .min (descending := true))), ["5", "1", "null", "6", "6", "1", "4", "3"]),
+    ("f min desc over", col1 (um (((col "f").rank .min (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f max", col1 (um ((col "f").rank .max)), ["3", "7", "null", "2", "2", "7", "4", "5"]),
+    ("f max over", col1 (um (((col "f").rank .max).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f max desc", col1 (um ((col "f").rank .max (descending := true))), ["5", "2", "null", "7", "7", "2", "4", "3"]),
+    ("f max desc over", col1 (um (((col "f").rank .max (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f dense", col1 (um ((col "f").rank .dense)), ["2", "5", "null", "1", "1", "5", "3", "4"]),
+    ("f dense over", col1 (um (((col "f").rank .dense).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f dense desc", col1 (um ((col "f").rank .dense (descending := true))), ["4", "1", "null", "5", "5", "1", "3", "2"]),
+    ("f dense desc over", col1 (um (((col "f").rank .dense (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f ordinal", col1 (um ((col "f").rank .ordinal)), ["3", "6", "null", "1", "2", "7", "4", "5"]),
+    ("f ordinal over", col1 (um (((col "f").rank .ordinal).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f ordinal desc", col1 (um ((col "f").rank .ordinal (descending := true))), ["5", "1", "null", "6", "7", "2", "4", "3"]),
+    ("f ordinal desc over", col1 (um (((col "f").rank .ordinal (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f average", col1 (um ((col "f").rankAverage)), ["3.000000", "6.500000", "null", "1.500000", "1.500000", "6.500000", "4.000000", "5.000000"]),
+    ("f average over", col1 (um (((col "f").rankAverage).over ["g"])), ["2.000000", "4.000000", "null", "1.000000", "1.000000", "2.000000", "1.000000", "3.000000"]),
+    ("f average desc", col1 (um ((col "f").rankAverage (descending := true))), ["5.000000", "1.500000", "null", "6.500000", "6.500000", "1.500000", "4.000000", "3.000000"]),
+    ("f average desc over", col1 (um (((col "f").rankAverage (descending := true)).over ["g"])), ["3.000000", "1.000000", "null", "4.000000", "1.000000", "1.000000", "2.000000", "2.000000"]),
+    ("s min", col1 (um ((col "s").rank .min)), ["5", "3", "null", "7", "2", "5", "1", "3"]),
+    ("s min desc", col1 (um ((col "s").rank .min (descending := true))), ["2", "4", "null", "1", "6", "2", "7", "4"]),
+    ("s max", col1 (um ((col "s").rank .max)), ["6", "4", "null", "7", "2", "6", "1", "4"]),
+    ("s max desc", col1 (um ((col "s").rank .max (descending := true))), ["3", "5", "null", "1", "6", "3", "7", "5"]),
+    ("s dense", col1 (um ((col "s").rank .dense)), ["4", "3", "null", "5", "2", "4", "1", "3"]),
+    ("s dense desc", col1 (um ((col "s").rank .dense (descending := true))), ["2", "3", "null", "1", "4", "2", "5", "3"]),
+    ("s ordinal", col1 (um ((col "s").rank .ordinal)), ["5", "3", "null", "7", "2", "6", "1", "4"]),
+    ("s ordinal desc", col1 (um ((col "s").rank .ordinal (descending := true))), ["2", "4", "null", "1", "6", "3", "7", "5"]),
+    ("s average", col1 (um ((col "s").rankAverage)), ["5.500000", "3.500000", "null", "7.000000", "2.000000", "5.500000", "1.000000", "3.500000"]),
+    ("s average desc", col1 (um ((col "s").rankAverage (descending := true))), ["2.500000", "4.500000", "null", "1.000000", "6.000000", "2.500000", "7.000000", "4.500000"]),
+    ("b min", col1 (um ((col "b").rank .min)), ["4", "null", "1", "4", "1", "4", "null", "1"]),
+    ("b min desc", col1 (um ((col "b").rank .min (descending := true))), ["1", "null", "4", "1", "4", "1", "null", "4"]),
+    ("b max", col1 (um ((col "b").rank .max)), ["6", "null", "3", "6", "3", "6", "null", "3"]),
+    ("b max desc", col1 (um ((col "b").rank .max (descending := true))), ["3", "null", "6", "3", "6", "3", "null", "6"]),
+    ("b dense", col1 (um ((col "b").rank .dense)), ["2", "null", "1", "2", "1", "2", "null", "1"]),
+    ("b dense desc", col1 (um ((col "b").rank .dense (descending := true))), ["1", "null", "2", "1", "2", "1", "null", "2"]),
+    ("b ordinal", col1 (um ((col "b").rank .ordinal)), ["4", "null", "1", "5", "2", "6", "null", "3"]),
+    ("b ordinal desc", col1 (um ((col "b").rank .ordinal (descending := true))), ["1", "null", "4", "2", "5", "3", "null", "6"]),
+    ("b average", col1 (um ((col "b").rankAverage)), ["5.000000", "null", "2.000000", "5.000000", "2.000000", "5.000000", "null", "2.000000"]),
+    ("b average desc", col1 (um ((col "b").rankAverage (descending := true))), ["2.000000", "null", "5.000000", "2.000000", "5.000000", "2.000000", "null", "5.000000"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check s!"rank {nome}" (veio == esperado)) && ok
+  return ok
+
 /-! ## Plano sobre arquivo -/
 
 def plano {O : Schema → Type} (p : PlanOf O A) :=
@@ -318,13 +441,68 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
   return ok
 
+/-! ## Contratos -/
+
+abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
+abbrev Corridas : Schema := [("id", .int64), ("tarifa", .float64)]
+
+def zonas : DataFrame Zonas :=
+  { nrows := 3, small := by frame_small,
+    cols := .cons "id" (colOf .int64 [some 1, some 2, some 3]) (.cons "nome" (colOf .utf8 [some "a", some "b", none]) .nil) }
+def corridas : DataFrame Corridas :=
+  { nrows := 5, small := by frame_small,
+    cols := .cons "id" (colOf .int64 [some 1, some 1, some 3, none, some 9])
+      (.cons "tarifa" (colOf .float64 [some 10, none, some (-5), some (0.0 / 0.0), some 2000]) .nil) }
+
+def zonasOk : Contract Zonas := [.notNull "id", .unique "id"]
+def corridasOk (zs : DataFrame Zonas) : Contract Corridas :=
+  [.notNull "id", .subset "id" zs "id", .between "tarifa" (-100.0) 1000.0]
+
+/-- Contratos aprovados viram a hipótese do teorema: o join não perde nem duplica corridas. -/
+theorem join_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs)
+    (hc : (corridasOk zs).Holds cs) : (cs.join zs "id").nrows = cs.nrows :=
+  nrows_join_inner cs zs "id" hc.1 hc.2.1 hz.2.1
+
+/-- E `unique` é a hipótese que o left join já pedia. -/
+theorem left_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs) :
+    (cs.join zs "id" (how := .left)).nrows = cs.nrows := nrows_join_left cs zs "id" hz.2.1
+
+def contratos : IO Bool := do
+  let mut ok := true
+  let resumo {σ : Schema} (vs : List (Violation σ)) := vs.map fun v => (v.rule, v.count, v.examples.map Prod.fst)
+  ok := (← check "zonas aprovadas" (zonasOk.check zonas).isOk) && ok
+  let vs := (corridasOk zonas).violations corridas
+  let esperado := [("not_null(id)", 1, [3]), ("subset(id, id)", 1, [4]),
+    ("between(tarifa, -100.000000, 1000.000000)", 2, [3, 4])]
+  unless resumo vs == esperado do IO.println s!"       veio {resumo vs}"
+  ok := (← check "corridas reprovadas, com contraexemplos" (resumo vs == esperado)) && ok
+  ok := (← check "unique aponta todas as repetidas" (resumo (Contract.violations [.unique "id"] corridas) == [("unique(id)", 2, [0, 1])])) && ok
+  ok := (← check "limite de contraexemplos" (resumo (Contract.violations [.unique "id"] corridas (k := 1)) == [("unique(id)", 2, [0])])) && ok
+  ok := (← check "expr conta nulo como falso"
+    (resumo (Contract.violations [.expr "positiva" (col "tarifa" >. 0.0)] corridas) == [("positiva", 2, [1, 2])])) && ok
+  ok := (← check "relatório" (vs.head?.map toString == some "not_null(id): 1 linha(s) violam\n  linha 3: id=null, tarifa=NaN")) && ok
+  ok := (← check "checkIO falha com o relatório" (← falha "subset(id, id)" ((corridasOk zonas).checkIO corridas))) && ok
+  -- aprovado: a prova acompanha o frame
+  let z ← zonasOk.checkIO zonas
+  let c ← (corridasOk z.1).checkIO (corridas.head' 3)
+  have h : (c.1.join z.1 "id").nrows = c.1.nrows := join_seguro z.1 c.1 z.2 c.2
+  let j : { d : DataFrame _ // d.nrows = c.1.nrows } := ⟨c.1.join z.1 "id", h⟩
+  ok := (← check "join seguro" (j.1.nrows == 3)) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
+#print axioms Expr.rank_f
+#print axioms Expr.rankAverage_f
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
+#print axioms StrExpr.eval_slice
+#print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements
 #print axioms ScanPlan.runCols_implements
+#print axioms Timestamp.date_datetime
+#print axioms join_seguro
 #print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
@@ -332,6 +510,8 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← contratos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
+  ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
