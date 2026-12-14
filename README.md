@@ -11,7 +11,7 @@
 
 Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C. The schema is part of the type, so a missing column is a compile error. Columns use the Apache Arrow memory layout, Parquet is read and written in pure Lean, and the API follows the style of polars.
 
-> **Status: early work in progress.** The API is unstable, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
+> **Status: version 0.1.0, early work.** The API is unstable, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
 
 ```lean
 (df.filterE (col "fare_amount" >. 10.0 &&& col "passenger_count" >=. 2)).sort [desc (col "fare_amount")]
@@ -22,7 +22,7 @@ Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C
 
 You need [elan](https://github.com/leanprover/elan), the Lean toolchain manager. In an empty folder:
 
-1. Copy [`lean-toolchain`](lean-toolchain) from this repository. Tabulean needs this exact Lean version, a nightly.
+1. Copy [`lean-toolchain`](https://github.com/lhcnetop/tabulean/blob/v0.1.0/lean-toolchain) from this repository. Tabulean 0.1.0 needs this exact Lean version, a nightly.
 2. Create `lakefile.toml`:
 
    ```toml
@@ -32,7 +32,7 @@ You need [elan](https://github.com/leanprover/elan), the Lean toolchain manager.
    [[require]]
    name = "tabulean"
    git = "https://github.com/lhcnetop/tabulean"
-   rev = "main"
+   rev = "v0.1.0"
 
    [[lean_exe]]
    name = "trips"

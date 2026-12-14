@@ -2,7 +2,7 @@
 
 Tabulean is in the `0.x` series: a minor version may break code, and the entry says what changed. Each entry separates what is **proved** from what is only **tested**.
 
-## Unreleased (will become 0.1.0)
+## 0.1.0 (2026-12-14)
 
 First public version.
 
