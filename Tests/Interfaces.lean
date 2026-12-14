@@ -654,6 +654,27 @@ def juncoesNovas : IO Bool := do
     (fe.fullJoin (fd.head 0) "a").nrows == 5 && ((fe.head 0).fullJoin fd "a").nrows == 4)) && ok
   return ok
 
+/-! ## `isBetween`, conferido com o polars 2.2.0 -/
+
+def fbt : DataFrame [("x", .float64), ("h", .float64)] :=
+  { nrows := 12, small := by frame_small, cols :=
+      .cons "x" (colOf .float64 [some 1.0, some 2.0, some (0.0 / 0.0), some (-0.0), some 0.0, none, some (-5.0), some 1.5, some 2.0, some 3.0, some (0.0 / 0.0), none])
+      (.cons "h" (colOf .float64 [some 2.0, some 2.0, some (0.0 / 0.0), some 2.0, some 0.0, some 2.0, some 2.0, none, none, none, some 2.0, none]) .nil) }
+
+def intervalos : IO Bool := do
+  let mut ok := true
+  ok := (← checkCol "x entre 0 e 2 both" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .both)]) ["true", "true", "false", "true", "true", "null", "false", "true", "true", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h both" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .both)]) ["true", "true", "true", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← checkCol "x entre 0 e 2 left" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .left)]) ["true", "false", "false", "true", "true", "null", "false", "true", "false", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h left" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .left)]) ["true", "false", "false", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← checkCol "x entre 0 e 2 right" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .right)]) ["true", "true", "false", "false", "false", "null", "false", "true", "true", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h right" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .right)]) ["false", "true", "true", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← checkCol "x entre 0 e 2 none" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .none)]) ["true", "false", "false", "false", "false", "null", "false", "true", "false", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h none" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .none)]) ["false", "false", "false", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← check "isBetween sem closed" ((fbt.select sel![m := (col "x").isBetween 0.0 2.0]).toRows ==
+    (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .both)]).toRows)) && ok
+  return ok
+
 /-! ## `joinWith`: `how`, `suffix`, `nullsEqual` e `coalesce`, conferidos com o polars 2.2.0 -/
 
 def fg : DataFrame FD :=
@@ -824,6 +845,7 @@ def juncoesOpcoes : IO Bool := do
   return ok
 
 #print axioms DataFrame.toRows_joinWith
+#print axioms Expr.eval_isBetween
 #print axioms DataFrame.toRows_fullJoin
 #print axioms DataFrame.toRows_crossJoin
 #print axioms DataFrame.nrows_crossJoin
@@ -885,6 +907,9 @@ def blocos : IO Bool := do
     ("17 != i", Expr.ne (lit (17 : Int64)) i, []),
     ("10 < i", Expr.lt (lit (10 : Int64)) i, [0]),
     ("entre 10 e 20", i.isBetween (lit (10 : Int64)) (lit (20 : Int64)), [0, 3, 4, 5]),
+    ("8 <= i < 32", i.isBetween (lit (8 : Int64)) (lit (32 : Int64)) (closed := .left), [0, 4, 5]),
+    ("7 < i <= 32", i.isBetween (lit (7 : Int64)) (lit (32 : Int64)) (closed := .right), [0, 5]),
+    ("7 < i < 32", i.isBetween (lit (7 : Int64)) (lit (32 : Int64)) (closed := .none), [0, 4, 5]),
     ("i < 3 ou i > 45", (i <. 3) ||| (i >. 45), [1, 2, 3, 4]),
     ("i > 100", i >. 100, [0, 1, 2, 3, 4, 5]),
     ("f < 4", f <. 4.0, [1, 2, 3, 4, 5]),
@@ -927,6 +952,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← blocos) && ok
   ok := (← juncoesNovas) && ok
   ok := (← juncoesOpcoes) && ok
+  ok := (← intervalos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
