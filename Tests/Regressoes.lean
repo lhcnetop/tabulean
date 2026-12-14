@@ -45,6 +45,20 @@ def semRowGroup : ByteArray :=
   let c : Parquet.RawCol := { name := "x", t := .int64, valid := none, vals := .fixed 8 .empty }
   let fmd := Thrift.W.encode (.struct (Parquet.fileMetaFields #[c] 5 #[]))
   Parquet.assemble #[] fmd (4 + fmd.size + 8)
+/-- Um arquivo com uma coluna de texto `s`: uma página de `n` linhas, todas com o único valor do dicionário, de `len` bytes. -/
+def textoRepetido (n len : Nat) : ByteArray :=
+  let o : Parquet.WriteOpts := {}
+  let dic := IO.wr32 (ByteArray.replicate 4 0) 0 len.toUInt32 ++ ByteArray.replicate len 120
+  let (p1, u1) := Parquet.page o 2 dic.size #[Parquet.compressBody o.codec dic] (7, .struct #[(1, .i32 1), (2, .i32 0)])
+  let vals := ByteArray.empty.push 1 ++ IO.E.hybrid (ByteArray.replicate (4 * n) 0) 0 n 1
+  let (p2, u2) := Parquet.dataPage o n 0 8 (IO.E.defLevels none 0 n n) vals
+  let ch : Parquet.ChunkOut :=
+    { pieces := p1 ++ p2, size := Parquet.Pieces.size (p1 ++ p2), dictLen := some (Parquet.Pieces.size p1), numValues := n
+      usize := u1 + u2, encodings := #[0, 3, 8], stats := Parquet.statsW 0 none }
+  let c : Parquet.RawCol := { name := "s", t := .utf8, valid := none, vals := .str .empty .empty }
+  let (rgs, pos) := Parquet.groupMetas #[c] o.codec [((0, n), #[ch])] 0 4 #[]
+  let fmd := Thrift.W.encode (.struct (Parquet.fileMetaFields #[c] n rgs))
+  Parquet.assemble #[#[ch]] fmd (pos + fmd.size + 8)
 
 /-! ## Execução -/
 
@@ -102,6 +116,15 @@ def main (args : List String) : IO UInt32 := do
   -- O total de linhas do rodapé não era comparado com a soma dos row groups: aqui vinham 5 zeros, sem erro.
   ok := (← check "rodapé com total de linhas errado é erro"
     (isError "rodapé inconsistente" (Parquet.readBytes [("x", .int64)] semRowGroup))) && ok
+  -- Uma página de texto com 4 GiB ou mais dava a volta nos offsets de 32 bits: linhas vazias, sem erro.
+  -- Com dicionário, um arquivo de 3 KB chega lá (70.000 linhas de 64 KiB).
+  ok := (← check "texto repetido, dentro do limite" (match Parquet.readBytes [("s", .utf8)] (textoRepetido 100 1000) with
+    | .ok d => d.nrows == 100 && (rows d).all (· == ["".pushn 'x' 1000])
+    | .error _ => false)) && ok
+  ok := (← check "página de texto com mais de 4 GiB é erro"
+    (isError "mais de 2 GiB" (Parquet.readBytes [("s", .utf8)] (textoRepetido 70000 65536)))) && ok
+  ok := (← check "o mesmo, lendo por row group"
+    (isError "mais de 2 GiB" (Parquet.readChunksBytes [("s", .utf8)] (textoRepetido 70000 65536)))) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p
