@@ -293,11 +293,16 @@ structure Dict where
 def checkUtf8 (data : ByteArray) (bad : Bool) : Except String Unit :=
   if bad || !data.validateUTF8 then .error "BYTE_ARRAY com UTF-8 inválido" else .ok ()
 
+/-- Offsets de texto têm 32 bits: com mais bytes que isso eles dariam a volta, e as linhas sairiam trocadas. -/
+def checkStrTotal (tot : Nat) : Except String Unit :=
+  if tot ≥ 2 ^ 31 then .error "coluna utf8 com mais de 2 GiB (offsets int32)" else .ok ()
+
 def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Except String Dict := do
   if dp.enc != 0 && dp.enc != 2 then throw s!"encoding de dicionário não suportada: {dp.enc}"
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
     let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
+    checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
       (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate (tot + 8) 0) false dp.n
     -- 8 bytes de folga (zeros, UTF-8 válido): `copyBytes` lê sempre uma palavra inteira do
@@ -406,6 +411,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
   match pg.enc with
   | 0 =>
     let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
+    checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
     checkUtf8 data bad
     pure { nv, vals := data, offs, valid, nulls }
@@ -413,6 +419,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     let some d := dict | throw "página de dicionário ausente"
     let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
     let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    checkStrTotal tot
     let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
     pure { nv, vals := data, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
