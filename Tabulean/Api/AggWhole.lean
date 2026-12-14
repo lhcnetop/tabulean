@@ -100,6 +100,8 @@ def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) 
       rw [h1, length_distinct_map oneRow (fun a b => (Bool.and_true _).symm), ← h2] at e
       exact congrArg (fun k => some (Int64.ofNat k)) e⟩
   | _, _, .moments .. => none
+  | _, _, .best mx hf => some ⟨bestVal v (v.bestRow mx), by
+      rw [v.bestRow_eq h31, hf, Column.posVals, List.filterMap_map]; rfl⟩
   | _, _, .quant q m conv hf =>
     let p := Parts.one n h
     match p.quantCol q m (conv.run h v) h h31 T with
@@ -129,6 +131,8 @@ def KernIn.wholeS : {t : DType} → KernIn t → Column t n → Nat → UInt64
   | _, .ext32 false, v, T => v.wholeWith .minU (fun i => (DType.load .int32 v.data i).toInt64.toUInt64 + 0x8000000000000000) T
   | _, .ext64 true, v, T => v.wholeWith .maxU (fun i => (DType.load .int64 v.data i).toUInt64 + 0x8000000000000000) T
   | _, .ext64 false, v, T => v.wholeWith .minU (fun i => (DType.load .int64 v.data i).toUInt64 + 0x8000000000000000) T
+  | _, .extT true, v, T => v.wholeWith .maxU (fun i => (DType.load .timestamp v.data i).micros.toUInt64 + 0x8000000000000000) T
+  | _, .extT false, v, T => v.wholeWith .minU (fun i => (DType.load .timestamp v.data i).micros.toUInt64 + 0x8000000000000000) T
   | _, .extF true, v, T => v.wholeWith .maxF (fun i => Buf.get v.data i) T
   | _, .extF false, v, T => v.wholeWith .minF (fun i => Buf.get v.data i) T
   | _, .valid, _, _ | _, .none, _, _ => 0
@@ -155,6 +159,7 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
   | extB mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
   | ext32 mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
   | ext64 mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
+  | extT mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
   | extF mx =>
     cases mx with
     | false => exact go _ _ _ fun _ p => extF_add_bits false p _

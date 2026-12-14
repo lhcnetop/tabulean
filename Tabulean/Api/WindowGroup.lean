@@ -1,13 +1,14 @@
 import Tabulean.Api.WindowKern
 import Tabulean.Api.AggGroup
 
-/-! # `first`, `last`, `n_unique`, `std`, `median` e `quantile` com `over`
+/-! # `first`, `last`, `n_unique`, `std`, `median`, `quantile`, `min` e `max` com `over`
 
 Estas agregações não cabem no kernel `groupAgg`. O `group_by` as calcula por grupo, sem lista de valores
 (`PerGroup`, em `Api/AggGroup.lean`), e aqui o mesmo cálculo roda sobre os números das partições:
 
 * `std`, `mean` de inteiros, `median` e `quantile` (`momentsCol`, `Parts.quantCol`) já dão uma coluna com
   um valor por partição;
+* `min` e `max` de texto e de `float32` (`Parts.bestRows`) dão a linha do melhor valor de cada partição;
 * `first`, `last` e `n_unique` (`PerGroup.run`) leem tabelas do kernel, numeradas pela ordem da primeira
   linha. A conferência de que o grupo `j` é a partição `j` é a mesma de `WinKern.over`.
 
@@ -88,6 +89,10 @@ def perRun {t : DType} (c : Unit → Column t n) (p : Parts n) (h : n * 8 < USiz
     match pg with
     | .moments sd conv _ => some (p.spread (momentsCol p sd (conv.run h (c ())) h T) h T)
     | .quant q m conv _ => (p.quantCol q m (conv.run h (c ())) h hn.2 T).map fun r => p.spread r.1 h T
+    | .best mx _ =>
+      let c := c ()
+      let m := p.bestRows c mx h T
+      some (p.spread (Column.ofFn p.ng (fun j => bestVal c (m.get j)) p.small) h T)
     | pg =>
       let c := c ()
       (pg.run (gidCol p) hn h (ctx p hn T) T c).bind (perTab c p h T)
@@ -110,6 +115,11 @@ theorem perRun_ok {t : DType} (c : Unit → Column t n) (p : Parts n) (h : n * 8
     obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp e
     rw [p.get_spread, r.2, hf]
     exact congrArg (Quant.quantL q m) (filterMap_toF conv h (c ()) _)
+  · rename_i f mx hf
+    cases e
+    rw [p.get_spread, Column.get_ofFn, show t.canon = id from funext t.canon_id, Option.map_id, id, p.bestRows_eq _ hn.2, hf]
+    refine congrArg (GAgg.best (betterOf t mx) none) ?_
+    rw [List.filterMap_map]; rfl
   · obtain ⟨r, _, e⟩ := Option.bind_eq_some_iff.mp e
     exact perTab_ok _ _ hn _ _ _ _ e i
 
