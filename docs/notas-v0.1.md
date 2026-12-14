@@ -1,6 +1,6 @@
 # Rascunho das notas da v0.1
 
-> Rascunho de 13/dez/2026. Não publicar: a tag e a versão dependem do OK do usuário e dos itens da lista abaixo.
+> Rascunho de 14/dez/2026. Não publicar: a tag e a versão dependem do OK do usuário e dos itens da lista abaixo.
 
 ## Antes de publicar
 
@@ -9,8 +9,9 @@
 - [x] `join`, `unique` e `valueCounts` por hash na API, com prova (#18, #22)
 - [x] `concat` e gravação na API (#9)
 - [x] Exemplo completo com dados de táxi (#25)
-- [ ] **NaN na ordem, como no polars.** Hoje `sort` de uma coluna com NaN sai fora de ordem, e `min` e `max` dependem da ordem das linhas
-- [ ] **Recusar no Parquet os tipos que viram inteiros errados em silêncio:** decimal, sem sinal grande e timestamp em ms ou ns
+- [x] NaN na ordem, como no polars, em `sort`, `min`, `max` e comparações (#36)
+- [x] Recusa, com erro, dos tipos do Parquet que viravam inteiros errados em silêncio: decimal, `uint32`, `uint64`, data, hora e timestamp que não é em microssegundos (#39)
+- [x] Ida e volta do Parquet provada para todos os tipos de coluna e todas as opções de gravação (#60)
 - [ ] Decidir se a v0.1 espera operações mais rápidas. A maioria é de dezenas a milhares de vezes mais lenta que no polars; o README precisa dizer isso se a v0.1 sair assim
 
 ### Texto, depois do código
@@ -47,6 +48,8 @@ lake env lean scripts/Axiomas.lean
 
 The second command checks every proof. The third confirms that they rest only on Lean's three standard axioms.
 
-**Not proved yet.** Writing a dataframe to Parquet and reading it back is proved to give the same dataframe only for fixed-width columns without nulls, written with no dictionary and no compression. The default options, nulls, strings and files from other tools are only tested. So are the codecs, radix sort and top-k. The tests compare them with pyarrow, polars, duckdb and simple list specifications.
+Parquet is covered too: writing a dataframe and reading it back is proved to give the same rows, for every column type, with or without nulls, and for every write option, the defaults included (`read_write_all`). The theorem has size limits. Text must be valid UTF-8, with less than 2 GiB per column and at most 512 MiB per page of rows.
+
+**Not proved yet.** The Parquet theorem is about files written by Tabulean. Reading files from other tools, and other tools reading ours, is only tested. So are GZIP and ZSTD decompression, Snappy data compressed by other tools, and the low-level radix sort and top-k kernels. The API's `sort` does not depend on that: it checks the order it gets, and its result is proved. The tests compare with pyarrow, polars, duckdb and simple list specifications.
 
 **Limits.** The API will change. Tabulean needs a specific Lean nightly, most operations are still much slower than in polars, and nested columns, some encodings and some column types are not supported. The full list is in the README.
