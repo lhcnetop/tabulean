@@ -3,7 +3,7 @@ corta e altera páginas. O leitor tem de dar os mesmos valores ou um erro, e nun
 
 uso: python -I Tests/parquet_encodings.py parquet-copy PASTA [N]     (N arquivos alterados; padrão 400)
 """
-import pathlib, random, subprocess, sys
+import pathlib, random, struct, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 import pyarrow as pa, pyarrow.parquet as pq
 
@@ -39,7 +39,15 @@ def case_delta(n, p):
     return pa.table(cols), "DELTA_BINARY_PACKED"
 
 
-CASES = {"delta": case_delta}
+def case_split(n, p):
+    cols = {"f32": pa.array(with_nulls([struct.unpack("f", struct.pack("f", rng.uniform(-1e6, 1e6)))[0] for _ in range(n)], p), pa.float32()),
+            "f64": pa.array(with_nulls([rng.choice([rng.uniform(-1, 1), float("inf"), -0.0, 5e-324]) for _ in range(n)], p), pa.float64()),
+            "i32": pa.array(with_nulls(ints(32, n)["full"], p), pa.int32()), "i64": pa.array(with_nulls(ints(64, n)["full"], p), pa.int64()),
+            "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us"))}
+    return pa.table(cols), "BYTE_STREAM_SPLIT"
+
+
+CASES = {"delta": case_delta, "bytes": case_split}
 
 
 def copy(src, out):
