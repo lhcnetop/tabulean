@@ -114,7 +114,7 @@ def Expr.uses {σ : Schema} : {t : DType} → Expr σ t → List Nat
   | _, .col ix => [ix.toNat]
   | _, .lit _ => []
   | _, .map _ _ a | _, .isNull a => a.uses
-  | _, .zip _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.uses ++ b.uses
+  | _, .zip _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.uses ++ b.uses
   | _, .cond c a b => c.uses ++ a.uses ++ b.uses
 
 theorem Expr.evalM_eq_eval {σ : Schema} {t : DType} (e : Expr σ t) (r : Row σ) : e.evalM r = e.eval r :=
@@ -290,6 +290,11 @@ theorem readBytes_sub {τ σ : Schema} (s : Sub τ σ) (bs : ByteArray) (par : B
   | ok fm =>
     rw [hf] at h
     simp only [bind, Except.bind] at h ⊢
+    cases hk : checkRows fm with
+    | error e => rw [hk] at h; cases h
+    | ok u =>
+    rw [hk] at h
+    dsimp only at h ⊢
     by_cases hn : fm.numRows * 8 < USize.size
     · rw [dite_eq_left hn] at h ⊢
       unfold buildCols at h ⊢
@@ -323,6 +328,11 @@ theorem checkSchema_of_readBytes {σ : Schema} {bs : ByteArray} {par : Bool} {df
   | ok fm =>
     rw [hf] at h
     simp only [bind, Except.bind] at h ⊢
+    cases hk : checkRows fm with
+    | error e => rw [hk] at h; cases h
+    | ok u =>
+    rw [hk] at h
+    dsimp only at h ⊢
     by_cases hn : fm.numRows * 8 < USize.size
     · rw [dite_eq_left hn] at h
       unfold buildCols at h
@@ -333,7 +343,7 @@ theorem checkSchema_of_readBytes {σ : Schema} {bs : ByteArray} {par : Bool} {df
         split at hcs
         · cases hcs
         · rename_i ts hts
-          clear hcs h cs df hf
+          clear hcs h cs df hf hk
           induction σ generalizing ts with
           | nil => rfl
           | cons p σ ih =>
@@ -367,7 +377,7 @@ def pruneE : {σ : Schema} → ScanPlan σ → {τ : Schema} → Exprs σ τ →
   | σ, .scan src, _, es =>
     let s := Sub.of es.uses.contains σ
     match es.lower s.2.find with
-    | some es' => .select (.scan ⟨src.path⟩) es'
+    | some es' => .select (.scan { path := src.path, useStatistics := src.useStatistics }) es'
     | none => .select (.scan src) es
   | σ, .filter p e, _, es =>
     let s := Sub.of (e.uses ++ es.uses).contains σ
@@ -594,13 +604,5 @@ theorem runCols_implements : Implements runCols := by
   rw [checkSource files p rows h]; exact e1
 
 end ScanPlan
-
-/-- `collect()` de um plano sobre arquivo. Otimiza o plano e lê só as colunas usadas
-(`ScanPlan.runCols_implements`); com `opt := false`, lê tudo e executa o plano como escrito. -/
-def PlanOf.collectIO {σ : Schema} (p : PlanOf ParquetFile σ) (opt : Bool := true) : IO (DataFrame σ) := do
-  let bs ← IO.FS.readBinFile p.path
-  match if opt then ScanPlan.runCols (fun _ => .ok bs) p else ScanPlan.runWith (fun _ => .ok bs) p false with
-  | .ok df => pure df
-  | .error e => throw (IO.userError s!"{p.path}: {e}")
 
 end Tabulean

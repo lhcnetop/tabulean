@@ -318,6 +318,73 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
   return ok
 
+/-! ## Pular row groups -/
+
+abbrev G : Schema := [("i", .int64), ("f", .float64), ("s", .utf8), ("d", .timestamp), ("n", .int64)]
+
+/-- 6 row groups de 8 linhas; `n` é toda nula no bloco 2, e o bloco 4 tem um `NaN` em `f`. -/
+def dg : DataFrame G :=
+  let n := 48
+  have h : n * 8 < USize.size := by frame_small
+  { nrows := n, small := h, cols :=
+      .cons "i" (.ofFn n (fun k => some (Int64.ofNat k)) h)
+      (.cons "f" (.ofFn n (fun k => some (if k.val == 35 then 0.0 / 0.0 else k.val.toFloat / 2)) h)
+      (.cons "s" (.ofFn n (fun k => some s!"t{10 + k.val}") h)
+      (.cons "d" (.ofFn n (fun k => some ⟨Int64.ofNat (k.val * 86400000000)⟩) h)
+      (.cons "n" (.ofFn n (fun k => if k.val / 8 == 2 then none else some 1) h) .nil)))) }
+
+/-- O plano dá as linhas de ler tudo, inclusive com os blocos `fora` destruídos no arquivo, e o filtro
+aceita exatamente os outros blocos. -/
+def pula (nome : String) (bs : ByteArray) (e : Expr G .bool) (fora : List Nat) : IO Bool := do
+  let fm ← IO.ofExcept (Parquet.readFooter bs)
+  let lidos := fm.rowGroups.toList.map fun rg => e.mayPass (Parquet.groupStats G fm rg)
+  let mut ruim := bs
+  for k in fora do
+    for cm in fm.rowGroups[k]!.2 do
+      let ini := min cm.dataPageOffset (cm.dictPageOffset.getD cm.dataPageOffset)
+      for i in [ini : ini + cm.totalCompressed] do
+        ruim := ruim.set! i 0xff
+  let p := (scanParquet G "x").filter e |>.select sel![col "i", col "n"]
+  let um (r : Except String (DataFrame [("i", .int64), ("n", .int64)])) := r.toOption.map rows
+  let tudo := um (ScanPlan.runWith (fun _ => .ok bs) p)
+  let ok1 ← check s!"pula {nome}: blocos" (lidos == (List.range 6).map fun k => !fora.contains k)
+  let ok2 ← check s!"pula {nome}: linhas" (tudo.isSome && um (ScanPlan.exec (fun _ => .ok ruim) p) == tudo)
+  let p' := (scanParquet G "x" (useStatistics := false)).filter e |>.select sel![col "i", col "n"]
+  let ok3 ← check s!"pula {nome}: sem estatísticas, lê todos"
+    (um (ScanPlan.exec (fun _ => .ok bs) p') == tudo && (um (ScanPlan.exec (fun _ => .ok ruim) p')).isSome == fora.isEmpty)
+  return ok1 && ok2 && ok3
+
+def blocos : IO Bool := do
+  let bs ← IO.ofExcept (Parquet.writeBytes dg { rowGroupRows := 8 })
+  let mut ok := true
+  let i : Expr G .int64 := col "i"
+  let f : Expr G .float64 := col "f"
+  let d : Expr G .timestamp := col "d"
+  let n : Expr G .int64 := col "n"
+  let casos : List (String × Expr G .bool × List Nat) := [
+    ("i > 30", i >. 30, [0, 1, 2]),
+    ("i >= 31", i >=. 31, [0, 1, 2]),
+    ("i < 8", i <. 8, [1, 2, 3, 4, 5]),
+    ("i <= 8", i <=. 8, [2, 3, 4, 5]),
+    ("i == 17", i ==. 17, [0, 1, 3, 4, 5]),
+    ("i != 17", i !=. 17, []),
+    ("10 < i", Expr.lt (lit (10 : Int64)) i, [0]),
+    ("entre 10 e 20", i.isBetween (lit (10 : Int64)) (lit (20 : Int64)), [0, 3, 4, 5]),
+    ("i < 3 ou i > 45", (i <. 3) ||| (i >. 45), [1, 2, 3, 4]),
+    ("i > 100", i >. 100, [0, 1, 2, 3, 4, 5]),
+    ("f < 4", f <. 4.0, [1, 2, 3, 4, 5]),
+    ("f > 20, com NaN possível", f >. 20.0, []),
+    ("f == 10", f ==. 10.0, [0, 1, 3, 4, 5]),
+    ("f < NaN", f <. (0.0 / 0.0), []),
+    ("f == NaN", f ==. (0.0 / 0.0), []),
+    ("s == t20", Expr.eq (col "s") (lit "t20"), [0, 2, 3, 4, 5]),
+    ("d >= 1970-02-02", Expr.ge d (lit (Timestamp.datetime 1970 2 2)), [0, 1, 2, 3]),
+    ("n nulo", n.isNull, [0, 1, 3, 4, 5]),
+    ("conta sobre a coluna", i + 1 >. 30, [])]
+  for (nome, e, fora) in casos do
+    ok := (← pula nome bs e fora) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
@@ -325,6 +392,7 @@ def arquivo (dir : System.FilePath) : IO Bool := do
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements
 #print axioms ScanPlan.runCols_implements
+#print axioms ScanPlan.exec_spec
 #print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
@@ -332,6 +400,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← blocos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

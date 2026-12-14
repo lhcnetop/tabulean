@@ -236,6 +236,20 @@ instance : LitT Timestamp .timestamp := ⟨id⟩
 
 /-! ## A árvore -/
 
+/-- As comparações que o otimizador sabe ler. -/
+inductive CmpOp where
+  | eq | lt | le | gt | ge
+  deriving DecidableEq, Repr
+
+/-- O resultado da comparação, na ordem do tipo (`DType.ordLt`). -/
+def CmpOp.run (op : CmpOp) (t : DType) (a b : t.Val) : Bool :=
+  match op with
+  | .eq => a == b
+  | .lt => t.ordLt a b
+  | .le => !t.ordLt b a
+  | .gt => t.ordLt b a
+  | .ge => !t.ordLt a b
+
 /-- Expressão tipada sobre linhas de schema `σ`. -/
 inductive Expr (σ : Schema) : DType → Type where
   /-- Coluna (por posição; o nome vem do schema). -/
@@ -246,6 +260,11 @@ inductive Expr (σ : Schema) : DType → Type where
   | map {t u : DType} (name : String) (f : t.Val → Option u.Val) (a : Expr σ t) : Expr σ u
   /-- Função binária elemento a elemento; nulo se algum lado for nulo. -/
   | zip {t u v : DType} (name : String) (f : t.Val → u.Val → Option v.Val) (a : Expr σ t) (b : Expr σ u) : Expr σ v
+  /-- Comparação; nulo se algum lado for nulo. `f` é quem executa, e `hf` diz que é `op`: é o que
+  deixa a leitura de Parquet decidir que blocos pular. -/
+  | cmp {t : DType} (name : String) (op : CmpOp) (f : t.Val → t.Val → Option Bool)
+      (hf : ∀ x y, f x y = some (op.run t x y))
+      (a b : Expr σ t) : Expr σ .bool
   /-- E de Kleene. -/
   | and (a b : Expr σ .bool) : Expr σ .bool
   /-- OU de Kleene. -/
@@ -284,6 +303,7 @@ def eval : {t : DType} → Expr σ t → Row σ → Option t.Val
   | _, .lit v, _ => v
   | _, .map _ f a, r => (a.eval r).bind f
   | _, .zip _ f a b, r => lift2 f (a.eval r) (b.eval r)
+  | _, .cmp _ _ f _ a b, r => lift2 f (a.eval r) (b.eval r)
   | _, .and a b, r => kand (a.eval r) (b.eval r)
   | _, .or a b, r => kor (a.eval r) (b.eval r)
   | _, .isNull a, r => some (a.eval r).isNone
@@ -308,6 +328,7 @@ def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Op
   | .lit v => fun _ => v
   | .map _ f a => let fa := a.evalFn df; fun i => (fa i).bind f
   | .zip _ f a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
+  | .cmp _ _ f _ a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
   | .and a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => kand (fa i) (fb i)
   | .or a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => kor (fa i) (fb i)
   | .isNull a => let fa := a.evalFn df; fun i => some (fa i).isNone
@@ -325,6 +346,7 @@ def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Op
   | lit v => rfl
   | map _ f a ih => simp [evalFn, eval, ih]
   | zip _ f a b iha ihb => simp [evalFn, eval, iha, ihb]
+  | cmp _ _ f _ a b iha ihb => simp [evalFn, eval, iha, ihb]
   | and a b iha ihb => simp [evalFn, eval, iha, ihb]
   | or a b iha ihb => simp [evalFn, eval, iha, ihb]
   | isNull a ih => simp [evalFn, eval, ih]
@@ -355,6 +377,7 @@ def lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) : 
   | _, .lit v => some (.lit v)
   | _, .map nm g a => (lower f a).map (.map nm g)
   | _, .zip nm g a b => do let a' ← lower f a; let b' ← lower f b; pure (.zip nm g a' b')
+  | _, .cmp nm op g h a b => do let a' ← lower f a; let b' ← lower f b; pure (.cmp nm op g h a' b')
   | _, .and a b => do let a' ← lower f a; let b' ← lower f b; pure (.and a' b')
   | _, .or a b => do let a' ← lower f a; let b' ← lower f b; pure (.or a' b')
   | _, .isNull a => (lower f a).map .isNull
@@ -378,6 +401,10 @@ theorem eval_lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx 
     obtain ⟨a', ha, rfl⟩ := he
     simp [eval, ih a' ha]
   | zip _ g' a b iha ihb =>
+    simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
+    obtain ⟨a', ha, b', hb, rfl⟩ := he
+    simp [eval, iha a' ha, ihb b' hb]
+  | cmp _ _ g' _ a b iha ihb =>
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
     obtain ⟨a', ha, b', hb, rfl⟩ := he
     simp [eval, iha a' ha, ihb b' hb]
@@ -414,12 +441,12 @@ def not (a : Expr σ .bool) : Expr σ .bool := .map "not" (fun b => some (!b)) a
 def isNotNull (a : Expr σ t) : Expr σ .bool := not a.isNull
 def cast (a : Expr σ t) (u : DType) [CastT t u] : Expr σ u := .map s!"cast[{repr u}]" CastT.cast a
 
-def eq (a b : Expr σ t) : Expr σ .bool := .zip "==" (fun x y => some (x == y)) a b
+def eq (a b : Expr σ t) : Expr σ .bool := .cmp "==" .eq (fun x y => some (x == y)) (fun _ _ => rfl) a b
 def ne (a b : Expr σ t) : Expr σ .bool := .zip "!=" (fun x y => some (x != y)) a b
-def lt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip "<" (fun x y => some (OrdT.lt x y)) a b
-def le [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip "<=" (fun x y => some (OrdT.le x y)) a b
-def gt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip ">" (fun x y => some (OrdT.lt y x)) a b
-def ge [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip ">=" (fun x y => some (OrdT.le y x)) a b
+def lt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp "<" .lt (fun x y => some (OrdT.lt x y)) (fun x y => congrArg some (OrdT.lt_eq x y)) a b
+def le [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp "<=" .le (fun x y => some (OrdT.le x y)) (fun x y => congrArg some (OrdT.le_eq x y)) a b
+def gt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp ">" .gt (fun x y => some (OrdT.lt y x)) (fun x y => congrArg some (OrdT.lt_eq y x)) a b
+def ge [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp ">=" .ge (fun x y => some (OrdT.le y x)) (fun x y => congrArg some (OrdT.le_eq y x)) a b
 /-- `lo ≤ a ≤ hi`. -/
 def isBetween [OrdT t] (a lo hi : Expr σ t) : Expr σ .bool := .and (ge a lo) (le a hi)
 
@@ -480,6 +507,7 @@ def toStr : {t : DType} → Expr σ t → String
   | _, .lit none => "null"
   | _, .map nm _ a => s!"{a.toStr}.{nm}()"
   | _, .zip nm _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
+  | _, .cmp nm _ _ _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
   | _, .and a b => s!"[{a.toStr} & {b.toStr}]"
   | _, .or a b => s!"[{a.toStr} | {b.toStr}]"
   | _, .isNull a => s!"{a.toStr}.is_null()"
@@ -493,7 +521,7 @@ def columns : {t : DType} → Expr σ t → List String
   | _, .col ix => [ix.name]
   | _, .lit _ => []
   | _, .map _ _ a | _, .isNull a => a.columns
-  | _, .zip _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.columns ++ b.columns
+  | _, .zip _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.columns ++ b.columns
   | _, .cond c a b => c.columns ++ a.columns ++ b.columns
 
 end Expr

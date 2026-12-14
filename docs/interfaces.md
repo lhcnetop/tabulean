@@ -75,12 +75,12 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage : WinExpr σ .float64`, para o tipo de saída não depender do argumento.
 
-## Leitura preguiçosa, em `Api/Scan.lean` e `Api/ScanCols.lean`
+## Leitura preguiçosa, em `Api/Scan.lean`, `Api/ScanCols.lean` e `Api/ScanSkip.lean`
 
 | polars | Lean | Teorema | Estado |
 |---|---|---|---|
-| `pl.scan_parquet(p)` | `scanParquet σ p : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
-| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.runCols_implements`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem | rápida nas colunas; ainda lê todos os row groups |
+| `pl.scan_parquet(p, use_statistics=True)` | `scanParquet σ p (useStatistics := true) : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
+| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.exec_spec`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem. Com `useStatistics`, supõe que as estatísticas do arquivo estão corretas | rápida: só as colunas e os row groups necessários |
 | `.collect()` sem otimizar | `plano.collectIO (opt := false)` | `toRows_runWith`: lê tudo, dá as linhas da denotação e falha só quando ela falha | simples |
 | otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
 
@@ -88,8 +88,14 @@ No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outr
 
 **Só as colunas usadas.** `ScanPlan.prune` reescreve o plano para um schema menor, com as colunas de que algum filtro, chave de ordenação ou coluna de saída precisa (`denote_prune`). O leitor só descomprime e decodifica as colunas do schema pedido (`Parquet.readBytes_sub`: ler um subconjunto é ler tudo e projetar). O schema declarado em `scanParquet` é conferido inteiro contra o rodapé. Um defeito nas páginas de uma coluna que o plano não usa não é notado.
 
+**Só os row groups necessários.** `Expr.mayPass` lê o filtro e decide, pelo mínimo, máximo e número de nulos do rodapé, que row groups podem ter linhas que passam. Os outros não são descomprimidos. `Expr.safe_mayPass` prova que a decisão é segura para qualquer filtro: o que ela não entende vira "pode ter".
+- Pulam: `==`, `<`, `<=`, `>` e `>=` entre uma coluna e um literal, nos dois lados, `isBetween`, `isNull`, e essas formas combinadas com `&&&` e `|||`.
+- Não pulam: `!=`, negação, contas sobre a coluna, comparação entre colunas, texto e data calculados. Em floats, `>` e `>=` também não, porque `NaN` é maior que todos os valores e o rodapé não diz se há `NaN`.
+- O filtro precisa chegar à origem. O otimizador o leva para baixo de `select`, mas não através de `sort` nem `head`.
+- **Hipótese:** `Parquet.StatsCorrect`, isto é, quem gravou o arquivo calculou as estatísticas direito. Com um arquivo errado, linhas podem faltar sem aviso, como em qualquer leitor que pula blocos. `useStatistics := false` dispensa a hipótese e lê todos os row groups.
+
 **Contrato para outro executor:** uma função
-`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. Falta pular row groups pelas estatísticas, o que exige supor que elas estão corretas.
+`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. `ScanPlan.runCols`, que lê só as colunas, cumpre esse contrato sem outra hipótese.
 
 ## Contratos de dados, em `Api/Contract.lean`
 
@@ -123,11 +129,10 @@ Aprovadas pelo usuário em 13/dez/2026:
 10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
 11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
 
-## Limites conhecidos
 Escolhida sem consulta, em 14/dez/2026:
 
-11. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
+12. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
 
-## Pendências de decisão
+## Limites conhecidos
 
 1. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.
