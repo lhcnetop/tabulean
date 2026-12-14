@@ -121,7 +121,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Nested columns, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing has no GZIP.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
 - The time zone of a Parquet timestamp is dropped, without a warning. The values stay in UTC, and so do `.dt.hour` and the other date expressions.
-- **Adding many columns at once to a wide dataframe may not compile:** the error is `failed to synthesize instance of type class Upsert`. With 19 columns, 4 new ones in one `withColumns` or `withWindows` are fine and 8 are not. Put `set_option synthInstance.maxSize 1000` before the definition, or split the call in two.
+- **Adding more than about 20 columns at once to a wide dataframe may not compile:** the error names the type class `Upsert`. In one `withColumns` or `withWindows`, the most that compiled was 23 new columns on a dataframe with 19, 16 on one with 60, and 10 on one with 100. Split the call in two, or put `set_option synthInstance.maxSize 1000` before the definition.
 - Error messages are in Portuguese.
 
 ## Build and test
