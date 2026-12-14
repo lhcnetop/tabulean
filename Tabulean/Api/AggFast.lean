@@ -261,6 +261,7 @@ def tabOf {n : Nat} (c : Column k n) : {t : DType} → KernIn t → Column t n �
   | _, .extB mx, v, T => c.groupAggBool (.extU mx) v T
   | _, .ext32 mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 v T
   | _, .ext64 mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 v T
+  | _, .extT mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 ⟨v.data, v.valid⟩ T
   | _, .extF mx, v, T => c.groupAggF64 (.extF mx) v T
   | _, .valid, v, T | _, .none, v, T => c.groupAggValid v.valid T
 
@@ -279,6 +280,16 @@ theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (k
   | extB mx => exact groupAggBool_spec c hn _ v T g h
   | ext32 mx => exact groupAggI32_spec c hn _ _ v T g h
   | ext64 mx => exact groupAggI64_spec c hn _ _ v T g h
+  | extT mx =>
+    -- um `timestamp` é o `int64` dos microssegundos
+    have G := groupAggI64_spec c hn _ _ _ T g h
+    refine G.congr fun i p j => ?_
+    obtain ⟨d, b⟩ := v
+    cases b with
+    | none => rfl
+    | some b =>
+      show GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j) = GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j)
+      cases b.get i <;> rfl
   | extF mx => exact groupAggF64_spec c hn mx v T g h
   | valid => exact groupAggValid_spec c hn v T g h
   | none => exact groupAggValid_spec c hn v T g h

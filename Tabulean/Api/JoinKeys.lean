@@ -3,7 +3,8 @@ import Tabulean.Api.GroupChain
 
 /-! # As chaves de um join
 
-`join`, `semiJoin` e `antiJoin` aceitam `on := "id"` ou `on := ["a", "b"]`, como no polars. `JoinOn σ τ on`
+Os joins aceitam `on := "id"` ou `on := ["a", "b"]`, como no polars, e `on := leftRight "a" "k"` se os nomes
+mudam de um lado para o outro. `JoinOn σ τ on`
 diz que linhas casam (`rel`) e como achar os pares por hash; `DropOn τ on τ₁` tira as chaves do lado direito.
 
 * **Uma chave** (`JoinOn.one`): a tabela de `Api/GroupChain.lean`.
@@ -298,7 +299,16 @@ end JoinKeys
 
 /-! ## As classes -/
 
-/-- `on` é uma chave de join entre `σ` e `τ`: um nome, ou uma lista de nomes. -/
+/-- Chaves com nomes diferentes nos dois lados, o `left_on`/`right_on` do polars:
+`df.join other (leftRight (leftOn := "a") (rightOn := "k"))`. Os dois são nomes, ou duas listas de mesmo tamanho. -/
+structure LeftRight (K₁ K₂ : Type) where
+  leftRight ::
+  leftOn : K₁
+  rightOn : K₂
+
+export LeftRight (leftRight)
+
+/-- `on` é uma chave de join entre `σ` e `τ`: um nome, uma lista de nomes, ou `leftRight`. -/
 class JoinOn (σ τ : Schema) {K : Type} (on : K) where
   /-- As duas linhas casam? -/
   rel : Row σ → Row τ → Bool
@@ -340,7 +350,9 @@ theorem matchRows_eq_rel {σ τ : Schema} {t : DType} {nl nr : Nat} (ixl : Idx �
   | none => simp
   | some k => simp only [Cols.row_getIdx]
 
-instance JoinOn.one {σ τ : Schema} {on : String} {t : DType} [hl : HasIdx σ on t] [hr : HasIdx τ on t] : JoinOn σ τ on where
+/-- A execução com uma chave: a coluna `a` da esquerda e a `b` da direita. -/
+@[reducible] def JoinOn.ofOne {σ τ : Schema} {K : Type} (on : K) {a b : String} {t : DType} (hl : HasIdx σ a t) (hr : HasIdx τ b t) :
+    JoinOn σ τ on where
   rel := relOne hl.idx hr.idx
   inner cl cr h h' T := joinPairsOf (cl.getIdx hl.idx) (cr.getIdx hr.idx) (fun r => r) none h h' T
   inner_spec cl cr h h' T h32 := by
@@ -357,8 +369,15 @@ instance JoinOn.one {σ τ : Schema} {on : String} {t : DType} [hl : HasIdx σ o
   idx_eq cl cr keep h h' T h32 := by
     rw [matchIdx_eq _ _ _ _ _ h32]; simp only [matchRows_eq_rel]
 
-instance JoinOn.many {σ τ κ : Schema} {k : String} {ks : List String} {t : DType} [L : Project σ (k :: ks) ((k, t) :: κ)]
-    [R : Project τ (k :: ks) ((k, t) :: κ)] : JoinOn σ τ (k :: ks) where
+instance JoinOn.one {σ τ : Schema} {on : String} {t : DType} [hl : HasIdx σ on t] [hr : HasIdx τ on t] : JoinOn σ τ on :=
+  .ofOne on hl hr
+
+instance JoinOn.oneLR {σ τ : Schema} {a b : String} {t : DType} [hl : HasIdx σ a t] [hr : HasIdx τ b t] :
+    JoinOn σ τ (leftRight a b) := .ofOne _ hl hr
+
+/-- A execução com várias chaves: as colunas `as` da esquerda e `bs` da direita. -/
+@[reducible] def JoinOn.ofMany {σ τ κ : Schema} {K : Type} (on : K) {as bs : List String} {k : String} {t : DType}
+    (L : Project σ as ((k, t) :: κ)) (R : Project τ bs ((k, t) :: κ)) : JoinOn σ τ on where
   rel l r := JoinKeys.rel (L.row l) (R.row r)
   inner cl cr h h' T := JoinKeys.pairs (L.cols cl) (R.cols cr) (fun r => r) none h h' T
   inner_spec cl cr h h' T h32 := by
@@ -375,6 +394,25 @@ instance JoinOn.many {σ τ κ : Schema} {k : String} {ks : List String} {t : DT
   idx_eq cl cr keep h h' T h32 := by
     rw [JoinKeys.idx_eq _ _ _ _ _ h32]; simp only [L.row_cols, R.row_cols]
 
+instance JoinOn.many {σ τ κ : Schema} {k : String} {ks : List String} {t : DType} [L : Project σ (k :: ks) ((k, t) :: κ)]
+    [R : Project τ (k :: ks) ((k, t) :: κ)] : JoinOn σ τ (k :: ks) := .ofMany _ L R
+
+/-- `κ` e `κ'` têm os mesmos tipos, na mesma ordem; os nomes podem mudar. -/
+class SameTypes (κ κ' : Schema) where
+  cols : {n : Nat} → Cols κ n → Cols κ' n
+  row : Row κ → Row κ'
+  row_cols : ∀ {n : Nat} (cs : Cols κ n) (i : Fin n), (cols cs).row i = row (cs.row i)
+
+instance SameTypes.nil : SameTypes [] [] := ⟨id, id, fun _ _ => rfl⟩
+instance SameTypes.cons {a b : String} {t : DType} {κ κ' : Schema} [S : SameTypes κ κ'] : SameTypes ((a, t) :: κ) ((b, t) :: κ') where
+  cols := fun | .cons _ c rest => .cons b c (S.cols rest)
+  row r := (r.1, S.row r.2)
+  row_cols cs i := by cases cs with | cons _ c rest => exact congrArg (Prod.mk _) (S.row_cols rest i)
+
+instance JoinOn.manyLR {σ τ κ κ' : Schema} {a : String} {as bs : List String} {t : DType} [L : Project σ (a :: as) ((a, t) :: κ)]
+    [R : Project τ bs κ'] [S : SameTypes κ' ((a, t) :: κ)] : JoinOn σ τ (leftRight (a :: as) bs) :=
+  .ofMany (bs := bs) _ L ⟨fun cs => S.cols (R.cols cs), fun r => S.row (R.row r), fun cs i => by rw [S.row_cols, R.row_cols]⟩
+
 /-- As colunas de `τ` sem as chaves `on`. -/
 class DropOn (τ : Schema) {K : Type} (on : K) (τ₁ : outParam Schema) where
   cols : {n : Nat} → Cols τ n → Cols τ₁ n
@@ -383,5 +421,8 @@ class DropOn (τ : Schema) {K : Type} (on : K) (τ₁ : outParam Schema) where
 
 instance DropOn.one {τ τ₁ : Schema} {on : String} [D : DropCol τ on τ₁] : DropOn τ on τ₁ := ⟨D.cols, D.row, D.row_cols⟩
 instance DropOn.many {τ τ₁ : Schema} {on : List String} [D : DropCols τ on τ₁] : DropOn τ on τ₁ := ⟨D.cols, D.row, D.row_cols⟩
+/-- Saem as chaves da direita; as da esquerda ficam, com o nome delas. -/
+instance DropOn.leftRight {τ τ₁ : Schema} {K₁ K₂ : Type} {a : K₁} {b : K₂} [D : DropOn τ b τ₁] : DropOn τ (leftRight a b) τ₁ :=
+  ⟨D.cols, D.row, D.row_cols⟩
 
 end Tabulean
