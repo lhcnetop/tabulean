@@ -54,7 +54,7 @@ First public version.
 - The reader puts the values of a written page with nulls back on their rows, with the same validity and null count (`decodeInto_page`), for fixed-width columns without dictionary or compression. ([#43](https://github.com/lhcnetop/tabulean/pull/43))
 - Fixed-width columns with nulls also come back from Parquet with the same rows (`read_write_fixed`), again with no dictionary and no compression. ([#44](https://github.com/lhcnetop/tabulean/pull/44))
 - Snappy: decompressing what Tabulean compressed gives the original bytes, for blocks of up to 2 GiB (`decompress_compress`). Files compressed by other tools are only tested. ([#47](https://github.com/lhcnetop/tabulean/pull/47))
-- The same Parquet round trip now also covers files written with Snappy (`read_write_codec`), still with no dictionary. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- The same Parquet round trip now also covers files written with Snappy (`read_write_codec`), still with no dictionary. ([#49](https://github.com/lhcnetop/tabulean/pull/49))
 
 ### Tested only
 
