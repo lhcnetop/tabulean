@@ -482,6 +482,68 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
   return ok
 
+/-! ## Join por várias chaves
+
+Pares conferidos com o polars 2.2.0 (`maintain_order="left_right"`): `NaN` casa com `NaN`, `-0.0` com `0.0`, e
+uma linha com nulo em alguma chave não casa. -/
+
+abbrev JE : Schema := [("a", .int64), ("b", .utf8), ("f", .float64), ("v", .int64)]
+abbrev JD : Schema := [("a", .int64), ("b", .utf8), ("f", .float64), ("w", .int64)]
+
+def je : DataFrame JE :=
+  let nan : Float := 0.0 / 0.0
+  { nrows := 6, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 1, some 1, some 2, none, some 3, some 2])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "x", none, some "x"])
+      (.cons "f" (colOf .float64 [some 0.0, some nan, some (-0.0), some 1.0, some 2.0, some nan])
+      (.cons "v" (colOf .int64 [some 10, some 20, some 30, some 40, some 50, some 60]) .nil))) }
+def jd : DataFrame JD :=
+  let nan : Float := 0.0 / 0.0
+  { nrows := 7, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 2, some 1, none, some 2, some 1, some 3, some 1])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "x", some "x", none, some "y"])
+      (.cons "f" (colOf .float64 [some 0.0, some nan, some 1.0, some nan, some (-0.0), some 2.0, some 0.0])
+      (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4, some 5, some 6, some 7]) .nil))) }
+
+-- o schema sai sem as chaves da direita, e com sufixo no que sobra repetido
+example : DataFrame [("a", .int64), ("b", .utf8), ("f", .float64), ("v", .int64), ("f_right", .float64), ("w", .int64)] :=
+  je.join jd ["a", "b"]
+
+-- coluna que não existe, tipos diferentes, chave repetida e lista vazia não compilam (no polars, são erros)
+#guard_msgs (drop error) in
+example := je.join jd ["a", "zz"]
+#guard_msgs (drop error) in
+example := je.join (jd.withColumns sel![b := col "a"]) ["a", "b"]
+#guard_msgs (drop error) in
+example := je.semiJoin jd ["a", "a"] |>.join jd ["a", "a"]
+#guard_msgs (drop error) in
+example := je.semiJoin jd ([] : List String)
+
+def variasChaves : IO Bool := do
+  let mut ok := true
+  let vw {σ : Schema} (df : DataFrame σ) [HasIdx σ "v" .int64] [HasIdx σ "w" .int64] : List (List String) :=
+    rows (df.select sel![col "v", col "w"])
+  let par (v w : Nat) : List String := [toString v, if w == 0 then "null" else toString w]
+  let ab := [par 10 5, par 20 2, par 20 7, par 30 1, par 30 4]
+  let ab6 := [par 60 1, par 60 4]
+  ok := (← check "join a, b" (vw (je.join jd ["a", "b"]) == ab ++ ab6)) && ok
+  ok := (← check "join b, a" (vw (je.join jd ["b", "a"]) == ab ++ ab6)) && ok
+  ok := (← check "left join a, b" (vw (je.join jd ["a", "b"] (how := .left)) == ab ++ [par 40 0, par 50 0] ++ ab6)) && ok
+  ok := (← check "join a, f" (vw (je.join jd ["a", "f"]) == [par 10 5, par 10 7, par 20 2, par 30 1, par 50 6, par 60 4])) && ok
+  ok := (← check "left join a, b, f" (vw (je.join jd ["a", "b", "f"] (how := .left)) ==
+    [par 10 5, par 20 2, par 30 1, par 40 0, par 50 0, par 60 4])) && ok
+  ok := (← check "join [a] = join a" (vw (je.join jd ["a"]) == vw (je.join jd "a"))) && ok
+  let v (df : DataFrame JE) := rows (df.select sel![col "v"])
+  ok := (← check "semi a, b" (v (je.semiJoin jd ["a", "b"]) == [["10"], ["20"], ["30"], ["60"]])) && ok
+  ok := (← check "anti a, b" (v (je.antiJoin jd ["a", "b"]) == [["40"], ["50"]])) && ok
+  ok := (← check "semi a, f" (v (je.semiJoin jd ["a", "f"]) == [["10"], ["20"], ["30"], ["50"], ["60"]])) && ok
+  return ok
+
+#print axioms DataFrame.toRows_joinOn
+#print axioms DataFrame.toRows_semiJoinOn
+#print axioms DataFrame.toRows_antiJoinOn
+#print axioms DataFrame.nrows_joinOn_left
+
 /-! ## Contratos -/
 
 abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
@@ -619,6 +681,7 @@ def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
   ok := (← datas) && ok
+  ok := (← variasChaves) && ok
   ok := (← janelas) && ok
   ok := (← escolha) && ok
   ok := (← contratos) && ok
