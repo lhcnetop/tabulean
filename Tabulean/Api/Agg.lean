@@ -15,7 +15,7 @@ import Tabulean.Api.AggWhole
 
 `DataFrame.agg`, sem `group_by`, reduz cada coluna em blocos (`Api/AggWhole.lean`).
 
-`unique` acha a 1ª ocorrência de cada linha por hash, em paralelo (`firstRows`), e `toRows_unique`
+`unique` acha a 1ª ocorrência de cada linha por tabela ou por hash, em paralelo (`firstRowsD`), e `toRows_unique`
 continua valendo. `valueCounts` é um `group_by` com `len` (`toRows_valueCounts`). -/
 
 namespace Tabulean
@@ -279,8 +279,8 @@ theorem length_distinct_le {α : Type} [BEq α] (xs : List α) : (distinct xs).l
 def uniqueT (df : DataFrame σ) (T : Nat) : DataFrame σ :=
   if h32 : df.nrows < 2 ^ 32 then
     let T := if df.nrows < GroupBy.minParRows then 1 else T
-    let a := firstRows df.cols df.small T
-    have ha : a.size ≤ df.nrows := by rw [show a = _ from firstRows_eq df.cols df.small h32 T]; exact selIdx_size_le _ _
+    let a := firstRowsD df.cols df.small T
+    have ha : a.size ≤ df.nrows := by rw [show a = _ from (firstRowsD_eq df.cols df.small h32 T).trans (firstRows_eq df.cols df.small h32 T)]; exact selIdx_size_le _ _
     df.takeArr a (GroupBy.small_le ha df.small) T
   else ofRows σ (distinct df.toRows)
 
@@ -290,7 +290,7 @@ theorem toRows_uniqueT (df : DataFrame σ) (T : Nat) : (df.uniqueT T).toRows = d
   split
   · rename_i h32
     simp only
-    rw [toRows_takeArr, show df.row = df.cols.row from rfl, distinct_firstRows _ _ h32, toRows_eq_map]
+    rw [toRows_takeArr, show df.row = df.cols.row from rfl, firstRowsD_eq _ _ h32, distinct_firstRows _ _ h32, toRows_eq_map]
     rfl
   · rw [toRows_ofRows _ _ (Nat.le_trans (length_distinct_le _) (by rw [length_toRows]; exact maxRows_of_small df.small)),
       show Row.canon (σ := σ) = id from funext Row.canon_id, List.map_id]
