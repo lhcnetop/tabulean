@@ -40,6 +40,7 @@ import Tabulean.Proof.ParquetNulls
 import Tabulean.Proof.ParquetNullsRoundtrip
 import Tabulean.Proof.ParquetSnappyDecode
 import Tabulean.Proof.ParquetSnappy
+import Tabulean.Proof.ParquetSnappyRoundtrip
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
