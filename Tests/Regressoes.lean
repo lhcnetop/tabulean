@@ -66,6 +66,12 @@ def textoRepetido (n len : Nat) : ByteArray :=
 def deltaPyarrow : ByteArray :=
   ⟨#[128, 2, 4, 10, 14, 215, 14, 11, 0, 0, 0, 170, 83, 157, 234, 90, 215, 186, 214, 181, 110, 229]⟩ ++ ByteArray.replicate 77 0
 
+/-- "abc", "abcd", "ab", "", "漢字" e "漢字漢", do pyarrow, em DELTA_LENGTH_BYTE_ARRAY e DELTA_BYTE_ARRAY. -/
+def textoTamanhos : ByteArray := ⟨#[128, 1, 4, 6, 6, 3, 4, 0, 0, 0, 3, 128, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  97, 98, 99, 97, 98, 99, 100, 97, 98, 230, 188, 162, 229, 173, 151, 230, 188, 162, 229, 173, 151, 230, 188, 162]⟩
+def textoPrefixos : ByteArray := ⟨#[128, 1, 4, 6, 0, 3, 4, 0, 0, 0, 21, 32, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  128, 1, 4, 6, 6, 5, 4, 0, 0, 0, 33, 147, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99, 100, 230, 188, 162, 229, 173, 151, 230, 188, 162]⟩
+
 def rows {σ : Schema} (df : DataFrame σ) : List (List String) := df.toRows.map Row.toStrings
 
 def check (nome : String) (ok : Bool) : IO Bool := do
@@ -152,6 +158,13 @@ def main (args : List String) : IO UInt32 := do
       | .error _ => ruinsS := ruinsS + 1
       if !(List.range (n * w)).all fun k => isError "truncada" (Tabulean.IO.K.unsplit pagina 3 (3 + k) n w) then ruinsS := ruinsS + 1
   ok := (← check s!"BYTE_STREAM_SPLIT, inteiro e cortado ({ruinsS} falhas em 140)" (ruinsS == 0)) && ok
+  for (nome, pre, pagina) in [("DELTA_LENGTH_BYTE_ARRAY", false, textoTamanhos), ("DELTA_BYTE_ARRAY", true, textoPrefixos)] do
+    let texto (stop : Nat) := (Tabulean.IO.K.deltaText pre pagina 0 stop 6).map fun t =>
+      ((List.range 6).map fun i => (Tabulean.IO.rd32 t.1 (4 * i)).toNat, String.fromUTF8? t.2)
+    ok := (← check nome (match texto pagina.size with
+      | .ok t => t == ([3, 4, 2, 0, 6, 9], some "abcabcdab漢字漢字漢")
+      | .error _ => false)) && ok
+    ok := (← check s!"{nome} cortado" ((List.range pagina.size).all fun k => isError "truncada" (texto k))) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p
