@@ -35,6 +35,7 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | `Tabulean/Api/JoinKeys.lean` | `JoinOn` e `DropOn`: as chaves de um join, `"id"`, `["a", "b"]` ou `leftRight "a" "k"`, com a execução de cada caso e sua prova. |
 | `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
 | `Tabulean/Api/JoinFull.lean` | `fullJoin` e `crossJoin`. |
+| `Tabulean/Api/JoinWith.lean` | `joinWith`: `how` (inclusive `.right` e `.full`), `suffix`, `nullsEqual` e `coalesce`. `Api/JoinNulls.lean` tem os pares em que nulo casa com nulo. |
 | `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
 | `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
 | `Tests/Api.lean` | Exe `api-tests`: 20 consultas no formato canônico e `--bench`. |
@@ -125,6 +126,7 @@ Você quis dizer "fare"?
 - `mem_joinRows_inner`: toda linha vem de um par com chaves iguais e não nulas.
 - `toRows_joinOn` (qualquer `on`) e `toRows_join` (uma chave).
 - `toRows_fullJoin`, `toRows_crossJoin` e `nrows_crossJoin`.
+- `toRows_joinWith`, para qualquer combinação de opções.
 - `keyUnique_iff_count` + `Decidable (KeyUnique …)`.
 
 **Lazy:**
@@ -189,9 +191,9 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 
 As interfaces das operações que faltam (assinatura, teorema e estado) estão em [docs/interfaces.md](docs/interfaces.md).
 
-- Não há `how="right"`, nem `coalesce`, `suffix` e `nulls_equal` no `join`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
-- Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
-- Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
-- Lazy: faltam filtro através de `sort`/`group_by`/`join` e paralelismo.
+- `how="right"`, `coalesce`, `suffix` e `nulls_equal` estão em `joinWith`, não em `join`. Faltam `validate`, `maintain_order` e o `nulls_equal` de `semiJoin` e `antiJoin`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o join não compila.
+- Faltam `pivot`/`unpivot`, janelas `rolling`, `cum_max`, `cum_min` e `cum_count`, `fill_null` por estratégia, `var`, `unique` por algumas colunas e parte de `.str` e `.dt` (`replace`, `to_uppercase`, `minute`, …). A lista com prioridades está em [docs/interfaces.md](docs/interfaces.md#o-que-falta-do-polars).
+- Agregações valem em `agg` e, como janela, em `withWindows`, com ou sem `over`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`): é preciso um `withWindows` e depois um `withColumns`.
+- Lazy: o plano não tem `group_by` nem `join`, e o filtro não atravessa `sort`.
 - O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Tabulean.Mathlib`).
 - Dados checados: `KeyUnique` tem checker com prova (`LawfulBEq`; não serve para `Float`). Outros checkers (monotonicidade, intervalos com nulos…) ainda precisam ser escritos.
