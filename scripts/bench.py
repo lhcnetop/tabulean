@@ -63,6 +63,31 @@ CONSULTAS = {
     "median_over": "`median().over(...)` de uma coluna `float64`, por zona",
     "rank": "`rank` (`min`) de uma coluna `float64`",
     "rank_over": "`rank` (`min`) com `over(...)` por zona",
+    "round": "`round` com uma casa decimal",
+    "abs": "`abs` de `float64`",
+    "clip": "`clip` de `float64`, com os dois limites",
+    "ceil": "`ceil` de `float64`",
+    "filter_is_in": "`filter` com `is_in` de 6 valores `int64`",
+    "agg_min_max_f32": "`min` e `max` de `float32` no frame todo",
+    "top_k": "`top_k` de 1000 linhas por uma coluna `float64`",
+    "unpivot": "`unpivot` de 3 colunas `float64`",
+    "semi_join": "`join` semi com 6 zonas",
+    "semi_join_nulls": "`join` semi por texto, com `nulls_equal`",
+    "str_upper": "`str.to_uppercase` em texto ASCII",
+    "str_upper_acento": "`str.to_uppercase` em texto com acentos",
+    "str_replace_all": "`str.replace_all` (literal) em texto ASCII",
+    "str_strip": "`str.strip_chars` com 2 caracteres",
+    "str_head_acento": "`str.head` em texto com acentos",
+    "dt_second": "`dt.second`",
+    "dt_ordinal_day": "`dt.ordinal_day`",
+    "shift": "`shift(1)` sem `over`",
+    "diff": "`diff` de `int64` sem `over`",
+    "cum_max": "`cum_max` sem `over`",
+    "forward_fill": "`forward_fill` sem `over`",
+    "rolling_sum_7": "`rolling_sum` com janela de 7 linhas",
+    "rolling_sum_100": "`rolling_sum` com janela de 100 linhas",
+    "rolling_max_7": "`rolling_max` com janela de 7 linhas",
+    "rolling_max_100": "`rolling_max` com janela de 100 linhas",
 }
 
 
@@ -79,6 +104,11 @@ def motor_polars(trips, zonas, reps, so):
     tres = pl.DataFrame({"k": [1, 2, 3]})
     pares = df.group_by("PULocationID", "DOLocationID").agg(n=pl.len().cast(pl.Int64)).rechunk()
 
+    minusculas = regioes.select(c("regiao").str.to_lowercase()).rechunk()
+    seis = pl.DataFrame({"PULocationID": [132, 138, 161, 162, 230, 237]})
+    marcas = pl.DataFrame({"store_and_fwd_flag": ["Y", None]})
+    f32 = df.select(x=c("fare_amount").cast(pl.Float32)).rechunk()
+
     def grava():
         pl_out = io.BytesIO()
         df.write_parquet(pl_out, compression="snappy")
@@ -89,6 +119,9 @@ def motor_polars(trips, zonas, reps, so):
 
     def conta(nm, v):
         return lambda d: (d.height, (d[nm] == v).sum())
+
+    def conta_k(v):   # só as cem mil primeiras linhas, para o tempo ser o da consulta
+        return lambda d: (d.height, (d["k"].head(100000) == v).sum())
 
     qs = {
         "read_parquet": (lambda: pl.read_parquet(io.BytesIO(bs), columns=TRIPS), soma("total_amount")),
@@ -130,6 +163,32 @@ def motor_polars(trips, zonas, reps, so):
         "median_over": (lambda: df.with_columns(c=c("fare_amount").median().over("PULocationID")), soma("c")),
         "rank": (lambda: df.with_columns(c=c("total_amount").rank("min").cast(pl.Int64)), soma("c")),
         "rank_over": (lambda: df.with_columns(c=c("total_amount").rank("min").over("PULocationID").cast(pl.Int64)), soma("c")),
+        "round": (lambda: df.select(k=c("trip_distance").round(1)), soma("k")),
+        "abs": (lambda: df.select(k=c("total_amount").abs()), soma("k")),
+        "clip": (lambda: df.select(k=c("total_amount").clip(0.0, 100.0)), soma("k")),
+        "ceil": (lambda: df.select(k=c("trip_distance").ceil()), soma("k")),
+        "filter_is_in": (lambda: df.filter(c("PULocationID").is_in([132, 138, 161, 162, 230, 237])), soma("tip_amount")),
+        "agg_min_max_f32": (lambda: f32.select(mn=c("x").min(), mx=c("x").max()),
+                            lambda d: (d.height, float(d["mn"][0]) + float(d["mx"][0]))),
+        "top_k": (lambda: df.top_k(1000, by="total_amount"), soma("total_amount")),
+        "unpivot": (lambda: df.unpivot(["fare_amount", "tip_amount", "total_amount"], index="PULocationID"), soma("value")),
+        "semi_join": (lambda: df.join(seis, on="PULocationID", how="semi"), soma("tip_amount")),
+        "semi_join_nulls": (lambda: df.join(marcas, on="store_and_fwd_flag", how="semi", nulls_equal=True), soma("tip_amount")),
+        "str_upper": (lambda: por_nome.select(k=c("zone").str.to_uppercase()), conta_k("ZONE 132")),
+        "str_upper_acento": (lambda: minusculas.select(k=c("regiao").str.to_uppercase()), conta_k("REGIÃO 132")),
+        "str_replace_all": (lambda: por_nome.select(k=c("zone").str.replace_all("Zone", "Z", literal=True)), conta_k("Z 132")),
+        "str_strip": (lambda: por_nome.select(k=c("zone").str.strip_chars("Z2")), conta_k("one 13")),
+        "str_head_acento": (lambda: regioes.select(k=c("regiao").str.head(5)), conta_k("REGIÃ")),
+        "dt_second": (lambda: df.select(h=c("tpep_pickup_datetime").dt.second().cast(pl.Int64)), soma("h")),
+        "dt_ordinal_day": (lambda: df.select(h=c("tpep_pickup_datetime").dt.ordinal_day().cast(pl.Int64)), soma("h")),
+        "shift": (lambda: df.with_columns(c=c("total_amount").shift(1)), soma("c")),
+        "diff": (lambda: df.with_columns(c=c("PULocationID").diff()), soma("c")),
+        "cum_max": (lambda: df.with_columns(c=c("total_amount").cum_max()), soma("c")),
+        "forward_fill": (lambda: df.with_columns(c=c("passenger_count").forward_fill()), soma("c")),
+        "rolling_sum_7": (lambda: df.with_columns(c=c("total_amount").rolling_sum(7)), soma("c")),
+        "rolling_sum_100": (lambda: df.with_columns(c=c("total_amount").rolling_sum(100)), soma("c")),
+        "rolling_max_7": (lambda: df.with_columns(c=c("total_amount").rolling_max(7)), soma("c")),
+        "rolling_max_100": (lambda: df.with_columns(c=c("total_amount").rolling_max(100)), soma("c")),
     }
     for nome, (f, resumo) in qs.items():
         if so and nome not in so:
@@ -200,11 +259,13 @@ def run(a):
         ids = np.arange(1, 266, dtype=np.int64)
         pl.DataFrame({"PULocationID": ids, "borough": ids % 7, "zone": [f"Zone {i:03}" for i in ids],
                       "regiao": [f"REGIÃO {i:03}" for i in ids]}).write_parquet(zonas)
+        f32 = str(pathlib.Path(tmp) / "f32.parquet")
+        pl.read_parquet(a.trips, columns=["fare_amount"]).select(x=pl.col("fare_amount").cast(pl.Float32)).write_parquet(f32)
         so = ",".join(a.so)
         for rodada in range(a.rodadas):
             for t in a.threads:
                 for motor, cmd, env in [
-                    ("tabulean", [str(exe), a.trips, zonas, str(a.reps)],
+                    ("tabulean", [str(exe), a.trips, zonas, f32, str(a.reps)],
                      {"LEAN_NUM_THREADS": str(t), **({"API_BENCH_SO": so} if so else {})}),
                     ("polars", [sys.executable, "-I", __file__, "polars", a.trips, zonas, str(a.reps), so],
                      {"POLARS_MAX_THREADS": str(t)})]:
