@@ -274,6 +274,27 @@ theorem pairs_spec {E : Type} (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :
   DataFrame.selIdxT nl (fun i =>
     Chain.anyGo R (fun r => eq i r) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf vl i) (ha i)) == keep) T
 
+@[specialize] def lookRun (hl : nl * 8 < USize.size) (hr : nr < USize.size) (all : Bool) (T : Nat)
+    (vl : Option (Bitmap nl)) (vr : Option (Bitmap nr)) (ha : Fin nl → UInt64) (hb : Fin nr → UInt64) (eq : Fin nl → Fin nr → Bool) :
+    Option (Buf UInt32 nl) :=
+  let R := Chain.build (validOf vr) hb (Chain.buckets nr) hr
+  Chain.look? R (validOf vl) (fun i => i) ha eq hr hl all T
+
+/-- O par de cada linha esquerda, como `lookOf?`. -/
+def look? (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (all : Bool) (T : Nat) :
+    Option (Buf UInt32 nl) :=
+  withKeys cl cr hl hr (lookRun hl (by omega) all T)
+
+theorem look?_spec (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size)
+    (all : Bool) (T : Nat) (hr32 : nr < 2 ^ 32 - 1) {b : Buf UInt32 nl} (h : look? cl cr hl hr all T = some b) (i : Fin nl) :
+    ((List.finRange nr).filter fun r => rel (cl.row i) (cr.row r)) = Chain.rowsOf nr (b.get i) := by
+  unfold look? at h
+  obtain ⟨vl, vr, ha, hb, eq, K, e⟩ := withKeys_spec cl cr hl hr (lookRun hl (by omega) all T)
+  rw [e] at h
+  have S : Chain.Sides (validOf vr) hb ha eq := ⟨by omega, by omega, K.hash⟩
+  have := Chain.look?_spec S hr32 (validOf vl) (fun i => i) (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) hl all T h i
+  rwa [K.matches_] at this
+
 /-- Linhas com par (`keep = true`) ou sem par, como `matchIdx`. -/
 def idx (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (keep : Bool)
     (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (T : Nat) : Array (Fin nl) :=
@@ -323,6 +344,13 @@ class JoinOn (σ τ : Schema) {K : Type} (on : K) where
     Chain.Rep (left cl cr hl hr T) ((List.finRange nl).flatMap fun i =>
       let ms := (List.finRange nr).filter fun r => rel (cl.row i) (cr.row r)
       if ms.isEmpty then [(i, nr)] else ms.map fun r => (i, r.val))
+  /-- O par de cada linha da esquerda (`Compute/ChainOne.lean`), se nenhuma tiver mais de um. `true`: também desiste
+  se alguma da amostra não tiver par. -/
+  one? : {nl nr : Nat} → Cols σ nl → Cols τ nr → nl * 8 < USize.size → nr * 8 < USize.size → Bool → Nat → Option (Buf UInt32 nl) :=
+    fun _ _ _ _ _ _ => none
+  one?_spec : ∀ {nl nr : Nat} (cl : Cols σ nl) (cr : Cols τ nr) (hl hr) (all : Bool) (T : Nat), nr < 2 ^ 32 - 1 → ∀ {b}, one? cl cr hl hr all T = some b →
+    ∀ i, ((List.finRange nr).filter fun r => rel (cl.row i) (cr.row r)) = Chain.rowsOf nr (b.get i) := by
+      intros; contradiction
   /-- Linhas da esquerda com par (`true`) ou sem. -/
   idx : {nl nr : Nat} → Cols σ nl → Cols τ nr → Bool → nl * 8 < USize.size → nr * 8 < USize.size → Nat → Array (Fin nl)
   idx_eq : ∀ {nl nr : Nat} (cl : Cols σ nl) (cr : Cols τ nr) (keep : Bool) (hl hr) (T : Nat), nr < 2 ^ 32 →
@@ -365,6 +393,8 @@ theorem matchRows_eq_rel {σ τ : Schema} {t : DType} {nl nr : Nat} (ixl : Idx �
     have := joinPairsOf_spec (cl.getIdx hl.idx) (cr.getIdx hr.idx) (fun r => r.val) (some nr) h h' h32 T
     simp only [matchRows_eq_rel] at this
     exact this
+  one? cl cr h h' all T := lookOf? (cl.getIdx hl.idx) (cr.getIdx hr.idx) h h' all T
+  one?_spec cl cr h h' all T h32 b e i := by rw [← matchRows_eq_rel]; exact lookOf?_spec _ _ h h' h32 all T e i
   idx cl cr keep h h' T := matchIdx (cl.getIdx hl.idx) (cr.getIdx hr.idx) keep h h' T
   idx_eq cl cr keep h h' T h32 := by
     rw [matchIdx_eq _ _ _ _ _ h32]; simp only [matchRows_eq_rel]
@@ -390,6 +420,8 @@ instance JoinOn.oneLR {σ τ : Schema} {a b : String} {t : DType} [hl : HasIdx �
     have := JoinKeys.pairs_spec (L.cols cl) (R.cols cr) (fun r => r.val) (some nr) h h' h32 T
     simp only [L.row_cols, R.row_cols] at this
     exact this
+  one? cl cr h h' all T := JoinKeys.look? (L.cols cl) (R.cols cr) h h' all T
+  one?_spec cl cr h h' all T h32 b e i := by simp only [← L.row_cols, ← R.row_cols]; exact JoinKeys.look?_spec _ _ h h' all T h32 e i
   idx cl cr keep h h' T := JoinKeys.idx (L.cols cl) (R.cols cr) keep h h' T
   idx_eq cl cr keep h h' T h32 := by
     rw [JoinKeys.idx_eq _ _ _ _ _ h32]; simp only [L.row_cols, R.row_cols]
