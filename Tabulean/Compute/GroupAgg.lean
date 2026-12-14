@@ -7,7 +7,7 @@ id de grupo por linha.
 Cada bloco de `blockSize` linhas monta uma tabela local pequena (chave → contagem, soma e
 contagem de não nulos de uma coluna). O endereçamento é direto se a faixa de chaves
 do bloco for pequena (< 65536); senão é feito por hash. As tabelas locais são fundidas em
-ordem de bloco por `parCombine`. Consequências:
+ordem de bloco (`fuse`): em série ou, com muitos grupos, em partes por chave. Consequências:
 
 * grupos em ordem de primeira aparição, como em `groupIdx`;
 * resultado independente do número de tarefas `T` (`parCombine_eq`): as somas de `Float`
@@ -168,14 +168,16 @@ def G.empty : G := { t := { acc := zeros64 320, ng := 0, nullG := 0, hasNull := 
   let c2 := rd64 L (s + 4)
   wr64 (wr64 acc (d + 3) (op.mrgS s1 c1 s2 c2)) (d + 4) (op.mrgC s1 c1 s2 c2)
 
-/-- Grupos `[j, L.ng)` da tabela local `L` somados na global. -/
-def mergeGo (op : Op) (L : Tbl) (j : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool)
+/-- Grupos `[j, L.ng)` da tabela local `L` somados na global, só os de chave que passa em `keep`
+(a chave nula é gravada como 0). -/
+@[specialize] def mergeGo (op : Op) (keep : UInt64 → Bool) (L : Tbl) (j : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool)
     (slots : ByteArray) (mask : USize) : G :=
   if j < L.ng then
-    if L.hasNull && j == L.nullG then
-      if hasNull then mergeGo op L (j + 1) (addInto op acc L.acc nullG j) ng nullG hasNull slots mask
+    if !keep (rd64 L.acc (j * 5)) then mergeGo op keep L (j + 1) acc ng nullG hasNull slots mask
+    else if L.hasNull && j == L.nullG then
+      if hasNull then mergeGo op keep L (j + 1) (addInto op acc L.acc nullG j) ng nullG hasNull slots mask
       else
-        mergeGo op L (j + 1) (addInto op (newGroup acc ng 0 (rd64 L.acc (j * 5 + 1))) L.acc ng j) (ng + 1) ng true slots mask
+        mergeGo op keep L (j + 1) (addInto op (newGroup acc ng 0 (rd64 L.acc (j * 5 + 1))) L.acc ng j) (ng + 1) ng true slots mask
     else
       let k := rd64 L.acc (j * 5)
       let p := probe slots acc k ((mix k).toUSize &&& mask) mask (mask.toNat + 1)
@@ -187,9 +189,9 @@ def mergeGo (op : Op) (L : Tbl) (j : USize) (acc : ByteArray) (ng nullG : USize)
         if ng' * 2 > mask + 1 then
           let mask' := mask * 2 + 1
           let slots := rehash acc 0 ng' (if hasNull then nullG else ng') mask' (zeros32 (mask'.toNat + 1))
-          mergeGo op L (j + 1) acc ng' nullG hasNull slots mask'
-        else mergeGo op L (j + 1) acc ng' nullG hasNull slots mask
-      else mergeGo op L (j + 1) (addInto op acc L.acc (s.toUSize - 1) j) ng nullG hasNull slots mask
+          mergeGo op keep L (j + 1) acc ng' nullG hasNull slots mask'
+        else mergeGo op keep L (j + 1) acc ng' nullG hasNull slots mask
+      else mergeGo op keep L (j + 1) (addInto op acc L.acc (s.toUSize - 1) j) ng nullG hasNull slots mask
   else { t := { acc, ng, nullG, hasNull }, slots, mask }
 termination_by L.ng.toNat - j.toNat
 decreasing_by
@@ -197,9 +199,99 @@ decreasing_by
              rw [usize_toNat_succ j L.ng h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
 /-- Funde a tabela de um bloco na global (blocos em ordem ⇒ ordem de 1ª aparição). -/
-def merge (op : Op) (g : G) (L : Tbl) : G :=
+@[specialize] def merge (op : Op) (keep : UInt64 → Bool) (g : G) (L : Tbl) : G :=
   let { t := { acc, ng, nullG, hasNull }, slots, mask } := g
-  mergeGo op L 0 acc ng nullG hasNull slots mask
+  mergeGo op keep L 0 acc ng nullG hasNull slots mask
+
+/-! ### Fusão em paralelo
+
+Com muitos grupos, a fusão em série domina. Aqui a tarefa `t` funde, de todos os blocos, só as
+chaves da parte `t`, e as partes são reunidas na ordem da 1ª linha de cada grupo. A ordem (`order`)
+não é provada: `gather` confere que as primeiras linhas saem estritamente crescentes, o que basta
+(`Proof/PartMerge.lean`). -/
+
+/-- Parte da chave `k`, de `P`. -/
+@[inline] def part (P : UInt64) (k : UInt64) : UInt64 :=
+  ((((k ^^^ (k >>> 32)) * 0xD6E8FEB86659FD93) >>> 32) * P) >>> 32
+
+/-- As tabelas das `P` partes: acumulador e número de grupos. -/
+def partTabs (op : Op) (bs : Array Tbl) (P : Nat) : Array (ByteArray × USize) :=
+  (Array.ofFn (n := P) fun t =>
+    let pu := UInt64.ofNat P
+    let tu := UInt64.ofNat t.val
+    Task.spawn fun _ =>
+      let g := bs.foldl (merge op fun k => part pu k == tu) G.empty
+      (g.t.acc, g.t.ng)).map (·.get)
+
+/-- `own[1ª linha] = v` para os grupos `[j, ng)`. -/
+def markOwn (acc : ByteArray) (v : UInt32) (j ng : USize) (own : ByteArray) : ByteArray :=
+  if j < ng then markOwn acc v (j + 1) ng (wr32 own (rd64 acc (j * 5 + 1)).toUSize v) else own
+termination_by ng.toNat - j.toNat
+decreasing_by
+  have h : j < ng := by assumption
+  rw [usize_toNat_succ j ng h]; have := USize.lt_iff_toNat_lt.mp h; omega
+
+/-- De onde vem cada grupo, na ordem das linhas: `src[g] = parte <<< 32 ||| posição`. `own` diz a
+parte (mais 1) de cada 1ª linha, e `cur`, quantos grupos de cada parte já saíram. -/
+def order (own : ByteArray) (i n : USize) (cur : ByteArray) (g : USize) (src : ByteArray) : ByteArray :=
+  if i < n then
+    let v := rd32 own i
+    if v == 0 then order own (i + 1) n cur g src
+    else
+      let t := (v - 1).toUSize
+      let j := rd64 cur t
+      order own (i + 1) n (wr64 cur t (j + 1)) (g + 1) (wr64 src g ((t.toUInt64 <<< 32) ||| j))
+  else src
+termination_by n.toNat - i.toNat
+decreasing_by
+  all_goals
+    have h : i < n := by assumption
+    rw [usize_toNat_succ i n h]; have := USize.lt_iff_toNat_lt.mp h; omega
+
+/-- Copia o grupo `j` de `a` para o grupo `g` de `out`. -/
+@[inline] def put5 (out : ByteArray) (g : USize) (a : ByteArray) (j : USize) : ByteArray :=
+  let d := g * 5
+  let s := j * 5
+  wr64 (wr64 (wr64 (wr64 (wr64 out d (rd64 a s)) (d + 1) (rd64 a (s + 1))) (d + 2) (rd64 a (s + 2)))
+    (d + 3) (rd64 a (s + 3))) (d + 4) (rd64 a (s + 4))
+
+/-- Reúne os grupos na ordem de `src`; `none` se as primeiras linhas não crescerem. `prev` é a
+última, mais 1. -/
+def gather (tabs : Array (ByteArray × USize)) (src : ByteArray) (tot g : USize) (prev : UInt64) (out : ByteArray) : Option ByteArray :=
+  if g < tot then
+    let s := rd64 src g
+    let t := (s >>> 32).toNat
+    if ht : t < tabs.size then
+      let r := tabs[t]
+      let j := (s &&& 0xFFFFFFFF).toUSize
+      if j < r.2 then
+        let f := rd64 r.1 (j * 5 + 1)
+        if prev ≤ f then gather tabs src tot (g + 1) (f + 1) (put5 out g r.1 j) else none
+      else none
+    else none
+  else some out
+termination_by tot.toNat - g.toNat
+decreasing_by
+  have h : g < tot := by assumption
+  rw [usize_toNat_succ g tot h]; have := USize.lt_iff_toNat_lt.mp h; omega
+
+/-- A tabela global, com a fusão dividida em `P` tarefas: número de grupos e acumulador. -/
+def mergeParts (op : Op) (bs : Array Tbl) (P n : Nat) : Option (Nat × ByteArray) :=
+  let tabs := partTabs op bs P
+  let tot := tabs.foldl (fun a r => a + r.2.toNat) 0
+  let own := P.fold (fun t _ own => let r := tabs.getD t default; markOwn r.1 (UInt32.ofNat (t + 1)) 0 r.2 own) (zeros32 n)
+  let src := order own 0 (USize.ofNat n) (zeros64 P) 0 (zeros64 tot)
+  (gather tabs src (USize.ofNat tot) 0 0 (zeros64 (tot * 5))).map fun a => (tot, a)
+
+/-- A tabela global em série. -/
+def mergeAll (op : Op) (bs : Array Tbl) : Nat × ByteArray :=
+  let g := bs.foldl (merge op fun _ => true) G.empty
+  (g.t.ng.toNat, g.t.acc)
+
+/-- Funde as tabelas dos blocos: em série com uma tarefa ou poucos grupos, senão em partes. -/
+def fuse (op : Op) (bs : Array Tbl) (T n : Nat) : Nat × ByteArray :=
+  if T ≤ 1 || bs.foldl (fun a L => a + L.ng.toNat) 0 < blockSize then mergeAll op bs
+  else (mergeParts op bs (min T 256) n).getD (mergeAll op bs)
 
 end GAgg
 
@@ -220,9 +312,9 @@ open GAgg
     let lo := USize.ofNat (b.val * blockSize)
     let hi := USize.ofNat (min ((b.val + 1) * blockSize) n)
     if hhi : hi.toNat ≤ n then aggBlock op key valid vv vx lo hi hhi else default
-  let g := parCombine (nBlocks n) blk (merge op) G.empty T
-  let ng := g.t.ng.toNat
-  if hs : ng * 8 < USize.size ∧ ng ≤ n then { ng, acc := g.t.acc, small := hs.1, ng_le := hs.2 }
+  let bs := parCombine (nBlocks n) blk (fun (a : Array Tbl) L => a.push L) #[] T
+  let r := fuse op bs T n
+  if hs : r.1 * 8 < USize.size ∧ r.1 ≤ n then { ng := r.1, acc := r.2, small := hs.1, ng_le := hs.2 }
   else { ng := 0, acc := .empty, small := Nat.lt_of_lt_of_le (by decide) USize.le_size, ng_le := Nat.zero_le _ }
 
 variable {n : Nat}

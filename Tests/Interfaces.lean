@@ -296,6 +296,47 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+/-! ## Escolha de linhas: texto copiado em bytes -/
+
+/-- `n` textos de 0 a 4 bytes quaisquer, inclusive UTF-8 inválido e cortado no meio. -/
+def brutos (n : Nat) (h : n * 8 < USize.size) : StrBuf n :=
+  let b := (List.range (2 * n + 8)).foldl (fun (b : ByteArray) k =>
+    b.push ((#[0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xFF, 0xF0, 0x9F, 0x98, 0x80, 0x80, 0xED, 0xA0] : Array UInt8)[(k * k + k / 7) % 14]!)) .empty
+  { offsets := Buf.ofFn (n + 1) (fun j => UInt32.ofNat (2 * j.val + (if j.val % 3 == 1 then 2 else 0))) (StrBuf.offs_small n h), data := b }
+
+def escolha : IO Bool := do
+  let n := 20000
+  if h : n * 8 < USize.size then
+    let s := brutos n h
+    let nulos : Bitmap n := Bitmap.ofFn n (fun i => i.val % 5 != 2) h
+    let ruins := (List.finRange n).countP fun i => (s.load i).contains '\uFFFD'
+    let mut ok ← check "texto bruto: há UTF-8 inválido e válido" (0 < ruins && ruins < n)
+    for (nome, valid) in [("sem nulos", none), ("com nulos", some nulos)] do
+      let c : Column .utf8 n := { data := s, valid }
+      let cs : Cols [("s", .utf8), ("i", .int64)] n := .cons "s" c (.cons "i" (.ofFn n (fun i => some (Int64.ofNat i.val)) h) .nil)
+      let igual (m : Nat) (a : Cols [("s", .utf8), ("i", .int64)] m) (r : Nat → Option Nat) : Bool :=
+        (List.finRange m).all fun j =>
+          let (x, y, _) := a.row j
+          match r j.val with
+          | none => x == none && y == none
+          | some k => if hk : k < n then x == c.get ⟨k, hk⟩ && y == some (Int64.ofNat k) else false
+      for (ordem, f) in [("todas", fun (i : Nat) => i), ("ao contrário", fun i => n - 1 - i), ("com repetição", fun i => i * 7919 % 1000)] do
+        let ix : Array (Fin n) := Array.ofFn fun i : Fin n => if hi : f i.val < n then ⟨f i.val, hi⟩ else i
+        let iy : Array Nat := Array.ofFn fun i : Fin n => if i.val % 3 == 0 then n + i.val else f i.val
+        for T in [1, 4] do
+          if hx : ix.size * 8 < USize.size ∧ iy.size * 8 < USize.size then
+            ok := (← check s!"escolha {nome}, {ordem}, T={T}" (igual ix.size (cs.takeIx ix rfl hx.1 T) fun i => some (f i))) && ok
+            ok := (← check s!"escolha com linhas ausentes {nome}, {ordem}, T={T}"
+              (igual iy.size (cs.takeOpt iy rfl hx.2 T) fun i => if i % 3 == 0 then none else some (f i))) && ok
+      let vazio : Array (Fin n) := #[]
+      if hv : vazio.size * 8 < USize.size then
+        ok := (← check s!"escolha {nome}, nenhuma" (igual vazio.size (cs.takeIx vazio rfl hv 4) fun _ => none)) && ok
+    return ok
+  else check "plataforma" false
+
+#print axioms DataFrame.toRows_join
+#print axioms DataFrame.toRows_semiJoin
+#print axioms DataFrame.toRows_antiJoin
 /-! ## rank -/
 
 abbrev R : Schema := [("g", .int64), ("x", .int64), ("f", .float64), ("s", .utf8), ("b", .bool)]
@@ -393,6 +434,26 @@ def falha {α : Type} (parte : String) (x : IO α) : IO Bool := do
   | .ok _ => return false
   | .error e => return (toString e).contains parte
 
+/-- Destrói as páginas de uma coluna, sem mexer no rodapé. -/
+def estraga (nm : String) (bs : ByteArray) : Except String ByteArray := do
+  let fm ← Parquet.readFooter bs
+  let mut out := bs
+  for (_, cms) in fm.rowGroups do
+    for cm in cms do
+      if cm.name == nm then
+        let ini := min cm.dataPageOffset (cm.dictPageOffset.getD cm.dataPageOffset)
+        for i in [ini : ini + cm.totalCompressed] do
+          out := out.set! i 0xff
+  return out
+
+/-- O plano dá as linhas de ler tudo, mesmo com a coluna `s` destruída no arquivo. -/
+def semS {τ : Schema} (nome : String) (bs ruim : ByteArray) (p : ScanPlan τ) : IO Bool := do
+  let um (r : Except String (DataFrame τ)) : Option (List (List String)) := r.toOption.map rows
+  let tudo := um (ScanPlan.runWith (fun _ => .ok bs) p)
+  let ok1 ← check s!"{nome}: lê só o que usa" (tudo.isSome && um (ScanPlan.runCols (fun _ => .ok ruim) p) == tudo)
+  let ok2 ← check s!"{nome}: ler tudo percebe o defeito" (um (ScanPlan.runWith (fun _ => .ok ruim) p)).isNone
+  return ok1 && ok2
+
 def arquivo (dir : System.FilePath) : IO Bool := do
   let mut ok := true
   let p := dir / "interfaces.parquet"
@@ -401,6 +462,21 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   for opt in [false, true] do
     ok := (← checkRows s!"scanParquet = ler e aplicar, opt={opt}" (← (plano (scanParquet A p)).collectIO opt)
       (rows ((plano df.lazy).run opt))) && ok
+  let bs ← IO.FS.readBinFile p
+  let ruim ← IO.ofExcept (estraga "s" bs)
+  let scan := scanParquet A p
+  ok := (← semS "plano" bs ruim (plano scan)) && ok
+  ok := (← semS "ordem por coluna que não sai" bs ruim (scan.sort [desc (col "x"), asc (col "a")] |>.select sel![col "a"])) && ok
+  ok := (← semS "filtro por coluna que não sai" bs ruim (scan.select sel![col "x", col "a"] |>.filter (col "a" >. 1)
+    |>.select sel![col "x"])) && ok
+  ok := (← semS "coluna substituída" bs ruim (scan.withColumns sel![s := col "x" + 1.0] |>.filter (col "s" >. 2.0))) && ok
+  ok := (← semS "coluna calculada e não usada" bs ruim
+    (scan.withColumns sel![n := (col "s").str.lenChars, y := col "a" + 1] |>.select sel![col "y"] |>.head 5)) && ok
+  ok := (← semS "nenhuma coluna" bs ruim (scan.select sel![k := lit (1 : Int64)])) && ok
+  ok := (← check "coluna usada e defeituosa é erro"
+    (ScanPlan.runCols (fun _ => .ok ruim) (scan.select sel![col "s"])).toOption.isNone) && ok
+  ok := (← check "coluna ausente é erro, mesmo sem uso" (← falha "zzz"
+    ((scanParquet [("a", .int64), ("zzz", .int64)] p).select sel![col "a"]).collectIO)) && ok
   ok := (← check "explain mostra o arquivo" ((plano (scanParquet A p)).optimize.explain.contains "PARQUET SCAN")) && ok
   ok := (← check "arquivo inexistente é erro" (← falha "nao-existe" (scanParquet A (dir / "nao-existe.parquet")).collectIO)) && ok
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
@@ -463,9 +539,10 @@ def contratos : IO Bool := do
 #print axioms StrExpr.eval_slice
 #print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
-#print axioms Timestamp.date_datetime
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements
+#print axioms ScanPlan.runCols_implements
+#print axioms Timestamp.date_datetime
 #print axioms join_seguro
 #print axioms Timestamp.days_hour_datetime
 
@@ -474,6 +551,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← escolha) && ok
   ok := (← contratos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok

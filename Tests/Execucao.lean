@@ -100,6 +100,8 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     for T in [1, 16] do
       confere p s!"semi T={T} {nome}" (tudoIgual (l.semiAntiT r "k" true T).toRows com)
       confere p s!"anti T={T} {nome}" (tudoIgual (l.semiAntiT r "k" false T).toRows sem)
+      confere p s!"semiJoin T={T} {nome}" (tudoIgual (l.semiAntiRows r "k" true T).toRows com)
+      confere p s!"antiJoin T={T} {nome}" (tudoIgual (l.semiAntiRows r "k" false T).toRows sem)
     -- os mesmos pares com tarefas, mesmo em tabelas pequenas (a API usa uma tarefa só)
     let a := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 1
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
@@ -210,6 +212,21 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
+passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
+def testaPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  let key : Fin n → UInt64 := fun i => UInt64.ofNat (mistura i.val m 11) * 0x9E3779B97F4A7C15
+  let valid : Fin n → Bool := fun i => !nulos || i.val % 7 != 3
+  let vx : Fin n → UInt64 := fun i => (Float.ofNat (mistura i.val 1000 5) / 7).toBits
+  for (nome, op) in [("sumF", GAgg.Op.sumF), ("sumI", .sumI), ("extU", .extU true), ("count", .count)] do
+    let bs : Array GAgg.Tbl := (Array.range (nBlocks n)).map fun b =>
+      let hi := USize.ofNat (min ((b + 1) * blockSize) n)
+      if h : hi.toNat ≤ n then GAgg.aggBlock op key valid (fun i => i.val % 5 != 0) vx (USize.ofNat (b * blockSize)) hi h else default
+    let (ng, acc) := GAgg.mergeAll op bs
+    for P in [1, 2, 3, 16, 256] do
+      confere p s!"partes {nome} n={n} m={m} nulos={nulos} P={P}" <| match GAgg.mergeParts op bs P n with
+        | none => false
+        | some (ng', acc') => ng' == ng && (List.range (ng * 5)).all fun w => Raw.rd64 acc (USize.ofNat w) == Raw.rd64 acc' (USize.ofNat w)
 /-! ## group_by com várias chaves e com texto -/
 
 /-- `agg` do kernel com várias chaves contra a definição (`aggRows`), e se os números de grupo
@@ -288,14 +305,6 @@ def testaOrdem (p : IO.Ref Placar) (t : DType) [OrdT t] (v : Float → t.Val) : 
   let r := ((g.groupBy ["k"]).agg (ρ := [("k", .int64), ("mn", t), ("mx", t)]) (.cons "mn" x.min (.cons "mx" x.max .nil))).toRows
   confere p s!"min e max {nomeTipo t}" (r.map (fun l => (l.2.1, l.2.2.1)) == esp.map fun e => (e.1.map v, e.2.map v))
 
-/-- A conversão sem `Int` contra a da biblioteca padrão, em volta dos limites. -/
-def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
-  for e in [0, 1, 31, 52, 53, 54, 62, 63] do
-    for d in [(-2 : Int), -1, 0, 1, 2] do
-      for s in [(1 : Int), -1] do
-        let x := Int64.ofInt (s * (2 ^ e + d))
-        confere p s!"f64OfI64 {x}" ((f64OfI64 x).toBits == (Float.ofInt x.toInt).toBits)
-
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
@@ -333,11 +342,22 @@ def testaConferencia (p : IO.Ref Placar) : IO Unit := do
       ([3, 1, 2, 2], false), ([3, 1, 9, 0], false), ([9, 1, 2, 0], false)] do
     for T in [1, 3] do confere p s!"conferência {l} T={T}" (checkPerm [k] (perm l) T == ok)
 
+/-- A conversão sem `Int` contra a da biblioteca padrão, em volta dos limites. -/
+def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
+  for e in [0, 1, 31, 52, 53, 54, 62, 63] do
+    for d in [(-2 : Int), -1, 0, 1, 2] do
+      for s in [(1 : Int), -1] do
+        let x := Int64.ofInt (s * (2 ^ e + d))
+        confere p s!"f64OfI64 {x}" ((f64OfI64 x).toBits == (Float.ofInt x.toInt).toBits)
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
-  testaInteiroFloat p
+  for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
+    testaPartes p n m true
+    testaPartes p n m false
   testaNumeros p
+  testaInteiroFloat p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
@@ -430,6 +450,20 @@ def benchAgg (n m : Nat) : IO Unit := do
     mede s!"max int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).max .nil) T)
     mede s!"max float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).max .nil) T)
 
+/-- `group_by` com duas chaves e com texto. -/
+def benchChaves (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("a", .int64), ("b", .int64), ("s", .utf8), ("u", .utf8), ("w", .int64), ("f", .float64)] :=
+      ⟨n, .cons "a" (coluna .int64 n 265 11 false h) (.cons "b" (Column.ofFnDense n (fun i => Int64.ofNat (mistura i.val 7 13)) h)
+        (.cons "s" (coluna .utf8 n 265 3 true h) (.cons "u" (coluna .utf8 n (n / 8) 4 false h) (.cons "w" (coluna .int64 n (n / 8) 6 false h)
+          (.cons "f" (coluna .float64 n 1000 5 true h) .nil))))), h⟩
+    let as : Aggs _ [("x", .float64)] := .cons "x" (col "f" : Expr _ .float64).sum .nil
+    let m := s!"{n} linhas"
+    mede s!"a,b {m}" none (fun T _ => (d.groupBy ["a", "b"]).agg as T)
+    mede s!"a,s {m}" none (fun T _ => (d.groupBy ["a", "s"]).agg as T)
+    mede s!"s {m}" none (fun T _ => (d.groupBy ["s"]).agg as T)
+    mede s!"u {m}" none (fun T _ => (d.groupBy ["u"]).agg as T)
+    mede s!"w,b {m}" none (fun T _ => (d.groupBy ["w", "b"]).agg as T)
 /-- `agg` no frame todo, uma agregação por vez. `antes`: materializa as linhas, como a definição. -/
 def benchTodo (n : Nat) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -455,20 +489,6 @@ def benchTodo (n : Nat) : IO Unit := do
       um "mean int64" (.cons "a" i.mean .nil)
       um "std float64" (.cons "a" f.std .nil)
 
-/-- `group_by` com duas chaves e com texto. -/
-def benchChaves (n : Nat) : IO Unit := do
-  if h : n * 8 < USize.size then
-    let d : DataFrame [("a", .int64), ("b", .int64), ("s", .utf8), ("u", .utf8), ("w", .int64), ("f", .float64)] :=
-      ⟨n, .cons "a" (coluna .int64 n 265 11 false h) (.cons "b" (Column.ofFnDense n (fun i => Int64.ofNat (mistura i.val 7 13)) h)
-        (.cons "s" (coluna .utf8 n 265 3 true h) (.cons "u" (coluna .utf8 n (n / 8) 4 false h) (.cons "w" (coluna .int64 n (n / 8) 6 false h)
-          (.cons "f" (coluna .float64 n 1000 5 true h) .nil))))), h⟩
-    let as : Aggs _ [("x", .float64)] := .cons "x" (col "f" : Expr _ .float64).sum .nil
-    let m := s!"{n} linhas"
-    mede s!"a,b {m}" none (fun T _ => (d.groupBy ["a", "b"]).agg as T)
-    mede s!"a,s {m}" none (fun T _ => (d.groupBy ["a", "s"]).agg as T)
-    mede s!"s {m}" none (fun T _ => (d.groupBy ["s"]).agg as T)
-    mede s!"u {m}" none (fun T _ => (d.groupBy ["u"]).agg as T)
-    mede s!"w,b {m}" none (fun T _ => (d.groupBy ["w", "b"]).agg as T)
 /-- Filtro e `sort` de `float64`: comparam com a ordem do polars. -/
 def benchOrdem (n : Nat) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -503,10 +523,10 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | "--bench-agg" :: rest =>
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
-    for m in [265, n / 8] do benchAgg n m
+    for m in [265, 20000, n / 8, n / 2] do benchAgg n m
     return 0
-  | "--bench-todo" :: rest => benchTodo ((rest.head?.bind (·.toNat?)).getD 3000000); return 0
   | "--bench-chaves" :: rest => benchChaves ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
+  | "--bench-todo" :: rest => benchTodo ((rest.head?.bind (·.toNat?)).getD 3000000); return 0
   | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes
