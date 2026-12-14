@@ -377,7 +377,7 @@ def pruneE : {σ : Schema} → ScanPlan σ → {τ : Schema} → Exprs σ τ →
   | σ, .scan src, _, es =>
     let s := Sub.of es.uses.contains σ
     match es.lower s.2.find with
-    | some es' => .select (.scan ⟨src.path⟩) es'
+    | some es' => .select (.scan { path := src.path, useStatistics := src.useStatistics }) es'
     | none => .select (.scan src) es
   | σ, .filter p e, _, es =>
     let s := Sub.of (e.uses ++ es.uses).contains σ
@@ -604,13 +604,5 @@ theorem runCols_implements : Implements runCols := by
   rw [checkSource files p rows h]; exact e1
 
 end ScanPlan
-
-/-- `collect()` de um plano sobre arquivo. Otimiza o plano e lê só as colunas usadas
-(`ScanPlan.runCols_implements`); com `opt := false`, lê tudo e executa o plano como escrito. -/
-def PlanOf.collectIO {σ : Schema} (p : PlanOf ParquetFile σ) (opt : Bool := true) : IO (DataFrame σ) := do
-  let bs ← IO.FS.readBinFile p.path
-  match if opt then ScanPlan.runCols (fun _ => .ok bs) p else ScanPlan.runWith (fun _ => .ok bs) p false with
-  | .ok df => pure df
-  | .error e => throw (IO.userError s!"{p.path}: {e}")
 
 end Tabulean
