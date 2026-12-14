@@ -40,11 +40,11 @@ Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `e
 |---|---|---|---|
 | `.str.len_chars()` | `e.str.lenChars : Expr σ .int64` | `Int64.ofNat s.toList.length` | simples (`eval_lenChars`) |
 | `.str.contains(p, literal=True)` | `e.str.contains p : Expr σ .bool` | `decide (p.toList <:+: s.toList)` | simples (`eval_contains`) |
-| `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | esqueleto |
-| `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | esqueleto |
-| `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | esqueleto |
+| `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | simples (`eval_lenBytes`) |
+| `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | simples (`eval_startsWith`) |
+| `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | simples (`eval_endsWith`) |
 | `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `String.ofList (s.toList.map lowerSpec)`, com `lowerSpec` a minúscula simples do Unicode 17, em `Api/Lower.lean` | simples (`eval_toLowercase`) |
-| `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | esqueleto |
+| `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | simples (`eval_slice`) |
 
 ## Data (`.dt`), em `Api/Dt.lean`
 
