@@ -918,6 +918,43 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
     for T in [1, 3, 16] do
       confere p s!"filter 70000 T={T}" (tudoIgual (d.filterE (a.lt b ||| b.isNull) T).toRows (d.toRows.filter (a.lt b ||| b.isNull).holds))
 
+/-- Escolha de linhas em paralelo (`Column.takeFn`, `Cols.takeFn`) contra a definição: linhas repetidas, fora de ordem e em
+ordem, saídas em volta dos tamanhos de bloco (8192 linhas, e 65536 no texto) e do limite `takeWhole`. -/
+def testaEscolha (p : IO.Ref Placar) : IO Unit := do
+  for (n, m) in [(1, 0), (1, 20), (9, 8191), (40, 8192), (300, 8193), (70001, 8200), (5000, 65536), (70001, 65537), (3000, 131077),
+      (90000, 262144), (270007, 262145), (1000, 270007)] do
+    if hn : 0 < n then
+    if h : n * 8 < USize.size then
+    if hm : m * 8 < USize.size then
+      let grande := 200000 < m
+      for nulos in [false, true] do
+        for (nome, idx) in [("misturadas", fun i => mistura i n 5), ("em ordem", fun i => i * n / (m + 1)), ("a última", fun _ => n - 1)] do
+          let ix : Fin m → Fin n := fun i => ⟨idx i.val % n, Nat.mod_lt _ hn⟩
+          for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8] do
+            let c := coluna t n 300 3 nulos h
+            for T in (if grande then [16] else [1, 2, 16]) do
+              let r := c.takeFn ix hm T
+              confere p s!"escolha {nomeTipo t} {nome} {n}→{m} T={T} nulos={nulos}"
+                ((List.finRange m).all fun i => (r.get i).map (bits t) == (c.get (ix i)).map (bits t))
+          if nome == "misturadas" then
+            let d := esq .float64 n 300 4 nulos h
+            for T in [1, 3, 16] do
+              let r := d.takeFn ix hm T
+              confere p s!"escolha do dataframe {n}→{m} T={T}" ((List.finRange m).all fun i => linhaIgual (r.row i) (d.row (ix i)))
+  -- texto que não é UTF-8, e a forma em caixas
+  let n := 70000
+  if h : n * 8 < USize.size then
+    let c := coluna .utf8 n 300 3 true h
+    let sb : StrBuf n := c.data
+    let ruim := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 7 == 0 then b.set! i 0xF0 else b) sb.data
+    for (nome, x) in [("inválido", (⟨(⟨sb.offsets, ruim, none⟩ : StrBuf n), c.valid⟩ : Column .utf8 n)),
+        ("buffer curto", ⟨(⟨sb.offsets, sb.data.extract 0 1000, none⟩ : StrBuf n), c.valid⟩),
+        ("caixas", ⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), c.valid⟩)] do
+      for T in [1, 16] do
+        let ix : Fin n → Fin n := fun i => ⟨mistura i.val n 8 % n, Nat.mod_lt _ (by decide)⟩
+        let r := x.takeFn ix h T
+        confere p s!"escolha texto {nome} T={T}" ((List.finRange n).all fun i => r.get i == x.get (ix i))
+
 /-- Comparação de textos pelos bytes contra a definição: prefixos comuns de vários tamanhos, textos vazios,
 bytes fora de UTF-8 e linhas que cortam um caractere ao meio (nessas, o valor é o texto decodificado). -/
 def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
@@ -1146,6 +1183,7 @@ def testes : IO UInt32 := do
   testaNaN p
   testaExprs p
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
+  testaEscolha p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
