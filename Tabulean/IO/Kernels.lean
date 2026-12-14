@@ -100,6 +100,57 @@ def fillU (out : ByteArray) (v : UInt64) (o stop : USize) : Nat → ByteArray
     else if o < stop then wru32 out o v.toUInt32
     else out
 
+/-- Desempacota `fuel` valores de `bw` bits a partir do bit `bit` de `b` para `out` (u32 em `o`). -/
+def unpackU (b : ByteArray) (bw mask : UInt64) (out : ByteArray) (bit : UInt64) (o : USize) : Nat → ByteArray
+  | 0 => out
+  | f + 1 =>
+    let v := (rdu64 b (bit >>> 3).toUSize >>> (bit &&& 7)) &&& mask
+    unpackU b bw mask (wru32 out o v.toUInt32) (bit + bw) (o + 4) f
+
+/-- `n` valores do híbrido (`bw ≤ 32`) em `b[p, stop)` → `out[k..n)` como `UInt32` LE. -/
+def hybU32 (b : ByteArray) (stop bw : Nat) (mask : UInt64) : (fuel p k n : Nat) → ByteArray → Except String ByteArray
+  | 0, _, _, _, _ => .error "híbrido RLE: combustível esgotado"
+  | fuel + 1, p, k, n, out =>
+    if k ≥ n then .ok out
+    else if p ≥ stop then .error "híbrido RLE: dados acabaram"
+    else
+      let (h, q) := ulebF b p
+      if h &&& 1 == 0 then
+        let c := min (h >>> 1) (n - k)
+        let byteW := (bw + 7) / 8
+        if q + byteW > stop then .error "híbrido RLE: run truncado" else
+        let v := (rd32 b q).toUInt64 &&& (((1 : UInt64) <<< (8 * byteW).toUInt64) - 1)
+        if v > mask then .error "híbrido RLE: valor maior que o bit width" else
+        hybU32 b stop bw mask fuel (q + byteW) (k + c) n
+          (fillU out (v ||| (v <<< 32)) (4 * k).toUSize (4 * (k + c)).toUSize ((c + 1) / 2 + 1))
+      else
+        let groups := h >>> 1
+        let c := min (groups * 8) (n - k)
+        if q + (c * bw + 7) / 8 > stop then .error "híbrido RLE: run bit-packed truncado" else
+        hybU32 b stop bw mask fuel (q + groups * bw) (k + c) n
+          (unpackU b bw.toUInt64 mask out (8 * q).toUInt64 (4 * k).toUSize c)
+
+/-- Decodifica `n` índices; devolve buffer de `4n` bytes. -/
+def indices (b : ByteArray) (p stop bw n : Nat) : Except String ByteArray :=
+  if bw > 32 then .error s!"bit width inválido: {bw}"
+  else hybU32 b stop bw (((1 : UInt64) <<< bw.toUInt64) - 1) (stop - p + 1) p 0 n (ByteArray.replicate (4 * n) 0)
+
+/-! ## Dicionário denso: híbrido → gather direto (sem buffer de índices) -/
+
+@[inline] def dictVal (d : ByteArray) (w : USize) (ix : USize) : UInt64 :=
+  if w == 8 then rdu64 d (ix <<< 3) else (rdu32 d (ix <<< 2)).toUInt64
+
+@[inline] def putVal (out : ByteArray) (w : USize) (o : USize) (v : UInt64) : ByteArray :=
+  if w == 8 then wru64 out o v else wru32 out o v.toUInt32
+
+def bpGather (b : ByteArray) (bw mask : UInt64) (d : ByteArray) (dn : UInt64) (w : USize)
+    (out : ByteArray) (bit : UInt64) (o : USize) : Nat → Except String ByteArray
+  | 0 => .ok out
+  | f + 1 =>
+    let ix := (rdu64 b (bit >>> 3).toUSize >>> (bit &&& 7)) &&& mask
+    if ix < dn then bpGather b bw mask d dn w (putVal out w o (dictVal d w ix.toUSize)) (bit + bw) (o + w) f
+    else .error "índice de dicionário fora do intervalo"
+
 theorem lit8 (n : Nat) (hn : n ≤ 56) : (OfNat.ofNat n : USize).toNat ≤ 56 := by
   rw [USize.toNat_ofNat]; exact Nat.le_trans (Nat.mod_le _ _) hn
 
@@ -130,67 +181,6 @@ theorem fits8 {a : ByteArray} {o : USize} (h : o + 64 ≤ a.usize ∧ o ≤ o + 
     let a6 := a5.usetUInt64LE (o + 48) v6 (by simp only [a0, a1, a2, a3, a4, a5, W64.size_uset]; exact fits8 h 48 (lit8 _ (by decide)))
     a6.usetUInt64LE (o + 56) v7 (by simp only [a0, a1, a2, a3, a4, a5, a6, W64.size_uset]; exact fits8 h 56 (lit8 _ (by decide)))
   else wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 a (o + 0) v0) (o + 8) v1) (o + 16) v2) (o + 24) v3) (o + 32) v4) (o + 40) v5) (o + 48) v6) (o + 56) v7
-
-/-- `n` blocos de 64 bytes com a palavra `v`, a partir do byte `o`. -/
-def fill64 (v : UInt64) (out : ByteArray) (o : USize) : Nat → ByteArray
-  | 0 => out
-  | f + 1 => fill64 v (wr8x64 out o v v v v v v v v) (o + 64) f
-
-/-- `fillU` com 64 bytes por volta enquanto dá; é sempre igual a `fillU` (`fillF_eq`). -/
-def fillF (out : ByteArray) (v : UInt64) (o stop : USize) (f : Nat) : ByteArray :=
-  let k := min ((stop - o).toNat / 64) (f / 8)
-  if o ≤ stop then fillU (fill64 v out o k) v (o + 64 * k.toUSize) stop (f - 8 * k) else fillU out v o stop f
-
-/-- Desempacota `fuel` valores de `bw` bits a partir do bit `bit` de `b` para `out` (u32 em `o`). -/
-def unpackU (b : ByteArray) (bw mask : UInt64) (out : ByteArray) (bit : UInt64) (o : USize) : Nat → ByteArray
-  | 0 => out
-  | f + 1 =>
-    let v := (rdu64 b (bit >>> 3).toUSize >>> (bit &&& 7)) &&& mask
-    unpackU b bw mask (wru32 out o v.toUInt32) (bit + bw) (o + 4) f
-
-/-- `n` valores do híbrido (`bw ≤ 32`) em `b[p, stop)` → `out[k..n)` como `UInt32` LE. -/
-def hybU32 (b : ByteArray) (stop bw : Nat) (mask : UInt64) : (fuel p k n : Nat) → ByteArray → Except String ByteArray
-  | 0, _, _, _, _ => .error "híbrido RLE: combustível esgotado"
-  | fuel + 1, p, k, n, out =>
-    if k ≥ n then .ok out
-    else if p ≥ stop then .error "híbrido RLE: dados acabaram"
-    else
-      let (h, q) := ulebF b p
-      if h &&& 1 == 0 then
-        let c := min (h >>> 1) (n - k)
-        let byteW := (bw + 7) / 8
-        if q + byteW > stop then .error "híbrido RLE: run truncado" else
-        let v := (rd32 b q).toUInt64 &&& (((1 : UInt64) <<< (8 * byteW).toUInt64) - 1)
-        if v > mask then .error "híbrido RLE: valor maior que o bit width" else
-        hybU32 b stop bw mask fuel (q + byteW) (k + c) n
-          (fillF out (v ||| (v <<< 32)) (4 * k).toUSize (4 * (k + c)).toUSize ((c + 1) / 2 + 1))
-      else
-        let groups := h >>> 1
-        let c := min (groups * 8) (n - k)
-        if q + (c * bw + 7) / 8 > stop then .error "híbrido RLE: run bit-packed truncado" else
-        hybU32 b stop bw mask fuel (q + groups * bw) (k + c) n
-          (unpackU b bw.toUInt64 mask out (8 * q).toUInt64 (4 * k).toUSize c)
-
-/-- Decodifica `n` índices; devolve buffer de `4n` bytes. -/
-def indices (b : ByteArray) (p stop bw n : Nat) : Except String ByteArray :=
-  if bw > 32 then .error s!"bit width inválido: {bw}"
-  else hybU32 b stop bw (((1 : UInt64) <<< bw.toUInt64) - 1) (stop - p + 1) p 0 n (ByteArray.replicate (4 * n) 0)
-
-/-! ## Dicionário denso: híbrido → gather direto (sem buffer de índices) -/
-
-@[inline] def dictVal (d : ByteArray) (w : USize) (ix : USize) : UInt64 :=
-  if w == 8 then rdu64 d (ix <<< 3) else (rdu32 d (ix <<< 2)).toUInt64
-
-@[inline] def putVal (out : ByteArray) (w : USize) (o : USize) (v : UInt64) : ByteArray :=
-  if w == 8 then wru64 out o v else wru32 out o v.toUInt32
-
-def bpGather (b : ByteArray) (bw mask : UInt64) (d : ByteArray) (dn : UInt64) (w : USize)
-    (out : ByteArray) (bit : UInt64) (o : USize) : Nat → Except String ByteArray
-  | 0 => .ok out
-  | f + 1 =>
-    let ix := (rdu64 b (bit >>> 3).toUSize >>> (bit &&& 7)) &&& mask
-    if ix < dn then bpGather b bw mask d dn w (putVal out w o (dictVal d w ix.toUSize)) (bit + bw) (o + w) f
-    else .error "índice de dicionário fora do intervalo"
 
 /-- Como `bpGather`, com 8 valores por volta: `bw ≤ 16`, valores de 8 bytes. Um grupo de 8 ocupa `bw` bytes; `x` traz os
 quatro primeiros e `y`, lido `h = bw / 2` bytes adiante (e `s = 4` bits, se `bw` é ímpar), os outros. -/
@@ -244,8 +234,8 @@ def hybGather (b : ByteArray) (stop bw : Nat) (mask : UInt64) (d : ByteArray) (d
         let v := ((rd32 b q).toUInt64 &&& (((1 : UInt64) <<< (8 * byteW).toUInt64) - 1)).toNat
         if v ≥ dn then .error "índice de dicionário fora do intervalo" else
         let dv := dictVal d w.toUSize v.toUSize
-        let out := if w == 4 then fillF out (dv ||| (dv <<< 32)) (4 * k).toUSize (4 * (k + c)).toUSize ((c + 1) / 2 + 1)
-                   else fillF out dv (8 * k).toUSize (8 * (k + c)).toUSize (c + 1)
+        let out := if w == 4 then fillU out (dv ||| (dv <<< 32)) (4 * k).toUSize (4 * (k + c)).toUSize ((c + 1) / 2 + 1)
+                   else fillU out dv (8 * k).toUSize (8 * (k + c)).toUSize (c + 1)
         hybGather b stop bw mask d dn w fuel (q + byteW) (k + c) n out
       else
         let groups := h >>> 1
@@ -393,88 +383,5 @@ def shiftOffs (src dst : ByteArray) (d : USize) (base : UInt32) (j n : USize) : 
   | f + 1 =>
     if j < n then shiftOffs src (wru32 dst ((d + j) <<< 2) (rdu32 src (j <<< 2) + base)) d base (j + 1) n f
     else dst
-
-/-! ## Strings: laços de 16 linhas por volta -/
-
-/-- Soma `base` às duas metades de 32 bits de `x`, cada uma com a sua volta. -/
-@[inline] def add2 (x : UInt64) (base : UInt32) : UInt64 :=
-  (x.toUInt32 + base).toUInt64 ||| (((x >>> 32).toUInt32 + base).toUInt64 <<< 32)
-
-/-- `shiftOffs` em blocos de 16: lê 64 bytes a partir de `s` e escreve a partir de `d`. -/
-def shift16 (src dst : ByteArray) (base : UInt32) (s d : USize) : Nat → ByteArray
-  | 0 => dst
-  | f + 1 => shift16 src (wr8x64 dst d (add2 (rdu64 src s) base) (add2 (rdu64 src (s + 8)) base) (add2 (rdu64 src (s + 16)) base)
-      (add2 (rdu64 src (s + 24)) base) (add2 (rdu64 src (s + 32)) base) (add2 (rdu64 src (s + 40)) base)
-      (add2 (rdu64 src (s + 48)) base) (add2 (rdu64 src (s + 56)) base)) base (s + 64) (d + 64) f
-
-/-- `shiftOffs` a partir de `j = 1`, 16 offsets por volta e o resto um a um (`shiftOffsF_eq`). -/
-def shiftOffsF (src dst : ByteArray) (d : Nat) (base : UInt32) (n : Nat) : ByteArray :=
-  let k := (n - 1) / 16
-  if d + n < 0x20000000 && 4 * (d + n) ≤ dst.size && dst.size.toUSize.toNat == dst.size then
-    shiftOffs src (shift16 src dst base 4 (4 * (d + 1)).toUSize k) d.toUSize base (1 + 16 * k).toUSize n.toUSize (n - 16 * k)
-  else shiftOffs src dst d.toUSize base 1 n.toUSize n
-
-/-- Os 16 índices a partir do byte `p` de `idx` são iguais (`x` são os dois primeiros). -/
-@[inline] def same16 (idx : ByteArray) (p : USize) (x : UInt64) : Bool :=
-  x == ((x >>> 32) ||| (x <<< 32)) && x == rdu64 idx (p + 8) && x == rdu64 idx (p + 16) && x == rdu64 idx (p + 24) && x == rdu64 idx (p + 32)
-    && x == rdu64 idx (p + 40) && x == rdu64 idx (p + 48) && x == rdu64 idx (p + 56)
-
-/-- O mesmo valor copiado `fuel` vezes em seguida. -/
-def repCopy (src : ByteArray) (s : USize) (len : USize) (dst : ByteArray) (o : USize) : Nat → ByteArray
-  | 0 => dst
-  | f + 1 => repCopy src s len (copyBytes src s dst o len) (o + len) f
-
-/-- `dictStrTotal` com um atalho para 16 índices iguais (`total16_eq`). -/
-def total16 (doffs : ByteArray) (dn : UInt64) (idx : ByteArray) (k n : USize) (tot : UInt64) : Nat → Except String Nat
-  | 0 => .ok tot.toNat
-  | f + 1 =>
-    if k < n then
-      let x := rdu64 idx (k <<< 2)
-      let ix := x.toUInt32.toUInt64
-      if ix < dn then
-        let a := rdu32 doffs (ix.toUSize <<< 2)
-        let z := rdu32 doffs ((ix.toUSize + 1) <<< 2)
-        if k &&& 15 == 0 && n - k ≥ 16 && same16 idx (k <<< 2) x then total16 doffs dn idx (k + 16) n (tot + 16 * (z - a).toUInt64) f
-        else total16 doffs dn idx (k + 1) n (tot + (z - a).toUInt64) f
-      else .error "índice de dicionário fora do intervalo"
-    else .ok tot.toNat
-
-/-- Linhas de texto sem nulos, com um atalho para 16 índices iguais. `none`: o caso sai do que a prova cobre (dicionário com
-offsets fora de ordem, buffer de tamanho errado), e quem chama usa `dictStrs`. -/
-def dictRuns (doffs ddata idx : ByteArray) (r n o : USize) (offs data : ByteArray) : Nat → Option (ByteArray × ByteArray)
-  | 0 => none
-  | f + 1 =>
-    if r < n then
-      let x := rdu64 idx (r <<< 2)
-      let ix := x.toUInt32.toUSize
-      let a := (rdu32 doffs (ix <<< 2)).toUSize
-      let z := (rdu32 doffs ((ix + 1) <<< 2)).toUSize
-      let len := z - a
-      if a ≤ z && z ≤ ddata.usize then
-        if r &&& 15 == 0 && n - r ≥ 16 && same16 idx (r <<< 2) x && len < 65536 && o + 16 * len ≤ data.usize && o + 16 * len < 0x80000000 then
-          let l := len.toUInt64
-          let t := l * 0x200000002
-          let v := (o.toUInt64 + l) + ((o.toUInt64 + 2 * l) <<< 32)
-          let offs := wr8x64 offs ((r + 1) <<< 2) v (v + t) (v + 2 * t) (v + 3 * t) (v + 4 * t) (v + 5 * t) (v + 6 * t) (v + 7 * t)
-          let data := if len == 1 then
-              let w := (gbu ddata a).toUInt64 * 0x0101010101010101
-              wru64 (wru64 data o w) (o + 8) w
-            else repCopy ddata a len data o 16
-          dictRuns doffs ddata idx (r + 16) n (o + 16 * len) offs data f
-        else if len ≤ data.usize - o then
-          dictRuns doffs ddata idx (r + 1) n (o + len) (wru32 offs ((r + 1) <<< 2) (o + len).toUInt32) (copyBytes ddata a data o len) f
-        else none
-      else none
-    else if o == data.usize then some (offs, data) else none
-
-/-- Total de bytes de `pres` textos; `runs` pede o laço com atalho. É sempre igual a `dictStrTotal` (`dictTotF_eq`). -/
-def dictTotF (runs : Bool) (doffs : ByteArray) (dn : UInt64) (idx : ByteArray) (pres : Nat) : Except String Nat :=
-  if runs && pres < 0x10000000 then total16 doffs dn idx 0 pres.toUSize 0 pres else dictStrTotal doffs dn idx 0 0 pres
-
-/-- Offsets e dados das `n` linhas de uma página; `runs` pede o laço com atalho. É sempre igual a `dictStrs` (`dictStrsF_eq`). -/
-def dictStrsF (runs : Bool) (doffs ddata idx valid : ByteArray) (dense : Bool) (n tot : Nat) : ByteArray × ByteArray :=
-  match if runs && dense && n < 0x10000000 && tot < 0x80000000 && ddata.size.toUSize.toNat == ddata.size then dictRuns doffs ddata idx 0 n.toUSize 0 (ByteArray.replicate (4 * (n + 1)) 0) (ByteArray.replicate tot 0) (n + 1) else none with
-  | some r => r
-  | none => dictStrs doffs ddata idx valid dense 0 0 n.toUSize 0 (ByteArray.replicate (4 * (n + 1)) 0) (ByteArray.replicate tot 0) n
 
 end Tabulean.IO.K

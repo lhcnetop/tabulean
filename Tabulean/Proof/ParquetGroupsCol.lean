@@ -49,7 +49,6 @@ theorem assembleStr_eq (n : Nat) (fs : List Frag) : assembleStr n fs =
       let s := fs.foldl (asmStep an) (asmInit n (flens fs) an)
       .ok { vals := s.2.2.1, offs := s.2.2.2.1, valid := if an then some s.1 else none } := by
   unfold assembleStr
-  simp only [shiftOffsF_eq _ _ _ _ _ (Nat.succ_pos _)]
   simp only [foldl_flens, Nat.zero_add, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
   by_cases c : flens fs ≥ 2 ^ 31
   · rw [ite_eq_left c, ite_eq_left c]
