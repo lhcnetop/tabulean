@@ -1,5 +1,7 @@
 import Tabulean.Api.Take
+import Tabulean.Api.TakeLook
 import Tabulean.Compute.SelBuf
+import Tabulean.Compute.GatherPar
 
 /-! # Linhas escolhidas de um dataframe
 
@@ -12,41 +14,46 @@ exemplo, não é o mesmo). Por isso os teoremas falam de `toRows`. -/
 
 namespace Tabulean
 
-/-- `gather`, com o texto copiado em bytes. Um caso por tipo, para cada um ter o seu laço. -/
+/-- Os textos `idx 0, idx 1, …`, copiados em bytes: blocos de linhas em `T` filas de tarefas. -/
+@[specialize] def Column.takeText {n m : Nat} (c : Column .utf8 n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : Column .utf8 m :=
+  blocks (fun q len hq => c.lookBase (fun s j => let i := idx ⟨8 * q + j.val, by omega⟩; (s.start i, s.stop i))
+      (fun j : Fin len => idx ⟨8 * q + j.val, by omega⟩) (by omega)) T
+    fun _ => c.lookBase (fun s j => let i := idx j; (s.start i, s.stop i)) idx h
+
+theorem Column.get_takeText {n m : Nat} (c : Column .utf8 n) (idx : Fin m → Fin n) (h) (T : Nat) (j : Fin m) :
+    (c.takeText idx h T).get j = c.get (idx j) := by
+  unfold takeText
+  rw [get_blocks h _ _ _ fun q len hq i => by rw [get_lookBase _ _ _ _ _ fun _ => rfl, get_lookBase _ _ _ _ _ fun _ => rfl]]
+  exact get_lookBase _ _ _ _ _ fun _ => rfl
+
+/-- `gather` em `T` tarefas. Um caso por tipo, para cada um ter o seu laço. -/
 @[specialize] def Column.takeFn {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) :
     Column t m :=
   match t, c with
-  | .utf8, c => { data := StrBuf.take c.data idx (fun _ => true) h T, valid := c.valid.map (·.gather idx h) }
-  | .bool, c => c.gather idx h
-  | .int32, c => c.gather idx h
-  | .int64, c => c.gather idx h
-  | .float64, c => c.gather idx h
-  | .float32, c => c.gather idx h
-  | .timestamp, c => c.gather idx h
+  | .utf8, c => c.takeText idx h T
+  | .bool, c => c.gatherT idx h T
+  | .int32, c => c.gatherT idx h T
+  | .int64, c => c.gatherT idx h T
+  | .float64, c => c.gatherT idx h T
+  | .float32, c => c.gatherT idx h T
+  | .timestamp, c => c.gatherT idx h T
 
 theorem Column.get_takeFn {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h) (T : Nat) (j : Fin m) :
     (c.takeFn idx h T).get j = c.get (idx j) := by
-  cases t with
-  | utf8 =>
-    obtain ⟨d, v⟩ := c
-    have := StrBuf.load_take d idx (fun _ => true) h T j rfl
-    cases v with
-    | none => exact congrArg some this
-    | some v =>
-      show (if (v.gather _ h).get j then some (StrBuf.load _ j) else none) = _
-      rw [Bitmap.get_gather]
-      exact congrArg (fun x => if v.get (idx j) = true then some x else none) this
-  | _ => exact get_gather c _ h j
+  cases t <;> unfold takeFn <;> first | exact get_takeText .. | exact get_gatherT ..
 
-/-- Uma tarefa por coluna se `T > 1`; a do texto ainda corta a coluna em blocos. -/
+/-- Até quantas linhas cada coluna é uma tarefa só. Acima disso, as colunas são feitas uma por vez, cada uma em blocos. -/
+def takeWhole : Nat := 262144
+
+/-- As linhas `idx 0, idx 1, …` de todas as colunas, com até `T` tarefas. -/
 @[specialize] def Cols.takeFn : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Nat → Cols σ m
   | [], _, _, .nil, _, _, _ => .nil
-  | _ :: _, _, _, .cons nm c rest, idx, h, T =>
-    if T ≤ 1 then
+  | _ :: _, _, m, .cons nm c rest, idx, h, T =>
+    if T ≤ 1 ∨ takeWhole < m then
       let c' := c.takeFn idx h T
       .cons nm c' (rest.takeFn idx h T)
     else
-      let tk := Task.spawn fun _ => c.takeFn idx h T
+      let tk := Task.spawn fun _ => c.takeFn idx h 1
       let rest' := rest.takeFn idx h T
       .cons nm tk.get rest'
 
