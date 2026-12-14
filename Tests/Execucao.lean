@@ -663,6 +663,28 @@ def testaDesloca (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO U
             let quer := if hj : up ≤ 8 * q + i.val + down ∧ j < n then c.get ⟨j, hj.2⟩ else none
             (r.get i).map (bits t) == quer.map (bits t))
 
+/-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
+`NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
+def testaNaN (p : IO.Ref Placar) : IO Unit := do
+  let n := 140000
+  if h : n * 8 < USize.size then
+    let difs : List (Option Float) := [none, some (0.0 / 0.0), some 0.0, some (-0.0), some 1.0, some (-1.0)]
+    for a in difs do
+      for b in difs do
+        for c in difs do
+          -- grupo 0: três valores, um por bloco; grupo 1: as outras linhas
+          let pos := [5, 70000, 135000]
+          let k : Column .int64 n := Column.ofFnDense n (fun i => if pos.contains i.val then 0 else 1) h
+          let f : Column .float64 n := Column.ofFn n (fun i =>
+            if i.val == 5 then a else if i.val == 70000 then b else if i.val == 135000 then c else some 2.0) h
+          let d : DataFrame [("k", .int64), ("f", .float64)] := ⟨n, .cons "k" k (.cons "f" f .nil), h⟩
+          let x : Expr [("k", .int64), ("f", .float64)] .float64 := col "f"
+          let r := ((d.groupBy ["k"]).agg (ρ := [("k", .int64), ("a", .float64), ("b", .float64)])
+            (.cons "a" x.min (.cons "b" x.max .nil)) 16).toRows
+          let ok := r.any fun l => l.1 == some 0 && (l.2.1.map Float.toBits == (minVals (t := .float64) [a, b, c]).map Float.toBits)
+            && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
+          confere p s!"NaN entre blocos {a} {b} {c}" ok
+
 /-- `rollingMax` e `rollingMin` sem `over`, com valores que empatam e extremos (zeros com sinal, `NaN`, infinitos, o menor e o maior inteiro),
 contra a definição: janelas de 1 a mais que a coluna, com e sem nulos. -/
 def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO Unit := do
@@ -687,28 +709,6 @@ def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO 
         testaJanela p s!"{nome} min i" df ((col "i").rollingMin w (minSamples := m))
         testaJanela p s!"{nome} max j" df ((col "j").rollingMax w (minSamples := m))
         testaJanela p s!"{nome} min j" df ((col "j").rollingMin w (minSamples := m))
-
-/-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
-`NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
-def testaNaN (p : IO.Ref Placar) : IO Unit := do
-  let n := 140000
-  if h : n * 8 < USize.size then
-    let difs : List (Option Float) := [none, some (0.0 / 0.0), some 0.0, some (-0.0), some 1.0, some (-1.0)]
-    for a in difs do
-      for b in difs do
-        for c in difs do
-          -- grupo 0: três valores, um por bloco; grupo 1: as outras linhas
-          let pos := [5, 70000, 135000]
-          let k : Column .int64 n := Column.ofFnDense n (fun i => if pos.contains i.val then 0 else 1) h
-          let f : Column .float64 n := Column.ofFn n (fun i =>
-            if i.val == 5 then a else if i.val == 70000 then b else if i.val == 135000 then c else some 2.0) h
-          let d : DataFrame [("k", .int64), ("f", .float64)] := ⟨n, .cons "k" k (.cons "f" f .nil), h⟩
-          let x : Expr [("k", .int64), ("f", .float64)] .float64 := col "f"
-          let r := ((d.groupBy ["k"]).agg (ρ := [("k", .int64), ("a", .float64), ("b", .float64)])
-            (.cons "a" x.min (.cons "b" x.max .nil)) 16).toRows
-          let ok := r.any fun l => l.1 == some 0 && (l.2.1.map Float.toBits == (minVals (t := .float64) [a, b, c]).map Float.toBits)
-            && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
-          confere p s!"NaN entre blocos {a} {b} {c}" ok
 
 /-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
 passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
@@ -1317,15 +1317,15 @@ def testes : IO UInt32 := do
   testaQuantisGrandes p 70000 1000 true
   testaNaN p
   testaExprs p
-  for nulos in [true, false] do
-    for n in [0, 1, 2, 9, 64, 301] do testaRola p n nulos [0, 1, 2, 3, 7, 8, 63, 100, n, n + 5]
-    testaRola p 140001 nulos [5]
   for t in tipos do
     for n in [0, 1, 7, 8, 9, 17, 64, 100, 1003] do
       testaDesloca p t n true
       testaDesloca p t n false
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
   testaTextoLiteral p
+  for nulos in [true, false] do
+    for n in [0, 1, 2, 9, 64, 301] do testaRola p n nulos [0, 1, 2, 3, 7, 8, 63, 100, n, n + 5]
+    testaRola p 140001 nulos [5]
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false

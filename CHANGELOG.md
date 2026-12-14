@@ -2,41 +2,6 @@
 
 Tabulean is in the `0.x` series: a minor version may break code, and the entry says what changed. Each entry separates what is **proved** from what is only **tested**.
 
-## Unreleased
-
-### Removed
-
-- The low-level joins `DataFrame.innerJoin` and `DataFrame.leftJoin`, and the per-group aggregations of `GroupIdx` (`size`, `sumI64`, `sumF64`, `meanF64` and the others), which had tests but no proofs. Use `join`, or `joinWith` with `(coalesce := false)` to keep the key columns of both sides, and `groupBy` with `agg`. Unlike the old joins, these add the suffix `_right` to repeated column names. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-
-### Library
-
-#### Parquet
-
-- Parquet files can be written in ZSTD: `df.writeParquet path { codec := .zstd }`. In one measurement, a month of NYC taxi trips took 28% less space than in Snappy, and about twice as long to write. Snappy is still the default. The round-trip theorems (`read_write_all` and the others) cover the new option. **Tested only:** that pyarrow reads these files. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- `IO.Zstd.compress`: ZSTD compression in Lean, with results about as small as those of `libzstd` at levels 1 to 3. Each result is decompressed and compared before it is returned; if they differ, the data goes in a ZSTD frame without compression. So decompressing it always gives the original bytes (`IO.Zstd.decompress_compress`). ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-
-#### Performance
-
-"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time, and `docs/desempenho.md` still has the table of 0.1.0.
-
-- `rank` and `rankAverage` with `over` sort each group of partitions by itself, in pieces that fit in the cache: about 3 times faster on 3 million rows, with 1 and with 16 threads. `rank_f` and `rankAverage_f` did not change. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- Comparing a text column with a literal (`==.`, `!=.`, and `isIn` with up to 3 texts) checks the length and the first 8 bytes of each row in one step, and no longer validates the UTF-8 of the column (`textEqLitK`, `lossyGo_exact`). ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- Integer `+`, `-` and `*`, between columns and with literals, is about twice as fast on one thread; unary `-`, `abs`, `sign` and `clip` are 20% to 30% faster. The loops read and write through a machine-word index, proved equal to the previous ones (`DType.buildIx`, `DType.loadOff`). ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- `sort`, `filterE` and `dropNulls` copy the chosen rows of each column in parallel blocks, text included, when the result has more than 262,144 rows. On 3 million rows, 10 columns and 16 threads, `sort` takes about a third less time. With `LEAN_NUM_THREADS=1` and the default `threads`, `sort` is 5% to 20% **slower**; `(threads := 1)` avoids it. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-
-### Proved
-
-- Every verb that returns a dataframe keeps its text columns well formed, with valid offsets and valid UTF-8, if those of its inputs are: `select`, `withColumns`, `sort`, `topK`, `unique`, `unpivot`, the joins, `groupBy`, the windows and the others, and lazy plans over dataframes (`dfWF_run`). This includes the `.str` functions that write new text, such as `replace`, `stripChars` and `toUppercase`. So the result can be written to Parquet and read back with the same rows, within the size limits (`read_write_wf`). An expression with a text kernel written by hand (`mapK`, `zipK`) needs its own proof. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- Concurrency, in a step-by-step model with shared memory and any scheduler: task graphs in which each task writes only its own result, and reads another's only after waiting for it, have no data race, and every schedule ends in the same state (`Conc.Graph.not_race`, `Conc.Graph.spec`). The Lean runtime is trusted, not proved. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- The graphs that model the parallel shapes of the library end, whatever the schedule, with the value of the library function, which is the one-thread value (`parCombine_yields`, `lanes_yields`, `gatherT_yields`, `forkJoin_yields`, `twoPhase_yields`, `pages_yields`). That the code divides the work and waits as its graph does was checked by reading, not proved. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- In a cost model with a free processor for each task, `parCombine` is strictly faster than one thread when creating, starting and awaiting the tasks, plus the blocks of the busiest task, cost less than all the blocks (`Conc.faster`, `Conc.faster_const`). The minimum gain (`gain`, `speedup`) and the limits (`serial_le`, `speedup_le`) are stated too. Memory bandwidth is not in the model, and measured gains are smaller. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-
-### Verification and studies
-
-- `scripts/Tarefas.lean` lists every function that creates tasks, with the theorem that covers it, and fails when a new use is not in the list. `scripts/check.sh` runs it. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- `docs/concorrencia.md` explains what is proved about tasks, what is trusted, and how the cost model compares with measurements (`conc-bench`). ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-- `docs/gpu.md` studies whether a GPU would help, with measurements (`scripts/gpu/medir.py`, `gpu-perfil`) and a cost model proved in `Tests/GpuCusto.lean`. The answer is not now: the library does not use the GPU, and the study is not part of it. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
-
 ## 0.1.0 (2026-12-14)
 
 First public version.

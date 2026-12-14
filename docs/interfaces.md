@@ -15,7 +15,7 @@ Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele
 |---|---|---|---|---|
 | `pl.concat(dfs)` | `DataFrame.concat (dfs : List (DataFrame σ)) : DataFrame σ` | `toRows_concat`: se o total cabe, `(concat dfs).toRows = dfs.flatMap toRows`. `toRows_concat'`: sem hipótese, cortado em `maxRows` | rápida | `Api/Concat.lean`, `Compute/Concat.lean` |
 | `df.vstack(b)` | `DataFrame.vstack (a b : DataFrame σ)` | `toRows_vstack`: `a.toRows ++ b.toRows` | rápida | `Api/Concat.lean`, `Compute/Concat.lean` |
-| `df.write_parquet(p)` | `DataFrame.writeParquet df p (opts := {}) : IO Unit` | `writeBytes_eq`: com nomes distintos (exigidos na compilação), a serialização não falha. `read_write_all`: ler de volta dá as mesmas linhas, dentro dos limites de tamanho, com qualquer codec: `{ codec := .zstd }`, `.snappy` (o padrão) ou `.uncompressed` | simples | `Api/Write.lean` |
+| `df.write_parquet(p)` | `DataFrame.writeParquet df p (opts := {}) : IO Unit` | `writeBytes_eq`: com nomes distintos (exigidos na compilação), a serialização não falha. `read_write_all`: ler de volta dá as mesmas linhas, dentro dos limites de tamanho | simples | `Api/Write.lean` |
 | `df.drop_nulls()` | `DataFrame.dropNulls df` | `toRows_dropNulls`: `df.toRows.filter Row.noNulls` | rápida | `Api/Verbs.lean` |
 | `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | rápida | `Api/Verbs.lean` |
 | `df.with_row_index(nm, offset)` | `DataFrame.withRowIndex df (name := "index") (offset := 0)` | `toRows_withRowIndex`: a linha `i` ganha `offset + i` na frente | simples | `Api/Verbs.lean` |
