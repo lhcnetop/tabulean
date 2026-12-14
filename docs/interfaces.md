@@ -103,6 +103,54 @@ Uma `Rule σ` junta a propriedade (`Holds`), o verificador (`bad`, as posições
 
 Consequência já provada: `nrows_join_inner`. Com `notNull` e `subset` na esquerda e `unique` na direita, o inner join preserva o número de linhas.
 
+## O que falta do polars
+
+Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimativa de quão comum é a operação em análises de tabela, não uma medição de uso. Nada aqui tem código ainda. As operações marcadas como esqueleto nas tabelas acima não se repetem.
+
+**Alta: aparecem em quase toda análise**
+
+| polars | O que faz | Como fazer hoje, ou o que pesa na decisão |
+|---|---|---|
+| `df.join(on=[a, b])` | junção por várias chaves | só uma chave; o `group_by` já aceita várias |
+| `df.join(how="full")`, `how="cross"` | junção externa completa e produto | só `inner`, `left`, `semi` e `anti` |
+| `.median()`, `.quantile(q)` | mediana e quantil, no `agg` | o padrão da interpolação é `"nearest"` em `quantile`, mas `median` usa a média dos dois do meio |
+| `.var()` | variância | `std` no `agg`, e o quadrado depois |
+| `df.unique(subset, keep)` | distintos por algumas colunas | `unique` olha a linha toda |
+| `.str.to_uppercase()`, `.str.strip_chars()` | maiúsculas; tirar espaços das pontas | maiúsculas podem mudar o tamanho (`ß` vira `SS`), o que a decisão 9 deixa de fora |
+| `.str.replace(a, b)`, `.str.replace_all(a, b)` | trocar texto | o padrão do polars é expressão regular; aqui seria literal, como em `contains` |
+| `.dt.minute()`, `.dt.second()`, `.dt.quarter()` | partes da data | mesma forma de `hour` e `month` |
+| `.str.to_datetime(fmt)`, `.str.to_integer()` | texto para data ou número | falta decidir texto inválido: erro (o padrão de lá) ou nulo |
+| `pl.read_csv`, `df.write_csv` | arquivos CSV | só Parquet |
+
+**Média: comuns, mas com alternativa ou uso mais específico**
+
+| polars | O que faz | Como fazer hoje, ou o que pesa na decisão |
+|---|---|---|
+| `df.top_k(k, by=)`, `df.bottom_k(k, by=)` | os `k` maiores ou menores | `sort` e depois `head`. Existe um kernel `topKF64`, ainda sem prova |
+| `.cum_max()`, `.cum_min()`, `.cum_count()` | acumulados | mesma forma de `cumSum` |
+| `.diff()`, `.pct_change()` | diferença para a linha anterior | `shift` e uma subtração |
+| `.forward_fill()`, `.backward_fill()` | preencher nulos com o vizinho | janela nova |
+| `.rolling_mean(n)`, `.rolling_sum(n)` | janelas móveis | janela nova; em floats, a ordem da soma muda o resultado |
+| `df.pivot(...)`, `df.unpivot(...)` | de linhas para colunas e de volta | em `pivot`, as colunas dependem dos dados, e o schema precisa estar no tipo |
+| `pl.any_horizontal`, `pl.sum_horizontal` | combinar colunas na mesma linha | `|||` e `+`; `sum_horizontal` ignora nulos, `+` não |
+| `pl.concat_str(...)`, `.str.split(p)` | juntar e separar textos | `split` devolve lista, que não existe em `DType` |
+| `.replace(mapa)` | trocar valores por um dicionário | `when … then … otherwise` |
+| `.dt.strftime(fmt)`, `.dt.date()` | data para texto; só a data | `truncate (.d 1)` zera a hora; não há tipo `Date` |
+| `.is_duplicated()`, `.is_first_distinct()` | marcar repetidos | `len` com `over` dá o tamanho do grupo |
+| `.filter(cond)` dentro do `agg` | agregar só parte do grupo | `when cond then x otherwise` nulo, antes de agregar |
+
+**Baixa: raras, ou dependem de um tipo que não temos**
+
+| polars | O que faz | O que pesa na decisão |
+|---|---|---|
+| `df.join_asof(...)` | junção pelo valor mais próximo | exige os dois lados ordenados |
+| `df.group_by_dynamic(...)` | grupos por janela de tempo | `truncate` e `group_by` cobrem janelas sem sobreposição |
+| `df.sample(n, seed=)` | amostra | o sorteio não seria o mesmo do polars |
+| `.bin_intervals(...)`, `.bin_quantiles(...)` (antes `cut` e `qcut`) | faixas de valores | devolvem categorias, que não existem em `DType` |
+| `.pow(n)`, `.sign()`, `.log10()`, `.ceil()` | contas elemento a elemento | simples de acrescentar |
+| `df.explode(...)`, `.implode()`, `pl.struct(...)` | listas e estruturas | exigem tipos aninhados |
+| `.dt.convert_time_zone(...)` | fusos | `timestamp` não guarda fuso |
+
 ## Decisões tomadas aqui
 
 1. **`concat []` é um frame vazio.** No polars é erro, porque lá não se sabe o schema; aqui ele está no tipo.
