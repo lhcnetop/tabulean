@@ -246,10 +246,34 @@ theorem colWF_constText (s : String) (n : Nat) (h : n * 8 < USize.size) (T : Nat
 theorem dfWF_unpivot {σ κ ρ : Schema} {u : DType} {df : DataFrame σ} (hd : DfWF df) (on index : List String) (variableName valueName : String) [P : Project σ index κ]
     [U : UnpivotOn σ on u] [S : SAppend κ [(variableName, .utf8), (valueName, u)] ρ] [WP : ProjectWF P] [WU : UnpivotOnWF U] [WS : SAppendWF S] (h : ρ.Distinct) :
     DfWF (df.unpivot on index variableName valueName h) := by
+  have hp : ∀ (s : String) (n : Nat) (h : n * 8 < USize.size), ∀ p ∈ Column.constPieces s n h, ColWF .utf8 p.1 p.2 := by
+    intro s n h p hp
+    rcases List.mem_append.1 hp with hp | hp
+    · rw [(List.mem_replicate.1 hp).2]
+      exact colWF_constText s (min 1024 n) (by omega) 1
+    · rw [List.mem_singleton.1 hp]
+      exact colWF_constText s (n % min 1024 n) (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 8 (Nat.mod_le ..)) h) 1
+  have hu := WU.wf hd
   unfold DataFrame.unpivot
-  refine dfWF_concat fun d hd' => ?_
-  obtain ⟨c, hc, rfl⟩ := List.mem_map.1 hd'
-  exact WS.wf (WP.wf hd) ⟨colWF_constText .., WU.wf hd c hc, trivial⟩
+  simp only
+  generalize U.cols df.cols = cs at hu
+  split
+  · rename_i c
+    exact WS.wf (WP.wf hd) ⟨colWF_cat _ (hp _ _ _), hu c (by simp), trivial⟩
+  · have e : ∀ (m : Nat) (h : m * 8 < USize.size) (par : Bool), EachCol ColWF (Cols.unpivotCat (S := S) cs (P.cols df.cols) df.small m h par) := by
+      intro m h par
+      have k1 : EachCol ColWF (Cols.cat (cs.map fun _ => ⟨df.nrows, P.cols df.cols⟩) m h par) := colsWF_cat h par fun p hq => by
+        obtain ⟨_, _, rfl⟩ := List.mem_map.1 hq; exact WP.wf hd
+      have k2 : ColWF .utf8 m (Column.cat (cs.flatMap fun c => Column.constPieces c.1 df.nrows df.small) m h) := colWF_cat h fun p hq => by
+        obtain ⟨c, _, hq⟩ := List.mem_flatMap.1 hq; exact hp _ _ _ p hq
+      have k3 : ColWF u m (Column.cat (cs.map fun c => ⟨df.nrows, c.2⟩) m h) := colWF_cat h fun p hq => by
+        obtain ⟨c, hc, rfl⟩ := List.mem_map.1 hq; exact hu c hc
+      have k4 : ∀ (x : Column .utf8 m) (y : Column u m), ColWF .utf8 m x → ColWF u m y →
+          EachCol ColWF (Cols.cons variableName x (.cons valueName y .nil)) := fun _ _ a b => ⟨a, b, trivial⟩
+      have k := WS.wf k1 (k4 _ _ k2 k3)
+      unfold Cols.unpivotCat
+      split <;> exact k
+    exact e ..
 
 /-! ## Junções -/
 
