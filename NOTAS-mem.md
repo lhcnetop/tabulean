@@ -293,6 +293,18 @@ da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` contin
   `float64` para `int64` são constantes com nome por isso.
 * A instância precisa dizer o tipo (`Kern2.total (t := .float64) …`), senão o laço não é especializado.
 
+**Em blocos.** `Expr.evalColT` corta as colunas usadas em blocos de 65536 linhas, avalia cada bloco numa
+tarefa com os mesmos laços e junta os resultados (`Compute/Blocks.lean`, provado). Cortar e juntar são
+cópias de bytes: o começo do bloco é múltiplo de 8, e o bitmap também sai por bytes. O texto é cortado com
+os próprios bytes; com os do buffer inteiro, cada bloco validaria o UTF-8 de todos. Com uma thread só, a
+cópia custa até 20% (`withColumns` de uma conta simples); `threads := 1` volta ao laço único.
+
+**Índices do filtro.** Com mais de uma tarefa, `filterSel` guarda as linhas escolhidas num `Buf UInt32`
+(`Compute/SelBuf.lean`, provado igual a `selIdx`), não num `Array (Fin n)`. Um `Array` entregue a uma tarefa é
+percorrido inteiro para marcar cada elemento como compartilhado; um `ByteArray` não. O que não deu certo:
+copiar as linhas de cada bloco em separado e juntar depois. Com 47 blocos de 10 colunas, a cópia de 97% das
+linhas foi de 29 para 207 ms com 16 threads, pelo custo de alocar tantos buffers ao mesmo tempo.
+
 3 milhões de linhas, 1 thread, em ms (provisório). Antes é a função da linha, medida no mesmo binário.
 
 | expressão | antes | agora | com nulos, antes | com nulos, agora |
@@ -346,6 +358,25 @@ Mesma medição provisória da seção anterior, em ms:
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
 | `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
 
+### Texto, `float32` e `timestamp` (provado)
+
+* `timestamp` é o `int64` dos microssegundos: usa a mesma tabela do kernel (`KernIn.extT`).
+* Texto não cabe na palavra do kernel, e em `float32` os iguais `0.0` e `-0.0` têm bits diferentes (vale o
+  primeiro). `Api/GroupBest.lean` guarda a **linha** do melhor valor de cada grupo, com `Parts.foldP`, e lê o
+  valor no fim (`bestVal_foldl`). O texto é comparado pelos bytes.
+* No frame todo, um laço em série faz o mesmo (`Column.bestRow`).
+* Cada ramo precisa do seu laço: `withBest` chama uma definição `@[specialize]`. Com uma função local, o
+  compilador juntava os ramos num laço com closures (477 ms em vez de 29). `DType.ordLt` em `float32` cria
+  uma caixa por valor: 76 ms em vez de 19.
+
+3 milhões de linhas do táxi, `min` e `max` da mesma coluna, em ms, provisório:
+
+| coluna | 257 grupos: antes | 1 thread | 16 threads | frame todo: antes | 1 thread | 16 threads |
+|---|---:|---:|---:|---:|---:|---:|
+| `timestamp` | 535 | 22 | 3,8 | 260 | 3,5 | 0,4 |
+| texto | 627 | 144 | 29 | 445 | 39 | 39 |
+| `float32` | 430 | 145 | 27 | 255 | 19 | 19 |
+
 ## `sort` da API: radix com a permutação conferida
 
 `DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
@@ -384,6 +415,23 @@ recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos,
 A cópia agora é em bytes e em blocos (`Api/TakeFrame.lean`, sobre o `StrBuf.take` do `join`). O `sort` lê os
 índices direto da permutação: passar por um `Array (Fin n)` custava 15 ms por milhão de linhas.
 
+**Em paralelo** (`Compute/SortPar.lean`). Com mais de uma tarefa e 65536 linhas, uma amostra das chaves dá 31
+cortes; cada tarefa separa um trecho nas 32 faixas, e cada faixa é ordenada pelo radix em série. Se a faixa de
+valores cabe numa passada (2048 valores), uma passada só é mais barata e o radix continua em série. Nada disso
+precisa de prova: a conferência da permutação é a mesma. Na conferência, o texto é comparado pelos bytes
+(`SortCol.withCmpT`, provado igual), com a validação do UTF-8 feita uma vez por coluna.
+
+3 milhões de linhas do táxi, dez colunas, em ms, provisório:
+
+| parte | antes, 16 tarefas | agora, 16 tarefas |
+|---|---:|---:|
+| permutação por `float64` | 45 | 20 |
+| conferência por texto | 44 | 5 |
+| cópia do frame, por `float64` | 121 | 84 |
+
+O que sobra é a cópia, que lê dez colunas em ordem aleatória: 84 ms contra 52 do polars. Nove colunas
+diferentes levam 118 ms em série; a mesma coluna nove vezes, 45. O limite ali é a memória, não o laço.
+
 ## `group_by` com várias chaves e com texto
 
 O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
@@ -408,6 +456,19 @@ O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.g
 | `int64`, `int64` | 499 mil | 770 | 189 | 230 | 37 | 25 |
 
 Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
+
+**Textos curtos (provado).** Um texto de até 7 bytes cabe num `UInt64` com o tamanho (`Compute/TextCode.lean`).
+Se todos os textos válidos cabem, a chave é essa coluna de inteiros: não há hash, numeração nem comparação
+de bytes, e textos de um caractere caem na tabela direta do kernel. A prova (`codeAt_inj`) pede UTF-8 válido,
+porque dois textos inválidos diferentes podem decodificar para o mesmo. As 64 primeiras linhas são vistas antes,
+para uma coluna de textos longos não pagar a passada. O hash das outras chaves agora é calculado em blocos
+paralelos (`Buf.ofFnT`).
+
+| chave, 3 milhões de linhas (ms, provisório) | 1 thread, antes | agora | 16 threads, antes | agora |
+|---|---:|---:|---:|---:|
+| `store_and_fwd_flag` do táxi (1 byte) | 57 | 34 | 24 | 8,4 |
+| 265 textos, um de 300 bytes | 116 | 117 | 36 | 24 |
+| inteiro e texto | 98 | 99 | 38 | 29 |
 
 ## Muitos grupos no `groupAgg` (provado)
 

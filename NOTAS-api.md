@@ -35,6 +35,7 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | `Tabulean/Api/JoinKeys.lean` | `JoinOn` e `DropOn`: as chaves de um join, `"id"`, `["a", "b"]` ou `leftRight "a" "k"`, com a execução de cada caso e sua prova. |
 | `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
 | `Tabulean/Api/JoinFull.lean` | `fullJoin` e `crossJoin`. |
+| `Tabulean/Api/JoinWith.lean` | `joinWith`: `how` (inclusive `.right` e `.full`), `suffix`, `nullsEqual` e `coalesce`. `Api/JoinNulls.lean` tem os pares em que nulo casa com nulo. |
 | `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
 | `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
 | `Tests/Api.lean` | Exe `api-tests`: 20 consultas no formato canônico e `--bench`. |
@@ -72,7 +73,7 @@ Você quis dizer "fare"?
 1. **Expressões guardam posições (`Idx`), não nomes.** O nome é resolvido em compilação por `HasIdx`. As reescritas do otimizador movem expressões entre schemas, e as provas delas são induções simples sobre `Idx` que não exigem nomes únicos. Com instâncias de `HasCol` isso não daria: duas instâncias para o mesmo nome não são intercambiáveis.
 2. **Schemas de saída calculados por resolução de instâncias.** Essas classes (`Upsert`, `Rename`, `DropCol`, `Project`, `SAppend`) carregam a operação física, a operação em linhas e o lema que as liga. A resolução de instâncias não reduz funções recursivas sobre `String`, mas unifica literais. O resultado é sempre uma lista literal, e `col "x"` continua funcionando depois da operação. Limitação: schemas da forma `σ ++ τ`, vindos do `withColumn` antigo, só funcionam com `HasIdx`, não com `Upsert`/`Rename`… Use `df.as [...]` para normalizar (prova por `rfl`).
 3. **Denotação e materialização (`canon`).** Quando a API foi escrita, `Float.ofBits ∘ Float.toBits` não era provadamente a identidade no Lean. Então toda coluna *calculada* tem a semântica `(eval e r).map DType.canon`. Com o modelo lógico de `Float` da nightly atual, `DType.canon_id` (`Tabulean/Proof/FloatKey.lean`) prova que `canon` é a identidade em todos os tipos; ele ainda aparece nos enunciados, mas pode ser reescrito. `evalM` formaliza isso. Colunas que só passam adiante (`col`) não são copiadas e não sofrem `canon`, e é isso que permite provar o pushdown através de `select`. Em `int`/`bool`, `canon` é `rfl`.
-4. **Avaliação por coluna.** `evalCol` calcula a árvore da folha para a raiz, uma coluna por nó, e é o que `select`, `withColumns` e `filterE` usam. `mapK`, `zipK` e `cmp` levam a versão por coluna da função, com prova (`Kern1`, `Kern2`); `map` e `zip` aceitam qualquer função Lean e a aplicam valor a valor. `evalFn` compõe funções `Fin n → Option t.Val` e serve para ler poucas linhas. `group_by().agg()` usa o kernel paralelo `groupAgg` ou, no resto dos casos, grupos por `Std.HashMap`; `toRows_agg` vale nos dois caminhos. `join` e `unique` rodam sobre a tabela hash de `Compute/Chain.lean`.
+4. **Avaliação por coluna.** `evalCol` calcula a árvore da folha para a raiz, uma coluna por nó, e `evalColT` faz isso em blocos de linhas paralelos: é o que `select`, `withColumns` e `filterE` usam. `mapK`, `zipK` e `cmp` levam a versão por coluna da função, com prova (`Kern1`, `Kern2`); `map` e `zip` aceitam qualquer função Lean e a aplicam valor a valor. `evalFn` compõe funções `Fin n → Option t.Val` e serve para ler poucas linhas. `group_by().agg()` usa o kernel paralelo `groupAgg` ou, no resto dos casos, grupos por `Std.HashMap`; `toRows_agg` vale nos dois caminhos. `join` e `unique` rodam sobre a tabela hash de `Compute/Chain.lean`.
 5. **Semântica polars**, verificada por teste diferencial:
    - nulos propagam, e `&&&`/`|||` são de Kleene;
    - `filter` descarta nulo;
@@ -125,6 +126,7 @@ Você quis dizer "fare"?
 - `mem_joinRows_inner`: toda linha vem de um par com chaves iguais e não nulas.
 - `toRows_joinOn` (qualquer `on`) e `toRows_join` (uma chave).
 - `toRows_fullJoin`, `toRows_crossJoin` e `nrows_crossJoin`.
+- `toRows_joinWith`, para qualquer combinação de opções.
 - `keyUnique_iff_count` + `Decidable (KeyUnique …)`.
 
 **Lazy:**
@@ -189,9 +191,9 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 
 As interfaces das operações que faltam (assinatura, teorema e estado) estão em [docs/interfaces.md](docs/interfaces.md).
 
-- Não há `how="right"`, nem `coalesce`, `suffix` e `nulls_equal` no `join`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
-- Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
-- Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
-- Lazy: faltam filtro através de `sort`/`group_by`/`join` e paralelismo.
+- `how="right"`, `coalesce`, `suffix` e `nulls_equal` estão em `joinWith`, não em `join`. Faltam `validate`, `maintain_order` e o `nulls_equal` de `semiJoin` e `antiJoin`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o join não compila.
+- Faltam `pivot`/`unpivot`, janelas `rolling`, `cum_max`, `cum_min` e `cum_count`, `fill_null` por estratégia, `var`, `unique` por algumas colunas e parte de `.str` e `.dt` (`replace`, `to_uppercase`, `minute`, …). A lista com prioridades está em [docs/interfaces.md](docs/interfaces.md#o-que-falta-do-polars).
+- Agregações valem em `agg` e, como janela, em `withWindows`, com ou sem `over`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`): é preciso um `withWindows` e depois um `withColumns`.
+- Lazy: o plano não tem `group_by` nem `join`, e o filtro não atravessa `sort`.
 - O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Tabulean.Mathlib`).
 - Dados checados: `KeyUnique` tem checker com prova (`LawfulBEq`; não serve para `Float`). Outros checkers (monotonicidade, intervalos com nulos…) ainda precisam ser escritos.
