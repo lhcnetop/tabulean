@@ -347,12 +347,12 @@ def overRun {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr 
     match tabOf (gidCol p) kr.kind.pass c T with
     | none => none
     | some g =>
-      if g.ng == p.ng && Parts.allRows p.ng (fun j =>
+      if g.ng == p.ng && allRows (n := p.ng) (fun j =>
           let r := (g.raw j.val 1).toNat
           if hr : r < n then p.g ⟨r, hr⟩ == j.val else false) 1 then
         let val (j : Nat) : Option u.Val := kr.out (g.raw j 2) (g.raw j 3) (g.raw j 4)
         let vs : Column u p.ng :=
-          if Parts.allRows p.ng (fun j => (val j.val).isSome) 1 then Column.ofFnDense p.ng (fun j => (val j.val).getD default) p.small
+          if allRows (n := p.ng) (fun j => (val j.val).isSome) 1 then Column.ofFnDense p.ng (fun j => (val j.val).getD default) p.small
           else Column.ofFn p.ng (fun j => val j.val) p.small
         some (vs.gather (fun i => ⟨p.g i, p.lt i⟩) h)
       else none
@@ -381,7 +381,7 @@ theorem overRun_ok {t u : DType} {f : List (Option t.Val × Nat) → Option u.Va
   have G := tabOf_spec _ hn _ _ _ _ hg
   have hj : p.g i < (grp (gidCol p)).length := by rw [← G.ng, beq_iff_eq.mp hng]; exact p.lt i
   have hfirst : p.g (grp (gidCol p))[p.g i].1 = p.g i := by
-    have := Parts.allRows_spec hall ⟨p.g i, p.lt i⟩
+    have := allRows_spec _ _ hall ⟨p.g i, p.lt i⟩
     simp only [G.first _ hj] at this
     have e64 : (UInt64.ofNat (grp (gidCol p))[p.g i].1.val).toNat = (grp (gidCol p))[p.g i].1.val :=
       UInt64.toNat_ofNat_of_lt' (by have := (grp (gidCol p))[p.g i].1.isLt; have := hn.2; show _ < 2 ^ 64; omega)
@@ -399,7 +399,7 @@ theorem overRun_ok {t u : DType} {f : List (Option t.Val × Nat) → Option u.Va
   rw [Column.get_gather, hval]
   split
   · rename_i hs
-    have := Parts.allRows_spec hs ⟨p.g i, p.lt i⟩
+    have := allRows_spec _ _ hs ⟨p.g i, p.lt i⟩
     rw [Column.get_ofFnDense, u.canon_id]
     simp only at this ⊢
     obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp this
@@ -467,7 +467,7 @@ def shiftRun {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts n) (h :
     if hs : src.size = n then
       let up := k.toNat
       let down := (-k).toNat
-      if Parts.allRows n (fun i => shiftOk p size pos up down i (src[i.val]'(Nat.lt_of_lt_of_eq i.isLt hs.symm))) T then some (c.takeOpt src hs h T) else none
+      if allRows (n := n) (fun i => shiftOk p size pos up down i (src[i.val]'(Nat.lt_of_lt_of_eq i.isLt hs.symm))) T then some (c.takeOpt src hs h T) else none
     else none
   else none
 
@@ -488,7 +488,7 @@ theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts 
   case isFalse => cases e
   rename_i hall
   cases e
-  have H := Parts.allRows_spec hall i
+  have H := allRows_spec _ _ hall i
   rw [Column.get_takeOpt]
   generalize (shiftSrc p (counts p h).1 (counts p h).2 k)[i.val]'(Nat.lt_of_lt_of_eq i.isLt hs.symm) = s at H ⊢
   unfold shiftOk at H
