@@ -199,6 +199,66 @@ theorem decodeDict_ok {bs : ByteArray} {codec : Nat} {dp : DictPage} {d : Dict} 
   obtain ⟨c1, c2⟩ := checkStrCount_ok hc
   exact ⟨c1, c2, T, (plainStrs_page c2 c1 (checkStrTotal_ok hc2) (Nat.le_add_right _ 8) (.inl rfl) rfl hT).1⟩
 
+/-! ## Páginas DELTA: o que a conferência garante -/
+
+theorem textRows_spec {offs data : ByteArray} {tot : UInt32} {n : Nat} (hn : n * 8 < USize.size) (hD : data.size < USize.size) :
+    ∀ f i, i + f = n → textRows offs data tot (i + 1).toUSize (rd32 offs (4 * i)) f = true →
+      (∀ j, i ≤ j → j < n → offAt offs j ≤ offAt offs (j + 1)) ∧ offAt offs n = tot.toNat ∧
+      ∀ j, i ≤ j → j ≤ n → offAt offs j < tot.toNat → (gb data (offAt offs j) &&& 0xC0 == 0x80) = false := by
+  have hU := usize_big
+  intro f
+  induction f with
+  | zero =>
+    intro i hi h
+    have hi : i = n := by omega
+    subst hi
+    unfold textRows at h
+    have e : offAt offs i = tot.toNat := by unfold offAt; rw [beq_iff_eq.1 h]
+    exact ⟨fun j _ _ => by omega, e, fun j h1 h2 h3 => by rw [show j = i by omega] at h3; omega⟩
+  | succ f ih =>
+    intro i hi h
+    unfold textRows at h
+    rw [rdu32_off (by omega)] at h
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h
+    have e : (i + 1).toUSize + 1 = (i + 1 + 1).toUSize := by
+      apply USize.toNat_inj.1
+      rw [USize.toNat_add, toUSize_toNat (by omega), toUSize_toNat (by omega), lit_toNat 1 (by omega)]
+      exact Nat.mod_eq_of_lt (show i + 1 + 1 < USize.size by omega)
+    rw [e] at h3
+    obtain ⟨m, l, g⟩ := ih (i + 1) (by omega) h3
+    refine ⟨fun j a b => ?_, l, fun j a b c => ?_⟩
+    · by_cases q : j = i
+      · subst q; exact UInt32.le_iff_toNat_le.1 h2
+      · exact m j (by omega) b
+    · by_cases q : j = i
+      · subst q
+        rcases h1 with h1 | h1
+        · unfold offAt at c; rw [h1] at c; omega
+        · rw [gbu_eq _ hD] at h1
+          have : (rd32 offs (4 * j)).toUSize.toNat = offAt offs j := by
+            unfold offAt; rw [UInt32.toNat_toUSize]
+          rw [this] at h1
+          simpa using h1
+      · exact g j (by omega) b c
+
+/-- Uma página aceita por `checkTextRows` tem offsets crescentes, que vão de 0 ao fim dos dados, e nenhum cai no meio de um caractere. -/
+theorem checkTextRows_ok {offs data : ByteArray} {n : Nat} {u : Unit} (hn : n * 8 < USize.size) (hT : data.size < 2 ^ 31)
+    (h : checkTextRows offs data n = .ok u) : OffsTo offs n n data.size ∧
+      (∀ j ≤ n, offAt offs j < data.size → (gb data (offAt offs j) &&& 0xC0 == 0x80) = false) ∧ checkUtf8 data false = .ok u := by
+  unfold checkTextRows at h
+  split at h
+  · rename_i c
+    obtain ⟨c1, c2, c3, c4⟩ := c
+    have e : data.size.toUInt32.toNat = data.size := by simp; omega
+    obtain ⟨m, l, g⟩ := textRows_spec hn c2 n 0 (by omega) (by rw [Nat.mul_zero, c3]; exact c4)
+    rw [e] at l g
+    refine ⟨⟨c1, by unfold offAt; rw [Nat.mul_zero, c3]; rfl, fun i j hij => ?_, l⟩, fun j hj => g j (Nat.zero_le _) hj, h⟩
+    induction hij with
+    | refl => intro _; exact Nat.le_refl _
+    | step _ ih => intro hj; exact Nat.le_trans (ih (by omega)) (m _ (Nat.zero_le _) hj)
+  · cases h
+
 /-- `decodeStrPage` depois dos níveis. -/
 def strTail (dict : Option Dict) (pg : Page) (pb : PageBuf) (valid : ByteArray) (pres : Nat) : Except String Frag := do
   let nv := pg.nv
@@ -222,6 +282,12 @@ def strTail (dict : Option Dict) (pg : Page) (pb : PageBuf) (valid : ByteArray) 
     checkStrTotal tot
     let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
     pure { nv, vals := data, offs, valid, nulls }
+  | 6 | 7 =>
+    let t ← deltaText (pg.enc == 7) vb vs ve pres
+    checkStrTotal t.2.size
+    let offs := lenOffs t.1 valid dense 0 0 0 empty nv
+    checkTextRows offs t.2 nv
+    pure { nv, vals := t.2, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
 
 theorem decodeStrPage_eq (opt : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : decodeStrPage opt dict pg pb = (do
@@ -312,6 +378,32 @@ theorem decodeStrPage_ok {opt : Bool} {dict : Option Dict} {pg : Page} {pb : Pag
     obtain ⟨o1, o2⟩ := dictStrs_offs (vals := d.vals) c2 ht d2 d1 d3 hpv pg.nv 0 pres 0 0 0 _ (ByteArray.replicate T 0) (by omega) hK rfl (by omega)
       (offsTo_zeros pg.nv) (Buf.size_replicate ..) hT
     exact ⟨.of c2 o1 o2 ht hval, rfl⟩
+  · split at h
+    · cases h
+    rename_i t _
+    split at h
+    · cases h
+    rename_i hc2
+    split at h
+    · cases h
+    rename_i hc3
+    cases h
+    have ht := checkStrTotal_ok hc2
+    obtain ⟨o1, _⟩ := checkTextRows_ok c2 ht hc3
+    exact ⟨.of c2 o1 rfl ht hval, rfl⟩
+  · split at h
+    · cases h
+    rename_i t _
+    split at h
+    · cases h
+    rename_i hc2
+    split at h
+    · cases h
+    rename_i hc3
+    cases h
+    have ht := checkStrTotal_ok hc2
+    obtain ⟨o1, _⟩ := checkTextRows_ok c2 ht hc3
+    exact ⟨.of c2 o1 rfl ht hval, rfl⟩
   · cases h
 
 end Tabulean.Parquet
