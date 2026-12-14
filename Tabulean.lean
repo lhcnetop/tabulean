@@ -5,6 +5,7 @@ import Tabulean.Compute.SortPar
 import Tabulean.Compute.GroupBy
 import Tabulean.Compute.Join
 import Tabulean.Compute.Filter
+import Tabulean.Compute.SelBuf
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg

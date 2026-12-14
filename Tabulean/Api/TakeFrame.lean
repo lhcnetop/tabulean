@@ -1,4 +1,5 @@
 import Tabulean.Api.Take
+import Tabulean.Compute.SelBuf
 
 /-! # Linhas escolhidas de um dataframe
 
@@ -83,17 +84,37 @@ theorem toRows_takeArr (df : DataFrame σ) (a : Array (Fin df.nrows)) (h) (T : N
   congr 1; funext j
   exact Cols.row_takeIx ..
 
-/-- As linhas em que `p` vale: seleção em blocos e cópia, com até `T` tarefas. -/
+/-- As linhas em que `p` vale: seleção em blocos e cópia, com até `T` tarefas. Com mais de uma, os índices
+vão num buffer de 32 bits (`selBuf?`). Se todas as linhas ficam, nada é copiado. -/
 @[inline] def filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) : DataFrame σ :=
-  let a := selIdxT df.nrows p T
-  have h : a.size * 8 < USize.size := by
-    rw [show a = _ from selIdxT_eq ..]; have := selIdx_size_le df.nrows p; have := df.small; omega
-  df.takeArr a h T
+  let seq : Unit → DataFrame σ := fun _ =>
+    let a := selIdxT df.nrows p T
+    have h : a.size * 8 < USize.size := by
+      rw [show a = _ from selIdxT_eq ..]; have := selIdx_size_le df.nrows p; have := df.small; omega
+    df.takeArr a h T
+  if hn : 1 < T ∧ 0 < df.nrows then
+    match selBuf? df.nrows p T with
+    | some ⟨m, b⟩ =>
+      if h : m < df.nrows then df.takeFn (selAt hn.2 b) (by have := df.small; omega) T else seq ()
+    | none => seq ()
+  else seq ()
 
 /-- **`filterSel` tem as linhas de `filterIdx`.** -/
 theorem toRows_filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) :
     (df.filterSel p T).toRows = (df.filterIdx p).toRows := by
-  rw [filterSel, toRows_takeArr, selIdxT_eq, filterIdx, toRows_take, ofFn_getElem_map]
+  have hs : ∀ h, (df.takeArr (selIdxT df.nrows p T) h T).toRows = (df.filterIdx p).toRows := fun h => by
+    rw [toRows_takeArr, selIdxT_eq, filterIdx, toRows_take, ofFn_getElem_map]
+  unfold filterSel
+  simp only
+  split
+  · rename_i hn
+    split
+    · rename_i m b hb
+      split
+      · rw [toRows_takeFn, selBuf?_spec hn.2 hb, filterIdx, toRows_take, ofFn_getElem_map]
+      · exact hs _
+    · exact hs _
+  · exact hs _
 
 end DataFrame
 end Tabulean
