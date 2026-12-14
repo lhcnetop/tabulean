@@ -37,6 +37,8 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `min` and `max` of a text column over the whole frame compare the first 8 bytes of each row, and the rest only in ties. On short ASCII text they are 4 to 8 times faster; on text with accents the gain is small. ([#138](https://github.com/lhcnetop/tabulean/pull/138))
 - `groupBy` with one key of short texts takes about half the time, with 1 and with 16 threads. Texts of up to 3 bytes become 32-bit codes, and a sum stays in registers while the key repeats. ([#140](https://github.com/lhcnetop/tabulean/pull/140))
 - `cumMax`, `cumMin`, `forwardFill` and `backwardFill` without `over` run in parallel, except on text columns. On 3 million rows, `cumMax` and `forwardFill` are about 4 times faster with 16 threads, and take 35% and 45% less time with one. ([#141](https://github.com/lhcnetop/tabulean/pull/141))
+- `quantile` and `median`, per group and over groups, are 5 to 6 times as fast with one thread, and about 3 times with 16, on 3 million rows in 265 groups. Window functions over one integer key in a small range are faster too: `cumSum` takes about a third less time, and `shift` about a quarter less with one thread and a fifth less with 16. ([#143](https://github.com/lhcnetop/tabulean/pull/143))
+- `nUnique` of integers in a small range, per group and over groups, is 7 to 8 times as fast with one thread, and about 4 times with 16, on the same data. With 150,000 groups, it takes 7% to 10% longer per group than before. ([#144](https://github.com/lhcnetop/tabulean/pull/144))
 
 ### Proved
 
