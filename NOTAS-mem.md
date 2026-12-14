@@ -74,13 +74,9 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
   Endereçamento direto quando `max - min < 2²⁰` (caso NY taxi: passenger_count,
   PULocationID), senão hash aberto com sondagem linear em `ByteArray` (×2 a 50%).
   Paralelo: tabelas locais por bloco de linhas, fundidas em ordem (preserva a ordem de 1ª
-  aparição) e gids remapeados em paralelo. Agregações por grupo: `size`, `sumI64`, `sumF64`,
-  `countValid`, `meanF64`, `meanI64`, `minI64/maxI64/minF64/maxF64` (parciais por bloco somadas em ordem). Chave do
+  aparição) e gids remapeados em paralelo. As agregações por grupo estão em `GroupAgg.lean`. Chave do
   resultado = `keys c` (gather pelas primeiras linhas: funciona para qualquer tipo).
-* `Tabulean/Compute/Join.lean` — `DataFrame.innerJoin`/`leftJoin` (hash join por uma chave de
-  cada lado; saída na ordem das linhas da esquerda e, dentro delas, da direita; chaves nulas
-  não casam; schema `σ ++ τ`). Lado direito agrupado + counting sort estável; esquerda em
-  duas passadas (contagem, escrita), paralelas por bloco.
+* `Tabulean/Compute/Join.lean` — `Column.gatherOpt`: escolha de linhas em que uma linha sem par sai nula, para os joins da API.
 * `Tabulean/Compute/Raw.lean` — `rd64/wr64/rd32/wr32` com teste de limites barato
   (`i < a.usize / w`); fora da faixa lê 0/não escreve (nunca acesso inválido).
 
@@ -101,16 +97,15 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
 * **Nada de closures que devolvem escalares no laço quente.** `UInt64`/`Float` devolvidos
   por closure são encaixotados (alocação por elemento). Corrigir isso no groupBy levou a
   fase 1 de 13 ms → 1,7 ms (1M) e o paralelo de 73 ms → 1,2 ms. Por isso os kernels têm
-  um ramo por (tipo, validade) com a função-chave inline, e o join materializa as chaves
-  em `ByteArray` antes dos laços.
+  um ramo por (tipo, validade) com a função-chave inline.
 * **Literais `Float` em laços** viram `Float.ofScientific` em runtime (≈ 50 ns cada); no
   benchmark as constantes são `def`s de topo (`c50`, `c11`, `c30`). Vale para usuários da lib.
 * **`@[csimp]` só afeta código compilado depois do teorema**: as versões rápidas ficam
   antes das funções que as usam no mesmo arquivo (ex.: `ufill` antes de `Buf.gather`).
 * **Ordem de grupos = ordem de 1ª aparição** (determinística, igual em 1 e N threads; polars
   `maintain_order=False` não garante ordem — o benchmark ordena os dois lados pela chave).
-* **Join**: chaves nulas não casam (polars `join_nulls=False`); colunas repetidas não são
-  renomeadas (o schema é `σ ++ τ`; `HasCol` acha a primeira).
+* **Join**: chaves nulas não casam (polars `nulls_equal=False`), a não ser com `nullsEqual := true` em `joinWith`;
+  colunas repetidas da direita ganham o sufixo `_right`.
 * **Sort de float com NaN**: `sortBy` usa `≤` de `Float` (não é ordem total com NaN);
   `sortByFast` põe NaN positivo depois de +∞. Sem NaN, os dois coincidem (testado).
 
@@ -125,7 +120,8 @@ Operações: `filter_gt` = `filterMaskT (x > 50)` (≈ 50% das linhas, 7 colunas
 = `sortByFast`; `sum/mean/min/max/count` = agregações de coluna; `groupby_g` (≈ 265
 grupos, int64) e `groupby_p` (int32 com nulos, poucos grupos) = `groupIdx` + soma/média/
 contagem; `join_inner`/`join_left` = chave int64, direita com n/8 linhas; `map_x`/`zip_xy`
-= `Column.map`/`zipWith` (sem versão paralela: "-").
+= `Column.map`/`zipWith` (sem versão paralela: "-"). As tabelas abaixo são de antes de o `mem-bench`
+medir `groupby_*` e `join_*` pela API (`groupBy`, `joinWith`); as agregações e os joins medidos nesses casos foram removidos.
 
 ### 1M linhas
 
@@ -194,8 +190,8 @@ count 4,0×, groupby 2,1–2,5×, join 1,8–2,4×, filtro 1,2–1,4×.
 ## Join da API por hash (provado)
 
 `df.join`, `semiJoin` e `antiJoin` usam a tabela encadeada de `Compute/Chain.lean`, com prova
-(`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`), para todo tipo de chave. Os kernels
-`innerJoin`/`leftJoin` acima continuam só testados, e a API não os usa.
+(`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`), para todo tipo de chave. Os
+kernels antigos, só testados, foram removidos.
 
 * A cadeia do balde percorre as linhas da direita em ordem crescente (são inseridas de trás para a
   frente), que é a ordem de saída. Uma entrada só aponta para uma menor, então a busca termina sem
@@ -593,14 +589,12 @@ Tempos e limites de cada item estão na descrição do PR. Os enunciados `toRows
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
    permutação em tempo de execução (acima).
-2. `GroupIdx` (hash/endereçamento direto, fusão paralela) e agregações por grupo ≠ teorema.
+2. `GroupIdx` (hash/endereçamento direto, fusão paralela) ≠ teorema.
    Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
-3. Join (`innerJoin`/`leftJoin`) ≠ teorema. Especificação: `joinSpec` (compreensão de
-   listas) em `Tests/MemCheck.lean`.
-4. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
+3. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
    (`parCombine_eq`); falta ligar a uma especificação por listas (min/max de `Int64` precisam
    de lemas de associatividade de `min` que o core não tem).
-5. `takePerm`/`joinOfPairs` leem permutações de `ByteArray` com "clamp" (índice inválido
+4. `takePerm` lê permutações de `ByteArray` com "clamp" (índice inválido
    vira 0): correto por construção, sem teorema.
 
 Todas as dívidas têm teste diferencial em `Tests/MemCheck.lean` (40 sementes × T ∈ {1, 3},
@@ -617,7 +611,7 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
   sobre 256 valores).
 * `ofFn` paralelo com lema `read_append` na classe `Word` (concatenação de blocos): daria
   `map`/`zipWith`/gather de uma coluna em paralelo com prova por denotação.
-* Provar as dívidas 1–3 (ordem sugerida: join (listas), groupBy endereçamento direto, radix).
+* Provar as dívidas 1 e 2 (ordem sugerida: groupBy endereçamento direto, radix).
 
 ## Riscos de merge
 
@@ -627,8 +621,8 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
 * `Column.validAt`/`maskAt` foram para `Tabulean/Column.lean`; `DataFrame.lean` importa
   `Tabulean.Compute.Loop`.
 * `match t with` exaustivos (precisam de um ramo por construtor novo de `DType`):
-  `DType.sortKey`, `Column.argsortFast`, `DataFrame.groupIdx`, `Column.keyBuf`, e
+  `DType.sortKey`, `Column.argsortFast`, `DataFrame.groupIdx`, e
   `valBits` no benchmark. Para tipos sem chave de 64 bits (utf8), `sortKey` deve devolver
-  `none` (cai em `sortBy`) e `groupIdx`/`keyBuf` precisariam de um caminho por hash de bytes.
+  `none` (cai em `sortBy`) e `groupIdx` precisaria de um caminho por hash de bytes.
 * `filterMask` mudou de definição (agora via `maskAt`), com `filterMask_spec` provando o
   significado antigo. `toRows_filter` intacto.

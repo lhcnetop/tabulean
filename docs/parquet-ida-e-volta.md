@@ -39,7 +39,7 @@ A igualdade é de **linhas** (`toRows`), não de buffers. Um bitmap sem nenhum n
 
 1. **Perda silenciosa de dados com nomes repetidos.** O leitor procura a coluna pelo nome e ficava com a primeira. Um `join` entre tabelas com uma coluna `v` em cada lado gerava duas colunas `v`; depois de gravar e reler, a da direita voltava com os valores da esquerda. Agora:
    - o `join` acrescenta `_right` à coluna da direita, calculado na compilação, e não compila se ainda sobrar nome repetido;
-   - `writeBytes` devolve erro para nomes repetidos, que operações de baixo nível (`withColumn`, `innerJoin`) ainda podem produzir;
+   - `writeBytes` devolve erro para nomes repetidos, que uma operação de baixo nível (`withColumn`) ainda pode produzir;
    - o leitor recusa um arquivo em que a coluna pedida aparece mais de uma vez.
 2. **`codec` inválido.** `WriteOpts.codec` era um `Nat`; com 2, por exemplo, os dados iam sem compressão e o rodapé dizia GZIP. Agora é o tipo `Codec`, só com os que o escritor sabe usar.
 

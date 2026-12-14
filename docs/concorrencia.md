@@ -5,7 +5,7 @@ A biblioteca divide o trabalho com `Task`, do Lean. Três perguntas, com a respo
 | Pergunta | Resposta | Onde |
 |---|---|---|
 | Pode haver condição de corrida? | Não, em nenhum escalonador. Provado num modelo com memória compartilhada; o runtime do Lean é confiado. | `Conc.Graph.not_race` |
-| O resultado é o mesmo de uma thread? | Sim, em nenhuma ordem de execução ele muda. Duas funções antigas, fora da API, não têm o teorema. | `Conc.Graph.spec`, `Conc.parCombine_yields` e as outras formas |
+| O resultado é o mesmo de uma thread? | Sim, em nenhuma ordem de execução ele muda. | `Conc.Graph.spec`, `Conc.parCombine_yields` e as outras formas |
 | Usar várias threads é mesmo mais rápido? | Sim, com processadores livres e blocos grandes o bastante. A condição e o ganho mínimo estão provados num modelo de custo; a memória fica fora dele. | `Conc.faster`, `Conc.gain`, `Conc.speedup` |
 
 ## Por que um modelo
@@ -42,12 +42,10 @@ pode ser completada e chega a ele. Ninguém trava, e ninguém roda para sempre.
 | Duas levas, a segunda com o resultado da primeira | `twoPhase_yields` | `sort`, numeração de grupos |
 | Dicionário, página, fragmento e coluna | `pages_yields` | leitura de Parquet |
 
-Cada função que cria tarefas está em `scripts/Tarefas.lean`, com a sua forma e o teorema que liga o resultado ao de uma thread. São 24:
+Cada função que cria tarefas está em `scripts/Tarefas.lean`, com a sua forma e o teorema que liga o resultado ao de uma thread. São 21:
 
-- 17 têm um teorema que diz o resultado sem falar no número de tarefas;
-- 5 só dão um palpite (a ordenação, a conferência dela, a numeração de grupos, o quantil e a divisão das janelas em pedaços). Quem chama confere o palpite, e o teorema é o da operação;
-- 2 não têm teorema: `Join.pairs` e `GroupIdx.accumulate`, do motor antigo, usado só pelos testes. Para um número fixo de tarefas o
-  resultado é sempre o mesmo. Mas a soma de `Float` de `GroupIdx.sumF64` junta somas parciais, e o último dígito muda com o número de tarefas.
+- 16 têm um teorema que diz o resultado sem falar no número de tarefas;
+- 5 só dão um palpite (a ordenação, a conferência dela, a numeração de grupos, o quantil e a divisão das janelas em pedaços). Quem chama confere o palpite, e o teorema é o da operação.
 
 `scripts/check.sh` roda esse inventário e falha se aparecer um uso fora da lista, ou outra forma de concorrência (`IO.asTask`,
 `IO.Promise`, `IO.mkRef`).

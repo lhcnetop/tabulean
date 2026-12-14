@@ -234,15 +234,6 @@ theorem gatherT_yields {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m �
   simp only [Cols.gatherT_eq, colAt_gather]
   exact eachCol_yields (fun _ => false) (fun (cs : Cols σ n) i => (colAt cs i).gather idx h) _ (by simp) cs
 
-/-- As colunas dos dois lados de um join, com e sem tarefas. -/
-theorem joinOfPairs_eq {σ τ : Schema} (l : DataFrame σ) (r : DataFrame τ) (li ri : ByteArray) (T : Nat) :
-    l.joinOfPairs r li ri T = l.joinOfPairs r li ri 1 := by
-  unfold DataFrame.joinOfPairs
-  simp only [Cols.gatherT_eq, Nat.le_refl, if_true]
-  split
-  · split <;> rfl
-  · rfl
-
 end cols
 
 /-! ## Filas -/
