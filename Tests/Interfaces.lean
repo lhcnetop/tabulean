@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -174,6 +174,65 @@ def datas : IO Bool := do
     (dt.filterE (col "t" >=. lit (Timestamp.datetime 2024 12 31))) (z ["2024-12-31", "2024-12-31 23:59:59.999999"])) && ok
   return ok
 
+/-! ## Janelas -/
+
+abbrev W : Schema := [("g", .int64), ("x", .int64), ("f", .float64)]
+
+def dw : DataFrame W :=
+  { nrows := 7, small := by frame_small,
+    cols := .cons "g" (colOf .int64 [some 1, some 1, some 2, some 1, some 2, none, none])
+      (.cons "x" (colOf .int64 [some 3, none, some 5, some 3, some 1, some 2, some 7])
+      (.cons "f" (colOf .float64 [some 1, some 2, none, some (-0.0), some 0, some (0.0 / 0.0), some 2]) .nil)) }
+
+-- o valor de `sum().over` é o agregado do grupo
+example (rs : List (Row W × Nat)) (i : Nat) (hi : i < rs.length) :=
+  AggExpr.evalAt_over (σ := W) (Expr.sum (col "x")) ["g"] rs i hi
+
+def janelas : IO Bool := do
+  let mut ok := true
+  let r := dw.withWindows sel![
+    s1 := (col "x").shift 1, s2 := (col "x").shift (-2), s9 := (col "x").shift 9, c := (col "x").cumSum,
+    so := (col "x").shift.over ["g"], co := (col "x").cumSum.over ["g"], s := (col "x").sum.over ["g"],
+    n := len.over ["g"], m := (col "x").mean.over ["g"], tot := (col "x").sum.over [], cf := (col "f").cumSum]
+  let c1 := fun (nm : String) => r.toRows.map fun l => ((r.columnNames.zip l.toStrings).lookup nm).getD "?"
+  let casos := [
+    ("shift 1", c1 "s1", ["null", "3", "null", "5", "3", "1", "2"]),
+    ("shift -2", c1 "s2", ["5", "3", "1", "2", "7", "null", "null"]),
+    ("shift 9", c1 "s9", List.replicate 7 "null"),
+    ("cumSum", c1 "c", ["3", "null", "8", "11", "12", "14", "21"]),
+    ("shift over", c1 "so", ["null", "3", "null", "null", "5", "null", "2"]),
+    ("cumSum over", c1 "co", ["3", "null", "5", "6", "6", "2", "9"]),
+    ("sum over", c1 "s", ["6", "6", "6", "6", "6", "9", "9"]),
+    ("len over", c1 "n", ["3", "3", "2", "3", "2", "2", "2"]),
+    ("mean over", c1 "m", ["3.000000", "3.000000", "3.000000", "3.000000", "3.000000", "4.500000", "4.500000"]),
+    ("sum over []", c1 "tot", List.replicate 7 "21"),
+    ("cumSum float", c1 "cf", ["1.000000", "3.000000", "null", "3.000000", "3.000000", "NaN", "NaN"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  -- substitui coluna de mesmo nome, e particiona por várias chaves e por texto
+  ok := (← checkRows "janela substitui a coluna" ((dw.withWindows sel![x := (col "x").shift]).selectCols ["x"])
+    [["null"], ["3"], ["null"], ["5"], ["3"], ["1"], ["2"]]) && ok
+  -- NaN e -0.0 como chaves: uma partição cada, como no group_by
+  ok := (← checkRows "partição por float" ((dw.withWindows sel![n := len.over ["f"]]).selectCols ["n"])
+    [["1"], ["2"], ["1"], ["2"], ["2"], ["1"], ["2"]]) && ok
+  -- tamanho: 200 mil linhas, 1000 partições (pilha e tempo)
+  let n := 200000
+  if h : n * 8 < USize.size then
+    let big : DataFrame [("g", .int64), ("x", .int64)] :=
+      { nrows := n, small := h, cols := .cons "g" (.ofFn n (fun i => some (Int64.ofNat (i.val % 1000))) h)
+          (.cons "x" (.ofFn n (fun i => some (Int64.ofNat i.val)) h) .nil) }
+    let t0 ← IO.monoMsNow
+    let b := big.withWindows sel![p := (col "x").shift.over ["g"], c := (col "x").cumSum, s := (col "x").sum.over ["g"]]
+    let erros := b.toRows.zipIdx.countP fun ((g, _, p, c, s, _), i) =>
+      !(p == (if i < 1000 then none else some (Int64.ofNat (i - 1000))) && c == some (Int64.ofNat (i * (i + 1) / 2))
+        && s == some (Int64.ofNat (200 * g.get!.toNatClampNeg + 1000 * (199 * 200 / 2))))
+    ok := (← check s!"200 mil linhas, {erros} erros" (erros == 0)) && ok
+    IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
+  return ok
+
+#print axioms DataFrame.toRows_withWindows
+#print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
 #print axioms Timestamp.truncate_fixed
 
@@ -181,5 +240,6 @@ def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
   ok := (← datas) && ok
+  ok := (← janelas) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

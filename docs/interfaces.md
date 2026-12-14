@@ -43,7 +43,7 @@ Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `e
 | `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | esqueleto |
 | `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | esqueleto |
 | `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | esqueleto |
-| `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `s.map f`, com `f` a decidir (veja as pendências) | esqueleto |
+| `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `s.map f`, com `f` a minúscula Unicode simples (decisão 9) | esqueleto |
 | `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | esqueleto |
 
 ## Data (`.dt`), em `Api/Dt.lean`
@@ -112,8 +112,13 @@ Consequência já provada: `nrows_join_inner`. Com `notNull` e `subset` na esque
 5. **`str.contains` é sempre literal.** No polars o padrão é expressão regular (`literal=False`), que não temos.
 6. **`truncate` recebe um valor (`.h 1`)**, não um texto (`"1h"`): uma unidade errada não compila.
 
+Aprovadas pelo usuário em 13/dez/2026:
+
+7. **`withWindows` é um verbo separado** de `withColumns`. No polars, janelas vão em `with_columns`.
+8. **`Plan σ` é `PlanOf DataFrame σ`.** `Plan.run p` deixa de existir e vira `PlanOf.run p`; `p.run` continua igual. Vale para todas as funções de `Plan`.
+9. **`toLowercase` segue o Unicode simples**, com uma tabela em Lean: cada caractere vira um caractere. Ficam de fora os casos que dependem do contexto (`Σ` no fim da palavra) ou mudam o tamanho (`İ`); neles, o resultado difere do polars.
+10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
+
 ## Pendências de decisão
 
-1. **Nome `withWindows`.** No polars, janelas vão em `with_columns`. Recomendação: manter o verbo separado até haver demanda por misturar janelas e aritmética na mesma expressão.
-2. **`toLowercase` fora do ASCII.** O Lean só tem `Char.toLower` para ASCII; o polars segue o Unicode (`"Ação"` vira `"ação"` nos dois, mas `"É"` só muda lá). Recomendação: gerar em Lean a tabela Unicode de minúsculas simples, em vez de divergir em silêncio, e deixar de fora os casos que dependem do contexto (`Σ` final) ou mudam o tamanho (`İ`).
-3. **`rank`.** Separar `rankAverage` (veja a seção de janelas).
+1. **Data inválida em `Timestamp.datetime`.** Hoje `Timestamp.datetime 2023 13 40` é aceito e dá outro instante; o polars dá erro. Recomendação: exigir a prova de que a data existe, resolvida sozinha na compilação para literais (`datetime 2023 13 1` deixa de compilar), e acrescentar `datetime? : Option Timestamp` para valores que só se conhecem em execução.
