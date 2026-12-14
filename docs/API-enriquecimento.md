@@ -11,30 +11,28 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 - `join`, `joinWith`, `fullJoin`, `semiJoin` e `antiJoin`: tabela hash (`toRows_join` e os outros);
 - `sort`: radix em paralelo, com a permutação conferida (`toRows_sort`);
 - `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`);
-- `concat` e `vstack`: cópia dos buffers em bloco (`toRows_concat`, `toRows_vstack`).
+- `concat`, `vstack` e `unpivot`: cópia dos buffers em bloco (`toRows_concat`, `toRows_vstack`, `toRows_unpivot`);
+- `topK` e `bottomK`: só ordenam as linhas que passam por um corte tirado de uma amostra (`toRows_topK`).
 
-`filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em blocos paralelos (`get_evalColT`). As funções de `.str` leem os bytes, e as de `.dt` usam inteiros de 64 bits.
+`filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em blocos paralelos (`get_evalColT`), que leem as colunas de entrada sem copiá-las. `isIn`, `abs`, `clip` e `round` também têm um laço por tipo. As funções de `.str` leem os bytes, e as de `.dt` usam inteiros de 64 bits.
 
-**O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
-- `min` e `max` de texto no frame todo: quase vinte vezes, porque o laço é em série. O de `float32` também é, e no PR #90 levou 19 ms contra 0,2;
-- `join` com uma chave, `rank` com `over` e filtro por igualdade de texto: de seis a sete vezes;
-- `rank` sem `over`, e as janelas `shift`, `nUnique` e `median` com `over`: de três a cinco vezes;
-- `withColumns` com uma conta, `sort` e `group_by` com chave de texto, `join` com duas chaves, `nUnique` e `quantile` no `agg`: de três a quatro vezes;
-- `filterE` com números, `agg` no frame todo, `sort` por número, `crossJoin`, `unique` e `group_by` de duas chaves: cerca de duas vezes.
+**O que falta**, do mais lento para o menos em relação ao polars. É a medição final da v0.1, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
+- `shift` e `diff` sem `over`: 13 e 17 ms, contra 1 ms ou menos (46 e 17 vezes). O `diff` copia a coluna deslocada antes da conta (#99);
+- `rollingMax` com janelas grandes: 24 vezes com 100 linhas e seis com 7, porque cada linha percorre a janela dela (#102). `rollingSum` empata com 7 linhas e leva cinco vezes com 100. `rollingMin` não foi medido;
+- `min` e `max` de `float32` no frame todo: nove vezes (1,7 ms contra 0,2). O de texto, cinco vezes e meia (#104);
+- `semiJoin` por texto com `nullsEqual`: oito vezes (#103). `antiJoin` não foi medido;
+- `rank` com `over`, filtro por igualdade de texto e `unpivot`: de cinco a seis vezes;
+- `rank` sem `over`, `abs`, `ceil`, `forwardFill`, `cumMax`, `str.head` com acentos, `group_by` e `sort` por texto, `quantile` no `agg`, e as janelas `shift`, `nUnique` e `median` com `over`: de três a quatro vezes e meia;
+- `withColumns` com uma conta, `nUnique` no `agg`, `group_by` de duas chaves e `unique`: de duas a três vezes;
+- leitura de Parquet, `filterE` com números, `agg` no frame todo, `clip`, `sort` por número, `crossJoin` e `join` com a tabela de zonas: de 1,2 a duas vezes.
 
-**Com uma thread** a distância costuma ser maior: de dez a vinte vezes em contas simples, filtro por texto, `toLowercase` com acentos, `rank` com `over`, e `quantile` e `median` por grupo.
+**Com uma thread** a distância costuma ser maior: 191 vezes em `rollingMax` de 100 linhas, 38 em `rollingSum` de 100, 29 em `rollingMax` de 7, e de dez a dezessete em contas simples, `abs`, `ceil`, filtro por texto, `rank` com `over`, e `quantile` e `median` por grupo.
 
-**O que piorou com uma thread** (`LEAN_NUM_THREADS=1` e `threads` no padrão), em 12 rodadas intercaladas com a versão anterior, em ms:
+**O que piorou com uma thread** (`LEAN_NUM_THREADS=1` e `threads` no padrão):
+- Até o PR #90, a conta simples de `withColumns` ficou 25% mais lenta, pelo custo de cortar e juntar os blocos (#80). Depois, o #96 e o #101 reduziram as perdas. Pelos números deles, a conta ainda leva de 5% a 15% mais que numa passada só, e o `filterE` e a permutação do `sort` empatam. Não repetimos a comparação com o caminho em série.
+- Do PR #90 até a v0.1, em cinco rodadas intercaladas, só o `group_by` de uma chave `int64` piorou além da variação: de 25,7 para 28,0 ms (9%). A causa não foi investigada.
 
-| operação | antes | agora | |
-|---|---:|---:|---|
-| `withColumns`, `a - b * 0.5` | 17,0 | 21,3 | 25% mais lento: cortar e juntar os blocos (#80) |
-| `filterE`, duas condições numéricas | 33,8 | 34,6 | mediana 7% pior na segunda série (#80) |
-| `sort` por `float64` | 664 | 592 | a mediana foi de 4% melhor a 5% pior, conforme a série: inconclusivo (#89) |
-
-Com 16 threads as três melhoraram: de 15 para 6, de 21 para 14 e de 160 para 121 ms.
-
-Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
+Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `sortHead` do `topK`, já provado (`toRows_sortHead`).
 
 **Questão de semântica a decidir.** Para trocar a referência pelo kernel com `@[csimp]`, é preciso uma prova `rápido = referência`. Em `Int64` e nas contagens isso é viável. Já a soma de `Float` do kernel é feita **em blocos** (como no polars, que também não soma em ordem sequencial), enquanto a especificação da API soma sequencialmente. Há três caminhos:
 1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Adotado em 10/dez** (`blockSumF` em `Tabulean/Api/Agg.lean`; `mem-check` confere API = `groupAgg`/`sumF64` bit a bit). `groupAgg = spec` está provado (`build_spec`) e a troca foi feita sem `@[csimp]`: `agg` escolhe o caminho e `toRows_agg` garante as mesmas linhas.
@@ -63,12 +61,13 @@ A regra do otimizador fica provada contra a semântica de `scanParquet` = "ler t
 
 ## 4. Lacunas de paridade com o polars (prioridade média)
 
-**Feito:** `.str` (`lenChars`, `lenBytes`, `contains`, `startsWith`, `endsWith`, `slice`, `toLowercase`); `.dt` (`year`, `month`, `day`, `weekday`, `hour`, `truncate`); `dropNulls`, `withRowIndex`, `isIn` e `fillNull`; `concat`; `shift`, `cumSum`, `rank` e `over`; `median` e `quantile`; os joins `right`, `full` e `cross`, por uma ou várias chaves; `writeParquet`.
+**Feito:** `.str` (`lenChars`, `lenBytes`, `contains`, `startsWith`, `endsWith`, `slice`, `head`, `tail`, `stripChars` e afins, `replace`, `replaceAll`, `toLowercase`, `toUppercase`); `.dt` (de `year` a `microsecond`, `quarter`, `ordinalDay`, `weekday`, `truncate`); `dropNulls`, `withRowIndex`, `isIn`, `isBetween` com `closed`, `fillNull` e `fillNan`; `round`, `ceil`, `sign` e afins; `concat` e `unpivot`; `topK` e `bottomK`; `shift`, `diff`, `pctChange`, `cumSum`, `cumMax`, `cumMin`, `cumCount`, `forwardFill`, `backwardFill`, as janelas rolantes, `rank` e `over`; `median` e `quantile`; os joins `right`, `full` e `cross`, por uma ou várias chaves; `writeParquet`.
 
 Falta:
-- o resto de `.str.*` (`replace`, `to_uppercase`, `strip_chars`) e de `.dt.*` (`minute`, `second`, `quarter`);
-- `top_k`/`bottom_k` (o kernel existe, sem prova), `sample`;
-- join `asof`; `pivot`/`unpivot`.
+- expressões regulares, `split` e a conversão entre texto e data;
+- `var`, `unique` por algumas colunas, `sample`;
+- join `asof`; `pivot`;
+- leitura e escrita de CSV.
 
 A lista completa, com prioridades, está em [interfaces.md](interfaces.md#o-que-falta-do-polars).
 
@@ -76,5 +75,5 @@ A lista completa, com prioridades, está em [interfaces.md](interfaces.md#o-que-
 
 1. O que falta nos itens 1 e 2: a API se aproxima do desempenho dos kernels.
 2. Item 3.2.
-3. O resto de `.str` e `.dt`.
+3. O que falta no item 4: `var`, `unique` por algumas colunas e CSV primeiro.
 4. Testes estatísticos (3.3).

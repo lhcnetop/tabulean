@@ -1,6 +1,6 @@
 import Tabulean.Api.Core
 import Tabulean.Proof.FloatOrder
-import Tabulean.Compute.TextCmp
+import Tabulean.Compute.TextEq
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.IsIn
@@ -362,7 +362,7 @@ def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .int64 => .test (t := .int64) (u := .int64) fun a b => a == b
   | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatEq a b
   | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Eq a b
-  | .utf8 => textEqK
+  | .utf8 => textEqLitK
   | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/

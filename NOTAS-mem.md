@@ -577,6 +577,18 @@ depende de como se ordena. Se a conferência falhasse, o `agg` iria pelo caminho
 | `quantile` de `int64`, 265 grupos | 256 | 27 | 19 |
 | `quantile` de `int64`, 125 mil grupos | 308 | 104 | 96 |
 
+## Acrescentado em 14/dez/2026
+
+Tempos e limites de cada item estão na descrição do PR. Os enunciados `toRows_*` não mudaram.
+
+* **Blocos das expressões** (#96). A aritmética lê o trecho direto da coluna (`Opd`, forma `win`), e quem junta solta cada bloco depois de copiá-lo (`Compute/Lanes.lean`). As comparações ainda copiam o trecho. `Bitmap.ofFnB` (`Compute/BitLoop.lean`) testa o limite uma vez por byte. Provas: `lanes_get`, `catT?_eq`, `Bitmap.ofFnB_eq`.
+* **Faixas do radix sem desvio** (#101). `bucketOf` (`Compute/SortPar.lean`) acha a faixa com quatro comparações. Não há nada novo a provar, porque a permutação é conferida.
+* **`min` e `max` do frame todo em paralelo** (#104). `Column.bestRow` junta a melhor linha de cada bloco (`bestMerge_foldl`). `float32` é comparado por uma chave inteira, na mesma ordem (`okey_lt`, `okey_gt`, `Proof/Float32Key.lean`).
+* **`join` com no máximo um par** (#109). A busca grava um `u32` por linha (`Chain.look?_spec`, `Compute/ChainOne.lean`) e desiste se alguma linha tiver dois pares. Só é tentada quando a direita tem até um quarto das linhas da esquerda e uma amostra de 1024 linhas não a descarta. Quando desiste, a tabela de hash é montada duas vezes.
+* **Chaves de texto longas no `group_by`** (#110). A conferência compara 8 bytes por vez (`StrBuf.eqBytes`). Está provado que "iguais" quer dizer iguais (`eqBytes_spec`); que textos iguais nunca são recusados só foi testado, e nesse caso o resultado viria do caminho lento.
+* **`isIn`, `abs` e `clip` por coluna** (#113). `isIn` compara com a lista se ela é curta e usa uma tabela de hash se é longa (`Compute/IsIn.lean`). Com floats, sempre a lista.
+* **`toLowercase` e `toUppercase` nos bytes** (#106, #108). O laço de `Compute/TextCase.lean` recebe a troca de caracteres como parâmetro (`load_case?`).
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a

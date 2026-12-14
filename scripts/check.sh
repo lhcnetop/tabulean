@@ -43,6 +43,7 @@ passo "dados de teste" "$PY" -I scripts/gen_taxi.py
 [ -f testdata/dict_snappy_v2_rg.parquet ] || passo "fixtures" "$PY" -I scripts/gen_fixtures.py testdata
 passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
+passo "inventário dos usos de tarefas" lake env lean scripts/Tarefas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
   regressoes parquet-copy schema-test taxi-example api-bench gpu-custo $EXTRAS
 

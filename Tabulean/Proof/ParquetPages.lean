@@ -154,16 +154,14 @@ theorem plain_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {bs : ByteArray} (hd 
 theorem decompress_size (cd : Codec) {T A B b : ByteArray} {p e : Nat} (hs : (A ++ compressBody cd T ++ B).size < USize.size) (hT : T.size ≤ 2 ^ 31)
     (h : decompress cd.id (A ++ compressBody cd T ++ B) A.size (A.size + (compressBody cd T).size) T.size = .ok (b, p, e)) :
     b.size ≤ (A ++ compressBody cd T ++ B).size ∨ b.size ≤ T.size := by
-  cases cd with
-  | uncompressed =>
+  by_cases hcd : cd = .uncompressed
+  · subst hcd
     change decompress 0 (A ++ T ++ B) A.size (A.size + T.size) T.size = _ at h
     change b.size ≤ (A ++ T ++ B).size ∨ _
     have g : ¬ A.size + T.size - A.size < T.size := by omega
     simp only [decompress, g, ↓reduceIte] at h
     cases h; exact .inl (Nat.le_refl _)
-  | snappy =>
-    simp only [compressBody] at hs h
-    rw [show Codec.snappy.id = 1 from rfl, decompress_mid A B hT hs] at h
+  · rw [decompress_packed hcd A B hT hs] at h
     cases h; exact .inr (Nat.le_refl _)
 
 /-- O buffer dos valores de uma página não passa do arquivo ou da própria página descomprimida. -/
@@ -176,7 +174,7 @@ theorem pageBuf_vb (o : WriteOpts) (nr nn enc : Nat) {lv V : ByteArray} (pre suf
     have hTs : T.size = 4 + lv.size + V.size := by rw [hT]; simp
     have hb : (dataPageOf o nr nn enc lv V).body = compressBody o.codec T := by
       unfold dataPageOf
-      cases hc : o.codec <;> simp [hp, joined, compressBody, hT, wr32_zeros, snappy_ne]
+      cases hc : o.codec <;> simp [hp, joined, compressBody, hT, wr32_zeros, snappy_ne, zstd_ne]
     have hus : (dataPageOf o nr nn enc lv V).usize = T.size := by rw [hTs]; unfold dataPageOf; simp [hp]
     have e1 : pre ++ (dataPageOf o nr nn enc lv V).bytes ++ suf =
         (pre ++ (dataPageOf o nr nn enc lv V).header) ++ compressBody o.codec T ++ suf := by
