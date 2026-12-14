@@ -1,5 +1,6 @@
 import Tabulean.Api.Window
 import Tabulean.Api.RankKern
+import Tabulean.Api.WindowSplit
 
 /-! # `rank`: a posição de cada valor na ordem
 
@@ -238,6 +239,43 @@ theorem rankAvgVals_eq [BEq α] (hl : LawfulLt lt) (vs : List (Option α × Nat)
   unfold rankAvgVals rankSpec; dsimp only; apply List.map_congr_left; intro v _; congr 1; funext x
   rw [countPrefix_sortLt hl _ _ (hl.mono_lt x), countPrefix_sortLt hl _ _ (hl.mono_le x), ← map_nonNullPos,
     List.countP_map, List.countP_map]; rfl
+
+/-- O posto só usa a ordem das posições. -/
+theorem rankSpec_map [BEq α] {n : Nat} (m : RankMethod) (L : List (Fin n)) (v : Fin n → Option α) (φ : Fin n → Nat)
+    (hφ : ∀ x y, x.val < y.val → φ x < φ y) (x : α) (r : Fin n) :
+    rankSpec lt m (L.map fun r => (v r, φ r)) x (φ r) = rankSpec lt m (L.map fun r => (v r, r.val)) x r.val := by
+  have hc : ∀ (ψ : Fin n → Nat) (Q : α × Nat → Bool), (nonNullPos (L.map fun r => (v r, ψ r))).countP Q =
+      L.countP fun r => (v r).any fun y => Q (y, ψ r) := by
+    intro ψ Q
+    induction L with
+    | nil => rfl
+    | cons r l ih =>
+      unfold nonNullPos at ih ⊢
+      rw [List.map_cons, List.filterMap_cons, List.countP_cons, ← ih]
+      cases h : v r <;> simp [List.countP_cons]
+  have h1 : (nonNullPos (L.map fun r => (v r, φ r))).map (·.1) = (nonNullPos (L.map fun r => (v r, r.val))).map (·.1) := by
+    rw [map_nonNullPos, map_nonNullPos, List.filterMap_map, List.filterMap_map]; rfl
+  have hlt : ∀ y, decide (φ y < φ r) = decide (y.val < r.val) := fun y => by
+    rcases Nat.lt_trichotomy y.val r.val with h | h | h
+    · simp [h, hφ _ _ h]
+    · rw [Fin.ext h]; simp
+    · have := hφ _ _ h; simp; omega
+  cases m <;> simp only [rankSpec]
+  · rw [hc, hc]
+  · rw [hc, hc]
+  · rw [h1]
+  · rw [hc, hc]; simp only [hlt]
+
+/-- Então a janela pode ser calculada em pedaços (`Api/WindowSplit.lean`). -/
+theorem posFree_rank [BEq α] {β : Type} (g : List (Option α × Nat) → α → Nat → β)
+    (hg : ∀ {n : Nat} (L : List (Fin n)) (v : Fin n → Option α) (φ : Fin n → Nat), (∀ x y, x.val < y.val → φ x < φ y) →
+      ∀ x r, g (L.map fun r => (v r, φ r)) x (φ r) = g (L.map fun r => (v r, r.val)) x r.val) :
+    PosFree (fun vs : List (Option α × Nat) => vs.map fun v => v.1.map fun x => g vs x v.2) := by
+  intro n L v φ hφ
+  simp only [List.map_map]
+  apply List.map_congr_left
+  intro r _
+  simp only [Function.comp_apply, hg L v φ hφ]
 
 end Rank
 
@@ -753,18 +791,24 @@ theorem rankVals_map [OrdT t] (m : RankMethod) (d : Bool) (vs : List (Option t.V
 def rank [OrdT t] (e : Expr σ t) (method : RankMethod) (descending : Bool := false) : WinExpr σ .int64 :=
   { name := s!"rank[{method.toStr}{if descending then ", descending" else ""}]", e, P := .nil
     f := fun vs => (rankVals (ordLt t descending) t.enc method vs).map (·.map Int64.ofNat)
-    kern := some (WinKern.orLists (RankKern.run method descending) fun c p h T out e i => by
+    kern := some (.split (.orLists (RankKern.run method descending) fun c p h T out e i => by
       rw [RankKern.run_ok method e i, rankVals_map]
-      exact (RankKern.at_pos (u := .int64) c p i fun x q => Int64.ofNat (rankSpec (ordLt t descending) method _ x q)).symm) }
+      exact (RankKern.at_pos (u := .int64) c p i fun x q => Int64.ofNat (rankSpec (ordLt t descending) method _ x q)).symm)
+      (by rw [show (fun vs => (rankVals (ordLt t descending) t.enc method vs).map (·.map Int64.ofNat)) = _ from funext (rankVals_map method descending)]
+          exact posFree_rank (fun vs x i => Int64.ofNat (rankSpec (ordLt t descending) method vs x i))
+            fun L v φ hφ x r => congrArg Int64.ofNat (rankSpec_map method L v φ hφ x r))) }
 
 /-- `.rank(descending=…)`, com a média dos postos em cada empate. -/
 def rankAverage [OrdT t] (e : Expr σ t) (descending : Bool := false) : WinExpr σ .float64 :=
   { name := s!"rank[average{if descending then ", descending" else ""}]", e, P := .nil
     f := fun vs => rankAvgVals (ordLt t descending) vs
-    kern := some (WinKern.orLists (RankKern.runAvg descending) fun c p h T out e i => by
+    kern := some (.split (.orLists (RankKern.runAvg descending) fun c p h T out e i => by
       rw [RankKern.runAvg_ok e i, rankAvgVals_eq (ordLt_lawful t descending)]
       exact (RankKern.at_pos (u := .float64) c p i fun x q => Float.ofNat (rankSpec (ordLt t descending) .min _ x q +
-        rankSpec (ordLt t descending) .max _ x q) / 2).symm) }
+        rankSpec (ordLt t descending) .max _ x q) / 2).symm)
+      (by rw [show (fun vs => rankAvgVals (ordLt t descending) vs) = _ from funext (rankAvgVals_eq (ordLt_lawful t descending))]
+          exact posFree_rank (fun vs x i => Float.ofNat (rankSpec (ordLt t descending) .min vs x i + rankSpec (ordLt t descending) .max vs x i) / 2)
+            fun L v φ hφ x r => by rw [rankSpec_map .min L v φ hφ x r, rankSpec_map .max L v φ hφ x r])) }
 
 /-- **Especificação de `rank`**: cada valor não nulo recebe o posto por contagem (`rankSpec`) dentro
 da sua partição. -/
