@@ -234,5 +234,5 @@ Escolhidas sem consulta, em 14/dez/2026:
 
 ## Limites conhecidos
 
-1. **Muitas colunas novas de uma vez não compilam numa tabela larga.** `withColumns` e `withWindows` falham na instância `Upsert`. Com 19 colunas, 4 novas passam e 8 não. `set_option synthInstance.maxSize 1000` resolve, ou dividir em duas chamadas.
+1. **Muitas colunas novas de uma vez não compilam numa tabela larga.** `withColumns` e `withWindows` falham na instância `Upsert`. Numa tabela de 19 colunas passam até 23 novas; numa de 60, 16; numa de 100, 10. Acima disso, divida em duas chamadas.
 2. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.
