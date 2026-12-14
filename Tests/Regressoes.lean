@@ -92,7 +92,7 @@ def main (args : List String) : IO UInt32 := do
     [["1", "10", "77", "5"], ["2", "20", "88", "6"], ["3", "30", "null", "null"]])) && ok
   ok := (← check "nomes" (left.cols.names == ["id", "v", "v_right", "w"])) && ok
   ok := (← check "coluna v_right em expressão" ((rows soma).map (·.getLast?) == [some "87", some "108"])) && ok
-  for c in [Parquet.Codec.uncompressed, .snappy] do
+  for c in [Parquet.Codec.uncompressed, .snappy, .zstd] do
     for v2 in [false, true] do
       let back := do Parquet.readBytes [("id", .int64), ("v", .int64), ("v_right", .int64), ("w", .int64)]
                        (← Parquet.writeBytes left { codec := c, pageV2 := v2 })

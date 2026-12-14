@@ -161,10 +161,10 @@ def runWith (σ : Schema) (args : List String) (bs : ByteArray) (t0 t1 : Nat) : 
   let sc ← bestOf reps (runC false)
   IO.println s!"Lean em pedaços 1 thread: {ms sc} ms; paralelo: {ms pc} ms"
   if args.contains "--phases" then phases bs
-  -- escrita: --write saida.parquet [--v2] [--plain] [--codec 0|1] [--rg N]
+  -- escrita: --write saida.parquet [--v2] [--plain] [--codec 0|1|6] [--rg N]
   if let some out := ((args.dropWhile (· != "--write")).drop 1).head? then
     let some codec := Parquet.Codec.ofId? (((args.dropWhile (· != "--codec")).drop 1).head?.bind String.toNat? |>.getD 1)
-      | IO.eprintln "--codec: só 0 (sem compressão) e 1 (snappy)"; return 2
+      | IO.eprintln "--codec: só 0 (sem compressão), 1 (snappy) e 6 (zstd)"; return 2
     let rg := ((args.dropWhile (· != "--rg")).drop 1).head?.bind String.toNat? |>.getD 1048576
     let o : Parquet.WriteOpts := { codec, pageV2 := args.contains "--v2", dictionary := !args.contains "--plain",
                                    rowGroupRows := rg }

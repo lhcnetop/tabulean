@@ -63,8 +63,8 @@ def case_text(enc):
 CASES = {"delta": case_delta, "bytes": case_split, "tamanhos": case_text("DELTA_LENGTH_BYTE_ARRAY"), "prefixos": case_text("DELTA_BYTE_ARRAY")}
 
 
-def copy(src, out):
-    return subprocess.run([exe, src, out], capture_output=True, text=True, encoding="utf-8", timeout=120)
+def copy(src, out, *opts):
+    return subprocess.run([exe, src, out, *opts], capture_output=True, text=True, encoding="utf-8", timeout=120)
 
 
 def main():
@@ -85,14 +85,18 @@ def main():
 
     def one(job):
         f, table = job
-        out = f.with_suffix(".out")
-        r = copy(f, out)
-        if r.returncode != 0:
-            return f"{f.name}: {r.stdout}{r.stderr}"
-        got = pq.read_table(out)
-        for c in table.column_names:
-            if got[c].to_pylist() != table[c].to_pylist():
-                return f"{f.name}: coluna {c} difere"
+        # regrava em Snappy e em ZSTD, e o pyarrow lê de volta
+        for codec, opts in (("SNAPPY", []), ("ZSTD", ["--codec", "6", "--page", "1000"] + (["--v2"] if "2.0" in f.name else []))):
+            out = f.with_suffix("." + codec)
+            r = copy(f, out, *opts)
+            if r.returncode != 0:
+                return f"{f.name} {codec}: {r.stdout}{r.stderr}"
+            got = pq.read_table(out)
+            if table.num_rows and pq.ParquetFile(out).metadata.row_group(0).column(0).compression != codec:
+                return f"{f.name}: não está em {codec}"
+            for c in table.column_names:
+                if got[c].to_pylist() != table[c].to_pylist():
+                    return f"{f.name} {codec}: coluna {c} difere"
         return None
 
     with ThreadPoolExecutor(8) as ex:
