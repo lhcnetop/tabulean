@@ -32,6 +32,23 @@ instance {nm k : String} {t u : DType} {σ ρ : Schema} {U : Upsert1 σ nm t ρ}
 instance {nm : String} {t : DType} : Upsert1WF (Upsert1.nil (nm := nm) (t := t)) where
   wf {_ cs _} _ hc := by cases cs; exact ⟨hc, trivial⟩
 
+open Lean Upsert1.Passos in
+/-- O mesmo para as instâncias de vários passos (`upsert1_passos`, em `Api/Schema.lean`). -/
+local macro "upsert1WF_passos " m:num : command => do
+  let mut cs : Array Command := #[]
+  for j in List.range m.getNat do
+    if j > 0 then
+      let T ← `(Upsert1 $(← lista j (← `((nm, u) :: σ))) nm t $(← lista j (← `((nm, t) :: σ))))
+      cs := cs.push (← `(instance {nm $(nomes "k" j)* : String} {t u $(nomes "u" j)* : DType} {σ : Schema} :
+        Upsert1WF ($(nome "replace" (j + 1)) : $T) := (inferInstance : Upsert1WF ($(← pula j (← `(Upsert1.replace))) : $T))))
+  for j in [2, 4, 8, 16] do
+    let T ← `(Upsert1 $(← lista j (← `(σ))) nm t $(← lista j (← `(ρ))))
+    cs := cs.push (← `(instance {nm $(nomes "k" j)* : String} {t $(nomes "u" j)* : DType} {σ ρ : Schema} {U : Upsert1 σ nm t ρ} [Upsert1WF U] :
+      Upsert1WF ($(nome "skip" j) (U := U) : $T) := (inferInstance : Upsert1WF ($(← pula j (← `(U))) : $T))))
+  return ⟨mkNullNode cs⟩
+
+upsert1WF_passos 16
+
 class UpsertWF {σ τ ρ : Schema} (U : Upsert σ τ ρ) : Prop where
   wf : ∀ {n : Nat} {cs : Cols σ n} {ds : Cols τ n}, EachCol ColWF cs → EachCol ColWF ds → EachCol ColWF (U.cols cs ds)
 
@@ -782,5 +799,12 @@ example (a : DataFrame [("g", .utf8), ("x", .float64)]) :
 example (a : DataFrame [("id", .int64), ("nome", .utf8)]) (ha : DfWF a) :
     DfWF ((a.withColumns sel![p := ((col "nome").str.stripChars).str.toUppercase, q := (col "nome").str.replace "a" "bc", r := (col "nome").str.head 3]).withWindows
       sel![m := (col "nome").cumMax, f := (col "q").forwardFill]) := dfWF_withWindows (dfWF_withColumns ha (by text_wf)) (by text_wf)
+
+-- 19 colunas e 8 novas
+example (a : DataFrame [
+  ("c00", .int64), ("c01", .float64), ("c02", .utf8), ("c03", .int64), ("c04", .float64), ("c05", .utf8), ("c06", .int64),
+  ("c07", .float64), ("c08", .utf8), ("c09", .int64), ("c10", .float64), ("c11", .utf8), ("c12", .int64), ("c13", .float64),
+  ("c14", .utf8), ("c15", .int64), ("c16", .float64), ("c17", .utf8), ("c18", .int64)]) (ha : DfWF a) :
+    DfWF (a.withColumns sel![n0 := (col "c02").str.head 0, n1 := (col "c02").str.head 1, n2 := (col "c02").str.head 2, n3 := (col "c02").str.head 3, n4 := (col "c02").str.head 4, n5 := (col "c02").str.head 5, n6 := (col "c02").str.head 6, n7 := (col "c02").str.head 7]) := dfWF_withColumns ha (by text_wf)
 
 end Tabulean.Parquet
