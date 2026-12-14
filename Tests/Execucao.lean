@@ -158,6 +158,20 @@ def testaAgg (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO U
       let ref := if n ≤ 10000 then g.aggRows as else (g.aggHash as).1.toRows
       for T in [1, 3, 16] do
         confere p s!"agg {rot} T={T} {nome}" (tudoIgual (g.agg as T).toRows ref)
+    -- o frame todo, contra a definição
+    let todo {α : Schema} (rot : String) (as : Aggs (Agr t) α) : IO Unit := do
+      let d := g.df
+      let ref := [as.eval d.toRows.zipIdx]
+      for T in [1, 3, 16] do
+        confere p s!"agg todo {rot} T={T} {nome}" (tudoIgual (d.agg as T).toRows ref)
+    todo "somas" (.cons "a" i.sum (.cons "b" j.sum (.cons "c" f.sum (.cons "d" (i + i).sum (.cons "e" len .nil)))))
+    todo "médias" (.cons "a" f.mean (.cons "b" i.mean (.cons "c" j.mean (.cons "d" f.std .nil))))
+    todo "min e max" (.cons "a" i.min (.cons "b" i.max (.cons "c" j.min (.cons "d" j.max (.cons "e" f.min (.cons "g" f.max
+      (.cons "h" (i ==. 0).min (.cons "l" (i ==. 0).max .nil))))))))
+    todo "contagens" (.cons "a" f.count (.cons "b" f.nullCount (.cons "c" f.sum (.cons "d" i.count (.cons "e" j.nullCount
+      (.cons "g" (col "k" : Expr (Agr t) t).count (.cons "h" f.min (.cons "l" f.mean .nil))))))))
+    todo "primeiro e último" (.cons "a" f.first (.cons "b" i.last .nil))
+    todo "vazio" .nil
     um "sum i" (.cons "a" i.sum .nil)
     um "sum j" (.cons "a" j.sum .nil)
     um "sum f" (.cons "a" f.sum .nil)
@@ -237,9 +251,18 @@ def testaOrdem (p : IO.Ref Placar) (t : DType) [OrdT t] (v : Float → t.Val) : 
   let r := ((g.groupBy ["k"]).agg (ρ := [("k", .int64), ("mn", t), ("mx", t)]) (.cons "mn" x.min (.cons "mx" x.max .nil))).toRows
   confere p s!"min e max {nomeTipo t}" (r.map (fun l => (l.2.1, l.2.2.1)) == esp.map fun e => (e.1.map v, e.2.map v))
 
+/-- A conversão sem `Int` contra a da biblioteca padrão, em volta dos limites. -/
+def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
+  for e in [0, 1, 31, 52, 53, 54, 62, 63] do
+    for d in [(-2 : Int), -1, 0, 1, 2] do
+      for s in [(1 : Int), -1] do
+        let x := Int64.ofInt (s * (2 ^ e + d))
+        confere p s!"f64OfI64 {x}" ((f64OfI64 x).toBits == (Float.ofInt x.toInt).toBits)
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
+  testaInteiroFloat p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   for t in tipos do
@@ -318,6 +341,31 @@ def benchAgg (n m : Nat) : IO Unit := do
     mede s!"max int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).max .nil) T)
     mede s!"max float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).max .nil) T)
 
+/-- `agg` no frame todo, uma agregação por vez. `antes`: materializa as linhas, como a definição. -/
+def benchTodo (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    for nulos in [false, true] do
+      let d : DataFrame [("i", .int64), ("j", .int32), ("f", .float64)] :=
+        ⟨n, .cons "i" (coluna .int64 n 1000 3 nulos h) (.cons "j" (coluna .int32 n 1000 4 nulos h)
+          (.cons "f" (coluna .float64 n 1000 5 nulos h) .nil)), h⟩
+      let i : Expr [("i", .int64), ("j", .int32), ("f", .float64)] .int64 := col "i"
+      let j : Expr [("i", .int64), ("j", .int32), ("f", .float64)] .int32 := col "j"
+      let f : Expr [("i", .int64), ("j", .int32), ("f", .float64)] .float64 := col "f"
+      let um {α : Schema} (rot : String) (as : Aggs _ α) (ref : Bool := false) : IO Unit :=
+        mede s!"todo {rot} {n} linhas nulos={nulos}" (if ref then some fun _ => DataFrame.ofRows α [as.eval d.toRows.zipIdx] else none)
+          (fun T _ => d.agg as T)
+      um "sum e mean float64" (.cons "a" f.sum (.cons "b" f.mean .nil)) true
+      um "sum float64" (.cons "a" f.sum .nil)
+      um "sum int64" (.cons "a" i.sum .nil)
+      um "sum int32" (.cons "a" j.sum .nil)
+      um "max int64" (.cons "a" i.max .nil)
+      um "min int32" (.cons "a" j.min .nil)
+      um "max float64" (.cons "a" f.max .nil)
+      um "min float64" (.cons "a" f.min .nil)
+      um "count" (.cons "a" f.count .nil)
+      um "mean int64" (.cons "a" i.mean .nil)
+      um "std float64" (.cons "a" f.std .nil)
+
 /-- Filtro e `sort` de `float64`: comparam com a ordem do polars. -/
 def benchOrdem (n : Nat) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -347,6 +395,7 @@ def main (args : List String) : IO UInt32 := do
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
     for m in [265, n / 8] do benchAgg n m
     return 0
+  | "--bench-todo" :: rest => benchTodo ((rest.head?.bind (·.toNat?)).getD 3000000); return 0
   | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes

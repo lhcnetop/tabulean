@@ -25,6 +25,7 @@ First public version.
 - `unique` and `valueCounts` also run by hash instead of comparing each row with every distinct value. Signatures did not change. ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `sum` of `int32` and `int64` inside `groupBy(...).agg(...)` runs in the parallel kernel, with its proof (`toRows_agg`), instead of single-threaded hash grouping. ([#29](https://github.com/lhcnetop/tabulean/pull/29))
 - `min` and `max` inside `groupBy(...).agg(...)` also run in the parallel kernel, with their proof. ([#30](https://github.com/lhcnetop/tabulean/pull/30))
+- `agg` on a whole dataframe reduces each column in parallel blocks instead of building rows, with the same theorem (`toRows_agg'`). `agg` takes an optional number of threads. ([#PR-NUM](https://github.com/lhcnetop/tabulean/pull/PR-NUM))
 - `Examples/Taxi.lean`: a complete program on the NYC taxi data, from Parquet to Parquet, with a theorem that no trip is lost. ([#25](https://github.com/lhcnetop/tabulean/pull/25))
 
 ### Fixed

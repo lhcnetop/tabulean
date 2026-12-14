@@ -7,6 +7,8 @@ import Tabulean.Compute.Filter
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
+import Tabulean.Compute.WholeAgg
+import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
 import Tabulean.Thrift
 import Tabulean.Parquet

@@ -302,6 +302,35 @@ Mesma medição provisória da seção anterior, em ms:
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
 | `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
 
+## `agg` no frame todo (provado)
+
+`DataFrame.agg` montava a lista de linhas. Agora cada coluna é reduzida direto no buffer
+(`Compute/WholeAgg.lean`, `Api/AggWhole.lean`), e `toRows_agg'` continua com o mesmo enunciado.
+
+* `GAgg.whole` é o `groupAgg` com um grupo só e sem tabela: uma palavra por bloco de 65536 linhas,
+  fundidas em ordem. `whole_eq` liga a `Op.blocks`, a mesma especificação do `group_by`, então a soma
+  de `float64` é igual bit a bit para qualquer número de tarefas.
+* Cada operação tem seu laço, com o acumulador fora de caixa. Na soma ele é um `Float`: guardar os
+  bits, como o `groupAgg` faz, custaria uma chamada de função por linha (`toBits`).
+* O último bloco termina em `n`, não em `(b + 1) * 65536`: com limite acima de `n`, `foldR` cai na
+  versão lenta, com contador `Nat`.
+* Os não nulos vêm do bitmap, um byte por vez (`Bitmap.ones_eq`).
+* `mean` de inteiros e `std` somam em sequência pela definição: um laço só, sem paralelismo.
+  `f64OfI64` converte sem passar por `Int` quando `|x| < 2^53` (`f64OfI64_eq`).
+* `nUnique`, `first` e `last` ainda aplicam a definição à lista de valores da coluna.
+
+3 milhões de linhas, em ms (provisório). Antes: cerca de 700 em qualquer caso, só pela definição.
+
+| agregação | 1 thread | 16 threads | com nulos, 1 | com nulos, 16 |
+|---|---:|---:|---:|---:|
+| `sum` e `mean` de `float64` | 2,7 | 0,4 | 4,6 | 1,0 |
+| `sum` de `int64` | 0,8 | 0,2 | 3,3 | 0,8 |
+| `max` de `int64` | 1,6 | 0,2 | 3,5 | 0,8 |
+| `max` de `float64` | 6,1 | 0,7 | 7,3 | 1,4 |
+| `count` | 0 | 0 | 0,2 | 0,2 |
+| `mean` de `int64` | 30 | 30 | 34 | 51 |
+| `std` de `float64` | 6,3 | 6,3 | 16 | 16 |
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é

@@ -107,7 +107,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort`, `concat` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
+- **Most API operations are much slower than polars.** Single-key `groupBy`, `agg` on a whole dataframe, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort` and `concat` are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
 - `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, much slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
