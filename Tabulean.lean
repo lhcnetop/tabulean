@@ -15,6 +15,7 @@ import Tabulean.Api.GroupSpec
 import Tabulean.Proof.FloatBits
 import Tabulean.Proof.RawWords
 import Tabulean.Proof.GroupMerge
+import Tabulean.Proof.FloatOrder
 import Tabulean.Compute.GroupOp
 import Tabulean.Proof.GroupOp
 import Tabulean.Proof.GroupAggSpec
@@ -35,6 +36,12 @@ import Tabulean.Proof.ParquetLevels
 import Tabulean.Proof.ParquetDecode
 import Tabulean.Proof.ParquetColumn
 import Tabulean.Proof.ParquetRoundtrip
+import Tabulean.Proof.ParquetBits
+import Tabulean.Proof.ParquetNulls
+import Tabulean.Proof.ParquetNullsRoundtrip
+import Tabulean.Proof.ParquetSnappyDecode
+import Tabulean.Proof.ParquetSnappy
+import Tabulean.Proof.ParquetSnappyRoundtrip
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
