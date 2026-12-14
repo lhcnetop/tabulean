@@ -1,5 +1,5 @@
 import Std.Data.HashSet.Lemmas
-import Tabulean.Compute.TextCmp
+import Tabulean.Compute.TextEq
 
 /-! # Pertinência a uma lista, por coluna
 
@@ -21,8 +21,8 @@ def isInShort : Nat := 12
 /-- A coluna de textos comparada com cada valor, e os resultados juntados bit a bit. -/
 def textIsInCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) : List String → Column .bool n
   | [] => { data := Bitmap.ofBytes n h fun _ => 0, valid := c.valid }
-  | [v] => textEqK.run h (.col c) (.lit (some v))
-  | v :: vs => korCol h (textEqK.run h (.col c) (.lit (some v))) (textIsInCol h c vs)
+  | [v] => textEqLitK.run h (.col c) (.lit (some v))
+  | v :: vs => korCol h (textEqLitK.run h (.col c) (.lit (some v))) (textIsInCol h c vs)
 
 theorem get_textIsInCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) (vs : List String) (i : Fin n) :
     (textIsInCol h c vs).get i = (c.get i).bind fun x => some (vs.contains (x : String)) := by
@@ -32,9 +32,9 @@ theorem get_textIsInCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) 
     simp only [Bitmap.get_ofBytes, bit8_eq _ _ (Bitmap.mod8 _)]
     cases vget c.valid i <;> simp
   | cons v vs ih =>
-    have e : (textEqK.run h (.col c) (.lit (some v))).get i = (c.get i).bind fun x => some ((x : String) == v) := by
+    have e : (textEqLitK.run h (.col c) (.lit (some v))).get i = (c.get i).bind fun x => some ((x : String) == v) := by
       have g : (Opd.col c).get i = c.get i := by first | rfl | exact Opd.get_col c i
-      rw [textEqK.ok, g]; simp only [Opd.get]; cases c.get i <;> rfl
+      rw [textEqLitK.ok, g]; simp only [Opd.get]; cases c.get i <;> rfl
     cases vs with
     | nil => rw [textIsInCol, e]; simp only [List.contains_cons, List.contains_nil, Bool.or_false]
     | cons w ws =>
