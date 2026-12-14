@@ -180,6 +180,16 @@ def testaJoinCom (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR 
           (l.joinWithList r "s" how "_right" ne (some false)))
         confere p s!"joinWith k,s {nome}" (tudoIgual (l.joinWithT r ["k", "s"] how "_right" ne (some false) 5).toRows
           (l.joinWithList r ["k", "s"] how "_right" ne (some false)))
+    let ls := l.toRows
+    let rs := r.toRows
+    let semi {K : Type} (nm : String) (on : K) [JoinCols [("k", t), ("s", .utf8), ("v", .int64)] [("w", .float64), ("s", .utf8), ("k", t)] on] : IO Unit := do
+      let com := fun x => rs.any (JoinCols.rel on true x)
+      let nome := s!"{nm} nullsEqual {nomeTipo t} {nl}x{nr} m={m} nulos={nulosL},{nulosR}"
+      confere p s!"semiJoin {nome}" (tudoIgual (l.semiJoin r on (nullsEqual := true)).toRows (ls.filter com))
+      confere p s!"antiJoin {nome}" (tudoIgual (l.antiJoin r on (nullsEqual := true)).toRows (ls.filter (!com ·)))
+    semi "k" "k"
+    semi "s" "s"
+    semi "k,s" ["k", "s"]
     confere p s!"joinWith full junto {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinWithT r ["s", "k"] .full "_right" true (some true) 5).toRows
       (l.joinWithList r ["s", "k"] .full "_right" true (some true)))
     confere p s!"joinWith right junto {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinWithT r "k" .right "_right" false none 5).toRows

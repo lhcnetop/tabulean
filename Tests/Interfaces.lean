@@ -664,6 +664,36 @@ def fg : DataFrame FD :=
       (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4, some 5, some 6]) .nil))) }
 def fh : DataFrame FQ := (fg.rename "a" "k").rename "b" "c"
 
+/-- `semiJoin` e `antiJoin`, com e sem `nullsEqual`, pela coluna `v` das linhas que ficam. -/
+def semiNulos : IO Bool := do
+  let mut ok := true
+  let vs := fun (d : DataFrame FE) => d.toRows.map fun r => (r.2.2.1.map (·.toInt)).getD (-1)
+  let casos : List (String × List Int × List Int) := [
+    ("semi fg ’a’ False", vs (fe.semiJoin fg "a"), [10, 20, 30, 50]),
+    ("semi fg ’b’ False", vs (fe.semiJoin fg "b"), [10, 20, 30, 40]),
+    ("semi fg [’a’,’b’] False", vs (fe.semiJoin fg ["a", "b"]), [20, 30]),
+    ("semi fh leftRight False", vs (fe.semiJoin fh (leftRight ["a", "b"] ["k", "c"])), [20, 30]),
+    ("semi sem nulos [’a’,’b’] False", vs (fe.semiJoin (fg.dropNulls) ["a", "b"]), [20, 30]),
+    ("semi fg ’a’ True", vs (fe.semiJoin fg "a" (nullsEqual := true)), [10, 20, 30, 40, 50]),
+    ("semi fg ’b’ True", vs (fe.semiJoin fg "b" (nullsEqual := true)), [10, 20, 30, 40, 50]),
+    ("semi fg [’a’,’b’] True", vs (fe.semiJoin fg ["a", "b"] (nullsEqual := true)), [20, 30, 40, 50]),
+    ("semi fh leftRight True", vs (fe.semiJoin fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true)), [20, 30, 40, 50]),
+    ("semi sem nulos [’a’,’b’] True", vs (fe.semiJoin (fg.dropNulls) ["a", "b"] (nullsEqual := true)), [20, 30]),
+    ("anti fg ’a’ False", vs (fe.antiJoin fg "a"), [40]),
+    ("anti fg ’b’ False", vs (fe.antiJoin fg "b"), [50]),
+    ("anti fg [’a’,’b’] False", vs (fe.antiJoin fg ["a", "b"]), [10, 40, 50]),
+    ("anti fh leftRight False", vs (fe.antiJoin fh (leftRight ["a", "b"] ["k", "c"])), [10, 40, 50]),
+    ("anti sem nulos [’a’,’b’] False", vs (fe.antiJoin (fg.dropNulls) ["a", "b"]), [10, 40, 50]),
+    ("anti fg ’a’ True", vs (fe.antiJoin fg "a" (nullsEqual := true)), []),
+    ("anti fg ’b’ True", vs (fe.antiJoin fg "b" (nullsEqual := true)), []),
+    ("anti fg [’a’,’b’] True", vs (fe.antiJoin fg ["a", "b"] (nullsEqual := true)), [10]),
+    ("anti fh leftRight True", vs (fe.antiJoin fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true)), [10]),
+    ("anti sem nulos [’a’,’b’] True", vs (fe.antiJoin (fg.dropNulls) ["a", "b"] (nullsEqual := true)), [10, 40, 50])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
+
 /-- Confere os nomes das colunas e as linhas. -/
 def confereJoin {σ : Schema} (nome : String) (df : DataFrame σ) (nomes : List String) (linhas : List (List String)) : IO Bool :=
   check s!"joinWith {nome}" (σ.map (·.1) == nomes && rows df == linhas)
@@ -824,6 +854,8 @@ def juncoesOpcoes : IO Bool := do
   return ok
 
 #print axioms DataFrame.toRows_joinWith
+#print axioms DataFrame.toRows_semiJoinNulls
+#print axioms DataFrame.toRows_antiJoinNulls
 #print axioms DataFrame.toRows_fullJoin
 #print axioms DataFrame.toRows_crossJoin
 #print axioms DataFrame.nrows_crossJoin
@@ -927,6 +959,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← blocos) && ok
   ok := (← juncoesNovas) && ok
   ok := (← juncoesOpcoes) && ok
+  ok := (← semiNulos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
