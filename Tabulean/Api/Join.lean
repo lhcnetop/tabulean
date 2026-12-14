@@ -3,6 +3,7 @@ import Tabulean.Api.GroupChain
 import Tabulean.Compute.Join
 import Tabulean.Api.Take
 import Tabulean.Api.JoinKeys
+import Tabulean.Api.JoinOne
 
 /-! # Joins
 
@@ -166,6 +167,10 @@ def joinT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFr
   let T := joinTasks (df.nrows + other.nrows) T
   if h32 : other.nrows < 2 ^ 32 then
     let right := S.cols (D.cols other.cols)
+    -- direita bem menor: em geral cada linha da esquerda tem no máximo um par (`Api/JoinOne.lean`)
+    match if other.nrows * 4 ≤ df.nrows ∧ other.nrows < 2 ^ 32 - 1 then J.one? df.cols other.cols df.small other.small (how == .inner) T else none with
+    | some b => df.joinOne right b (how == .left) T
+    | none =>
     match how with
     | .inner =>
       let p := J.inner df.cols other.cols df.small other.small T
@@ -206,6 +211,16 @@ theorem toRows_joinOnT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (o
   simp only
   split
   · rename_i h32
+    split
+    · rename_i b hb
+      split at hb
+      · rename_i hn
+        rw [toRows_joinOne, hlist]
+        congr 1; funext i
+        rw [J.one?_spec _ _ _ _ _ _ hn.2 hb i]
+        unfold Chain.rowsOf
+        cases how <;> by_cases hv : (b.get i - 1).toNat < other.nrows <;> simp [hv, hrow] <;> rfl
+      · cases hb
     cases how with
     | inner =>
       simp only
@@ -371,6 +386,17 @@ theorem toRows_takeRows (df : DataFrame σ) (a : Array (Fin df.nrows)) (h : a.si
   congr 1; funext j
   rw [Cols.row_takeIx]; exact (Cols.row_gather ..).symm
 
+end DataFrame
+
+/-- A chave `on` com a regra de nulos: com `false`, a de `JoinOn`; a de `true` está em `Api/JoinSemi.lean`. -/
+class JoinOnNulls (σ τ : Schema) {K : Type} (on : K) (nullsEqual : Bool) where
+  toOn : JoinOn σ τ on
+
+instance {σ τ : Schema} {K : Type} {on : K} [J : JoinOn σ τ on] : JoinOnNulls σ τ on false := ⟨J⟩
+
+namespace DataFrame
+variable {σ τ : Schema}
+
 /-- Semi ou anti join por hash, para qualquer `on`: o que `semiJoin` e `antiJoin` executam. -/
 def semiAntiRows {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) (keep : Bool) (T : Nat)
     [J : JoinOn σ τ on] : DataFrame σ :=
@@ -399,13 +425,16 @@ theorem toRows_semiAntiRows {t : DType} (df : DataFrame σ) (other : DataFrame �
   rw [toRows_semiAntiRowsOn, semiAntiT_eq, toRows_filter]
   simp only [joinMatches_eq_rel]; rfl
 
-/-- `semi` join: linhas da esquerda que têm par à direita. `on` é um nome ou uma lista de nomes. -/
-def semiJoin {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [JoinOn σ τ on] : DataFrame σ :=
-  df.semiAntiRows other on true 16
+/-- `semi` join: linhas da esquerda que têm par à direita. `on` é um nome, uma lista de nomes ou `leftRight`. Com
+`(nullsEqual := true)`, nulo casa com nulo (`toRows_semiJoinNulls`). -/
+def semiJoin {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) (nullsEqual : Bool := false) [J : JoinOnNulls σ τ on nullsEqual] :
+    DataFrame σ :=
+  df.semiAntiRows other on true 16 (J := J.toOn)
 
-/-- `anti` join: linhas da esquerda sem par à direita. `on` é um nome ou uma lista de nomes. -/
-def antiJoin {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [JoinOn σ τ on] : DataFrame σ :=
-  df.semiAntiRows other on false 16
+/-- `anti` join: linhas da esquerda sem par à direita. `on` e `nullsEqual` como em `semiJoin`. -/
+def antiJoin {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) (nullsEqual : Bool := false) [J : JoinOnNulls σ τ on nullsEqual] :
+    DataFrame σ :=
+  df.semiAntiRows other on false 16 (J := J.toOn)
 
 /-- **Especificação de `semiJoin`** para qualquer `on`: as linhas com algum par. -/
 theorem toRows_semiJoinOn {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [J : JoinOn σ τ on] :

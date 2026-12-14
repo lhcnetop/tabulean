@@ -1,4 +1,6 @@
 import Tabulean.Proof.FloatKey
+import Tabulean.Compute.Blocks
+import Tabulean.Compute.BitLoop
 
 /-! # Operações sobre colunas inteiras
 
@@ -75,17 +77,58 @@ theorem Column.get_eq_vget {t : DType} {n : Nat} (c : Column t n) (i : Fin n) :
 
 /-! ## Operandos -/
 
-/-- Coluna ou literal: um literal não vira coluna. -/
+/-- Bits de validade das linhas `8 * q … 8 * q + n - 1`. -/
+def winValid {N : Nat} (v : Option (Bitmap N)) (q n : Nat) (h : 8 * q + n ≤ N) : Option (Bitmap n) :=
+  if e : q = 0 ∧ n = N then e.2 ▸ v else v.map fun v => v.slice q n h
+
+theorem vget_winValid {N : Nat} (v : Option (Bitmap N)) (q n : Nat) (h : 8 * q + n ≤ N) (i : Fin n) :
+    vget (winValid v q n h) i = vget v ⟨8 * q + i.val, by omega⟩ := by
+  unfold winValid
+  split
+  · rename_i e
+    obtain ⟨rfl, rfl⟩ := e
+    simp only [Nat.mul_zero, Nat.zero_add]
+  · cases v with
+    | none => rfl
+    | some v => exact Bitmap.get_slice v q n h i
+
+/-- Trecho de uma coluna ou literal. O trecho é lido direto da coluna, sem cópia, e o literal não vira
+coluna. -/
 inductive Opd (t : DType) (n : Nat) where
-  | col (c : Column t n)
+  /-- As linhas `8 * q … 8 * q + n - 1` de `c`. -/
+  | win {N : Nat} (c : Column t N) (q : Nat) (h : 8 * q + n ≤ N)
   | lit (v : Option t.Val)
 
 namespace Opd
 variable {t : DType} {n : Nat}
 
+/-- A coluna inteira. -/
+@[inline] def col (c : Column t n) : Opd t n := .win c 0 (by omega)
+
 def get : Opd t n → Fin n → Option t.Val
-  | .col c => c.get
+  | .win c q h => fun i => c.get ⟨8 * q + i.val, by omega⟩
   | .lit v => fun _ => v
+
+@[simp] theorem get_col (c : Column t n) (i : Fin n) : (Opd.col c).get i = c.get i := by
+  simp only [col, get, Nat.mul_zero, Nat.zero_add]
+
+theorem get_win {N : Nat} (c : Column t N) (q : Nat) (h : 8 * q + n ≤ N) (i : Fin n) :
+    (Opd.win c q h).get i =
+      if vget (winValid c.valid q n h) i then some (t.load c.data ⟨8 * q + i.val, by omega⟩) else none := by
+  rw [vget_winValid, ← Column.get_eq_vget]; rfl
+
+/-- O trecho como coluna: cópia, a não ser que seja a coluna toda. -/
+def winCol {N : Nat} (c : Column t N) (q : Nat) (h : 8 * q + n ≤ N) : Column t n :=
+  if e : q = 0 ∧ n = N then e.2 ▸ c else c.slice q n h
+
+theorem get_winCol {N : Nat} (c : Column t N) (q : Nat) (h : 8 * q + n ≤ N) (i : Fin n) :
+    (winCol c q h).get i = (Opd.win c q h).get i := by
+  unfold winCol
+  split
+  · rename_i e
+    obtain ⟨rfl, rfl⟩ := e
+    exact (get_col c i).symm
+  · exact Column.get_slice c q n h i
 
 /-- Coluna toda nula. -/
 def nulls (t : DType) (n : Nat) (h : n * 8 < USize.size) : Column t n :=
@@ -96,13 +139,13 @@ theorem get_nulls (h : n * 8 < USize.size) (i : Fin n) : (nulls t n h).get i = n
   simp [nulls, vget, Bitmap.get_ofBytes, bit8_eq _ _ (Bitmap.mod8 _)]
 
 def toCol (h : n * 8 < USize.size) : Opd t n → Column t n
-  | .col c => c
+  | .win c q h => winCol c q h
   | .lit none => nulls t n h
   | .lit (some x) => Column.ofFnDense n (fun _ => x) h
 
 theorem get_toCol (h : n * 8 < USize.size) (a : Opd t n) (i : Fin n) : (a.toCol h).get i = a.get i := by
   match a with
-  | .col c => rfl
+  | .win c q h => exact get_winCol c q h i
   | .lit none => exact get_nulls h i
   | .lit (some x) => simp [toCol, get, t.canon_id]
 
@@ -144,34 +187,80 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
 /-- Função total de dois operandos: um laço por forma (coluna com coluna, coluna com literal, …). -/
 @[inline] def Kern2.total {t u v : DType} (g : t.Val → u.Val → v.Val) :
     Kern2 (t := t) (u := u) (v := v) (fun x y => some (g x y)) where
-  run h a b := match a, b with
-    | .col a, .col b =>
-      { data := v.build _ (fun i => g (t.load a.data i) (u.load b.data i)) h, valid := andValid h a.valid b.valid }
-    | .col a, .lit (some y) => { data := v.build _ (fun i => g (t.load a.data i) y) h, valid := a.valid }
-    | .lit (some x), .col b => { data := v.build _ (fun i => g x (u.load b.data i)) h, valid := b.valid }
+  run {n} h a b := match a, b with
+    | .win a qa ha, .win b qb hb =>
+      let oa := 8 * qa
+      let ob := 8 * qb
+      { data := v.build n (fun i => g (t.load a.data ⟨oa + i.val, by omega⟩) (u.load b.data ⟨ob + i.val, by omega⟩)) h
+        valid := andValid h (winValid a.valid qa n ha) (winValid b.valid qb n hb) }
+    | .win a qa ha, .lit (some y) =>
+      let oa := 8 * qa
+      { data := v.build n (fun i => g (t.load a.data ⟨oa + i.val, by omega⟩) y) h, valid := winValid a.valid qa n ha }
+    | .lit (some x), .win b qb hb =>
+      let ob := 8 * qb
+      { data := v.build n (fun i => g x (u.load b.data ⟨ob + i.val, by omega⟩)) h, valid := winValid b.valid qb n hb }
     | .lit (some x), .lit (some y) => Column.ofFnDense _ (fun _ => g x y) h
     | .lit none, _ => Opd.nulls v _ h
     | _, .lit none => Opd.nulls v _ h
-  ok h a b i := by
+  ok {n} h a b i := by
     match a, b with
-    | .col a, .col b =>
-      simp only [Opd.get]
-      rw [Column.get_eq_vget, Column.get_eq_vget, Column.get_eq_vget]
+    | .win a qa ha, .win b qb hb =>
+      rw [Opd.get_win, Opd.get_win, Column.get_eq_vget]
       simp only [vget_andValid, DType.load_build, v.canon_id]
-      cases vget a.valid i <;> cases vget b.valid i <;> rfl
-    | .col a, .lit (some y) =>
-      simp only [Opd.get]
-      rw [Column.get_eq_vget, Column.get_eq_vget]
-      simp only [DType.load_build, v.canon_id]
-      cases vget a.valid i <;> rfl
-    | .lit (some x), .col b =>
-      simp only [Opd.get]
-      rw [Column.get_eq_vget, Column.get_eq_vget]
-      simp only [DType.load_build, v.canon_id]
-      cases vget b.valid i <;> rfl
+      cases vget (winValid a.valid qa n ha) i <;> cases vget (winValid b.valid qb n hb) i <;> rfl
+    | .win a qa ha, .lit (some y) =>
+      rw [Opd.get_win, Column.get_eq_vget]
+      simp only [DType.load_build, v.canon_id, Opd.get]
+      cases vget (winValid a.valid qa n ha) i <;> rfl
+    | .lit (some x), .win b qb hb =>
+      rw [Opd.get_win, Column.get_eq_vget]
+      simp only [DType.load_build, v.canon_id, Opd.get]
+      cases vget (winValid b.valid qb n hb) i <;> rfl
     | .lit (some x), .lit (some y) => simp [Opd.get, v.canon_id]
     | .lit none, _ => simp only [Opd.get, Opd.get_nulls]
-    | .col a, .lit none => simp only [Opd.get, Opd.get_nulls]; cases a.get i <;> rfl
+    | .win a qa ha, .lit none => simp only [Opd.get, Opd.get_nulls]; cases a.get _ <;> rfl
+    | .lit (some x), .lit none => simp only [Opd.get, Opd.get_nulls]
+
+/-- Teste de dois operandos. Como `Kern2.total`, mas um trecho de coluna é copiado antes: no laço que monta o
+bitmap, 8 linhas por vez, somar o começo do trecho a cada índice custa mais do que a cópia. -/
+@[inline] def Kern2.test {t u : DType} (g : t.Val → u.Val → Bool) : Kern2 (t := t) (u := u) (v := .bool) (fun x y => some (g x y)) where
+  run {n} h a b := match a, b with
+    | .win a qa ha, .win b qb hb =>
+      let a := Opd.winCol a qa ha
+      let b := Opd.winCol b qb hb
+      { data := Bitmap.ofFnB n (fun i => g (t.load a.data i) (u.load b.data i)) h, valid := andValid h a.valid b.valid }
+    | .win a qa ha, .lit (some y) =>
+      let a := Opd.winCol a qa ha
+      { data := Bitmap.ofFnB n (fun i => g (t.load a.data i) y) h, valid := a.valid }
+    | .lit (some x), .win b qb hb =>
+      let b := Opd.winCol b qb hb
+      { data := Bitmap.ofFnB n (fun i => g x (u.load b.data i)) h, valid := b.valid }
+    | .lit (some x), .lit (some y) => Column.ofFnDense (t := .bool) _ (fun _ => g x y) h
+    | .lit none, _ => Opd.nulls .bool _ h
+    | _, .lit none => Opd.nulls .bool _ h
+  ok {n} h a b i := by
+    have key : ∀ (v : Option (Bitmap n)) (p : Fin n → Bool), (⟨Bitmap.ofFnB n p h, v⟩ : Column .bool n).get i =
+        if vget v i then some (p i) else none := by
+      intro v p
+      rw [Column.get_eq_vget]
+      show (if vget v i then some (Bitmap.get (Bitmap.ofFnB n p h) i) else none) = _
+      rw [Bitmap.ofFnB_eq, Bitmap.get_ofFn]
+    match a, b with
+    | .win a qa ha, .win b qb hb =>
+      refine (key _ _).trans ?_
+      rw [← Opd.get_winCol a, ← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol a qa ha), Column.get_eq_vget (Opd.winCol b qb hb), vget_andValid]
+      cases vget (Opd.winCol a qa ha).valid i <;> cases vget (Opd.winCol b qb hb).valid i <;> rfl
+    | .win a qa ha, .lit (some y) =>
+      refine (key _ _).trans ?_
+      rw [← Opd.get_winCol a, Column.get_eq_vget (Opd.winCol a qa ha)]
+      cases vget (Opd.winCol a qa ha).valid i <;> rfl
+    | .lit (some x), .win b qb hb =>
+      refine (key _ _).trans ?_
+      rw [← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol b qb hb)]
+      cases vget (Opd.winCol b qb hb).valid i <;> rfl
+    | .lit (some x), .lit (some y) => simp [Opd.get, DType.canon_id]
+    | .lit none, _ => simp only [Opd.get, Opd.get_nulls]
+    | .win a qa ha, .lit none => simp only [Opd.get, Opd.get_nulls]; cases a.get _ <;> rfl
     | .lit (some x), .lit none => simp only [Opd.get, Opd.get_nulls]
 
 /-- `f` com os operandos trocados. -/
