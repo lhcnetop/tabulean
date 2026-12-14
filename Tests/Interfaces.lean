@@ -114,6 +114,14 @@ def somaMinusculas : UInt64 := Id.run do
     if n < 0xD800 || 0xE000 ≤ n then h := h * 31 + (lowerChar (Char.ofNat n)).val.toUInt64
   return h
 
+/-- O mesmo para as maiúsculas, com todos os caracteres de cada resultado, como no `str.to_uppercase` do polars. -/
+def somaMaiusculas : UInt64 := Id.run do
+  let mut h : UInt64 := 0
+  for n in [0:0x110000] do
+    if n < 0xD800 || 0xE000 ≤ n then
+      for c in upperChars (Char.ofNat n) do h := h * 31 + c.val.toUInt64
+  return h
+
 def texto : IO Bool := do
   let mut ok := true
   ok := (← checkCol "str.lenChars" (ds.select sel![n := (col "s").str.lenChars])
@@ -144,6 +152,8 @@ def texto : IO Bool := do
   ok := (← checkCol "str.toLowercase" (ds.select sel![m := (col "s").str.toLowercase])
     ["ação", "ß i σ ασ", "", "null", "a.c", "abc", "éa😀b"]) && ok
   ok := (← check "toLowercase em todos os caracteres" (somaMinusculas == 12519783090209140203)) && ok
+  ok := (← checkCol "str.toUppercase" (ds.select sel![m := (col "s").str.toUppercase]) ["AÇÃO", "SS İ Σ ΑΣ", "", "null", "A.C", "ABC", "ÉA😀B"]) && ok
+  ok := (← check "toUppercase em todos os caracteres" (somaMaiusculas == 3427389144985499900)) && ok
   -- os mesmos caracteres numa coluna: 1087 linhas de 1025, pelos bytes
   let todos : Column .utf8 1087 := Column.ofFnDense (t := .utf8) 1087 (fun i =>
     String.ofList ((List.range 1025).map fun k => Char.ofNat (i.val * 1025 + k))) (by have := USize.le_size; omega)
@@ -151,6 +161,10 @@ def texto : IO Bool := do
   ok := (← check "toLowercase em todos os caracteres, pelos bytes"
     ((StrKern.lower? todos.data (by have := USize.le_size; omega)).isSome &&
       (dt.select sel![m := (col "s").str.toLowercase]).toRows.map (·.1) == dt.toRows.map (·.1.map fun x : String => x.map lowerChar))) && ok
+  ok := (← check "toUppercase em todos os caracteres, pelos bytes"
+    ((StrKern.upper? todos.data (by have := USize.le_size; omega)).isSome &&
+      (dt.select sel![m := (col "s").str.toUppercase]).toRows.map (·.1) ==
+        dt.toRows.map (·.1.map fun x : String => String.ofList (x.toList.flatMap upperChars)))) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
     ["false", "false", "false", "null", "true", "false", "false"]) && ok
   ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])
@@ -967,6 +981,7 @@ def blocos : IO Bool := do
 #print axioms StrExpr.eval_contains
 #print axioms StrExpr.eval_slice
 #print axioms StrExpr.eval_toLowercase
+#print axioms StrExpr.eval_toUppercase
 #print axioms Timestamp.truncate_fixed
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements

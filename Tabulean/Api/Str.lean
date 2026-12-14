@@ -123,5 +123,16 @@ theorem eval_toLowercase (s : StrExpr σ) (r : Row σ) :
   simp only [toLowercase, Expr.eval, h]
   cases s.e.eval r <;> rfl
 
+/-- `.str.to_uppercase()`: maiúsculas do Unicode, caractere a caractere (`upperChars`). Um caractere pode virar dois ou três:
+`ß` vira `SS`. -/
+def toUppercase (s : StrExpr σ) : Expr σ .utf8 :=
+  .mapK (t := .utf8) (u := .utf8) "str.to_uppercase" (fun (x : String) => some (String.ofList (x.toList.flatMap upperChars))) StrKern.toUppercase s.e
+
+/-- **Especificação de `toUppercase`**: cada caractere vira a sua maiúscula completa. -/
+theorem eval_toUppercase (s : StrExpr σ) (r : Row σ) :
+    s.toUppercase.eval r = (s.e.eval r).map (fun x : String => String.ofList (x.toList.flatMap upperSpec)) := by
+  simp only [toUppercase, Expr.eval, funext upperChars_eq]
+  cases s.e.eval r <;> rfl
+
 end StrExpr
 end Tabulean
