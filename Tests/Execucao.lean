@@ -529,6 +529,22 @@ def testaRank (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
           confere p s!"rank {nomeTipo t} n={n} T={T}: caminho ordenado"
             ((RankKern.run .dense d c pt h T).isSome == direto && (RankKern.runAvg d c pt h T).isSome == direto)
 
+/-- `rank` com `over` em muitas linhas, que é calculado em pedaços (`WinKern.split`), contra a versão em listas.
+`g` dá a partição da linha `i`; `pedacos` diz se o plano deve aceitar a divisão, com 1 tarefa e com mais de uma. -/
+def testaRankPedacos (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) (rot : String) (g : Nat → Int64) (pedacos : Bool × Bool) :
+    IO Unit := do
+  if h : n * 8 < USize.size then
+    let df : DataFrame [("k", t), ("g", .int64)] := ⟨n, .cons "k" (coluna t n m 11 nulos h)
+      (.cons "g" (Column.ofFn (t := .int64) n (fun i => if nulos && i.val % 97 == 5 then none else some (g i.val)) h) .nil), h⟩
+    let k : Expr [("k", t), ("g", .int64)] t := col "k"
+    let nome := s!"rank em pedaços {nomeTipo t} n={n} m={m} {rot} nulos={nulos}"
+    for (nm, me) in [("min", RankMethod.min), ("max", .max), ("dense", .dense), ("ordinal", .ordinal)] do
+      testaJanela p s!"{nome} {nm}" df ((k.rank me).over ["g"])
+    testaJanela p s!"{nome} min desc" df ((k.rank .min (descending := true)).over ["g"])
+    testaJanela p s!"{nome} average" df (k.rankAverage.over ["g"])
+    if let some pt := partsOf (df.selectCols ["g"]).cols df.small 4 then
+      confere p s!"{nome}: plano" ((Split.plan pt 1).isSome == pedacos.1 && (Split.plan pt 4).isSome == pedacos.2 && (Split.plan pt 16).isSome == pedacos.2)
+
 def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let df : DataFrame (Jan t) := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "s" (coluna .utf8 n 9 2 nulos h)
@@ -869,7 +885,29 @@ def testaBlocos (p : IO.Ref Placar) (t : DType) [OrdT t] (n : Nat) (na nb : Bool
     let s16 := d.select sel![u := Expr.cond x a b, v := a, w := a.lt b]
     confere p s!"blocos select {nomeTipo t} {n}" (tudoIgual s16.toRows (d.select sel![u := Expr.cond x a b, v := a, w := a.lt b] 1).toRows)
 
+/-- Contas por blocos, que leem a coluna a partir do meio, contra a definição: coluna com coluna, com literal dos
+dois lados, e uma conta dentro da outra. -/
+def testaBlocosNum (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] (n : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n 300 na nb h
+    let a : Expr (Exp t) t := col "a"
+    let b : Expr (Exp t) t := col "b"
+    let l : Expr (Exp t) t := .lit (some (valor t 2))
+    let ver {u : DType} (op : String) (e : Expr (Exp t) u) := do
+      let f := e.evalFn d
+      for T in [1, 3, 16] do
+        let c := e.evalColT d T
+        confere p s!"contas {op} {nomeTipo t} {n} T={T} nulos={na},{nb}"
+          ((List.finRange d.nrows).all fun i => (c.get i).map (bits u) == (f i).map (bits u))
+    ver "+" (a + b); ver "-" (a - b); ver "*" (a * b); ver "/" (a.truediv b); ver "neg" (-a)
+    ver "+ literal" (a + l); ver "literal -" (l - b); ver "* literal" (a * l); ver "literal /" (l.truediv b)
+    ver "a - b * literal" (a - b * l); ver "(a + literal) * b" ((a + l) * b); ver "cast" (a.cast .float64)
+
 def testaExprs (p : IO.Ref Placar) : IO Unit := do
+  for (n, na, nb) in [(65536 + 77, true, true), (131072 + 9, false, true), (140003, false, false)] do
+    testaBlocosNum p .int32 n na nb
+    testaBlocosNum p .int64 n na nb
+    testaBlocosNum p .float64 n na nb
   testaSelBuf p
   for nulos in [false, true] do
     for n in [1, 8, 29] do
@@ -1034,6 +1072,52 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
         confere p "strip pelos bytes" ((StrKern.strip StrExpr.spaces true true).col? a.data h).isSome
         confere p "slice pelos bytes" (StrKern.slice? (-4) (some 2) a.data h).isSome
 
+/-- `coluna == literal` pelos bytes (`textEqLitK`) contra a definição: literais de 1 a 20 bytes e textos que diferem deles em um
+byte só, no tamanho ou num zero no fim; bytes que não são UTF-8; linhas no fim do buffer; posições fora dele ou em
+ordem trocada; e a forma em caixas. -/
+def testaTextoLiteral (p : IO.Ref Placar) : IO Unit := do
+  let base := "abcdefghijklmnopqrst"
+  let pre (k : Nat) : String := String.ofList (base.toList.take k)
+  let lits := ((List.range 21).map pre) ++ ["\x00", "a\x00", "abcdefgh\x00", "é", "abcdefgé", "\uFFFD", "abc\uFFFD", "😀", "abcdefg😀h"]
+  let troca (s : String) (k : Nat) : String := String.ofList (s.toList.set k 'Z')
+  let textos := (lits ++ (List.range 21).flatMap (fun k => (List.range k).map (troca (pre k))) ++ lits.map (· ++ "\x00") ++ lits.map ("\x00" ++ ·)).toArray
+  let n := textos.size
+  if h : n * 8 < USize.size then
+  if h4 : (n + 1) * Word.width UInt32 < USize.size then
+    let c : Column .utf8 n := Column.ofFn n (fun i => if i.val % 11 == 10 then none else some textos[i]) h
+    let sb : StrBuf n := c.data
+    let sz := sb.data.size
+    let ruim (k : Nat) (v : UInt8) : ByteArray := (List.range sz).foldl (fun (b : ByteArray) i => if i % k == 0 then b.set! i v else b) sb.data
+    let com (f : Fin (n + 1) → Nat) (b : ByteArray) : Column .utf8 n := ⟨(⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, b, none⟩ : StrBuf n), c.valid⟩
+    let o (i : Fin (n + 1)) : Nat := (sb.offsets.get i).toNat
+    let cols : List (String × Bool × Column .utf8 n) := [("normal", true, c), ("inválido F0", true, com o (ruim 5 0xF0)), ("inválido 80", true, com o (ruim 9 0x80)),
+      ("sequência cortada", true, com o (ruim 7 0xC3)), ("além do fim", true, com (fun i => 2 * o i) sb.data),
+      ("fora de ordem", true, com (fun i => if i.val % 3 == 0 then o i + 9 else o i) sb.data),
+      ("uma posição", true, com (fun _ => 3) sb.data), ("buffer curto", false, com o (sb.data.extract 0 5)), ("buffer vazio", false, com o .empty),
+      ("caixas", false, ⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), c.valid⟩)]
+    for (nome, rapido, x) in cols do
+      let d : DataFrame (Exp .utf8) := ⟨n, .cons "a" x (.cons "b" c
+        (.cons "p" (Column.ofFn n (fun _ => none) h) (.cons "q" (Column.ofFn n (fun _ => none) h) .nil))), h⟩
+      let a : Expr (Exp .utf8) .utf8 := col "a"
+      for t in lits do
+        let l : Expr (Exp .utf8) .utf8 := .lit (some t)
+        confere p s!"literal {nome} a == {t.length}" (colIgual d (a.eq l))
+        confere p s!"literal {nome} {t.length} == a" (colIgual d (l.eq a))
+        confere p s!"literal {nome} a != {t.length}" (colIgual d (a.ne l))
+        confere p s!"literal {nome} isIn {t.length}" (colIgual d (a.isIn [t, "abcdefghi", "é"]))
+        -- o literal vazio e o que tem U+FFFD ficam no caminho geral
+        confere p s!"literal {nome} caminho {t.length}" ((litCol h x t).isSome == (rapido && t != "" && !t.toList.contains '\uFFFD'))
+  -- vários blocos e trechos que começam no meio da coluna
+  let m := 140003
+  if h : m * 8 < USize.size then
+    let c : Column .utf8 m := Column.ofFn m (fun i => if mistura i.val 13 1 == 0 then none else some (pre (mistura i.val 21 4))) h
+    let d : DataFrame [("s", .utf8)] := ⟨m, .cons "s" c .nil, h⟩
+    let s : Expr [("s", .utf8)] .utf8 := col "s"
+    for t in ["a", pre 8, pre 9, pre 16, pre 20, "zzz"] do
+      confere p s!"literal 140003 {t.length}" (colIgual d (s.eq (.lit (some t))))
+      for T in [1, 3, 16] do
+        confere p s!"filtro literal 140003 {t.length} T={T}" (tudoIgual (d.filterE (s.eq (.lit (some t))) T).toRows (d.toRows.filter (s.eq (.lit (some t))).holds))
+
 /-- `.dt` por coluna contra a definição: um dia de cada mês e as viradas de ano e de século, datas antes de
 1970, os extremos de `Int64` e os limites a partir dos quais `truncate` volta ao cálculo valor a valor. -/
 def testaDatas (p : IO.Ref Placar) : IO Unit := do
@@ -1183,9 +1267,24 @@ def testes : IO UInt32 := do
   testaNaN p
   testaExprs p
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
+  testaTextoLiteral p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
+  for nulos in [false, true] do
+    for (rot, g, ped) in [("265 partições", fun i => Int64.ofNat (mistura i 265 3), (true, true)),
+        ("5 partições", fun i => Int64.ofNat (mistura i 5 3), (true, true)),
+        ("30000 partições", fun i => Int64.ofNat (mistura i 30000 3), (true, true)),
+        ("uma grande", fun i => if i % 10 < 8 then 0 else Int64.ofNat i, (true, false)),
+        ("em ordem", fun i => Int64.ofNat (i / 1000), (true, true))] do
+      testaRankPedacos p .int64 65536 40 nulos rot g ped
+      testaRankPedacos p .float64 70000 50000 nulos rot g ped
+    for t in [DType.bool, .int32, .float32, .timestamp] do
+      match t with
+      | .bool => testaRankPedacos p .bool 70000 2 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
+      | .int32 => testaRankPedacos p .int32 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
+      | .float32 => testaRankPedacos p .float32 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
+      | _ => testaRankPedacos p .timestamp 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
   testaNumeros p
   testaCurtos p
   testaChave32 p
