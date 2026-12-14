@@ -256,7 +256,92 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+/-! ## rank -/
+
+abbrev R : Schema := [("g", .int64), ("x", .int64), ("f", .float64), ("s", .utf8), ("b", .bool)]
+
+def dr : DataFrame R :=
+  { nrows := 8, small := by frame_small,
+    cols := .cons "g" (colOf .int64 [some 1, some 1, some 2, some 1, some 2, none, none, some 1])
+      (.cons "x" (colOf .int64 [some 3, none, some 5, some 3, some 1, some 2, some 7, some 5])
+      (.cons "f" (colOf .float64 [some 1, some (0.0 / 0.0), none, some (-0.0), some 0, some (0.0 / 0.0), some 2, some (1.0 / 0.0)])
+      (.cons "s" (colOf .utf8 [some "b", some "a", none, some "á", some "B", some "b", some "", some "a"])
+      (.cons "b" (colOf .bool [some true, none, some false, some true, some false, some true, none, some false]) .nil)))) }
+
+/-- A janela `w` sozinha, como coluna. -/
+def um {u : DType} (w : WinExpr R u) : DataFrame [("r", u)] := (dr.withWindows sel![r := w]).select sel![r := col "r"]
+
+def postos : IO Bool := do
+  let mut ok := true
+  let casos := [
+    ("x min", col1 (um ((col "x").rank .min)), ["3", "null", "5", "3", "1", "2", "7", "5"]),
+    ("x min over", col1 (um (((col "x").rank .min).over ["g"])), ["1", "null", "2", "1", "1", "1", "2", "3"]),
+    ("x min desc", col1 (um ((col "x").rank .min (descending := true))), ["4", "null", "2", "4", "7", "6", "1", "2"]),
+    ("x min desc over", col1 (um (((col "x").rank .min (descending := true)).over ["g"])), ["2", "null", "1", "2", "2", "2", "1", "1"]),
+    ("x max", col1 (um ((col "x").rank .max)), ["4", "null", "6", "4", "1", "2", "7", "6"]),
+    ("x max over", col1 (um (((col "x").rank .max).over ["g"])), ["2", "null", "2", "2", "1", "1", "2", "3"]),
+    ("x max desc", col1 (um ((col "x").rank .max (descending := true))), ["5", "null", "3", "5", "7", "6", "1", "3"]),
+    ("x max desc over", col1 (um (((col "x").rank .max (descending := true)).over ["g"])), ["3", "null", "1", "3", "2", "2", "1", "1"]),
+    ("x dense", col1 (um ((col "x").rank .dense)), ["3", "null", "4", "3", "1", "2", "5", "4"]),
+    ("x dense over", col1 (um (((col "x").rank .dense).over ["g"])), ["1", "null", "2", "1", "1", "1", "2", "2"]),
+    ("x dense desc", col1 (um ((col "x").rank .dense (descending := true))), ["3", "null", "2", "3", "5", "4", "1", "2"]),
+    ("x dense desc over", col1 (um (((col "x").rank .dense (descending := true)).over ["g"])), ["2", "null", "1", "2", "2", "2", "1", "1"]),
+    ("x ordinal", col1 (um ((col "x").rank .ordinal)), ["3", "null", "5", "4", "1", "2", "7", "6"]),
+    ("x ordinal over", col1 (um (((col "x").rank .ordinal).over ["g"])), ["1", "null", "2", "2", "1", "1", "2", "3"]),
+    ("x ordinal desc", col1 (um ((col "x").rank .ordinal (descending := true))), ["4", "null", "2", "5", "7", "6", "1", "3"]),
+    ("x ordinal desc over", col1 (um (((col "x").rank .ordinal (descending := true)).over ["g"])), ["2", "null", "1", "3", "2", "2", "1", "1"]),
+    ("x average", col1 (um ((col "x").rankAverage)), ["3.500000", "null", "5.500000", "3.500000", "1.000000", "2.000000", "7.000000", "5.500000"]),
+    ("x average over", col1 (um (((col "x").rankAverage).over ["g"])), ["1.500000", "null", "2.000000", "1.500000", "1.000000", "1.000000", "2.000000", "3.000000"]),
+    ("x average desc", col1 (um ((col "x").rankAverage (descending := true))), ["4.500000", "null", "2.500000", "4.500000", "7.000000", "6.000000", "1.000000", "2.500000"]),
+    ("x average desc over", col1 (um (((col "x").rankAverage (descending := true)).over ["g"])), ["2.500000", "null", "1.000000", "2.500000", "2.000000", "2.000000", "1.000000", "1.000000"]),
+    ("f min", col1 (um ((col "f").rank .min)), ["3", "6", "null", "1", "1", "6", "4", "5"]),
+    ("f min over", col1 (um (((col "f").rank .min).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f min desc", col1 (um ((col "f").rank .min (descending := true))), ["5", "1", "null", "6", "6", "1", "4", "3"]),
+    ("f min desc over", col1 (um (((col "f").rank .min (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f max", col1 (um ((col "f").rank .max)), ["3", "7", "null", "2", "2", "7", "4", "5"]),
+    ("f max over", col1 (um (((col "f").rank .max).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f max desc", col1 (um ((col "f").rank .max (descending := true))), ["5", "2", "null", "7", "7", "2", "4", "3"]),
+    ("f max desc over", col1 (um (((col "f").rank .max (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f dense", col1 (um ((col "f").rank .dense)), ["2", "5", "null", "1", "1", "5", "3", "4"]),
+    ("f dense over", col1 (um (((col "f").rank .dense).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f dense desc", col1 (um ((col "f").rank .dense (descending := true))), ["4", "1", "null", "5", "5", "1", "3", "2"]),
+    ("f dense desc over", col1 (um (((col "f").rank .dense (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f ordinal", col1 (um ((col "f").rank .ordinal)), ["3", "6", "null", "1", "2", "7", "4", "5"]),
+    ("f ordinal over", col1 (um (((col "f").rank .ordinal).over ["g"])), ["2", "4", "null", "1", "1", "2", "1", "3"]),
+    ("f ordinal desc", col1 (um ((col "f").rank .ordinal (descending := true))), ["5", "1", "null", "6", "7", "2", "4", "3"]),
+    ("f ordinal desc over", col1 (um (((col "f").rank .ordinal (descending := true)).over ["g"])), ["3", "1", "null", "4", "1", "1", "2", "2"]),
+    ("f average", col1 (um ((col "f").rankAverage)), ["3.000000", "6.500000", "null", "1.500000", "1.500000", "6.500000", "4.000000", "5.000000"]),
+    ("f average over", col1 (um (((col "f").rankAverage).over ["g"])), ["2.000000", "4.000000", "null", "1.000000", "1.000000", "2.000000", "1.000000", "3.000000"]),
+    ("f average desc", col1 (um ((col "f").rankAverage (descending := true))), ["5.000000", "1.500000", "null", "6.500000", "6.500000", "1.500000", "4.000000", "3.000000"]),
+    ("f average desc over", col1 (um (((col "f").rankAverage (descending := true)).over ["g"])), ["3.000000", "1.000000", "null", "4.000000", "1.000000", "1.000000", "2.000000", "2.000000"]),
+    ("s min", col1 (um ((col "s").rank .min)), ["5", "3", "null", "7", "2", "5", "1", "3"]),
+    ("s min desc", col1 (um ((col "s").rank .min (descending := true))), ["2", "4", "null", "1", "6", "2", "7", "4"]),
+    ("s max", col1 (um ((col "s").rank .max)), ["6", "4", "null", "7", "2", "6", "1", "4"]),
+    ("s max desc", col1 (um ((col "s").rank .max (descending := true))), ["3", "5", "null", "1", "6", "3", "7", "5"]),
+    ("s dense", col1 (um ((col "s").rank .dense)), ["4", "3", "null", "5", "2", "4", "1", "3"]),
+    ("s dense desc", col1 (um ((col "s").rank .dense (descending := true))), ["2", "3", "null", "1", "4", "2", "5", "3"]),
+    ("s ordinal", col1 (um ((col "s").rank .ordinal)), ["5", "3", "null", "7", "2", "6", "1", "4"]),
+    ("s ordinal desc", col1 (um ((col "s").rank .ordinal (descending := true))), ["2", "4", "null", "1", "6", "3", "7", "5"]),
+    ("s average", col1 (um ((col "s").rankAverage)), ["5.500000", "3.500000", "null", "7.000000", "2.000000", "5.500000", "1.000000", "3.500000"]),
+    ("s average desc", col1 (um ((col "s").rankAverage (descending := true))), ["2.500000", "4.500000", "null", "1.000000", "6.000000", "2.500000", "7.000000", "4.500000"]),
+    ("b min", col1 (um ((col "b").rank .min)), ["4", "null", "1", "4", "1", "4", "null", "1"]),
+    ("b min desc", col1 (um ((col "b").rank .min (descending := true))), ["1", "null", "4", "1", "4", "1", "null", "4"]),
+    ("b max", col1 (um ((col "b").rank .max)), ["6", "null", "3", "6", "3", "6", "null", "3"]),
+    ("b max desc", col1 (um ((col "b").rank .max (descending := true))), ["3", "null", "6", "3", "6", "3", "null", "6"]),
+    ("b dense", col1 (um ((col "b").rank .dense)), ["2", "null", "1", "2", "1", "2", "null", "1"]),
+    ("b dense desc", col1 (um ((col "b").rank .dense (descending := true))), ["1", "null", "2", "1", "2", "1", "null", "2"]),
+    ("b ordinal", col1 (um ((col "b").rank .ordinal)), ["4", "null", "1", "5", "2", "6", "null", "3"]),
+    ("b ordinal desc", col1 (um ((col "b").rank .ordinal (descending := true))), ["1", "null", "4", "2", "5", "3", "null", "6"]),
+    ("b average", col1 (um ((col "b").rankAverage)), ["5.000000", "null", "2.000000", "5.000000", "2.000000", "5.000000", "null", "2.000000"]),
+    ("b average desc", col1 (um ((col "b").rankAverage (descending := true))), ["2.000000", "null", "5.000000", "2.000000", "5.000000", "2.000000", "null", "5.000000"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check s!"rank {nome}" (veio == esperado)) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
+#print axioms Expr.rank_f
+#print axioms Expr.rankAverage_f
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
 #print axioms Timestamp.truncate_fixed
@@ -267,5 +352,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
