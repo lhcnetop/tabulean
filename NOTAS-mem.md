@@ -255,10 +255,9 @@ Mesma medição provisória da seção anterior, em ms:
 | valueCounts, `utf8` | 1 milhão | 265 | — | 114 | 112 |
 | valueCounts, `utf8` | 1 milhão | 250 mil | — | 814 | 939 |
 
-`valueCounts` com muitos valores distintos quase não escala: é o `groupAgg` com muitos grupos.
-Suspeito: em `Hash.mix` (`Compute/GroupBy.lean`) as duas metades da constante terminam em `01`, e o
-xor final cancela os bits baixos, que são os que escolhem a posição na tabela. `Chain.mix` evita
-isso com uma segunda multiplicação. Falta medir o efeito em `groupAgg`.
+`valueCounts` com muitos valores distintos escala pouco: é o `groupAgg` com muitos grupos (ver
+"Muitos grupos no `groupAgg`"). A suspeita anterior, os bits baixos de `Hash.mix`, não se confirmou:
+com a segunda multiplicação o tempo não muda além do ruído.
 
 ## Soma de inteiros no `groupAgg` (provado)
 
@@ -288,26 +287,103 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 
 * Inteiros: o valor com `2^63` somado fica na ordem sem sinal, e o kernel guarda o maior. O mínimo
   guarda os bits invertidos, então o par zero serve de vazio nos dois casos.
-* `float64`: a definição usa o `<` de IEEE em sequência. Um `NaN` no começo do grupo fica até o fim;
-  um `NaN` depois é ignorado; entre `-0.0` e `0.0` fica o primeiro. Um bloco não sabe se começa o
-  grupo, então guarda o melhor valor que não é `NaN` e se o primeiro era `NaN`. Com isso a fusão é
-  associativa (`pickF_assoc`, com a ordem de `Float` tirada do modelo lógico do Lean).
-* A tabela de `min`/`max` de `float64` não conta os não nulos: `count` da mesma coluna faz outra passada.
+* `float64`: a ordem é a do polars (`Proof/FloatOrder.lean`), com `NaN` pior que qualquer valor tanto
+  no `min` quanto no `max`; entre `-0.0` e `0.0` fica o primeiro. É uma ordem fraca, então escolher o
+  melhor é associativo (`pickF_assoc`). O par guarda os bits invertidos: o zero inicial é um `NaN`,
+  que perde de todos, e a 2ª palavra conta os não nulos como nas outras operações.
 
 Mesma medição provisória da seção anterior, em ms:
 
 | agregação | grupos | antes | 1 thread | 16 threads |
 |---|---:|---:|---:|---:|
 | `max` de `int64` | 265 | 88 | 6,4 | 0,9 |
-| `max` de `float64` (com nulos) | 265 | 113 | 8,6 | 1,1 |
+| `max` de `float64` (com nulos) | 265 | 113 | 8,0 | 1,0 |
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
-| `max` de `float64` (com nulos) | 125 mil | 242 | 55 | 33 |
+| `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
+
+## `sort` da API: radix com a permutação conferida
+
+`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
+de `Compute/Sort.lean` e, depois, confere numa passada linear que cada linha está estritamente antes da
+seguinte, com a posição original como desempate. Nada se supõe sobre o radix: `n` posições em ordem
+estrita são distintas, logo são a permutação estável, que é única (`ofFn_eq_mergeSort`, `checkPerm_spec`).
+Se a conferência falhasse, o `sort` cairia no merge sort (`sortMerge`). O enunciado de `toRows_sort` não mudou.
+
+A conferência percorre uma chave por vez, com um bitmap dos pares ainda empatados, para cada laço ser
+especializado no tipo. Uma closure por linha custava mais com 16 tarefas do que com uma (86 contra 37 ms):
+os contadores de referência são atômicos e disputados.
+
+1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
+
+| chaves | antes | 1 tarefa | 16 tarefas | polars, 1 thread | polars, 16 |
+|---|---|---|---|---|---|
+| `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
+| `int64` | 1181 | 38 | 23 | 26 | 6 |
+| `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
+| `utf8` (ainda merge sort) | 2554 | 2532 | 2562 | 161 | 19 |
+
+Só a conferência e a cópia das colunas são paralelas; o radix é em série.
+
+## `group_by` com várias chaves e com texto
+
+O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
+(`Api/GroupCode.lean`) dá a cada linha o número do seu grupo, e o kernel agrupa por esse número.
+
+* Os números saem de um hash de 64 bits da linha e de `GroupIdx.build`. Nenhum dos dois é provado.
+* Três conferências bastam (`decides_of`): cada linha é igual à representante do seu grupo, os números
+  estão na faixa, e as representantes são diferentes entre si (`firstRows`, que é provado).
+* Textos são comparados pelos bytes, sem alocar. As representantes precisam ser UTF-8 válido, porque
+  bytes inválidos diferentes podem dar o mesmo texto (U+FFFD).
+* Se uma conferência falha, por exemplo por colisão de hash, o caminho é o de antes (`aggHash`).
+* Com menos de 512 linhas não compensa, e com menos de 262.144 a numeração usa uma tarefa só.
+
+1 milhão de linhas, soma de `float64` com nulos, em ms, provisório. "Antes" é em série:
+
+| chaves | grupos | antes | 1 tarefa | 16 tarefas | polars, 1 thread | polars, 16 |
+|---|---|---|---|---|---|---|
+| `int64`, `int64` | 1.855 | 120 | 16 | 7 | 11 | 3,5 |
+| `int64`, `utf8` | 1.060 | 146 | 33 | 14 | 18 | 7 |
+| `utf8` | 266 | 121 | 30 | 13 | 9 | 4 |
+| `utf8` | 125 mil | 340 a 420 | 159 | 160 | 21 | 11 |
+| `int64`, `int64` | 499 mil | 770 | 189 | 230 | 37 | 25 |
+
+Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
+
+## Muitos grupos no `groupAgg` (provado)
+
+Com muitos grupos, o que não escalava era fundir em série as tabelas dos blocos. Agora, quando elas
+somam pelo menos 65536 grupos e há mais de uma tarefa, `mergeParts` divide as chaves: a tarefa `t`
+percorre todos os blocos, em ordem, e funde só as chaves da parte `t`. Os blocos e a ordem deles não
+mudam, então as somas de `float64` saem com os mesmos bits.
+
+No fim as partes são reunidas na ordem da 1ª linha de cada grupo. Essa ordem é calculada por um
+código sem prova (`order`), e `gather` confere que as primeiras linhas crescem. Basta
+(`mergeParts_spec`, em `Proof/PartMerge.lean`): são tantos grupos quantos os da especificação, todos
+dela, em ordem estrita. Se a conferência falhasse, valeria a fusão em série. `build_spec` não mudou
+de enunciado.
+
+Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; melhor de 7; `execucao
+--bench-agg`). 1 milhão de linhas, chave `int64`, `sum` de `float64` com nulos, em ms:
+
+| grupos | 1 thread, antes | 1 thread | 16 threads, antes | 16 threads |
+|---:|---:|---:|---:|---:|
+| 265 | 8,3 | 8,4 | 1,1 | 1,2 |
+| 20 mil | 20 | 20 | 8,3 | 7,7 |
+| 125 mil | 46 | 46 | 32 | 22 |
+| 499 mil | 107 | 101 | 92 | 67 |
+
+Com 125 mil grupos e 16 threads, o kernel leva cerca de 13 ms no protótipo. O resto é montar as
+colunas de saída, ainda em série. Só pôr essa montagem em tarefas piora (499 mil grupos: de 68 para
+117 ms): o leitor de cada agregação é uma closure, e as tarefas disputam a contagem de referências
+dela. Para ganhar ali, o laço precisa ser especializado por agregação e ler o acumulador direto.
+
+Dividir as linhas (cada tarefa relê tudo e agrupa só a sua parte) foi testado e rejeitado: com 265
+grupos passa de 9 para 21 ms.
 
 ## Dívidas de prova
 
-1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
-   permutação ordenada e estável e usar `List.Perm.eq_of_pairwise` (unicidade da ordenação
-   estável, já no core) para igualar a `sortBy` (fora o caso NaN).
+1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
+   permutação em tempo de execução (acima).
 2. `GroupIdx` (hash/endereçamento direto, fusão paralela) e agregações por grupo ≠ teorema.
    Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
 3. Join (`innerJoin`/`leftJoin`) ≠ teorema. Especificação: `joinSpec` (compreensão de
@@ -332,7 +408,6 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
   sobre 256 valores).
 * `ofFn` paralelo com lema `read_append` na classe `Word` (concatenação de blocos): daria
   `map`/`zipWith`/gather de uma coluna em paralelo com prova por denotação.
-* groupBy multi-coluna (chave composta → hash de 64 bits + comparação das colunas).
 * Provar as dívidas 1–3 (ordem sugerida: join (listas), groupBy endereçamento direto, radix).
 
 ## Riscos de merge
