@@ -346,6 +346,25 @@ Mesma medição provisória da seção anterior, em ms:
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
 | `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
 
+### Texto, `float32` e `timestamp` (provado)
+
+* `timestamp` é o `int64` dos microssegundos: usa a mesma tabela do kernel (`KernIn.extT`).
+* Texto não cabe na palavra do kernel, e em `float32` os iguais `0.0` e `-0.0` têm bits diferentes (vale o
+  primeiro). `Api/GroupBest.lean` guarda a **linha** do melhor valor de cada grupo, com `Parts.foldP`, e lê o
+  valor no fim (`bestVal_foldl`). O texto é comparado pelos bytes.
+* No frame todo, um laço em série faz o mesmo (`Column.bestRow`).
+* Cada ramo precisa do seu laço: `withBest` chama uma definição `@[specialize]`. Com uma função local, o
+  compilador juntava os ramos num laço com closures (477 ms em vez de 29). `DType.ordLt` em `float32` cria
+  uma caixa por valor: 76 ms em vez de 19.
+
+3 milhões de linhas do táxi, `min` e `max` da mesma coluna, em ms, provisório:
+
+| coluna | 257 grupos: antes | 1 thread | 16 threads | frame todo: antes | 1 thread | 16 threads |
+|---|---:|---:|---:|---:|---:|---:|
+| `timestamp` | 535 | 22 | 3,8 | 260 | 3,5 | 0,4 |
+| texto | 627 | 144 | 29 | 445 | 39 | 39 |
+| `float32` | 430 | 145 | 27 | 255 | 19 | 19 |
+
 ## `sort` da API: radix com a permutação conferida
 
 `DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix

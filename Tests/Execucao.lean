@@ -358,6 +358,34 @@ def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (d
     | none => confere p s!"{nome} T={T}: sem caminho rápido" (df.nrows == 0)
     confere p s!"{nome} T={T}, coluna" (igual (w.evalColT df T))
 
+/-- `min` e `max` de uma coluna de cada tipo, por grupo, no frame todo e como janela, contra a definição.
+`sujo` põe bytes fora de UTF-8 nos textos: ali vale a ordem do texto decodificado. -/
+def testaMinMax (p : IO.Ref Placar) (t : DType) [OrdT t] (n m v : Nat) (nulos : Bool) (sujo : Bool := false) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let c : Column t n := coluna t n v 5 nulos h
+    let c : Column t n := match t, c with
+      | .utf8, c => if sujo then
+          let sb : StrBuf n := c.data
+          let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
+          ⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩
+        else c
+      | _, c => c
+    let d : DataFrame [("g", .int64), ("v", t)] := ⟨n, .cons "g" (coluna .int64 n m 11 false h) (.cons "v" c .nil), h⟩
+    let x : Expr [("g", .int64), ("v", t)] t := col "v"
+    let nome := s!"{nomeTipo t} n={n} m={m} v={v} nulos={nulos} sujo={sujo}"
+    let g := d.groupBy ["g"]
+    let as : Aggs [("g", .int64), ("v", t)] [("a", t), ("b", t), ("c", .int64)] := .cons "a" x.min (.cons "b" x.max (.cons "c" x.count .nil))
+    -- a definição é quadrática no tamanho do grupo; acima disso, o caminho por hash, em série
+    let ref := if n ≤ 5000 then g.aggRows as else (g.aggHash as).1.toRows
+    let todo := [as.eval d.toRows.zipIdx]
+    for T in [1, 3, 16] do
+      confere p s!"min e max por grupo T={T} {nome}" (tudoIgual (g.agg as T).toRows ref)
+      confere p s!"min e max do frame T={T} {nome}" (tudoIgual (d.agg as T).toRows todo)
+    confere p s!"min e max fora das listas {nomeTipo t}" (x.min.group.isSome && x.max.group.isSome)
+    if n ≤ 5000 then
+      testaJanela p s!"min de {nome}" d (x.min.over ["g"])
+      testaJanela p s!"max de {nome}" d (x.max.over ["g"])
+
 /-- `rank` contra a versão em listas, e o caminho ordenado só pode recusar a tabela vazia. -/
 def testaRank (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -744,6 +772,16 @@ def testes : IO UInt32 := do
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
+  for (n, m, v) in [(0, 1, 1), (1, 1, 1), (2, 1, 2), (300, 7, 9), (300, 1, 300), (4000, 1500, 12), (70000, 40, 9), (140000, 3000, 50000)] do
+    for nulos in [false, true] do
+      testaMinMax p .bool n m v nulos
+      testaMinMax p .int32 n m v nulos
+      testaMinMax p .int64 n m v nulos
+      testaMinMax p .float64 n m v nulos
+      testaMinMax p .float32 n m v nulos
+      testaMinMax p .timestamp n m v nulos
+      testaMinMax p .utf8 n m v nulos
+      testaMinMax p .utf8 n m v nulos (sujo := true)
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do

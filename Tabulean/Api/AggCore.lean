@@ -143,6 +143,7 @@ inductive KernIn : DType → Type where
   | extB (mx : Bool) : KernIn .bool
   | ext32 (mx : Bool) : KernIn .int32
   | ext64 (mx : Bool) : KernIn .int64
+  | extT (mx : Bool) : KernIn .timestamp
   | extF (mx : Bool) : KernIn .float64
   /-- Só a validade. -/
   | valid {t : DType} : KernIn t
@@ -155,7 +156,7 @@ variable {t : DType}
 def op : {t : DType} → KernIn t → Op
   | _, .sumF => .sumF
   | _, .sum64 | _, .sum32 => .sumI
-  | _, .extB mx | _, .ext32 mx | _, .ext64 mx => .extU mx
+  | _, .extB mx | _, .ext32 mx | _, .ext64 mx | _, .extT mx => .extU mx
   | _, .extF mx => .extF mx
   | _, .valid | _, .none => .count
 
@@ -167,6 +168,7 @@ def enc : {t : DType} → KernIn t → t.Val → UInt64
   | _, .extB _, x => Bool.toUInt64 x
   | _, .ext32 _, x => (Int32.toInt64 x).toUInt64 + 0x8000000000000000
   | _, .ext64 _, x => Int64.toUInt64 x + 0x8000000000000000
+  | _, .extT _, x => (Timestamp.micros x).toUInt64 + 0x8000000000000000
   | _, .extF _, x => Float.toBits x
   | _, .valid, _ | _, .none, _ => 0
 
@@ -184,7 +186,8 @@ def Sees : {t : DType} → KernIn t → List (Option t.Val × Nat) → UInt64 �
 def serves : {t : DType} → (a b : KernIn t) → Bool
   | _, _, .none | _, _, .valid => true
   | _, .sumF, .sumF | _, .sum64, .sum64 | _, .sum32, .sum32 => true
-  | _, .extB a, .extB b | _, .ext32 a, .ext32 b | _, .ext64 a, .ext64 b | _, .extF a, .extF b => a == b
+  | _, .extB a, .extB b | _, .ext32 a, .ext32 b | _, .ext64 a, .ext64 b
+  | _, .extT a, .extT b | _, .extF a, .extF b => a == b
   | _, _, _ => false
 
 /-- Passe feito quando nenhuma tabela pronta serve: para contar uma coluna `float64` já soma. -/
@@ -215,7 +218,7 @@ theorem KernIn.sees_of_serves {t : DType} (a b : KernIn t) (h : a.serves b = tru
 theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true := by
   cases a with
   | valid | none => cases t <;> rfl
-  | extB mx | ext32 mx | ext64 mx | extF mx => cases mx <;> rfl
+  | extB mx | ext32 mx | ext64 mx | extT mx | extF mx => cases mx <;> rfl
   | _ => rfl
 
 structure Kern {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) where
@@ -404,6 +407,7 @@ theorem off64_dec (x : Int64) : (x.toUInt64 + 0x8000000000000000 - 0x80000000000
 def decB (w : UInt64) : Bool := w != 0
 def dec32 (w : UInt64) : Int32 := (w - 0x8000000000000000).toInt64.toInt32
 def dec64 (w : UInt64) : Int64 := (w - 0x8000000000000000).toInt64
+def decT (w : UInt64) : Timestamp := ⟨(w - 0x8000000000000000).toInt64⟩
 
 theorem extB_spec (mx : Bool) (better : Bool → Bool → Bool) (hb : ∀ a b, better a b = if mx then !a && b else !b && a)
     (vs : List (Option Bool × Nat)) (hl : vs.length < 2 ^ 31) :
@@ -423,6 +427,18 @@ theorem ext64_spec (mx : Bool) (better : Int64 → Int64 → Bool) (hb : ∀ a b
     GAgg.best better none (vs.filterMap (·.1)) = outU mx dec64 ((KernIn.ext64 mx).pair vs).1 ((KernIn.ext64 mx).pair vs).2 :=
   GAgg.extU_spec mx (KernIn.ext64 mx).enc dec64 better off64_dec
     (fun a b => by rw [hb]; cases mx <;> simp [KernIn.enc, off64_lt]) vs hl
+
+theorem extT_spec (mx : Bool) (better : Timestamp → Timestamp → Bool) (hb : ∀ a b, better a b = decide (if mx then a < b else b < a))
+    (vs : List (Option Timestamp × Nat)) (hl : vs.length < 2 ^ 31) :
+    GAgg.best better none (vs.filterMap (·.1)) = outU mx decT ((KernIn.extT mx).pair vs).1 ((KernIn.extT mx).pair vs).2 :=
+  GAgg.extU_spec mx (KernIn.extT mx).enc decT better (fun x => congrArg Timestamp.mk (off64_dec x.micros))
+    (fun a b => by
+      have e : ∀ a b : Timestamp, a < b ↔ a.micros < b.micros := fun _ _ => Iff.rfl
+      rw [hb]; cases mx <;> simp [KernIn.enc, off64_lt, e]) vs hl
+
+/-- O valor `x` toma o lugar de `m` no `max` (`mx`) ou no `min`? -/
+@[inline] def betterOf (t : DType) (mx : Bool) (m x : t.Val) : Bool :=
+  if mx then !t.ordNaN x && (t.ordNaN m || t.ordLt m x) else t.ordLt x m
 
 /-- `minVals` e `maxVals` pela ordem do tipo. -/
 theorem minVals_ord {t : DType} [OrdT t] (vs : List (Option t.Val × Nat)) :
@@ -456,6 +472,11 @@ def Kern.min : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun 
         rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
         refine Eq.trans ?_ (GAgg.extF_spec false vs hl)
         rfl }
+  | .timestamp, _ => some
+    { kind := .extT false, out := fun _ s c => outU false decT s c
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
+        exact extT_spec false _ (fun _ _ => by simp [DType.ordLt]) vs hl }
   | _, _ => none
 
 def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun vs => maxVals (vs.map (·.1))))
@@ -480,6 +501,11 @@ def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun 
         rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
         refine Eq.trans ?_ (GAgg.extF_spec true vs hl)
         congr 1; funext m x; exact (DType.floatLtMax_eq m x).symm }
+  | .timestamp, _ => some
+    { kind := .extT true, out := fun _ s c => outU true decT s c
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
+        exact extT_spec true _ (fun _ _ => by simp [DType.ordLt, DType.ordNaN]) vs hl }
   | _, _ => none
 
 /-! ### `mean` de inteiros e `std` numa coluna inteira
@@ -615,6 +641,9 @@ inductive PerGroup {t : DType} : {u : DType} → (List (Option t.Val × Nat) →
   | quant (q : Float) (m : QuantileMethod) {tf : t.Val → Float} (conv : ToF t tf)
       {f : List (Option t.Val × Nat) → Option (DType.Val .float64)}
       (h : ∀ vs, f vs = Quant.quantL q m ((nonNull (vs.map (·.1))).map tf)) : PerGroup (u := .float64) f
+  /-- `max` (`mx`) ou `min`: o primeiro dos melhores valores. -/
+  | best (mx : Bool) {f : List (Option t.Val × Nat) → Option t.Val}
+      (h : ∀ vs, f vs = GAgg.best (betterOf t mx) none (vs.filterMap (·.1))) : PerGroup (u := t) f
 
 def ToF.f64 : ToF .float64 (NumT.toFloat (t := .float64)) := ⟨fun _ c => c, fun _ c i => (Option.map_id' (x := c.get i)).symm⟩
 def ToF.ofKern {t : DType} {tf : t.Val → Float} (k : Kern1 (t := t) (u := .float64) (fun x => some (tf x))) : ToF t tf :=
@@ -692,8 +721,12 @@ def quantile [NumT t] (e : Expr σ t) (q : Float) (interpolation : QuantileMetho
   { name := "quantile", e, f := fun vs => quantPos q interpolation t (vs.map (·.1)), group := PerGroup.quantile q interpolation t }
 /-- Mediana: com um número par de valores, a média dos dois do meio. -/
 def median [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { e.quantile 0.5 .linear with name := "median" }
-def min [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t }
-def max [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "max", e, f := fun vs => maxVals (vs.map (·.1)), kern := Kern.max t }
+def min [OrdT t] (e : Expr σ t) : AggExpr σ t :=
+  { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t,
+    group := some (.best false minVals_ord) }
+def max [OrdT t] (e : Expr σ t) : AggExpr σ t :=
+  { name := "max", e, f := fun vs => maxVals (vs.map (·.1)), kern := Kern.max t,
+    group := some (.best true maxVals_ord) }
 /-- Número de valores não nulos. -/
 def count (e : Expr σ t) : AggExpr σ .int64 :=
   { name := "count", e, f := fun vs => some (Int64.ofNat (nonNull (vs.map (·.1))).length), kern := some Kern.count }
