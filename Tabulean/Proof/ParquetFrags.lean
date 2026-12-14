@@ -1,4 +1,4 @@
-import Tabulean.Proof.ParquetStrOffs
+import Tabulean.Proof.ParquetStrFast
 
 /-! # Textos: os fragmentos de uma coluna
 
@@ -226,6 +226,7 @@ theorem decodeStrPage_eq (opt : Bool) (dict : Option Dict) (pg : Page) (pb : Pag
     let l ← pageLevels opt pb pg.nv
     strTail dict pg pb l.1 l.2) := by
   unfold decodeStrPage pageLevels
+  simp only [dictTotF_eq, dictStrsF_eq]
   cases opt <;> rfl
 
 theorem decodeStrPage_ok {opt : Bool} {dict : Option Dict} {pg : Page} {pb : PageBuf} {f : Frag} (hd : ∀ d, dict = some d → StrDict d)

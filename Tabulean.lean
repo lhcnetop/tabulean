@@ -76,6 +76,7 @@ import Tabulean.Proof.ParquetGroups
 import Tabulean.Proof.ParquetColumnSeq
 import Tabulean.Proof.ParquetGroupsFixed
 import Tabulean.Proof.ParquetStrOffs
+import Tabulean.Proof.ParquetStrFast
 import Tabulean.Proof.ParquetFrags
 import Tabulean.Proof.ParquetAssemble
 import Tabulean.Proof.ParquetGroupsCol

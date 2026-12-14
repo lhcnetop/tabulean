@@ -423,10 +423,13 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     pure { nv, vals := data, offs, valid, nulls }
   | 2 | 8 =>
     let some d := dict | throw "página de dicionário ausente"
-    let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
-    let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    let bw := (gb vb vs).toNat
+    let idx ← IO.K.indices vb (vs + 1) ve bw pres
+    -- índices que ocupam menos da metade do que ocupariam sem RLE: quase tudo é valor repetido
+    let runs := (ve - vs) * 16 < pres * bw
+    let tot ← IO.K.dictTotF runs d.offs d.n.toUInt64 idx pres
     checkStrTotal tot
-    let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
+    let (offs, data) := IO.K.dictStrsF runs d.offs d.vals idx valid dense nv tot
     pure { nv, vals := data, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
 
@@ -449,7 +452,7 @@ def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
   for f in frags do
     let len := (rd32 f.offs (4 * f.nv)).toNat
     data := f.vals.copySlice 0 data base len false
-    offs := IO.K.shiftOffs f.offs offs row.toUSize base.toUInt32 1 (f.nv + 1).toUSize (f.nv + 1)
+    offs := IO.K.shiftOffsF f.offs offs row base.toUInt32 (f.nv + 1)
     if anyNull then
       valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
     base := base + len
