@@ -1,6 +1,7 @@
 import Tabulean.Ops
 import Tabulean.Compute.Agg
 import Tabulean.Compute.Sort
+import Tabulean.Compute.SortPar
 import Tabulean.Compute.GroupBy
 import Tabulean.Compute.Join
 import Tabulean.Compute.Filter

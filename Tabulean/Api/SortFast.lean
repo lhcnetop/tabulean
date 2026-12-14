@@ -423,15 +423,13 @@ decreasing_by
 /-- Um passo do sort por várias chaves: ordena `prev` (ou a ordem original) por uma chave, estável.
 `post nv idx` ainda pode reordenar as `nv` linhas não nulas (chaves de texto). -/
 @[specialize] def stepKey {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (descending nullsLast : Bool)
-    (prev : Option ByteArray) (post : Nat → ByteArray → ByteArray := fun _ idx => idx) : ByteArray :=
+    (prev : Option ByteArray) (T : Nat) (post : Nat → ByteArray → ByteArray := fun _ idx => idx) : ByteArray :=
   let nU := USize.ofNat n
   let flip : UInt64 := if descending then 0xFFFFFFFFFFFFFFFF else 0
   let (keys, idx, nulls, nv, nn) := match prev with
     | none => buildVia key valid (fun i => i.toUInt32) flip 0 nU (zeros64 n) (zeros32 n) (zeros32 n) 0 0
     | some p => buildVia key valid (fun i => rd32 p i) flip 0 nU (zeros64 n) (zeros32 n) (zeros32 n) 0 0
-  let (mn, mx) := minMax keys 0 nv 0xFFFFFFFFFFFFFFFF 0
-  let sorted := if nv ≤ 1 || mn == mx then idx else passes 6 keys idx (zeros64 n) (zeros32 n) nv mn (mx - mn) 0
-  let sorted := post nv.toNat sorted
+  let sorted := post nv.toNat (sortPairs keys idx nv T)
   if nn == 0 then sorted
   else if nullsLast then argsort.appendNulls sorted nulls 0 nn nv
   else argsort.appendNulls nulls sorted 0 nv nn
@@ -439,32 +437,32 @@ decreasing_by
 end Radix
 
 /-- Ordena por uma chave a partir da ordem `prev`. `none` num texto fora do layout Arrow (`StrBuf.boxed`). -/
-def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) : Option ByteArray :=
+def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) (T : Nat := 1) : Option ByteArray :=
   let d := k.descending
   let l := k.nullsLast
   match k.t, k.col.data, k.col.valid with
-  | .bool, s, none => some (Radix.stepKey (fun i => DType.keyBool s i) (fun _ => true) d l prev)
-  | .bool, s, some v => some (Radix.stepKey (fun i => DType.keyBool s i) (fun i => v.get i) d l prev)
-  | .int32, s, none => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun _ => true) d l prev)
-  | .int32, s, some v => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun i => v.get i) d l prev)
-  | .int64, s, none | .timestamp, s, none => some (Radix.stepKey (fun i => DType.keyI64 s i) (fun _ => true) d l prev)
+  | .bool, s, none => some (Radix.stepKey (fun i => DType.keyBool s i) (fun _ => true) d l prev T)
+  | .bool, s, some v => some (Radix.stepKey (fun i => DType.keyBool s i) (fun i => v.get i) d l prev T)
+  | .int32, s, none => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun _ => true) d l prev T)
+  | .int32, s, some v => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun i => v.get i) d l prev T)
+  | .int64, s, none | .timestamp, s, none => some (Radix.stepKey (fun i => DType.keyI64 s i) (fun _ => true) d l prev T)
   | .int64, s, some v | .timestamp, s, some v =>
-    some (Radix.stepKey (fun i => DType.keyI64 s i) (fun i => v.get i) d l prev)
-  | .float64, s, none => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun _ => true) d l prev)
-  | .float64, s, some v => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun i => v.get i) d l prev)
-  | .float32, s, none => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun _ => true) d l prev)
-  | .float32, s, some v => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun i => v.get i) d l prev)
+    some (Radix.stepKey (fun i => DType.keyI64 s i) (fun i => v.get i) d l prev T)
+  | .float64, s, none => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun _ => true) d l prev T)
+  | .float64, s, some v => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun i => v.get i) d l prev T)
+  | .float32, s, none => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun _ => true) d l prev T)
+  | .float32, s, some v => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun i => v.get i) d l prev T)
   | .utf8, s, v =>
     if s.boxed.isSome then none else
       let offs := s.offsets.bytes
-      let post := fun nv idx => Radix.textOrder offs s.data d nv idx
+      let post := fun nv idx => Radix.textOrder offs s.data d nv idx T
       match v with
-      | none => some (Radix.stepKey (n := n) (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun _ => true) d l prev post)
-      | some v => some (Radix.stepKey (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun i => v.get i) d l prev post)
+      | none => some (Radix.stepKey (n := n) (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun _ => true) d l prev T post)
+      | some v => some (Radix.stepKey (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun i => v.get i) d l prev T post)
 
-/-- Permutação que ordena pelas chaves, da última para a primeira; `none` se não houver caminho rápido. -/
-def sortPerm {n : Nat} (ks : List (SortCol n)) : Option ByteArray :=
-  if n < 2 ^ 32 then ks.foldr (fun k acc => match acc with | none => none | some p => (k.step p).map some) (some none) |>.join
+/-- Permutação que ordena pelas chaves, da última para a primeira, em até `T` tarefas; `none` se não houver caminho rápido. -/
+def sortPerm {n : Nat} (ks : List (SortCol n)) (T : Nat := 1) : Option ByteArray :=
+  if n < 2 ^ 32 then ks.foldr (fun k acc => match acc with | none => none | some p => (k.step p T).map some) (some none) |>.join
   else none
 
 end Tabulean

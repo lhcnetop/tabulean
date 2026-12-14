@@ -257,7 +257,7 @@ sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
   let cs := ks.map fun k => k.col df
   let T := if df.nrows < 65536 then 1 else threads
-  match sortPerm cs with
+  match sortPerm cs T with
   | some perm =>
     if checkPerm cs perm T then df.takeFn (permAt perm) df.small T
     else df.sortMerge ks

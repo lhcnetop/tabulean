@@ -384,6 +384,23 @@ recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos,
 A cópia agora é em bytes e em blocos (`Api/TakeFrame.lean`, sobre o `StrBuf.take` do `join`). O `sort` lê os
 índices direto da permutação: passar por um `Array (Fin n)` custava 15 ms por milhão de linhas.
 
+**Em paralelo** (`Compute/SortPar.lean`). Com mais de uma tarefa e 65536 linhas, uma amostra das chaves dá 31
+cortes; cada tarefa separa um trecho nas 32 faixas, e cada faixa é ordenada pelo radix em série. Se a faixa de
+valores cabe numa passada (2048 valores), uma passada só é mais barata e o radix continua em série. Nada disso
+precisa de prova: a conferência da permutação é a mesma. Na conferência, o texto é comparado pelos bytes
+(`SortCol.withCmpT`, provado igual), com a validação do UTF-8 feita uma vez por coluna.
+
+3 milhões de linhas do táxi, dez colunas, em ms, provisório:
+
+| parte | antes, 16 tarefas | agora, 16 tarefas |
+|---|---:|---:|
+| permutação por `float64` | 45 | 20 |
+| conferência por texto | 44 | 5 |
+| cópia do frame, por `float64` | 121 | 84 |
+
+O que sobra é a cópia, que lê dez colunas em ordem aleatória: 84 ms contra 52 do polars. Nove colunas
+diferentes levam 118 ms em série; a mesma coluna nove vezes, 45. O limite ali é a memória, não o laço.
+
 ## `group_by` com várias chaves e com texto
 
 O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
