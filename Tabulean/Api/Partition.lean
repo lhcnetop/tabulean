@@ -1,5 +1,4 @@
-import Tabulean.Api.Agg
-import Tabulean.Api.Take
+import Tabulean.Api.GroupCode
 
 /-! # A partição de cada linha
 
