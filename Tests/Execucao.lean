@@ -529,6 +529,22 @@ def testaRank (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
           confere p s!"rank {nomeTipo t} n={n} T={T}: caminho ordenado"
             ((RankKern.run .dense d c pt h T).isSome == direto && (RankKern.runAvg d c pt h T).isSome == direto)
 
+/-- `rank` com `over` em muitas linhas, que é calculado em pedaços (`WinKern.split`), contra a versão em listas.
+`g` dá a partição da linha `i`; `pedacos` diz se o plano deve aceitar a divisão, com 1 tarefa e com mais de uma. -/
+def testaRankPedacos (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) (rot : String) (g : Nat → Int64) (pedacos : Bool × Bool) :
+    IO Unit := do
+  if h : n * 8 < USize.size then
+    let df : DataFrame [("k", t), ("g", .int64)] := ⟨n, .cons "k" (coluna t n m 11 nulos h)
+      (.cons "g" (Column.ofFn (t := .int64) n (fun i => if nulos && i.val % 97 == 5 then none else some (g i.val)) h) .nil), h⟩
+    let k : Expr [("k", t), ("g", .int64)] t := col "k"
+    let nome := s!"rank em pedaços {nomeTipo t} n={n} m={m} {rot} nulos={nulos}"
+    for (nm, me) in [("min", RankMethod.min), ("max", .max), ("dense", .dense), ("ordinal", .ordinal)] do
+      testaJanela p s!"{nome} {nm}" df ((k.rank me).over ["g"])
+    testaJanela p s!"{nome} min desc" df ((k.rank .min (descending := true)).over ["g"])
+    testaJanela p s!"{nome} average" df (k.rankAverage.over ["g"])
+    if let some pt := partsOf (df.selectCols ["g"]).cols df.small 4 then
+      confere p s!"{nome}: plano" ((Split.plan pt 1).isSome == pedacos.1 && (Split.plan pt 4).isSome == pedacos.2 && (Split.plan pt 16).isSome == pedacos.2)
+
 def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let df : DataFrame (Jan t) := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "s" (coluna .utf8 n 9 2 nulos h)
@@ -1196,6 +1212,20 @@ def testes : IO UInt32 := do
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
+  for nulos in [false, true] do
+    for (rot, g, ped) in [("265 partições", fun i => Int64.ofNat (mistura i 265 3), (true, true)),
+        ("5 partições", fun i => Int64.ofNat (mistura i 5 3), (true, true)),
+        ("30000 partições", fun i => Int64.ofNat (mistura i 30000 3), (true, true)),
+        ("uma grande", fun i => if i % 10 < 8 then 0 else Int64.ofNat i, (true, false)),
+        ("em ordem", fun i => Int64.ofNat (i / 1000), (true, true))] do
+      testaRankPedacos p .int64 65536 40 nulos rot g ped
+      testaRankPedacos p .float64 70000 50000 nulos rot g ped
+    for t in [DType.bool, .int32, .float32, .timestamp] do
+      match t with
+      | .bool => testaRankPedacos p .bool 70000 2 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
+      | .int32 => testaRankPedacos p .int32 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
+      | .float32 => testaRankPedacos p .float32 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
+      | _ => testaRankPedacos p .timestamp 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
   testaNumeros p
   testaCurtos p
   testaChave32 p
