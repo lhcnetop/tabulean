@@ -243,7 +243,7 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 ## Limitações
 
 - **Leitura:**
-  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_*, BYTE_STREAM_SPLIT ou LZ4/LZ4_RAW/BROTLI.
+  - Colunas aninhadas e REPEATED não são suportadas, nem BYTE_STREAM_SPLIT ou LZ4/LZ4_RAW/BROTLI.
   - **Tipos** (`Leaf.dtype?`, lista de permissão). Uma coluna só é lida se o valor devolvido é o gravado. O resto é recusado com erro que diz a coluna e o tipo do arquivo, em todas as formas de leitura, e fica fora de `parquet_schema%`, com aviso. Vale a anotação nova (`LogicalType`); sem ela, a antiga (`ConvertedType`). Anotação desconhecida é recusada.
 
     | No arquivo | Lido como |
