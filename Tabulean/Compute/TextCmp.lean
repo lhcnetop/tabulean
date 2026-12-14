@@ -375,56 +375,57 @@ end StrBuf
   run {n} h a b :=
     let aVoltas := fun (_ : Unit) => (Kern2.total (t := .utf8) (u := .utf8) (v := .bool) g).run h a b
     match a, b with
-    | .col a, .col b =>
+    | .win a qa ha, .win b qb hb =>
+      let a := Opd.winCol a qa ha
+      let b := Opd.winCol b qb hb
       let sa : StrBuf n := a.data
       let sb : StrBuf n := b.data
       if sa.clean && sb.clean then
-        { data := Bitmap.ofFn n (fun i => f (sa.cmpRow sb i i)) h, valid := andValid h a.valid b.valid }
+        { data := Bitmap.ofFnB n (fun i => f (sa.cmpRow sb i i)) h, valid := andValid h a.valid b.valid }
       else aVoltas ()
-    | .col a, .lit (some y) =>
+    | .win a qa ha, .lit (some y) =>
+      let a := Opd.winCol a qa ha
       let sa : StrBuf n := a.data
       if sa.clean then
         let yb := String.toByteArray y
-        { data := Bitmap.ofFn n (fun i => f (sa.cmpLit y yb i)) h, valid := a.valid }
+        { data := Bitmap.ofFnB n (fun i => f (sa.cmpLit y yb i)) h, valid := a.valid }
       else aVoltas ()
-    | .lit (some x), .col b =>
+    | .lit (some x), .win b qb hb =>
+      let b := Opd.winCol b qb hb
       let sb : StrBuf n := b.data
       if sb.clean then
         let xb := String.toByteArray x
-        { data := Bitmap.ofFn n (fun i => f (sb.cmpLit x xb i).swap) h, valid := b.valid }
+        { data := Bitmap.ofFnB n (fun i => f (sb.cmpLit x xb i).swap) h, valid := b.valid }
       else aVoltas ()
     | _, _ => aVoltas ()
   ok {n} h a b i := by
     simp only
-    have key : ∀ (v : Option (Bitmap n)) (p : Fin n → Bool), (⟨Bitmap.ofFn n p h, v⟩ : Column .bool n).get i =
+    have key : ∀ (v : Option (Bitmap n)) (p : Fin n → Bool), (⟨Bitmap.ofFnB n p h, v⟩ : Column .bool n).get i =
         if vget v i then some (p i) else none := by
       intro v p
-      rw [get_bool]; simp only [Bitmap.get_ofFn]
+      rw [get_bool]; simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn]
     split
-    · rename_i a b
+    · rename_i Na a qa ha Nb b qb hb
       split
       · rename_i hc
         have hc := Bool.and_eq_true_iff.mp hc
         rw [key, StrBuf.cmpRow_eq hc.1 hc.2, ← hg, vget_andValid]
-        simp only [Opd.get]
-        rw [Column.get_eq_vget a, Column.get_eq_vget b]
-        cases vget a.valid i <;> cases vget b.valid i <;> rfl
+        rw [← Opd.get_winCol a, ← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol a qa ha), Column.get_eq_vget (Opd.winCol b qb hb)]
+        cases vget (Opd.winCol a qa ha).valid i <;> cases vget (Opd.winCol b qb hb).valid i <;> rfl
       · exact Kern2.ok _ h _ _ i
-    · rename_i a y
+    · rename_i Na a qa ha y
       split
       · rename_i hc
         rw [key, StrBuf.cmpLit_eq hc, ← hg]
-        simp only [Opd.get]
-        rw [Column.get_eq_vget a]
-        cases vget a.valid i <;> rfl
+        rw [← Opd.get_winCol a, Column.get_eq_vget (Opd.winCol a qa ha)]
+        cases vget (Opd.winCol a qa ha).valid i <;> rfl
       · exact Kern2.ok _ h _ _ i
-    · rename_i x b
+    · rename_i x Nb b qb hb
       split
       · rename_i hc
         rw [key, StrBuf.cmpLit_eq hc, ← Std.OrientedOrd.eq_swap, ← hg]
-        simp only [Opd.get]
-        rw [Column.get_eq_vget b]
-        cases vget b.valid i <;> rfl
+        rw [← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol b qb hb)]
+        cases vget (Opd.winCol b qb hb).valid i <;> rfl
       · exact Kern2.ok _ h _ _ i
     · exact Kern2.ok _ h _ _ i
 
