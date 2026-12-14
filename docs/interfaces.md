@@ -75,12 +75,12 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
-## Leitura preguiçosa, em `Api/Scan.lean`, `Api/ScanCols.lean` e `Api/ScanSkip.lean`
+## Leitura preguiçosa, em `Api/Scan.lean` e `Api/ScanCols.lean`
 
 | polars | Lean | Teorema | Estado |
 |---|---|---|---|
-| `pl.scan_parquet(p, use_statistics=True)` | `scanParquet σ p (useStatistics := true) : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
-| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.exec_spec`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem. Com `useStatistics`, supõe que as estatísticas do arquivo estão corretas | rápida: só as colunas e os row groups necessários |
+| `pl.scan_parquet(p)` | `scanParquet σ p : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
+| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.runCols_implements`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem | rápida nas colunas; ainda lê todos os row groups |
 | `.collect()` sem otimizar | `plano.collectIO (opt := false)` | `toRows_runWith`: lê tudo, dá as linhas da denotação e falha só quando ela falha | simples |
 | otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
 
@@ -88,14 +88,8 @@ No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outr
 
 **Só as colunas usadas.** `ScanPlan.prune` reescreve o plano para um schema menor, com as colunas de que algum filtro, chave de ordenação ou coluna de saída precisa (`denote_prune`). O leitor só descomprime e decodifica as colunas do schema pedido (`Parquet.readBytes_sub`: ler um subconjunto é ler tudo e projetar). O schema declarado em `scanParquet` é conferido inteiro contra o rodapé. Um defeito nas páginas de uma coluna que o plano não usa não é notado.
 
-**Só os row groups necessários.** `Expr.mayPass` lê o filtro e decide, pelo mínimo, máximo e número de nulos do rodapé, que row groups podem ter linhas que passam. Os outros não são descomprimidos. `Expr.safe_mayPass` prova que a decisão é segura para qualquer filtro: o que ela não entende vira "pode ter".
-- Pulam: `==`, `<`, `<=`, `>` e `>=` entre uma coluna e um literal, nos dois lados, `isBetween`, `isNull`, e essas formas combinadas com `&&&` e `|||`.
-- Não pulam: `!=`, negação, contas sobre a coluna, comparação entre colunas, texto e data calculados. Em floats, `>` e `>=` também não, porque `NaN` é maior que todos os valores e o rodapé não diz se há `NaN`.
-- O filtro precisa chegar à origem. O otimizador o leva para baixo de `select`, mas não através de `sort` nem `head`.
-- **Hipótese:** `Parquet.StatsCorrect`, isto é, quem gravou o arquivo calculou as estatísticas direito. Com um arquivo errado, linhas podem faltar sem aviso, como em qualquer leitor que pula blocos. `useStatistics := false` dispensa a hipótese e lê todos os row groups.
-
 **Contrato para outro executor:** uma função
-`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. `ScanPlan.runCols`, que lê só as colunas, cumpre esse contrato sem outra hipótese.
+`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. Falta pular row groups pelas estatísticas, o que exige supor que elas estão corretas.
 
 ## Contratos de dados, em `Api/Contract.lean`
 
