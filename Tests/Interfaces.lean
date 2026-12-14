@@ -578,6 +578,38 @@ def brutos (n : Nat) (h : n * 8 < USize.size) : StrBuf n :=
     b.push ((#[0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xFF, 0xF0, 0x9F, 0x98, 0x80, 0x80, 0xED, 0xA0] : Array UInt8)[(k * k + k / 7) % 14]!)) .empty
   { offsets := Buf.ofFn (n + 1) (fun j => UInt32.ofNat (2 * j.val + (if j.val % 3 == 1 then 2 else 0))) (StrBuf.offs_small n h), data := b }
 
+def dtop : DataFrame [("i", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)] :=
+  { nrows := 9, small := by frame_small,
+    cols := .cons "i" (colOf .int64 [some 0, some 1, some 2, some 3, some 4, some 5, some 6, some 7, some 8])
+      (.cons "a" (colOf .int64 [some 3, none, some 5, some 3, some 1, some 5, none, some 2, some 3])
+      (.cons "f" (colOf .float64 [some 1, some (0.0 / 0.0), some 2, none, some (-1), some (0.0 / 0.0), some 0, some 2, some 5])
+      (.cons "s" (colOf .utf8 [some "b", some "a", none, some "c", some "c", some "é", none, some "b", some "z"]) .nil))) }
+
+/-- `top_k` e `bottom_k` contra o polars: as linhas que saem, pelo número. -/
+def maiores : IO Bool := do
+  let mut ok := true
+  let ii := fun (d : DataFrame [("i", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)]) => d.toRows.map fun r => (r.1.map (·.toInt)).getD (-1)
+  let casos : List (String × List Int × List Int) := [
+    ("topK 0 a", ii (dtop.topK 0 [key (col "a")]), []), ("bottomK 0 a", ii (dtop.bottomK 0 [key (col "a")]), []),
+    ("topK 3 a", ii (dtop.topK 3 [key (col "a")]), [2, 5, 0]), ("bottomK 3 a", ii (dtop.bottomK 3 [key (col "a")]), [4, 7, 0]),
+    ("topK 8 a", ii (dtop.topK 8 [key (col "a")]), [2, 5, 0, 3, 8, 7, 4, 1]), ("bottomK 8 a", ii (dtop.bottomK 8 [key (col "a")]), [4, 7, 0, 3, 8, 2, 5, 1]),
+    ("topK 20 a", ii (dtop.topK 20 [key (col "a")]), [2, 5, 0, 3, 8, 7, 4, 1, 6]), ("bottomK 20 a", ii (dtop.bottomK 20 [key (col "a")]), [4, 7, 0, 3, 8, 2, 5, 1, 6]),
+    ("topK 0 f", ii (dtop.topK 0 [key (col "f")]), []), ("bottomK 0 f", ii (dtop.bottomK 0 [key (col "f")]), []),
+    ("topK 3 f", ii (dtop.topK 3 [key (col "f")]), [1, 5, 8]), ("bottomK 3 f", ii (dtop.bottomK 3 [key (col "f")]), [4, 6, 0]),
+    ("topK 8 f", ii (dtop.topK 8 [key (col "f")]), [1, 5, 8, 2, 7, 0, 6, 4]), ("bottomK 8 f", ii (dtop.bottomK 8 [key (col "f")]), [4, 6, 0, 2, 7, 8, 1, 5]),
+    ("topK 20 f", ii (dtop.topK 20 [key (col "f")]), [1, 5, 8, 2, 7, 0, 6, 4, 3]), ("bottomK 20 f", ii (dtop.bottomK 20 [key (col "f")]), [4, 6, 0, 2, 7, 8, 1, 5, 3]),
+    ("topK 0 s", ii (dtop.topK 0 [key (col "s")]), []), ("bottomK 0 s", ii (dtop.bottomK 0 [key (col "s")]), []),
+    ("topK 3 s", ii (dtop.topK 3 [key (col "s")]), [5, 8, 3]), ("bottomK 3 s", ii (dtop.bottomK 3 [key (col "s")]), [1, 0, 7]),
+    ("topK 7 s", ii (dtop.topK 7 [key (col "s")]), [5, 8, 3, 4, 0, 7, 1]), ("bottomK 7 s", ii (dtop.bottomK 7 [key (col "s")]), [1, 0, 7, 3, 4, 8, 5]),
+    ("topK 20 s", ii (dtop.topK 20 [key (col "s")]), [5, 8, 3, 4, 0, 7, 1, 2, 6]), ("bottomK 20 s", ii (dtop.bottomK 20 [key (col "s")]), [1, 0, 7, 3, 4, 8, 5, 2, 6]),
+    ("topK 2 chaves", ii (dtop.topK 5 [key (col "a"), key (col "s")]), [5, 2, 8, 3, 0]),
+    ("topK reverse", ii (dtop.topK 5 [key (col "a"), key (col "i") (reverse := true)]), [2, 5, 0, 3, 8]),
+    ("bottomK reverse", ii (dtop.bottomK 5 [key (col "a"), key (col "i") (reverse := true)]), [4, 7, 8, 3, 0])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
+
 def escolha : IO Bool := do
   let n := 20000
   if h : n * 8 < USize.size then
@@ -1347,6 +1379,8 @@ def blocos : IO Bool := do
 #print axioms StrExpr.eval_replace
 #print axioms replaceList_first
 #print axioms StrExpr.stripList_spec
+#print axioms toRows_topK
+#print axioms toRows_bottomK
 #print axioms StrExpr.eval_stripChars
 #print axioms getElem?_rollList
 #print axioms WinKern.rollRun_ok
@@ -1362,6 +1396,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← janelas) && ok
   ok := (← janelasScan) && ok
   ok := (← escolha) && ok
+  ok := (← maiores) && ok
   ok := (← contratos) && ok
   ok := (← blocos) && ok
   ok := (← intervalos) && ok
