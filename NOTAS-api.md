@@ -103,7 +103,7 @@ Você quis dizer "fare"?
 
 **Verbos:**
 - `toRows_select`, `toRows_withColumns`, `toRows_filterE`.
-- `filterE_eq_filter`: as mesmas linhas do `filter` por predicado da frente "memória" (os buffers podem diferir).
+- `filterE_eq_filter`: igual ao `filter` por predicado da frente "memória".
 - `toRows_filterE_filterE`: fusão.
 - `toRows_slice`, `toRows_head'`, `toRows_tail`.
 - `toRows_sort`: é o `mergeSort` estável das linhas pela ordem lexicográfica das chaves.
@@ -156,7 +156,7 @@ Cada contrato é um teorema `toRows_*` ou `get_*`. Um kernel rápido entra subst
 | Função de referência | Contrato | Kernel esperado |
 |---|---|---|
 | `Expr.evalCol` / `Expr.evalFn` | `get_evalCol`, `evalFn_eq` | avaliação de expressões por buffer (`Buf`), sem `Option` por elemento quando não há nulos |
-| `DataFrame.filterE` | `filterE_eq_filter` → `toRows_filter` | seleção de `selIdxT` e cópia de `Cols.takeIx` (`Api/TakeFrame.lean`) |
+| `DataFrame.filterE` | `filterE_eq_filter` → `toRows_filter` | mesmo kernel de `filterIdx`/`filterMask` deles |
 | `DataFrame.sort` | `toRows_sort` | radix/argsort estável multi-chave |
 | `GroupBy.agg` | `toRows_agg` | group-by por hash (grupos na ordem da 1ª ocorrência, ou provar que a ordem não importa para a propriedade em questão) |
 | `DataFrame.join` | `toRows_join` | hash join |

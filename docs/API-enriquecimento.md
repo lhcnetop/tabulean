@@ -14,7 +14,7 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 O resto do `agg` (`std`, `nUnique`, …) agrupa por hash em série. `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em série (`get_evalCol`).
 
 **O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
-- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes; `rank` de texto: cerca de trinta;
+- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes;
 - `sort` com chave `utf8`: cerca de vinte vezes, quase tudo na cópia da coluna de texto;
 - `filterE`, `withColumns` e `select`: cerca de dez vezes;
 - `join`, `rank` e `sort` com as outras chaves: de duas a sete vezes.
