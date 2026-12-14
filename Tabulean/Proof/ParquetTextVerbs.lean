@@ -32,6 +32,23 @@ instance {nm k : String} {t u : DType} {σ ρ : Schema} {U : Upsert1 σ nm t ρ}
 instance {nm : String} {t : DType} : Upsert1WF (Upsert1.nil (nm := nm) (t := t)) where
   wf {_ cs _} _ hc := by cases cs; exact ⟨hc, trivial⟩
 
+open Lean Upsert1.Passos in
+/-- O mesmo para as instâncias de vários passos (`upsert1_passos`, em `Api/Schema.lean`). -/
+local macro "upsert1WF_passos " m:num : command => do
+  let mut cs : Array Command := #[]
+  for j in List.range m.getNat do
+    if j > 0 then
+      let T ← `(Upsert1 $(← lista j (← `((nm, u) :: σ))) nm t $(← lista j (← `((nm, t) :: σ))))
+      cs := cs.push (← `(instance {nm $(nomes "k" j)* : String} {t u $(nomes "u" j)* : DType} {σ : Schema} :
+        Upsert1WF ($(nome "replace" (j + 1)) : $T) := (inferInstance : Upsert1WF ($(← pula j (← `(Upsert1.replace))) : $T))))
+  for j in [2, 4, 8, 16] do
+    let T ← `(Upsert1 $(← lista j (← `(σ))) nm t $(← lista j (← `(ρ))))
+    cs := cs.push (← `(instance {nm $(nomes "k" j)* : String} {t $(nomes "u" j)* : DType} {σ ρ : Schema} {U : Upsert1 σ nm t ρ} [Upsert1WF U] :
+      Upsert1WF ($(nome "skip" j) (U := U) : $T) := (inferInstance : Upsert1WF ($(← pula j (← `(U))) : $T))))
+  return ⟨mkNullNode cs⟩
+
+upsert1WF_passos 16
+
 class UpsertWF {σ τ ρ : Schema} (U : Upsert σ τ ρ) : Prop where
   wf : ∀ {n : Nat} {cs : Cols σ n} {ds : Cols τ n}, EachCol ColWF cs → EachCol ColWF ds → EachCol ColWF (U.cols cs ds)
 
@@ -229,10 +246,34 @@ theorem colWF_constText (s : String) (n : Nat) (h : n * 8 < USize.size) (T : Nat
 theorem dfWF_unpivot {σ κ ρ : Schema} {u : DType} {df : DataFrame σ} (hd : DfWF df) (on index : List String) (variableName valueName : String) [P : Project σ index κ]
     [U : UnpivotOn σ on u] [S : SAppend κ [(variableName, .utf8), (valueName, u)] ρ] [WP : ProjectWF P] [WU : UnpivotOnWF U] [WS : SAppendWF S] (h : ρ.Distinct) :
     DfWF (df.unpivot on index variableName valueName h) := by
+  have hp : ∀ (s : String) (n : Nat) (h : n * 8 < USize.size), ∀ p ∈ Column.constPieces s n h, ColWF .utf8 p.1 p.2 := by
+    intro s n h p hp
+    rcases List.mem_append.1 hp with hp | hp
+    · rw [(List.mem_replicate.1 hp).2]
+      exact colWF_constText s (min 1024 n) (by omega) 1
+    · rw [List.mem_singleton.1 hp]
+      exact colWF_constText s (n % min 1024 n) (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right 8 (Nat.mod_le ..)) h) 1
+  have hu := WU.wf hd
   unfold DataFrame.unpivot
-  refine dfWF_concat fun d hd' => ?_
-  obtain ⟨c, hc, rfl⟩ := List.mem_map.1 hd'
-  exact WS.wf (WP.wf hd) ⟨colWF_constText .., WU.wf hd c hc, trivial⟩
+  simp only
+  generalize U.cols df.cols = cs at hu
+  split
+  · rename_i c
+    exact WS.wf (WP.wf hd) ⟨colWF_cat _ (hp _ _ _), hu c (by simp), trivial⟩
+  · have e : ∀ (m : Nat) (h : m * 8 < USize.size) (par : Bool), EachCol ColWF (Cols.unpivotCat (S := S) cs (P.cols df.cols) df.small m h par) := by
+      intro m h par
+      have k1 : EachCol ColWF (Cols.cat (cs.map fun _ => ⟨df.nrows, P.cols df.cols⟩) m h par) := colsWF_cat h par fun p hq => by
+        obtain ⟨_, _, rfl⟩ := List.mem_map.1 hq; exact WP.wf hd
+      have k2 : ColWF .utf8 m (Column.cat (cs.flatMap fun c => Column.constPieces c.1 df.nrows df.small) m h) := colWF_cat h fun p hq => by
+        obtain ⟨c, _, hq⟩ := List.mem_flatMap.1 hq; exact hp _ _ _ p hq
+      have k3 : ColWF u m (Column.cat (cs.map fun c => ⟨df.nrows, c.2⟩) m h) := colWF_cat h fun p hq => by
+        obtain ⟨c, hc, rfl⟩ := List.mem_map.1 hq; exact hu c hc
+      have k4 : ∀ (x : Column .utf8 m) (y : Column u m), ColWF .utf8 m x → ColWF u m y →
+          EachCol ColWF (Cols.cons variableName x (.cons valueName y .nil)) := fun _ _ a b => ⟨a, b, trivial⟩
+      have k := WS.wf k1 (k4 _ _ k2 k3)
+      unfold Cols.unpivotCat
+      split <;> exact k
+    exact e ..
 
 /-! ## Junções -/
 
@@ -782,5 +823,12 @@ example (a : DataFrame [("g", .utf8), ("x", .float64)]) :
 example (a : DataFrame [("id", .int64), ("nome", .utf8)]) (ha : DfWF a) :
     DfWF ((a.withColumns sel![p := ((col "nome").str.stripChars).str.toUppercase, q := (col "nome").str.replace "a" "bc", r := (col "nome").str.head 3]).withWindows
       sel![m := (col "nome").cumMax, f := (col "q").forwardFill]) := dfWF_withWindows (dfWF_withColumns ha (by text_wf)) (by text_wf)
+
+-- 19 colunas e 8 novas
+example (a : DataFrame [
+  ("c00", .int64), ("c01", .float64), ("c02", .utf8), ("c03", .int64), ("c04", .float64), ("c05", .utf8), ("c06", .int64),
+  ("c07", .float64), ("c08", .utf8), ("c09", .int64), ("c10", .float64), ("c11", .utf8), ("c12", .int64), ("c13", .float64),
+  ("c14", .utf8), ("c15", .int64), ("c16", .float64), ("c17", .utf8), ("c18", .int64)]) (ha : DfWF a) :
+    DfWF (a.withColumns sel![n0 := (col "c02").str.head 0, n1 := (col "c02").str.head 1, n2 := (col "c02").str.head 2, n3 := (col "c02").str.head 3, n4 := (col "c02").str.head 4, n5 := (col "c02").str.head 5, n6 := (col "c02").str.head 6, n7 := (col "c02").str.head 7]) := dfWF_withColumns ha (by text_wf)
 
 end Tabulean.Parquet

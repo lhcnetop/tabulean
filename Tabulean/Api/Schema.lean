@@ -71,6 +71,52 @@ instance Upsert1.nil {nm : String} {t : DType} : Upsert1 [] nm t [(nm, t)] where
   src := .inr
   src_spec _ _ _ := rfl
 
+/-! ### Passos maiores
+
+A busca de instâncias do Lean desiste de uma solução com 128 instâncias ou mais (`synthInstance.maxSize`). Com uma
+instância por coluna pulada, 8 colunas novas numa tabela de 19 já passavam disso. `upsert1_passos 16` declara, só compondo
+`replace` e `skip`:
+
+* `Upsert1.replace2` … `replace16`: a coluna está na posição 2 … 16;
+* `Upsert1.skip2`, `skip4`, `skip8` e `skip16`: pulam várias colunas de uma vez.
+
+A ordem em que são tentadas dá o mesmo resultado de antes: primeiro a posição mais próxima do começo, e só se pula quando o
+nome não está em nenhuma das 16 primeiras. -/
+
+namespace Upsert1.Passos
+open Lean
+
+def nomes (p : String) (j : Nat) : Array Ident := (Array.range j).map fun i => mkIdent (.mkSimple s!"{p}{i}")
+
+/-- `(k0, u0) :: … :: (kj, uj) :: s` -/
+def lista (j : Nat) (s : Term) : MacroM Term :=
+  ((nomes "k" j).zip (nomes "u" j)).foldrM (fun (k, u) s => `(($k, $u) :: $s)) s
+
+/-- `Upsert1.skip`, `j` vezes, em volta de `U`. -/
+def pula (j : Nat) (U : Term) : MacroM Term := (List.range j).foldlM (fun U _ => `(Upsert1.skip (U := $U))) U
+
+def nome (p : String) (j : Nat) : Ident := mkIdent (`Upsert1 ++ .mkSimple s!"{p}{j}")
+
+end Upsert1.Passos
+
+open Lean Upsert1.Passos in
+/-- Declara as instâncias de vários passos de `Upsert1`, até `m` colunas. -/
+local macro "upsert1_passos " m:num : command => do
+  let mut cs : Array Command := #[]
+  let U := mkIdent `U
+  for j in List.range m.getNat do
+    if j > 0 then
+      cs := cs.push (← `(instance (priority := $(quote (10000 - j))) $(nome "replace" (j + 1)):ident
+        {nm $(nomes "k" j)* : String} {t u $(nomes "u" j)* : DType} {σ : Schema} :
+        Upsert1 $(← lista j (← `((nm, u) :: σ))) nm t $(← lista j (← `((nm, t) :: σ))) := $(← pula j (← `(Upsert1.replace)))))
+  for j in [2, 4, 8, 16] do
+    cs := cs.push (← `(instance (priority := $(quote (1000 + j))) $(nome "skip" j):ident
+      {nm $(nomes "k" j)* : String} {t $(nomes "u" j)* : DType} {σ ρ : Schema} [$U:ident : Upsert1 σ nm t ρ] :
+      Upsert1 $(← lista j (← `(σ))) nm t $(← lista j (← `(ρ))) := $(← pula j U)))
+  return ⟨mkNullNode cs⟩
+
+upsert1_passos 16
+
 /-! ## `Upsert σ τ ρ`: `with_columns` (todas as colunas de `τ`, em ordem) -/
 
 class Upsert (σ τ : Schema) (ρ : outParam Schema) where
