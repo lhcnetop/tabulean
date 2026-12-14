@@ -1,4 +1,4 @@
-import Tabulean.Api.AggFast
+import Tabulean.Api.AggGroup
 import Tabulean.Compute.WholeAgg
 
 /-! # `agg` no frame todo, com prova
@@ -6,8 +6,9 @@ import Tabulean.Compute.WholeAgg
 `AggExpr.whole` calcula uma agregação sobre todas as linhas. As do kernel (`sum`, `min`, `max`,
 `mean` de `float64`, `count`, `null_count`, `len`) usam `GAgg.whole` sobre a coluna e
 `Bitmap.ones` para os não nulos; o par é o mesmo da especificação do `group_by` com um grupo só,
-então `Kern.ok` dá o resultado. `mean` de inteiros e `std` dobram a coluna em sequência (`Direct`). As
-outras (`n_unique`, `first`, …) aplicam a definição à lista de valores da coluna, sem montar linhas.
+então `Kern.ok` dá o resultado. `mean` de inteiros e `std` dobram a coluna em sequência (`Direct`). `first`
+e `last` leem uma linha e `n_unique` conta as 1ªs ocorrências, por hash (`PerGroup.whole`). As outras aplicam
+a definição à lista de valores da coluna, sem montar linhas.
 
 `Aggs.whole` aproveita o passe de uma coluna para as agregações seguintes sobre ela (`findPass`). -/
 
@@ -48,6 +49,71 @@ theorem Column.wholeWith_eq (v : Column t n) (op : Op) (vx : Fin n → UInt64) (
   cases h : v.valid with
   | none => exact whole_eq op _ vx _ (fun i => by simp [Column.validAt, h]) T
   | some b => exact whole_eq op _ vx _ (fun i => by simp [Column.validAt, h]) T
+
+theorem length_distinct_map {α β : Type} [BEq α] [BEq β] (g : α → β) (hg : ∀ a b, (a == b) = (g a == g b)) (xs : List α) :
+    (distinct (xs.map g)).length = (distinct xs).length := by
+  have key : ∀ acc : List α, (xs.map g).foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) (acc.map g) =
+      (xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) acc).map g := by
+    induction xs with
+    | nil => intro acc; rfl
+    | cons x xs ih =>
+      intro acc
+      have hc : (acc.map g).contains (g x) = acc.contains x := by
+        rw [List.contains_eq_any_beq, List.contains_eq_any_beq, List.any_map]
+        congr 1; funext a; exact (hg _ _).symm
+      rw [List.map_cons, List.foldl_cons, List.foldl_cons, ← ih, hc]
+      split
+      · rfl
+      · rw [List.map_append]; rfl
+  have := congrArg List.length (key [])
+  rwa [List.length_map] at this
+
+/-- Linha de uma coluna só. -/
+def oneRow (a : Option t.Val) : Row [("v", t)] := (a, ())
+
+/-- `first`, `last` e `n_unique` de uma coluna inteira. -/
+def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) (T : Nat) :
+    {u : DType} → {f : List (Option t.Val × Nat) → Option u.Val} → PerGroup f → Option { r : Option u.Val // r = f v.posVals }
+  | _, _, .first => some ⟨if h : 0 < n then v.get ⟨0, h⟩ else none, by
+      unfold Column.posVals
+      split
+      · rename_i h
+        show _ = ((List.finRange n).map fun i => (v.get i, i.val)).head?.bind _
+        rw [List.head?_map, List.head?_eq_getElem?, List.getElem?_eq_getElem (by simpa using h)]; simp
+      · have : n = 0 := by omega
+        subst this; rfl⟩
+  | _, _, .last => some ⟨if h : 0 < n then v.get ⟨n - 1, by omega⟩ else none, by
+      unfold Column.posVals
+      split
+      · rename_i h
+        show _ = ((List.finRange n).map fun i => (v.get i, i.val)).getLast?.bind _
+        rw [List.getLast?_map, List.getLast?_eq_getElem?, List.getElem?_eq_getElem (by rw [List.length_finRange]; omega)]; simp
+      · have : n = 0 := by omega
+        subst this; rfl⟩
+  | _, _, .nUnique =>
+    let cs : Cols [("v", t)] n := .cons "v" v .nil
+    some ⟨some (Int64.ofNat (firstRows cs h T).size), by
+      have e := congrArg List.length (distinct_firstRows cs h (by omega) T)
+      rw [List.length_map, Array.length_toList] at e
+      have h1 : (List.finRange n).map cs.row = ((List.finRange n).map v.get).map oneRow := by rw [List.map_map]; rfl
+      have h2 : v.posVals.map (·.1) = (List.finRange n).map v.get := by rw [Column.posVals, List.map_map]; rfl
+      rw [h1, length_distinct_map oneRow (fun a b => (Bool.and_true _).symm), ← h2] at e
+      exact congrArg (fun k => some (Int64.ofNat k)) e⟩
+  | _, _, .moments .. => none
+  | _, _, .quant q m conv hf =>
+    let p := Parts.one n h
+    match p.quantCol q m (conv.run h v) h h31 T with
+    | none => none
+    | some ⟨r, hr⟩ => some ⟨r.get ⟨0, Nat.one_pos⟩, by
+        rw [hr, hf]
+        refine congrArg (Quant.quantL q m) ?_
+        have e : p.rowsOf 0 = List.finRange n := by
+          unfold Parts.rowsOf
+          rw [List.filter_eq_self]
+          intro i _
+          simp [p, Parts.one, Parts.g]
+        show (p.rowsOf 0).filterMap _ = _
+        rw [e]; exact filterMap_toF conv h v _⟩
 
 theorem KernIn.serves_self (a : KernIn t) : a.serves a = true := by
   cases a <;> simp [KernIn.serves]
@@ -161,7 +227,9 @@ def AggExpr.whole (hn : df.nrows < 2 ^ 31) (T : Nat) {u : DType} (a : AggExpr σ
   match a.kern with
   | none => match a.direct with
    | some d => (ps, ⟨d.run (a.e.evalCol df), (d.ok _).trans (congrArg a.f (posVals_evalCol df a.e))⟩)
-   | none =>
+   | none => match a.group.bind (PerGroup.whole (a.e.evalCol df) df.small hn T) with
+    | some r => (ps, ⟨r.1, r.2.trans (congrArg a.f (posVals_evalCol df a.e))⟩)
+    | none =>
     let ev := a.e.evalFn df
     (ps, ⟨a.f ((List.finRange df.nrows).map fun i => (ev i, i.val)), by
       rw [AggExpr.eval, zipIdx_toRows, List.map_map]
