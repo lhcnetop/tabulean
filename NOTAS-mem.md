@@ -288,20 +288,42 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 
 * Inteiros: o valor com `2^63` somado fica na ordem sem sinal, e o kernel guarda o maior. O mínimo
   guarda os bits invertidos, então o par zero serve de vazio nos dois casos.
-* `float64`: a definição usa o `<` de IEEE em sequência. Um `NaN` no começo do grupo fica até o fim;
-  um `NaN` depois é ignorado; entre `-0.0` e `0.0` fica o primeiro. Um bloco não sabe se começa o
-  grupo, então guarda o melhor valor que não é `NaN` e se o primeiro era `NaN`. Com isso a fusão é
-  associativa (`pickF_assoc`, com a ordem de `Float` tirada do modelo lógico do Lean).
-* A tabela de `min`/`max` de `float64` não conta os não nulos: `count` da mesma coluna faz outra passada.
+* `float64`: a ordem é a do polars (`Proof/FloatOrder.lean`), com `NaN` pior que qualquer valor tanto
+  no `min` quanto no `max`; entre `-0.0` e `0.0` fica o primeiro. É uma ordem fraca, então escolher o
+  melhor é associativo (`pickF_assoc`). O par guarda os bits invertidos: o zero inicial é um `NaN`,
+  que perde de todos, e a 2ª palavra conta os não nulos como nas outras operações.
 
 Mesma medição provisória da seção anterior, em ms:
 
 | agregação | grupos | antes | 1 thread | 16 threads |
 |---|---:|---:|---:|---:|
 | `max` de `int64` | 265 | 88 | 6,4 | 0,9 |
-| `max` de `float64` (com nulos) | 265 | 113 | 8,6 | 1,1 |
+| `max` de `float64` (com nulos) | 265 | 113 | 8,0 | 1,0 |
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
-| `max` de `float64` (com nulos) | 125 mil | 242 | 55 | 33 |
+| `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
+
+## `sort` da API: radix com a permutação conferida
+
+`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
+de `Compute/Sort.lean` e, depois, confere numa passada linear que cada linha está estritamente antes da
+seguinte, com a posição original como desempate. Nada se supõe sobre o radix: `n` posições em ordem
+estrita são distintas, logo são a permutação estável, que é única (`ofFn_eq_mergeSort`, `checkPerm_spec`).
+Se a conferência falhasse, o `sort` cairia no merge sort (`sortMerge`). O enunciado de `toRows_sort` não mudou.
+
+A conferência percorre uma chave por vez, com um bitmap dos pares ainda empatados, para cada laço ser
+especializado no tipo. Uma closure por linha custava mais com 16 tarefas do que com uma (86 contra 37 ms):
+os contadores de referência são atômicos e disputados.
+
+1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
+
+| chaves | antes | 1 tarefa | 16 tarefas | polars, 1 thread | polars, 16 |
+|---|---|---|---|---|---|
+| `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
+| `int64` | 1181 | 38 | 23 | 26 | 6 |
+| `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
+| `utf8` (ainda merge sort) | 2554 | 2532 | 2562 | 161 | 19 |
+
+Só a conferência e a cópia das colunas são paralelas; o radix é em série.
 
 ## `group_by` com várias chaves e com texto
 
@@ -330,9 +352,8 @@ Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
 
 ## Dívidas de prova
 
-1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
-   permutação ordenada e estável e usar `List.Perm.eq_of_pairwise` (unicidade da ordenação
-   estável, já no core) para igualar a `sortBy` (fora o caso NaN).
+1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
+   permutação em tempo de execução (acima).
 2. `GroupIdx` (hash/endereçamento direto, fusão paralela) e agregações por grupo ≠ teorema.
    Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
 3. Join (`innerJoin`/`leftJoin`) ≠ teorema. Especificação: `joinSpec` (compreensão de

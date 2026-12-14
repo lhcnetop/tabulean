@@ -6,6 +6,7 @@ contra a leitura completa, em arquivos dados e regravados em row groups pequenos
 de consultas, comparação com o pyarrow (feita por `Tests/parquet_seletivo.py`).
 
 uso: parquet-seletivo [arquivo.parquet]...           casos internos e leitura seletiva = completa
+     parquet-seletivo --tipos arquivo.parquet        por coluna: tipo e checksum, ou o erro da recusa
      parquet-seletivo --consultas consultas.txt      uma consulta por linha, campos separados por TAB:
                                                      arquivo, colunas (vírgula), coluna do filtro, operador, valor
 Para cada linha de consultas sai `blocos lidos/total`, o número de linhas e os checksums por coluna das linhas
@@ -16,9 +17,9 @@ filtradas (mesma fórmula de `scripts/taxi_ref.py`). -/
 abbrev V : Schema := [("id", .int64), ("fare", .float64)]
 def fareIx : Idx V .float64 := .there .here
 
--- `fare > 100`: decisão e filtro
+-- `fare > 100`: decisão e filtro, com o `>` da API (NaN é maior que 100)
 def keepFare (g : GroupStats V) : Bool := (g.col "fare").mayGt 100.0
-def passFare (r : Row V) : Bool := (r.getIdx fareIx).any fun v => decide (100.0 < v)
+def passFare (r : Row V) : Bool := (r.getIdx fareIx).any fun v => OrdT.lt (t := .float64) 100.0 v
 
 theorem safeFare : Safe keepFare passFare := safe_gt fareIx 100.0
 
@@ -176,6 +177,21 @@ def unit : List (String × Bool) :=
     ("+0 no min não exclui -0", let p := statBounds .float64 { min := some (f64 0.0), max := some (f64 1) }
       (ColStats.mk (t := .float64) none p.1 p.2).mayEq (-0.0)),
     ("== NaN nunca pula", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayEq (0.0/0.0)),
+    -- NaN é maior que tudo e a estatística não o mostra: o máximo não serve para pular em `>` e `≥`
+    ("float: > acima do máximo lê", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGt 5.0),
+    ("float: >= acima do máximo lê", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGe 5.0),
+    ("float32: > e >= acima do máximo leem",
+      let s := ColStats.mk (t := .float32) (some 0) (some 1.0) (some 2.0); s.mayGt 5.0 && s.mayGe 5.0),
+    ("float: nada é > NaN", !(ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGt (0.0/0.0)),
+    ("float: >= NaN lê", (ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0)).mayGe (0.0/0.0)),
+    ("float: < NaN e <= NaN leem",
+      let s := ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0); s.mayLt (0.0/0.0) && s.mayLe (0.0/0.0)),
+    ("float: == acima do máximo ou abaixo do mínimo pula",
+      let s := ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0); !s.mayEq 5.0 && !s.mayEq 0.5 && s.mayEq 2.0),
+    ("float: < e <= abaixo do mínimo pulam",
+      let s := ColStats.mk (t := .float64) (some 0) (some 1.0) (some 2.0); !s.mayLt 1.0 && !s.mayLe 0.5 && s.mayLe 1.0),
+    ("int64: > e >= acima do máximo pulam",
+      let s := ColStats.mk (t := .int64) (some 0) (some 1) (some 2); !s.mayGt 2 && !s.mayGe 3 && s.mayGe 2),
     ("utf8 cortado no meio de um caractere", none2 (statBounds .utf8 { min := some "ma".toUTF8, max := some ("maç".toUTF8.extract 0 3) })),
     ("utf8 truncado em fronteira vale como limite", (statBounds .utf8 { min := some "ab".toUTF8, max := some "b".toUTF8 }).2 == some "b"),
     ("bool inválido", none2 (statBounds .bool { min := some ⟨#[2]⟩, max := some ⟨#[1]⟩ })),
@@ -183,11 +199,95 @@ def unit : List (String × Bool) :=
       let r := rawStats (.struct #[(12, .struct #[(1, .bin (b64 9)), (2, .bin (b64 1)), (3, .int 4)])])
       r.min.isNone && r.max.isNone && r.nullCount == some 4) ]
 
+/-! ## Tipos aceitos e recusados -/
+
+/-- Anotações, antigas e novas, com o tipo esperado (`none` = recusa). -/
+def tipos : List (String × Bool) :=
+  let ty (phys : Nat) (conv : Option Nat) (logical : Option Thrift.Val := none) : Option DType :=
+    ({ name := "x", phys, rep := 1, conv, logical, nested := false } : Leaf).dtype?
+  let st (fs : Array (Nat × Thrift.Val)) : Thrift.Val := .struct fs
+  let un (k : Nat) (fs : Array (Nat × Thrift.Val) := #[]) : Option Thrift.Val := some (st #[(k, st fs)])
+  let unit (u : Nat) : Array (Nat × Thrift.Val) := #[(1, .bool true), (2, st #[(u, st #[])])]
+  let int (b : Int) (s : Bool) : Array (Nat × Thrift.Val) := #[(1, .int b), (2, .bool s)]
+  -- sem anotação
+  let fisicos : List (Nat × Option DType) := [(0, some .bool), (1, some .int32), (2, some .int64), (3, none),
+    (4, some .float32), (5, some .float64), (6, some .utf8), (7, none)]
+  let r (b : Bool) (t : DType) : Option DType := if b then some t else none
+  fisicos.map (fun (p, t) => (s!"físico {p}", ty p none == t)) ++
+  -- antigas em INT32, INT64 e BYTE_ARRAY: tudo o que não está na lista é recusado
+  (List.range 30).flatMap (fun c =>
+    [(s!"INT32 convertido {c}", ty 1 (some c) == r ([11, 12, 15, 16, 17, 18].contains c) .int32),
+     (s!"INT64 convertido {c}", ty 2 (some c) ==
+       if c == 10 then some .timestamp else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
+     (s!"BYTE_ARRAY convertido {c}", ty 6 (some c) == r ([0, 4, 19].contains c) .utf8),
+     (s!"DOUBLE convertido {c}", ty 5 (some c) == none)]) ++
+  -- novas
+  ((List.range 30).filter fun k => k != 8 && k != 10).flatMap (fun k =>
+    [(s!"INT32 lógico {k}", ty 1 none (un k) == r (k == 11) .int32),
+     (s!"INT64 lógico {k}", ty 2 none (un k) == r (k == 11) .int64),
+     (s!"BYTE_ARRAY lógico {k}", ty 6 none (un k) == r ([1, 4, 11, 12].contains k) .utf8)]) ++
+  [ ("timestamp ms", ty 2 none (un 8 (unit 1)) == none),
+    ("timestamp us", ty 2 none (un 8 (unit 2)) == some .timestamp),
+    ("timestamp ns", ty 2 none (un 8 (unit 3)) == none),
+    ("timestamp sem unidade", ty 2 none (un 8) == none),
+    ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == none),
+    ("lógico vazio", ty 2 none (some (st #[])) == none),
+    ("uint32 em INT32", ty 1 none (un 10 (int 32 false)) == none),
+    ("uint16 em INT32", ty 1 none (un 10 (int 16 false)) == some .int32),
+    ("int8 em INT32", ty 1 none (un 10 (int 8 true)) == some .int32),
+    ("uint64 em INT64", ty 2 none (un 10 (int 64 false)) == none),
+    ("int64 em INT64", ty 2 none (un 10 (int 64 true)) == some .int64),
+    ("inteiro sem sinal declarado", ty 1 none (un 10 #[(1, .int 32)]) == none) ]
+
+/-- Lê cada coluna com o tipo que o leitor diz. Se ele a recusa, a recusa vale para qualquer tipo pedido, em toda
+forma de leitura, com a mesma mensagem, e `parquet_schema%` a deixa de fora com aviso. -/
+def runTipos (bs : ByteArray) : Except String (List String) := do
+  let fm ← readFooter bs
+  let (sch, _) := schemaOfMeta fm
+  fm.leaves.toList.mapM fun l => do
+    let avisada := (skippedColumns fm).any (·.startsWith s!"{l.name} (")
+    match l.dtype? with
+    | some t =>
+      if avisada || !sch.contains (l.name, t) then throw s!"{l.name}: parquet_schema% não confere"
+      let df ← readBytes [(l.name, t)] bs
+      pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
+    | none =>
+      if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
+      let errs := [DType.bool, .int32, .int64, .float64, .utf8, .float32, .timestamp].flatMap fun t =>
+        let σ : Schema := [(l.name, t)]
+        let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
+        [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),
+          e (readChunksWhereBytes σ bs fun _ => true), e (readChunksWhereBytes σ bs fun _ => false)]
+      pure s!"{l.name}\tRECUSA\t{" / ".intercalate errs.eraseDups}"
+
+/-- Cinco row groups de 8 linhas, quatro deles com um NaN que a estatística não mostra. `fare > 100` fica
+só com os NaN, e todo filtro de `selfCheck` (que usa NaN como literal nas linhas 0 e 20) bate com a leitura completa. -/
+def arquivoComNaN : Except String Bool := do
+  let fare : Column .float64 40 := Column.ofFn 40 (fun i => some (if i.val % 10 == 0 then 0.0/0.0 else i.val.toFloat))
+    (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+  let id : Column .int64 40 := Column.ofFn 40 (fun i => some (Int64.ofNat i.val)) (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+  let df : DataFrame V := { nrows := 40, cols := .cons "id" id (.cons "fare" fare .nil), small := Nat.lt_of_lt_of_le (by decide) USize.le_size }
+  let bs ← writeBytes df { rowGroupRows := 8 }
+  let st ← fileStats V bs
+  let sel ← readChunksWhereBytes V bs keepFare
+  let (_, pulou, falhas) ← selfCheck V bs
+  let limites := st.size == 5 && st.all fun g => (g.col "fare" (t := .float64)).hi.isSome
+  pure (limites && ((chunkRows sel).filter passFare).length == 4 && pulou > 0 && falhas == 0)
+
 def main (args : List String) : IO UInt32 := do
   let mut bad := 0
-  for (nm, ok) in unit do
+  match arquivoComNaN with
+  | .ok true => pure ()
+  | .ok false => IO.println "FALHOU arquivo com NaN"; bad := bad + 1
+  | .error e => IO.println s!"FALHOU arquivo com NaN: {e}"; bad := bad + 1
+  for (nm, ok) in unit ++ tipos do
     if !ok then IO.println s!"FALHOU {nm}"; bad := bad + 1
-  IO.println s!"casos internos: {unit.length}, falhas: {bad}"
+  IO.println s!"casos internos: {unit.length + tipos.length}, falhas: {bad}"
+  if let ["--tipos", path] := args then
+    match runTipos (← IO.FS.readBinFile path) with
+    | .ok ls => for l in ls do IO.println l
+    | .error e => IO.println s!"FALHOU {e}"
+    return if bad == 0 then 0 else 1
   if let ["--consultas", qs] := args then
     for line in (← IO.FS.lines qs) do
       let [path, cols, fcol, op, v] := line.splitOn "\t" | IO.eprintln s!"linha inválida: {line}"; return 2

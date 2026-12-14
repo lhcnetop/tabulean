@@ -228,17 +228,20 @@ theorem chunksUsize_eq {o : WriteOpts} {cols : Array RawCol} (hd : o.dictionary 
   obtain ⟨w, src, h⟩ := hv c hc'
   exact (encodeChunk_limits hd hc h a b).1
 
-/-- Os limites que `readFooter_writeRaw` pede saem de `Writable`. -/
-theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : Writable df o) :
+/-- Os limites que `readFooter_writeRaw` pede, para colunas de largura fixa com ou sem nulos. -/
+theorem footerFits_of_fixed {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hdict : o.dictionary = false)
+    (hcodec : o.codec = .uncompressed) (hvals : ∀ c ∈ rawList df.cols, ∃ w src, c.vals = .fixed w src)
+    (hncols : σ.length + 1 < 2 ^ 64) (hname : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (hfooter : footerSize df o < 2 ^ 32)
+    (hfile : fileSize df o < USize.size) :
     FooterFits (rawCols df.cols #[]) df.nrows o := by
   have hl : (rawCols df.cols #[]).toList = rawList df.cols := by rw [rawCols_eq]; simp
   have hnm := rawList_names df.cols
   have hu := usize_le
   have hsm := df.small
-  have hf := h.file
+  have hf := hfile
   unfold fileSize footerSize at hf
   have hv : ∀ c ∈ (rawCols df.cols #[]).toList, ∃ w src, c.vals = .fixed w src := by
-    rw [hl]; exact dense_vals _ h.cols
+    rw [hl]; exact hvals
   obtain ⟨g1, g2⟩ := pageBounds_spec (pr := max 8 (o.rowGroupRows / 8 * 8)) (by omega) 0 df.nrows
   have hgs : (groupsOf df.nrows o).size ≤ df.nrows := by
     have := length_le_sum ((pageBounds (max 8 (o.rowGroupRows / 8 * 8)) 0 df.nrows).toList.map fun x => x.2 - x.1) (by
@@ -247,15 +250,15 @@ theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts}
       have := (g2 y hy).1; omega)
     rw [g1] at this
     simpa [groupsOf] using this
-  refine ⟨?_, ?_, by omega, ⟨by omega, fun x hx => by have := (g2 x hx).2; omega⟩, ?_, ?_, h.footer, h.file⟩
+  refine ⟨?_, ?_, by omega, ⟨by omega, fun x hx => by have := (g2 x hx).2; omega⟩, ?_, ?_, hfooter, hfile⟩
   · have : (rawCols df.cols #[]).size = σ.length := by
       rw [← Array.length_toList, hl, ← List.length_map (f := (·.name)), hnm, List.length_map]
-    rw [this]; exact h.ncols
+    rw [this]; exact hncols
   · intro c hc
     rw [hl] at hc
     have : c.name ∈ σ.map Prod.fst := by rw [← hnm]; exact List.mem_map_of_mem hc
     obtain ⟨p, hp, e⟩ := List.mem_map.1 this
-    rw [← e]; exact h.nameSize p hp
+    rw [← e]; exact hname p hp
   · intro x hx
     have hle : chunksSize ((rawCols df.cols #[]).zip x.2).toList ≤
         groupsSize (rawCols df.cols #[]) (layoutOf (rawCols df.cols #[]) df.nrows o) := by
@@ -263,15 +266,20 @@ theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts}
       exact le_sum_of_mem (List.mem_map_of_mem (f := fun x : (Nat × Nat) × Array ChunkOut =>
         chunksSize ((rawCols df.cols #[]).zip x.2).toList) hx)
     obtain ⟨y, _, rfl⟩ := List.mem_map.1 hx
-    rw [chunksUsize_eq h.dictionary h.codec hv]
+    rw [chunksUsize_eq hdict hcodec hv]
     dsimp only at hle; omega
   · intro x hx c hc
     obtain ⟨w, src, e⟩ := hv c hc
-    obtain ⟨_, nulls, mm, m1, m2, m3⟩ := encodeChunk_limits h.dictionary h.codec e x.1 x.2
+    obtain ⟨_, nulls, mm, m1, m2, m3⟩ := encodeChunk_limits hdict hcodec e x.1 x.2
     have := (g2 x hx).2
-    refine chunkOK_plain h.dictionary c x.1 x.2 (by omega) ?_
+    refine chunkOK_plain hdict c x.1 x.2 (by omega) ?_
     rw [m3]
     exact wf_statsW (by omega) (fun x he => by have := m2 x he; omega)
+
+/-- Os limites que `readFooter_writeRaw` pede saem de `Writable`. -/
+theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : Writable df o) :
+    FooterFits (rawCols df.cols #[]) df.nrows o :=
+  footerFits_of_fixed h.dictionary h.codec (dense_vals _ h.cols) h.ncols h.nameSize h.footer h.file
 
 /-! ## Ida e volta -/
 
