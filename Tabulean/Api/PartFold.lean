@@ -1,0 +1,155 @@
+import Tabulean.Api.Partition
+
+/-! # Dobra por partição, em paralelo e na ordem das linhas
+
+`Parts.foldP` dobra as linhas de cada partição, em ordem, a partir do mesmo estado inicial. Serve para
+acumular em ponto flutuante quando a definição é uma soma em sequência (`mean` de inteiros, `std`):
+dividir as linhas em blocos mudaria o arredondamento. O trabalho se divide pelas partições: com `2^k`
+tarefas, cada uma lê o número de todas as linhas e acumula só as das partições que são suas, as de
+resto `t` por `2^k`. -/
+
+namespace Tabulean
+namespace Parts
+variable {n : Nat} {α : Type} [Word α]
+
+/-- Linhas da partição `k`, em ordem. -/
+def rowsOf (p : Parts n) (k : Nat) : List (Fin n) := (List.finRange n).filter (p.g · == k)
+
+/-- O estado da partição `k` depois das primeiras `m` linhas. -/
+def upTo (p : Parts n) (step : α → Fin n → α) (init : α) (m k : Nat) : α :=
+  (((List.finRange n).take m).filter (p.g · == k)).foldl step init
+
+omit [Word α] in
+theorem upTo_succ (p : Parts n) (step : α → Fin n → α) (init : α) (i : Fin n) (k : Nat) :
+    p.upTo step init (i.val + 1) k = if p.g i = k then step (p.upTo step init i.val k) i else p.upTo step init i.val k := by
+  unfold upTo
+  rw [List.take_add_one, List.getElem?_eq_getElem (by simp : i.val < (List.finRange n).length), List.filter_append, List.foldl_append]
+  by_cases h : p.g i = k <;> simp [h]
+
+/-- Parte `t` de `2^sh`: a partição `g` é dela se `g % 2^sh = t`, e mora na posição `g / 2^sh`. -/
+@[specialize] def foldGo (p : Parts n) (step : α → Fin n → α) (mask t sh : UInt32) (m : Nat)
+    (hm : ∀ i, (p.gid.get i >>> sh).toNat < m) (nU : USize) (hn : nU.toNat = n) (k : USize) (st : ByteArray)
+    (hs : st.size = m * Word.width α) (hs' : st.size < USize.size) : Buf α m :=
+  if h : k < nU then
+    have hk : k.toNat < n := hn ▸ USize.lt_iff_toNat_lt.mp h
+    let g := p.gid.get ⟨k.toNat, hk⟩
+    if g &&& mask == t then
+      let q := (g >>> sh).toUSize
+      have hq : q.toNat < m := Nat.lt_of_le_of_lt (Nat.le_of_eq (UInt32.toNat_toUSize _)) (hm ⟨k.toNat, hk⟩)
+      let s := step (Word.uread st q ⟨Buf.idx_bound hs _ hq, hs'⟩) ⟨k.toNat, hk⟩
+      foldGo p step mask t sh m hm nU hn (k + 1) (Word.uwrite st q s ⟨Buf.idx_bound hs _ hq, hs'⟩)
+        (by rw [Word.uwrite_eq, Word.size_write]; exact hs) (by rw [Word.uwrite_eq, Word.size_write]; exact hs')
+    else foldGo p step mask t sh m hm nU hn (k + 1) st hs hs'
+  else ⟨st, hs, hs'⟩
+termination_by n - k.toNat
+decreasing_by all_goals (rw [usize_toNat_succ k nU h]; omega)
+
+theorem foldGo_spec (p : Parts n) (step : α → Fin n → α) (init : α) (mask t sh : UInt32) (P : Nat) (hP : 0 < P) (ht : t.toNat < P)
+    (hmask : ∀ g : UInt32, (g &&& mask).toNat = g.toNat % P) (hsh : ∀ g : UInt32, (g >>> sh).toNat = g.toNat / P) (m : Nat)
+    (hm) (nU : USize) (hn : nU.toNat = n) (k : USize) (st : ByteArray) (hs hs') (hk : k.toNat ≤ n)
+    (H : ∀ q < m, Word.read st q = p.upTo step init k.toNat (q * P + t.toNat)) (q : Fin m) :
+    (p.foldGo step mask t sh m hm nU hn k st hs hs').get q = (p.rowsOf (q.val * P + t.toNat)).foldl step init := by
+  induction k, st, hs, hs' using foldGo.induct (p := p) (step := step) (mask := mask) (t := t) (sh := sh) (m := m) (hn := hn) with
+  | hm => exact hm _
+  | case1 k st hs hs' h hk' g hg q' hq' s ih =>
+    rw [foldGo, dite_eq_left h]
+    have e1 := usize_toNat_succ k nU h
+    have hg : g.toNat % P = t.toNat := by rw [← hmask, beq_iff_eq.mp hg]
+    have eq : q'.toNat = g.toNat / P := (UInt32.toNat_toUSize _).trans (hsh g)
+    have eg : p.g ⟨k.toNat, hk'⟩ = q'.toNat * P + t.toNat := by
+      rw [eq, ← hg, Nat.mul_comm]; exact (Nat.div_add_mod _ _).symm
+    simp only [show (p.gid.get ⟨k.toNat, hk'⟩ &&& mask == t) = true from ‹_›, ite_true]
+    apply ih (by omega)
+    intro r hr
+    rw [Word.uwrite_eq, e1, p.upTo_succ step init ⟨k.toNat, hk'⟩, eg]
+    by_cases e : q'.toNat = r
+    · subst e
+      rw [ite_eq_left rfl, Word.read_write_self _ _ _ (by rw [hs]; exact Nat.mul_le_mul_right _ hr) hs', ← H _ hr]
+      exact congrArg (step · _) (Word.uread_eq ..)
+    · rw [Word.read_write_ne _ _ _ _ e, H r hr, ite_eq_right]
+      intro e'
+      exact e (Nat.eq_of_mul_eq_mul_right hP (by omega))
+  | case2 k st hs hs' h hk' g hg ih =>
+    rw [foldGo, dite_eq_left h]
+    have e1 := usize_toNat_succ k nU h
+    rw [ite_eq_right (show ¬ (p.gid.get ⟨k.toNat, hk'⟩ &&& mask == t) = true from hg)]
+    apply ih (by omega)
+    intro r hr
+    rw [e1, p.upTo_succ step init ⟨k.toNat, hk'⟩, H r hr, ite_eq_right]
+    intro e
+    apply hg
+    rw [beq_iff_eq, ← UInt32.toNat_inj, hmask]
+    show p.g ⟨k.toNat, hk'⟩ % P = _
+    rw [e, Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt ht]
+  | case3 k st hs hs' h =>
+    rw [foldGo, dite_eq_right h]
+    have e : k.toNat = n := by
+      have : ¬ k.toNat < nU.toNat := fun h' => h (USize.lt_iff_toNat_lt.mpr h')
+      omega
+    show Word.read st q.val = _
+    rw [H _ q.isLt, e]
+    unfold upTo rowsOf
+    rw [List.take_of_length_le (by simp)]
+
+/-- Tarefas de `foldP`: a maior potência de 2 até `T`, no máximo `2^10`. -/
+def foldBits (T : Nat) : Nat := min T.log2 10
+
+omit [Word α] in
+theorem toNat_shift (g : UInt32) (b : Nat) (hb : b < 32) : (g >>> UInt32.ofNat b).toNat = g.toNat / 2 ^ b := by
+  rw [UInt32.toNat_shiftRight, UInt32.toNat_ofNat_of_lt' (by show b < 2 ^ 32; omega), Nat.mod_eq_of_lt hb, Nat.shiftRight_eq_div_pow]
+
+omit [Word α] in
+theorem shift_lt (p : Parts n) (b : Nat) (hb : b ≤ 10) (i : Fin n) : (p.gid.get i >>> UInt32.ofNat b).toNat < p.ng / 2 ^ b + 1 := by
+  rw [toNat_shift _ _ (by omega)]
+  exact Nat.lt_succ_of_le (Nat.div_le_div_right (Nat.le_of_lt (p.lt i)))
+
+/-- `foldP` com `2^b` tarefas. -/
+@[inline] def foldB (p : Parts n) (step : α → Fin n → α) (init : α) (hw : Word.width α ≤ 8) (h : n * 8 < USize.size) (b : Nat) (hb : b ≤ 10) :
+    Buf α p.ng :=
+  let P := 2 ^ b
+  have hP : 0 < P := Nat.two_pow_pos b
+  let sh := UInt32.ofNat b
+  let mask := UInt32.ofNat (P - 1)
+  let m := p.ng / P + 1
+  have h1 : p.ng * Word.width α < USize.size := Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ hw) p.small
+  if h2 : m * Word.width α < USize.size then
+    let ts : Array (Task (Buf α m)) := Array.ofFn (n := P) fun t => Task.spawn fun _ =>
+      let st : Buf α m := Buf.ofFn m (fun _ => init) h2
+      p.foldGo step mask (UInt32.ofNat t.val) sh m (shift_lt p b hb) (USize.ofNat n) (toNat_ofNat_lt (by omega)) 0
+        st.bytes st.size_eq st.lt_usize
+    Buf.ofFn p.ng (fun g => (ts[g.val % P]'(by simp [ts]; exact Nat.mod_lt _ hP)).get.get
+      ⟨g.val / P, Nat.lt_succ_of_le (Nat.div_le_div_right (Nat.le_of_lt g.isLt))⟩) h1
+  else Buf.ofFn p.ng (fun g => (p.rowsOf g.val).foldl step init) h1
+
+theorem get_foldB (p : Parts n) (step : α → Fin n → α) (init : α) (hw : Word.width α ≤ 8) (h : n * 8 < USize.size) (b : Nat) (hb : b ≤ 10)
+    (g : Fin p.ng) : (p.foldB step init hw h b hb).get g = (p.rowsOf g.val).foldl step init := by
+  unfold foldB
+  simp only
+  split
+  · have hP : 0 < 2 ^ b := Nat.two_pow_pos b
+    have hP' : 2 ^ b ≤ 2 ^ 10 := Nat.pow_le_pow_right (by decide) hb
+    have ht : g.val % 2 ^ b < 2 ^ b := Nat.mod_lt _ hP
+    have et : (UInt32.ofNat (g.val % 2 ^ b)).toNat = g.val % 2 ^ b := UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega)
+    rw [Buf.get_ofFn]
+    simp only [Array.getElem_ofFn]
+    show (p.foldGo step _ _ _ _ _ _ _ _ _ _ _).get _ = _
+    rw [p.foldGo_spec step init _ _ _ (2 ^ b) hP (by rw [et]; exact ht)
+      (fun g => by
+        rw [UInt32.toNat_and, UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega), Nat.and_two_pow_sub_one_eq_mod])
+      (fun g => toNat_shift g b (by omega)) _ _ _ _ _ _ _ _ (by simp)
+      (fun q hq => by
+        rw [show ((0 : USize).toNat) = 0 by simp]
+        exact (Buf.get_ofFn _ (fun _ => init) _ ⟨q, hq⟩).trans rfl), et]
+    show (p.rowsOf (g.val / 2 ^ b * 2 ^ b + g.val % 2 ^ b)).foldl step init = _
+    rw [Nat.mul_comm, Nat.div_add_mod]
+  · rw [Buf.get_ofFn]
+
+/-- **Estado de cada partição no fim**, com até `T` tarefas. -/
+@[inline] def foldP (p : Parts n) (step : α → Fin n → α) (init : α) (hw : Word.width α ≤ 8) (h : n * 8 < USize.size) (T : Nat) :
+    Buf α p.ng := p.foldB step init hw h (foldBits T) (Nat.min_le_right ..)
+
+theorem get_foldP (p : Parts n) (step : α → Fin n → α) (init : α) (hw : Word.width α ≤ 8) (h : n * 8 < USize.size) (T : Nat)
+    (g : Fin p.ng) : (p.foldP step init hw h T).get g = (p.rowsOf g.val).foldl step init := p.get_foldB ..
+
+end Parts
+end Tabulean

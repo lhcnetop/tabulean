@@ -393,28 +393,6 @@ def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr �
           some (⟨g, none, ⟨_, _, h⟩, fun s hs => by cases hs⟩ :: tabs,
             readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [evalCol_get] using h⟩)
 
-/-- Colunas de saída de `m` grupos: dadas as tabelas, a linha `j` são os agregados do grupo `j`. -/
-def ColsReader {α : Schema} (as : Aggs σ α) : Type :=
-  { r : Tab df c → (m : Nat) → m * 8 < USize.size → Cols α m //
-    ∀ b m hm (j : Fin m) (h : j.val < (grp c).length), (r b m hm).row j = as.eval (grpRows df c j h) }
-
-/-- Todas as agregações pelo kernel; `none` se alguma não for dele. -/
-def Aggs.fast (hn : KernelFits df.nrows) (T : Nat) : {α : Schema} → (as : Aggs σ α) → List (Tab df c) →
-    Option (List (Tab df c) × ColsReader df c as)
-  | [], .nil, tabs => some (tabs, ⟨fun _ _ _ => .nil, fun _ _ _ _ _ => rfl⟩)
-  | (_, u) :: _, .cons nm a rest, tabs =>
-    match a.fast df c hn T tabs with
-    | none => none
-    | some (tabs, r) =>
-      match rest.fast hn T tabs with
-      | none => none
-      | some (tabs, rs) =>
-        some (tabs, ⟨fun b m hm => .cons nm (Column.ofFn m (fun j => r.1 b j) hm) (rs.1 b m hm),
-          fun b m hm j h => by
-            show (((Column.ofFn m (fun j => r.1 b j) hm).get j), (rs.1 b m hm).row j) = _
-            rw [Column.get_ofFn, r.2 b j h, rs.2 b m hm j h, show u.canon = id from funext u.canon_id, Option.map_id]
-            rfl⟩)
-
 end
 
 /-! ## Grupos de chaves quaisquer -/
