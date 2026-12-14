@@ -1,6 +1,5 @@
 import Tabulean.IO.ZstdSafe
-import Tabulean.Proof.ParquetSnappyRoundtrip
-import Tabulean.Proof.ParquetDictRead
+import Tabulean.Proof.ParquetSnappy
 
 /-! # ZSTD: o que `Zstd.compress` grava volta igual
 
@@ -9,6 +8,12 @@ isso; se não passou, a página foi num frame sem compressão, e a prova é sobr
 
 namespace Tabulean.IO.Zstd
 open Tabulean.Parquet Tabulean.IO.K Tabulean.Thrift
+
+theorem ext_gb {a b : ByteArray} (hs : a.size = b.size) (h : ∀ i, gb a i = gb b i) : a = b := by
+  apply ByteArray.ext_getElem hs
+  intro i h1 h2
+  have := h i
+  rwa [gb_lt h1, gb_lt h2] at this
 
 theorem size_rawHeader (n : Nat) (l : Bool) : (rawHeader n l).size = 3 := rfl
 
