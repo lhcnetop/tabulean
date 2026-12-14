@@ -34,6 +34,7 @@ First public version.
 ### Fixed
 
 - Reading Parquet could return wrong `bool` values, with no error, when a page or row group had a number of rows that is not a multiple of 8. Files written by Tabulean were not affected. ([#4](https://github.com/lhcnetop/tabulean/pull/4))
+- On 32-bit platforms, reading a Snappy block with an uncompressed stretch of more than 64 KiB would fail with an error. 64-bit platforms were not affected. ([#47](https://github.com/lhcnetop/tabulean/pull/47))
 - Parquet columns whose type the library cannot represent were read as raw numbers, with no error: the decimal `1.50` came back as `150` and the `uint32` 4000000000 as `-294967296`. They are now refused, with the column and its type in the message: decimals, `uint32`, `uint64`, dates, times, and timestamps not in microseconds. `parquet_schema%` leaves them out with a warning. ([#39](https://github.com/lhcnetop/tabulean/pull/39))
 - Float order now follows polars: NaN is equal to itself and above every other value in `<`, `<=`, `>`, `>=`, `isBetween` and `sort`, and `min` and `max` return NaN only when there is no other value. Before, `sort` gave a wrong order for a column with NaN, and `min` and `max` depended on the order of the rows. ([#36](https://github.com/lhcnetop/tabulean/pull/36))
 - Selective Parquet reading follows the same order. Filters with `>` and `>=` on float columns no longer skip row groups: NaN passes them, and Parquet statistics do not say whether a column has NaN. `<`, `<=` and `==`, and all filters on other types, still skip. ([#36](https://github.com/lhcnetop/tabulean/pull/36))
@@ -67,6 +68,8 @@ First public version.
 - Writing a dataframe to Parquet and reading it back gives the same dataframe (`readBytes_writeBytes`, `read_write`), for `int32`, `int64`, `float32`, `float64` and `timestamp` columns without nulls, written with no dictionary and no compression. The default write options use both, so they are not covered yet. ([#26](https://github.com/lhcnetop/tabulean/pull/26))
 - The reader puts the values of a written page with nulls back on their rows, with the same validity and null count (`decodeInto_page`), for fixed-width columns without dictionary or compression. ([#43](https://github.com/lhcnetop/tabulean/pull/43))
 - Fixed-width columns with nulls also come back from Parquet with the same rows (`read_write_fixed`), again with no dictionary and no compression. ([#44](https://github.com/lhcnetop/tabulean/pull/44))
+- Snappy: decompressing what Tabulean compressed gives the original bytes, for blocks of up to 2 GiB (`decompress_compress`). Files compressed by other tools are only tested. ([#47](https://github.com/lhcnetop/tabulean/pull/47))
+- The same Parquet round trip now also covers files written with Snappy (`read_write_codec`), still with no dictionary. ([#49](https://github.com/lhcnetop/tabulean/pull/49))
 
 ### Tested only
 
