@@ -1,4 +1,4 @@
-import Tabulean.Compute.Sort
+import Tabulean.Compute.SortPar
 import Tabulean.Utf8
 
 /-! # Permutação por uma chave de texto
@@ -57,13 +57,11 @@ decreasing_by
   rw [usize_toNat_succ j m h]; have := USize.lt_iff_toNat_lt.mp h; omega
 
 /-- Ordena `idx[a, b)` pelo pedaço `off`. -/
-def sortChunk (offs data idx : ByteArray) (off flip : UInt64) (a b : USize) : ByteArray :=
+def sortChunk (offs data idx : ByteArray) (off flip : UInt64) (a b : USize) (T : Nat) : ByteArray :=
   let m := b - a
   if m ≤ 1 then idx else
     let (keys, seg) := fillChunk offs data idx off flip a 0 m (zeros64 m.toNat) (zeros32 m.toNat)
-    let (mn, mx) := minMax keys 0 m 0xFFFFFFFFFFFFFFFF 0
-    if mn == mx then idx
-    else (passes 6 keys seg (zeros64 m.toNat) (zeros32 m.toNat) m mn (mx - mn) 0).copySlice 0 idx (a.toNat * 4) (m.toNat * 4)
+    (sortPairs keys seg m T).copySlice 0 idx (a.toNat * 4) (m.toNat * 4)
 
 /-- Recua `a` enquanto a linha anterior passa de `off` bytes. -/
 def longFrom (offs idx : ByteArray) (off : UInt64) : Nat → Nat
@@ -77,21 +75,21 @@ termination_by nv - b
 
 /-- Do pedaço `q - 1` até o 0. `idx` está em ordem de comprimento: crescente, com as linhas que chegam ao
 pedaço em `[p, nv)`, ou decrescente, com elas em `[0, p)`. -/
-def chunks (offs data : ByteArray) (descending : Bool) (nv : Nat) : (q p : Nat) → ByteArray → ByteArray
+def chunks (offs data : ByteArray) (descending : Bool) (nv T : Nat) : (q p : Nat) → ByteArray → ByteArray
   | 0, _, idx => idx
   | q + 1, p, idx =>
     let off := (q * 8).toUInt64
     if descending then
       let p := longTo offs idx off nv p
-      chunks offs data descending nv q p (sortChunk offs data idx off 0xFFFFFFFFFFFFFFFF 0 (USize.ofNat p))
+      chunks offs data descending nv T q p (sortChunk offs data idx off 0xFFFFFFFFFFFFFFFF 0 (USize.ofNat p) T)
     else
       let p := longFrom offs idx off p
-      chunks offs data descending nv q p (sortChunk offs data idx off 0 (USize.ofNat p) (USize.ofNat nv))
+      chunks offs data descending nv T q p (sortChunk offs data idx off 0 (USize.ofNat p) (USize.ofNat nv) T)
 
 /-- Ordena por texto as linhas `idx[0, nv)`, que já vêm em ordem de comprimento. -/
-def textOrder (offs data : ByteArray) (descending : Bool) (nv : Nat) (idx : ByteArray) : ByteArray :=
+def textOrder (offs data : ByteArray) (descending : Bool) (nv : Nat) (idx : ByteArray) (T : Nat := 1) : ByteArray :=
   if nv = 0 then idx else
     let longest := (textLen offs (rd32 idx (USize.ofNat (if descending then 0 else nv - 1))).toUSize).toNat
-    chunks offs data descending nv ((longest + 7) / 8) (if descending then 0 else nv) idx
+    chunks offs data descending nv T ((longest + 7) / 8) (if descending then 0 else nv) idx
 
 end Tabulean.Radix

@@ -206,7 +206,7 @@ theorem decodeInto_bits {p : Nat → Bool} {src pv : ByteArray} {n s e : Nat} (h
     simp only
     rw [ite_eq_right (by simp only [Bool.or_eq_true, decide_eq_true_eq, not_or]; omega)]
   rw [decodeInto_eq]
-  simp only [pageLevels, ↓reduceIte, hnv, hl, bind, Except.bind, decodeVals, hbits, pure, Except.pure]
+  simp only [pageLevels, ↓reduceIte, hnv, hl, bind, Except.bind, decodeVals, asPlain_bool, decodeValsAt, hbits, pure, Except.pure]
   by_cases hc : cnt p s (e - s) = e - s
   · have hall := cnt_all.1 hc
     obtain ⟨o1, o2⟩ := setRange_bits sb s e (by omega) (by omega)

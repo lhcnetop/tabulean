@@ -562,7 +562,7 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc, hc]
+             simp only [↓reduceIte, hnv, hl, henc, hc, asPlain_0]
              simp only [bind, Except.bind, pure, Except.pure, hlt, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
                Bool.false_eq_true, hse']
              rfl)
@@ -599,7 +599,7 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc]
+             simp only [↓reduceIte, hnv, hl, henc, asPlain_0]
              simp only [bind, Except.bind, pure, Except.pure, hlt, ↓reduceIte, width, hcb, Bool.not_true, Bool.false_eq_true]
              rfl)
       · intro i; rw [o2, z3, b2]

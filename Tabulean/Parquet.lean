@@ -4,6 +4,7 @@ import Tabulean.IO.Inflate
 import Tabulean.IO.Snappy
 import Tabulean.IO.Zstd
 import Tabulean.IO.Kernels
+import Tabulean.IO.Delta
 
 /-! Leitor Parquet (colunas planas): footer Thrift, páginas V1/V2, PLAIN e
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
@@ -351,6 +352,16 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
       pure { lb := b, ls := s + 4, le := s + 4 + dl, vb := b, vs := s + 4 + dl, ve := e }
     else pure { lb := b, ls := s, le := s, vb := b, vs := s, ve := e }
 
+/-- Converte para PLAIN os encodings que não são nem PLAIN nem dicionário: devolve a encoding a seguir e onde estão os valores
+(`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
+def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
+  match enc, t with
+  | 5, .int32 | 5, .int64 | 5, .timestamp =>
+    -- página sem valor nenhum: nem todo escritor grava o cabeçalho
+    if pres == 0 then .ok (0, .empty, 0, 0)
+    else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
+  | _, _ => .ok (enc, b, s, e)
+
 /-- Estado da coluna sendo montada (larguras fixas e bool escrevem direto no buffer final). -/
 structure ColState where
   vals : ByteArray
@@ -367,10 +378,10 @@ def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (p
   let valid := if !optional then stValid
     else if dense then IO.K.setRange stValid row (row + nv) else IO.K.orBits pv 0 stValid row nv
   let nulls := stNulls + (nv - pres)
-  let (vb, vs, ve) := (pb.vb, pb.vs, pb.ve)
+  let (enc, vb, vs, ve) ← asPlain t pg.enc pres pb.vb pb.vs pb.ve
   let vals ← match t with
   | .bool =>
-    let bits ← match pg.enc with
+    let bits ← match enc with
       | 0 => do
         if (ve - vs) * 8 < pres || ve > vb.size || vb.size ≥ USize.size then throw "página BOOLEAN truncada"
         pure (vb, vs)
@@ -387,7 +398,7 @@ def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (p
   | t =>
     let w := width t
     if w == 0 then throw "tipo não suportado"
-    match pg.enc with
+    match enc with
     | 0 =>
       if ve - vs < pres * w then throw "página PLAIN truncada"
       if dense then pure (vb.copySlice vs stVals (row * w) (nv * w) false)
