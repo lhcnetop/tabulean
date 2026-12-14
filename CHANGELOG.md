@@ -69,7 +69,7 @@ First public version.
 - `groupBy(...).agg(...)` gives the rows of its definition on every execution path, for every key type and number of threads (`toRows_agg`).
 - The parallel group-by kernel computes its list-level specification, with bit-identical sums (`build_spec`). It assumes fewer than 2^31 rows.
 - `sort` gives the same rows, sorted, for any list of keys, NaN included (`sort_pairwise`, `sort_perm`). ([#36](https://github.com/lhcnetop/tabulean/pull/36))
-- `sort` now runs on a radix sort for every key type except text, 30 to 80 times faster on one million rows. The permutation is checked at run time, and the result is proved equal to the stable merge sort, for any number of threads (`checkPerm_spec`, `toRows_sort`). ([#45](https://github.com/lhcnetop/tabulean/pull/45))
+- `sort` now runs on a radix sort for every key type, 30 to 80 times faster on one million rows, and about 6 times with text keys. The permutation is checked at run time, and the result is proved equal to the stable merge sort, for any number of threads (`checkPerm_spec`, `toRows_sort`). ([#45](https://github.com/lhcnetop/tabulean/pull/45), [#67](https://github.com/lhcnetop/tabulean/pull/67))
 - `join`, `semiJoin` and `antiJoin` by hash give the rows of their definition, for every key type and number of threads (`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`). ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - `unique` and `valueCounts` by hash give the rows of their definition (`toRows_unique`, `toRows_valueCounts`). ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `concat` gives the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`). Writing does not fail when column names are distinct (`writeBytes_eq`). ([#9](https://github.com/lhcnetop/tabulean/pull/9))
@@ -114,7 +114,7 @@ First public version.
 
 ### Verification
 
-- `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. Provisional results are in `docs/desempenho.md`.
+- `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. With `--so`, it measures only the chosen operations and replaces only their rows. Provisional results are in `docs/desempenho.md`.
 - CI compiles the library, runs the test suite, follows the README in an empty project and replays the proofs with `lake check`. Pull requests that only change documentation skip these jobs.
 - `scripts/Axiomas.lean` fails on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `sorry`, `native_decide`, `bv_decide`, `implemented_by`, `extern` and `unsafe`.
 - The test suite compares selective reading with pyarrow: rows, skipped row groups, and the same result when the unneeded bytes of the file are destroyed. ([#23](https://github.com/lhcnetop/tabulean/pull/23))
