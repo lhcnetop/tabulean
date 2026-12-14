@@ -25,7 +25,7 @@ First public version.
 - **Renamed:** `Plan σ` is now `PlanOf DataFrame σ`, so `Plan.run p` no longer exists: write `PlanOf.run p`. The same goes for the other functions of `Plan`. `p.run`, `p.filter` and the theorems named `Plan.*` work as before. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
-- The Parquet reader accepts `DELTA_BINARY_PACKED` integer and timestamp columns, written by other tools. Truncated data gives an error. **Tested only:** against pyarrow, with fuzzing. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- The Parquet reader accepts `DELTA_BINARY_PACKED` integer and timestamp columns, written by other tools. Truncated data gives an error. **Tested only:** against pyarrow, with fuzzing. ([#81](https://github.com/lhcnetop/tabulean/pull/81))
 - `parquet_schema%` reads a file's schema at compile time.
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
