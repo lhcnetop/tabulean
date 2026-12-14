@@ -654,6 +654,26 @@ def juncoesNovas : IO Bool := do
     (fe.fullJoin (fd.head 0) "a").nrows == 5 && ((fe.head 0).fullJoin fd "a").nrows == 4)) && ok
   return ok
 
+/-! ## Funções numéricas, conferidas com o polars 2.2.0 -/
+
+def fx : DataFrame [("x", .float64)] :=
+  { nrows := 13, small := by frame_small, cols := .cons "x" (colOf .float64 [some 0.5, some 1.5, some (-2.5), some (-0.5), some 2.675, some 1e300,
+      some (0.0 / 0.0), some (1.0 / 0.0), some (-1.0 / 0.0), none, some (-0.0), some 0.0, some 27.0]) .nil }
+
+def numericas : IO Bool := do
+  let mut ok := true
+  let cf (x : Float) : String := toString x
+  ok := (← checkCol "ceil" (fx.select sel![m := (col "x").ceil]) [cf (1.0), cf (2.0), cf (-2.0), cf (-0.0), cf (3.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "truncate" (fx.select sel![m := (col "x").truncate]) [cf (0.0), cf (1.0), cf (-2.0), cf (-0.0), cf (2.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "sign" (fx.select sel![m := (col "x").sign]) [cf (1.0), cf (1.0), cf (-1.0), cf (-1.0), cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (1.0), cf (-1.0), "null", cf (-0.0), cf (0.0), cf (1.0)]) && ok
+  ok := (← checkCol "isFinite" (fx.select sel![m := (col "x").isFinite]) ["true", "true", "true", "true", "true", "true", "false", "false", "false", "null", "true", "true", "true"]) && ok
+  ok := (← checkCol "isInfinite" (fx.select sel![m := (col "x").isInfinite]) ["false", "false", "false", "false", "false", "false", "false", "true", "true", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isNotNan" (fx.select sel![m := (col "x").isNotNan]) ["true", "true", "true", "true", "true", "true", "false", "true", "true", "null", "true", "true", "true"]) && ok
+  ok := (← checkCol "fillNan 9.0" (fx.select sel![m := (col "x").fillNan 9.0]) [cf (0.5), cf (1.5), cf (-2.5), cf (-0.5), cf (2.675), cf (1e+300), cf (9.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "cbrt" (fx.select sel![m := (col "x").cbrt]) [cf (0.7937005259840997), cf (1.1447142425533319), cf (-1.3572088082974534), cf (-0.7937005259840997), cf (1.3881655492727805), cf (1e+100), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (3.0)]) && ok
+  ok := (← checkCol "sign de inteiro" (fe.select sel![m := ((col "v") - 30).sign]) ["-1", "-1", "0", "1", "1"]) && ok
+  return ok
+
 /-! ## `joinWith`: `how`, `suffix`, `nullsEqual` e `coalesce`, conferidos com o polars 2.2.0 -/
 
 def fg : DataFrame FD :=
@@ -824,6 +844,14 @@ def juncoesOpcoes : IO Bool := do
   return ok
 
 #print axioms DataFrame.toRows_joinWith
+#print axioms Expr.eval_ceil
+#print axioms Expr.eval_truncate
+#print axioms Expr.eval_cbrt
+#print axioms Expr.eval_sign
+#print axioms Expr.eval_isFinite
+#print axioms Expr.eval_isInfinite
+#print axioms Expr.eval_isNotNan
+#print axioms Expr.eval_fillNan
 #print axioms DataFrame.toRows_fullJoin
 #print axioms DataFrame.toRows_crossJoin
 #print axioms DataFrame.nrows_crossJoin
@@ -927,6 +955,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← blocos) && ok
   ok := (← juncoesNovas) && ok
   ok := (← juncoesOpcoes) && ok
+  ok := (← numericas) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
