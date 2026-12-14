@@ -1,145 +1,225 @@
-import Tabulean.Compute.TextCmp
-import Tabulean.Compute.BufPar
+import Tabulean.Compute.TextIx
 
-/-! # Textos curtos como números de 64 bits
+/-! # Textos curtos como números
 
-Um texto de até 7 bytes cabe num `UInt64` junto com o seu tamanho. Com isso, agrupar por uma coluna de textos
-curtos (siglas, categorias, `Y`/`N`) é agrupar por uma coluna de inteiros, sem hash nem comparação de bytes.
+Um texto de até 7 bytes cabe num `UInt64`. Agrupar por uma coluna de textos curtos (siglas, categorias, `Y`/`N`) vira
+agrupar por uma coluna de inteiros, sem hash nem comparação de bytes.
 
-`StrBuf.shortCodes? s valid T` dá o código de cada linha, ou `none` se alguma linha válida não serve: texto com
-mais de 7 bytes, bytes que não são UTF-8 ou offsets incoerentes. **`shortCodes?_spec`**: quando há resultado, dois
-códigos são iguais se e só se os textos são iguais. -/
+O código soma `(byte + 1) * 256^k` para cada byte `k`: como nenhum "dígito" é zero, ele também guarda o tamanho (`codeNat_inj`).
+Textos de 1 ou 2 bytes têm códigos pequenos, que o `group_by` endereça direto. `code_spec`: o código de uma linha, mais um, ou
+`badCode` se ela não serve (mais bytes que o limite, offsets incoerentes ou um caractere cortado). -/
 
 namespace Tabulean
-namespace Utf8
+open TextIx
 
-/-- Os bytes `p + k … p + len - 1`, na base 256, depois de `acc`. -/
-def codeGo (b : ByteArray) (p len k : Nat) (acc : UInt64) : UInt64 :=
-  if k < len then codeGo b p len (k + 1) (acc * 256 + (byteAt b (p + k)).toUInt64) else acc
-termination_by len - k
+namespace TextCode
 
-theorem codeGo_spec (b : ByteArray) (p q len : Nat) (hl : len ≤ 7) : ∀ (d k : Nat) (x y : UInt64), len - k = d → k ≤ len →
-    x.toNat < 256 ^ k → y.toNat < 256 ^ k →
-    (codeGo b p len k x).toNat < 256 ^ len ∧
-    (codeGo b p len k x = codeGo b q len k y → x = y ∧ ∀ i, k ≤ i → i < len → byteAt b (p + i) = byteAt b (q + i)) := by
-  intro d
-  induction d with
+/-- O código dos `l` bytes a partir de `p`, sem limite de tamanho. -/
+def codeNat (b : ByteArray) (p : Nat) : Nat → Nat
+  | 0 => 0
+  | l + 1 => (Utf8.byteAt b p).toNat + 1 + 256 * codeNat b (p + 1) l
+
+theorem codeNat_inj (b : ByteArray) : ∀ (l m p q : Nat), codeNat b p l = codeNat b q m → l = m ∧ ∀ i, i < l → Utf8.byteAt b (p + i) = Utf8.byteAt b (q + i) := by
+  intro l
+  induction l with
   | zero =>
-    intro k x y hd hk hx hy
-    have : k = len := by omega
-    subst this
-    rw [codeGo, if_neg (by omega), codeGo, if_neg (by omega)]
-    exact ⟨hx, fun h => ⟨h, fun i h1 h2 => by omega⟩⟩
-  | succ d ih =>
-    intro k x y hd hk hx hy
-    have hp : 256 ^ k ≤ 256 ^ 6 := Nat.pow_le_pow_right (by decide) (by omega)
-    have step : ∀ (x : UInt64) (c : UInt8), x.toNat < 256 ^ k → (x * 256 + c.toUInt64).toNat = x.toNat * 256 + c.toNat := by
-      intro x c hx
-      have := c.toNat_lt
-      have e : (256 : UInt64).toNat = 256 := rfl
-      rw [UInt64.toNat_add, UInt64.toNat_mul, e, UInt8.toNat_toUInt64]
-      have h6 : (256 : Nat) ^ 6 = 281474976710656 := by decide
-      omega
-    have lt : ∀ (x : UInt64) (c : UInt8), x.toNat < 256 ^ k → (x * 256 + c.toUInt64).toNat < 256 ^ (k + 1) := by
-      intro x c hx
-      have := c.toNat_lt
-      rw [step x c hx, Nat.pow_succ]; omega
-    have := ih (k + 1) _ _ (by omega) (by omega) (lt x (byteAt b (p + k)) hx) (lt y (byteAt b (q + k)) hy)
-    rw [codeGo, if_pos (by omega), codeGo.eq_def b q, if_pos (by omega)]
-    refine ⟨this.1, fun h => ?_⟩
-    obtain ⟨h1, h2⟩ := this.2 h
-    have e := congrArg UInt64.toNat h1
-    rw [step _ _ hx, step _ _ hy] at e
-    have := (byteAt b (p + k)).toNat_lt; have := (byteAt b (q + k)).toNat_lt
-    refine ⟨UInt64.toNat_inj.mp (by omega), fun i hi hi2 => ?_⟩
-    by_cases hik : i = k
-    · subst hik; exact UInt8.toNat_inj.mp (by omega)
-    · exact h2 i (by omega) hi2
+    intro m p q h
+    cases m with
+    | zero => exact ⟨rfl, fun i hi => by omega⟩
+    | succ m => simp only [codeNat] at h; omega
+  | succ l ih =>
+    intro m p q h
+    cases m with
+    | zero => simp only [codeNat] at h; omega
+    | succ m =>
+      simp only [codeNat] at h
+      have h1 := (Utf8.byteAt b p).toNat_lt
+      have h2 := (Utf8.byteAt b q).toNat_lt
+      obtain ⟨e, hb⟩ := ih m (p + 1) (q + 1) (by omega)
+      refine ⟨by omega, fun i hi => ?_⟩
+      cases i with
+      | zero => exact UInt8.toNat_inj.mp (by simp only [Nat.add_zero]; omega)
+      | succ i => have := hb i (by omega); rwa [Nat.add_assoc, Nat.add_assoc, Nat.add_comm 1 i] at this
 
-end Utf8
+theorem codeNat_congr (b : ByteArray) : ∀ (l p q : Nat), (∀ i, i < l → Utf8.byteAt b (p + i) = Utf8.byteAt b (q + i)) → codeNat b p l = codeNat b q l := by
+  intro l
+  induction l with
+  | zero => intro p q _; rfl
+  | succ l ih =>
+    intro p q h
+    simp only [codeNat]
+    rw [ih (p + 1) (q + 1) (fun i hi => by have := h (i + 1) (by omega); rwa [Nat.add_assoc, Nat.add_assoc, Nat.add_comm 1 i]),
+      show Utf8.byteAt b p = Utf8.byteAt b q from h 0 (by omega)]
 
-namespace StrBuf
-variable {n : Nat}
+theorem codeNat_lt (b : ByteArray) (l p : Nat) : codeNat b p l < 2 * 256 ^ l := by
+  have key : ∀ (l p : Nat), 255 * codeNat b p l + 256 ≤ 256 * 256 ^ l := by
+    intro l
+    induction l with
+    | zero => intro p; simp [codeNat]
+    | succ l ih =>
+      intro p
+      have := ih (p + 1); have := (Utf8.byteAt b p).toNat_lt
+      simp only [codeNat, Nat.pow_succ]; omega
+  have := key l p
+  omega
+
+/-- `codeNat` em 64 bits, byte a byte. -/
+def codeGo (b : ByteArray) (p : Nat) : Nat → UInt64
+  | 0 => 0
+  | l + 1 => (Utf8.byteAt b p).toUInt64 + 1 + 256 * codeGo b (p + 1) l
+
+theorem codeGo_eq (b : ByteArray) : ∀ (l p : Nat), l ≤ 7 → (codeGo b p l).toNat = codeNat b p l := by
+  intro l
+  induction l with
+  | zero => intro p _; rfl
+  | succ l ih =>
+    intro p hl
+    have h1 := ih (p + 1) (by omega)
+    have h2 := codeNat_lt b l (p + 1)
+    have h3 := (Utf8.byteAt b p).toNat_lt
+    have h4 : 256 ^ l ≤ 256 ^ 6 := Nat.pow_le_pow_right (by decide) (by omega)
+    have h5 : (256 : Nat) ^ 6 = 281474976710656 := by decide
+    simp only [codeGo, codeNat]
+    rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_mul, h1, UInt8.toNat_toUInt64, show (1 : UInt64).toNat = 1 from rfl,
+      show (256 : UInt64).toNat = 256 from rfl]
+    omega
+
+/-- Uma unidade em cada um dos `l` primeiros dígitos. -/
+def uns : Nat → Nat
+  | 0 => 0
+  | l + 1 => 1 + 256 * uns l
+
+theorem uns_mod (l : Nat) (hl : l ≤ 7) : 72340172838076673 % 2 ^ (8 * l) = uns l ∧ uns l ≤ 282578800148737 := by
+  have : ∀ k : Fin 8, 72340172838076673 % 2 ^ (8 * k.val) = uns k.val ∧ uns k.val ≤ 282578800148737 := by decide
+  exact this ⟨l, by omega⟩
+
+theorem mask_nat (l : Nat) (hl : l ≤ 7) : (((1 : UInt64) <<< (8 * UInt64.ofNat l)) - 1).toNat = 2 ^ (8 * l) - 1 := by
+  match l, hl with
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+
+theorem codeNat_word (b : ByteArray) : ∀ (l p x : Nat), (∀ k, k < l → (Utf8.byteAt b (p + k)).toNat = x / 2 ^ (8 * k) % 256) →
+    codeNat b p l = x % 2 ^ (8 * l) + uns l := by
+  intro l
+  induction l with
+  | zero => intro p x _; simp [codeNat, uns, Nat.mod_one]
+  | succ l ih =>
+    intro p x h
+    have h0 := h 0 (by omega)
+    have := ih (p + 1) (x / 256) (fun k hk => by
+      have := h (k + 1) (by omega)
+      rw [show p + 1 + k = p + (k + 1) by omega, this, show 8 * (k + 1) = 8 + 8 * k by omega, Nat.pow_add, ← Nat.div_div_eq_div_mul])
+    simp only [codeNat, uns]
+    rw [this, show 8 * (l + 1) = 8 + 8 * l by omega, Nat.pow_add, Nat.mod_mul]
+    simp only [Nat.add_zero, Nat.mul_zero, Nat.pow_zero, Nat.div_one] at h0
+    rw [h0, show (2 : Nat) ^ 8 = 256 from rfl]; omega
+
+/-- O código de até 7 bytes, lidos de uma vez quando há 8 no buffer. -/
+@[inline] def code (b : ByteArray) (p l : USize) : UInt64 :=
+  if h : p.toNat + 8 ≤ b.size then
+    let m := ((1 : UInt64) <<< (8 * l.toUInt64)) - 1
+    (b.ugetUInt64LE p h &&& m) + ((0x0101010101010101 : UInt64) &&& m)
+  else codeGo b p.toNat l.toNat
+
+theorem code_eq (b : ByteArray) (p l : USize) (hl : l.toNat ≤ 7) : (code b p l).toNat = codeNat b p.toNat l.toNat := by
+  unfold code
+  split
+  · rename_i h
+    have dg : ∀ k, k < 8 → (Utf8.byteAt b (p.toNat + k)).toNat = (b.ugetUInt64LE p h).toNat / 2 ^ (8 * k) % 256 := by
+      intro k hk
+      rw [← byte_nat _ _ hk]
+      unfold Utf8.byteAt
+      rw [dite_eq_left (show p.toNat + k < b.size by omega)]
+      exact congrArg UInt8.toNat (Utf8.byte_of_join (fun k => b[p.toNat + k.val]'(by omega)) ⟨k, hk⟩).symm
+    have hw := (b.ugetUInt64LE p h).toNat_lt
+    generalize b.ugetUInt64LE p h = w at dg hw
+    have el : l.toUInt64 = UInt64.ofNat l.toNat := by simp
+    simp only [el]
+    generalize l.toNat = l at hl
+    rw [UInt64.toNat_add, UInt64.toNat_and, UInt64.toNat_and, mask_nat l hl, Nat.and_two_pow_sub_one_eq_mod, Nat.and_two_pow_sub_one_eq_mod]
+    rw [codeNat_word b l p.toNat w.toNat fun k hk => dg k (by omega)]
+    obtain ⟨hk, hu⟩ := uns_mod l hl
+    have hx : w.toNat % 2 ^ (8 * l) < 2 ^ (8 * l) := Nat.mod_lt _ (Nat.two_pow_pos _)
+    have hp : 2 ^ (8 * l) ≤ 2 ^ 56 := Nat.pow_le_pow_right (by decide) (by omega)
+    have h56 : (2 : Nat) ^ 56 = 72057594037927936 := by decide
+    rw [show (0x0101010101010101 : UInt64).toNat = 72340172838076673 from rfl, hk]; omega
+  · exact codeGo_eq b _ _ hl
 
 /-- Código de um texto que não serve. -/
 @[inline] def badCode : UInt64 := 0xFFFFFFFFFFFFFFFF
 
-/-- Código do texto da linha `i`: os bytes e o tamanho. -/
-@[inline] def codeAt (s : StrBuf n) (i : Fin n) : UInt64 :=
-  let a := s.start i
-  let l := s.stop i - a
-  if s.rowOk i && decide (l ≤ 7) then Utf8.codeGo s.data a l 0 0 * 8 + UInt64.ofNat l else badCode
+variable {n : Nat}
 
-theorem codeAt_inj {s : StrBuf n} (hs : s.clean = true) (i j : Fin n) (hi : s.codeAt i ≠ badCode) (hj : s.codeAt j ≠ badCode) :
-    s.codeAt i = s.codeAt j ↔ s.load i = s.load j := by
-  have good : ∀ i, s.codeAt i ≠ badCode → s.rowOk i = true ∧ s.stop i - s.start i ≤ 7 := by
-    intro i hi
-    unfold codeAt at hi
-    simp only at hi
-    split at hi
-    · rename_i h; simpa using h
-    · exact absurd rfl hi
-  obtain ⟨oi, li⟩ := good i hi
-  obtain ⟨oj, lj⟩ := good j hj
-  obtain ⟨i1, i2, _, _⟩ := rowOk_iff oi
-  obtain ⟨j1, j2, _, _⟩ := rowOk_iff oj
+/-- O código da linha `k` mais um, se o texto serve e tem até `mx` bytes. -/
+@[inline] def rowCode (s : StrBuf n) (dU : USize) (hd : dU.toNat = s.data.size) (mx : USize) (k : USize) (h : k.toNat < n) : UInt64 :=
+  let p := offU s k (by omega)
+  let q := offU s (k + 1) (by
+    have := s.offsets.size_eq; have := s.offsets.lt_usize
+    rw [USize.toNat_add, show (1 : USize).toNat = 1 by simp]
+    exact Nat.lt_of_le_of_lt (Nat.mod_le ..) (by omega))
+  if p ≤ q && q ≤ dU && q - p ≤ mx && edgeU s.data dU hd p && edgeU s.data dU hd q then code s.data p (q - p) + 1 else badCode
+
+theorem rowCode_spec (s : StrBuf n) (dU : USize) (hd) (mx : USize) (hmx : mx.toNat ≤ 7) (k : USize) (h : k.toNat < n)
+    (hb : rowCode s dU hd mx k h ≠ badCode) : s.rowOk ⟨k.toNat, h⟩ = true ∧ s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩ ≤ mx.toNat ∧
+      (rowCode s dU hd mx k h).toNat = codeNat s.data (s.start ⟨k.toNat, h⟩) (s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩) + 1 := by
+  have hn : (n + 1) * 4 < USize.size := s.offsets.size_eq ▸ s.offsets.lt_usize
+  have e : (k + 1).toNat = k.toNat + 1 := by rw [usize_toNat_add_lt _ _ (by simp; omega)]; simp
+  unfold rowCode at hb ⊢
+  simp only at hb ⊢
+  split at hb
+  · rename_i hc
+    rw [ite_eq_left hc]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, edgeU_eq] at hc
+    obtain ⟨⟨⟨⟨c1, c2⟩, c3⟩, c4⟩, c5⟩ := hc
+    have es : (offU s k (by omega)).toNat = s.start ⟨k.toNat, h⟩ := offU_eq ..
+    have et : (offU s (k + 1) (by omega)).toNat = s.stop ⟨k.toNat, h⟩ := by rw [offU_eq]; unfold StrBuf.stop; simp only [e]
+    have hp1 := USize.le_iff_toNat_le.mp c1
+    have hp2 := USize.le_iff_toNat_le.mp c2
+    have hp3 := USize.le_iff_toNat_le.mp c3
+    have el := USize.toNat_sub_of_le _ _ c1
+    rw [el] at hp3
+    rw [es] at c4 hp1 hp3 el; rw [et] at c5 hp1 hp2 hp3 el
+    refine ⟨by simp only [StrBuf.rowOk, c4, c5, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]; omega, hp3, ?_⟩
+    have hv := code_eq s.data (offU s k (by omega)) (offU s (k + 1) (by omega) - offU s k (by omega)) (by omega)
+    have hl := codeNat_lt s.data (s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩) (s.start ⟨k.toNat, h⟩)
+    have h4 : 256 ^ (s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩) ≤ 256 ^ 7 := Nat.pow_le_pow_right (by decide) (by omega)
+    have h5 : (256 : Nat) ^ 7 = 72057594037927936 := by decide
+    rw [el, es] at hv
+    rw [UInt64.toNat_add, hv, show (1 : UInt64).toNat = 1 from rfl]; omega
+  · exact absurd rfl hb
+
+/-- Linhas boas: códigos iguais, textos iguais. -/
+theorem code_load {s : StrBuf n} (hs : s.clean = true) {i j : Fin n} (oi : s.rowOk i = true) (oj : s.rowOk j = true) :
+    codeNat s.data (s.start i) (s.stop i - s.start i) = codeNat s.data (s.start j) (s.stop j - s.start j) ↔ s.load i = s.load j := by
+  obtain ⟨i1, i2, _, _⟩ := StrBuf.rowOk_iff oi
+  obtain ⟨j1, j2, _, _⟩ := StrBuf.rowOk_iff oj
   have hb : s.load i = s.load j ↔ s.data.extract (s.start i) (s.stop i) = s.data.extract (s.start j) (s.stop j) := by
-    rw [← toByteArray_load hs oi, ← toByteArray_load hs oj]
+    rw [← StrBuf.toByteArray_load hs oi, ← StrBuf.toByteArray_load hs oj]
     exact ⟨fun h => by rw [h], fun h => String.toByteArray_inj.mp h⟩
   rw [hb]
-  have ei : s.codeAt i = Utf8.codeGo s.data (s.start i) (s.stop i - s.start i) 0 0 * 8 + UInt64.ofNat (s.stop i - s.start i) := by
-    simp [codeAt, oi, li]
-  have ej : s.codeAt j = Utf8.codeGo s.data (s.start j) (s.stop j - s.start j) 0 0 * 8 + UInt64.ofNat (s.stop j - s.start j) := by
-    simp [codeAt, oj, lj]
-  rw [ei, ej]
-  have val : ∀ p len, len ≤ 7 → (Utf8.codeGo s.data p len 0 0 * 8 + UInt64.ofNat len).toNat =
-      (Utf8.codeGo s.data p len 0 0).toNat * 8 + len := by
-    intro p len hl
-    have h := (Utf8.codeGo_spec s.data p p len hl len 0 0 0 (by omega) (by omega) (by decide) (by decide)).1
-    have hp : 256 ^ len ≤ 256 ^ 7 := Nat.pow_le_pow_right (by decide) hl
-    have h7 : (256 : Nat) ^ 7 = 72057594037927936 := by decide
-    have e : (8 : UInt64).toNat = 8 := rfl
-    have e2 : (UInt64.ofNat len).toNat = len := UInt64.toNat_ofNat_of_lt' (by show len < 18446744073709551616; omega)
-    rw [UInt64.toNat_add, UInt64.toNat_mul, e, e2]; omega
   constructor
   · intro h
-    have h := congrArg UInt64.toNat h
-    rw [val _ _ li, val _ _ lj] at h
-    have hl : s.stop i - s.start i = s.stop j - s.start j := by omega
-    have hc : Utf8.codeGo s.data (s.start i) (s.stop i - s.start i) 0 0 = Utf8.codeGo s.data (s.start j) (s.stop i - s.start i) 0 0 := by
-      rw [hl] at h ⊢; exact UInt64.toNat_inj.mp (by omega)
-    have := ((Utf8.codeGo_spec s.data (s.start i) (s.start j) _ li _ 0 0 0 rfl (by omega) (by decide) (by decide)).2 hc).2
+    obtain ⟨hl, hc⟩ := codeNat_inj _ _ _ _ _ h
     apply ByteArray.ext_getElem
     · simp only [ByteArray.size_extract]; omega
     · intro k hk hk'
       simp only [ByteArray.size_extract] at hk hk'
-      have := this k (Nat.zero_le _) (by omega)
+      have := hc k (by omega)
       unfold Utf8.byteAt at this
-      rw [dif_pos (by omega), dif_pos (by omega)] at this
+      rw [dite_eq_left (by omega), dite_eq_left (by omega)] at this
       simp only [ByteArray.getElem_extract]
       exact this
   · intro h
     have hl : s.stop i - s.start i = s.stop j - s.start j := by
       have := congrArg ByteArray.size h
       simp only [ByteArray.size_extract] at this; omega
-    have key : ∀ d k acc, s.stop j - s.start j - k = d → Utf8.codeGo s.data (s.start i) (s.stop j - s.start j) k acc =
-        Utf8.codeGo s.data (s.start j) (s.stop j - s.start j) k acc := by
-      intro d
-      induction d with
-      | zero => intro k acc hd; rw [Utf8.codeGo, if_neg (by omega), Utf8.codeGo, if_neg (by omega)]
-      | succ d ih =>
-        intro k acc hd
-        rw [Utf8.codeGo, if_pos (by omega), Utf8.codeGo.eq_def _ (s.start j), if_pos (by omega), ih _ _ (by omega)]
-        have hk : Utf8.byteAt s.data (s.start i + k) = Utf8.byteAt s.data (s.start j + k) := by
-          have h1 : k < (s.data.extract (s.start i) (s.stop i)).size := by rw [ByteArray.size_extract]; omega
-          have h2 : k < (s.data.extract (s.start j) (s.stop j)).size := by rw [ByteArray.size_extract]; omega
-          have : (s.data.extract (s.start i) (s.stop i))[k] = (s.data.extract (s.start j) (s.stop j))[k] := by
-            congr 1
-          simp only [ByteArray.getElem_extract] at this
-          unfold Utf8.byteAt
-          rw [dif_pos (by omega), dif_pos (by omega)]; exact this
-        rw [hk]
-    rw [hl, key _ 0 0 rfl]
+    rw [hl]
+    refine codeNat_congr _ _ _ _ fun k hk => ?_
+    have h1 : k < (s.data.extract (s.start i) (s.stop i)).size := by rw [ByteArray.size_extract]; omega
+    have h2 : k < (s.data.extract (s.start j) (s.stop j)).size := by rw [ByteArray.size_extract]; omega
+    have : (s.data.extract (s.start i) (s.stop i))[k] = (s.data.extract (s.start j) (s.stop j))[k] := by congr 1
+    simp only [ByteArray.getElem_extract] at this
+    unfold Utf8.byteAt
+    rw [dite_eq_left (by omega), dite_eq_left (by omega)]; exact this
 
-end StrBuf
+end TextCode
 end Tabulean
