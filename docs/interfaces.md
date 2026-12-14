@@ -40,11 +40,11 @@ Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `e
 |---|---|---|---|
 | `.str.len_chars()` | `e.str.lenChars : Expr σ .int64` | `Int64.ofNat s.toList.length` | simples (`eval_lenChars`) |
 | `.str.contains(p, literal=True)` | `e.str.contains p : Expr σ .bool` | `decide (p.toList <:+: s.toList)` | simples (`eval_contains`) |
-| `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | esqueleto |
-| `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | esqueleto |
-| `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | esqueleto |
+| `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | simples (`eval_lenBytes`) |
+| `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | simples (`eval_startsWith`) |
+| `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | simples (`eval_endsWith`) |
 | `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `String.ofList (s.toList.map lowerSpec)`, com `lowerSpec` a minúscula simples do Unicode 17, em `Api/Lower.lean` | simples (`eval_toLowercase`) |
-| `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | esqueleto |
+| `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | simples (`eval_slice`) |
 
 ## Data (`.dt`), em `Api/Dt.lean`
 
@@ -52,11 +52,11 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 
 | polars | Lean | Significado | Estado |
 |---|---|---|---|
-| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário é só **testado** (dia a dia, anos 1 a 4000) | simples (`eval_year`) |
+| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário está provado em `Api/Calendar.lean`: `civil_spec` e `civil_daysOf`, para qualquer ano | simples (`eval_year`) |
 | `.dt.hour()` | `e.dt.hour : Expr σ .int32` | `Timestamp.hour_spec`: instante = dia + hora + resto menor que 1 h, com hora de 0 a 23 | simples (`eval_hour`) |
 | `.dt.truncate("1h")` | `e.dt.truncate (.h 1) : Expr σ .timestamp` | `Timestamp.truncate_fixed`: o múltiplo da duração com `t' ≤ t < t' + len`. Vale de `us` a `w`; em `mo`, `q` e `y`, só **testado** | simples (`eval_truncate`) |
-| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2` | esqueleto |
-| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1` | esqueleto |
+| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2`; a data existe (`month_day_spec`) | simples (`eval_month`, `eval_day`) |
+| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | simples (`eval_weekday`) |
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 
@@ -71,9 +71,9 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 | `pl.col(x).sum().over("g")` | `(col "x").sum.over ["g"]`, e o mesmo para qualquer `AggExpr` | `AggExpr.evalAt_over`: o valor é `AggExpr.eval` do grupo, o mesmo do `group_by` | simples |
 | `.shift(n)` | `(col "x").shift (n : Int := 1)` | `getElem?_shiftList`: a posição `i` recebe a `i - n`, ou nulo | simples |
 | `.cum_sum()` | `(col "x").cumSum` | `getElem?_cumGo`: nulo onde a entrada é nula; senão, soma dos não nulos até `i` | simples |
-| `.rank(method, descending)` | `(col "x").rank (method : RankMethod) (descending := false) : WinExpr σ .int64` | nulo fica nulo; `.min` é 1 + quantos não nulos são menores, `max` é quantos são menores ou iguais, `dense` é 1 + quantos valores distintos são menores, `ordinal` desempata pela posição | esqueleto |
+| `.rank(method, descending)` | `(col "x").rank (method : RankMethod) (descending := false) : WinExpr σ .int64` | `rank_f`, com `rankSpec`: nulo fica nulo; `.min` é 1 + quantos não nulos são menores, `.max` é quantos são menores ou iguais, `.dense` é 1 + quantos valores distintos são menores, `.ordinal` desempata pela posição | simples, em `Api/Rank.lean` |
 
-No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage : WinExpr σ .float64`, para o tipo de saída não depender do argumento.
+No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
 ## Leitura preguiçosa, em `Api/Scan.lean`
 
@@ -166,11 +166,12 @@ Aprovadas pelo usuário em 13/dez/2026:
 8. **`Plan σ` é `PlanOf DataFrame σ`.** `Plan.run p` deixa de existir e vira `PlanOf.run p`; `p.run` continua igual. Vale para todas as funções de `Plan`.
 9. **`toLowercase` segue o Unicode simples**, com uma tabela em Lean: cada caractere vira um caractere. Ficam de fora os casos que dependem do contexto (`Σ` no fim da palavra) ou mudam o tamanho (`İ`); neles, o resultado difere do polars.
 10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
+11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
 
 Escolhida sem consulta, em 14/dez/2026:
 
-11. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
+12. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
 
-## Pendências de decisão
+## Limites conhecidos
 
-1. **Data inválida em `Timestamp.datetime`.** Hoje `Timestamp.datetime 2023 13 40` é aceito e dá outro instante; o polars dá erro. Recomendação: exigir a prova de que a data existe, resolvida sozinha na compilação para literais (`datetime 2023 13 1` deixa de compilar), e acrescentar `datetime? : Option Timestamp` para valores que só se conhecem em execução.
+1. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.

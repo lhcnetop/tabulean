@@ -302,11 +302,58 @@ Mesma medição provisória da seção anterior, em ms:
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
 | `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
 
+## `sort` da API: radix com a permutação conferida
+
+`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
+de `Compute/Sort.lean` e, depois, confere numa passada linear que cada linha está estritamente antes da
+seguinte, com a posição original como desempate. Nada se supõe sobre o radix: `n` posições em ordem
+estrita são distintas, logo são a permutação estável, que é única (`ofFn_eq_mergeSort`, `checkPerm_spec`).
+Se a conferência falhasse, o `sort` cairia no merge sort (`sortMerge`). O enunciado de `toRows_sort` não mudou.
+
+A conferência percorre uma chave por vez, com um bitmap dos pares ainda empatados, para cada laço ser
+especializado no tipo. Uma closure por linha custava mais com 16 tarefas do que com uma (86 contra 37 ms):
+os contadores de referência são atômicos e disputados.
+
+1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
+
+| chaves | antes | 1 tarefa | 16 tarefas | polars, 1 thread | polars, 16 |
+|---|---|---|---|---|---|
+| `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
+| `int64` | 1181 | 38 | 23 | 26 | 6 |
+| `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
+| `utf8` (ainda merge sort) | 2554 | 2532 | 2562 | 161 | 19 |
+
+Só a conferência e a cópia das colunas são paralelas; o radix é em série.
+
+## `group_by` com várias chaves e com texto
+
+O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
+(`Api/GroupCode.lean`) dá a cada linha o número do seu grupo, e o kernel agrupa por esse número.
+
+* Os números saem de um hash de 64 bits da linha e de `GroupIdx.build`. Nenhum dos dois é provado.
+* Três conferências bastam (`decides_of`): cada linha é igual à representante do seu grupo, os números
+  estão na faixa, e as representantes são diferentes entre si (`firstRows`, que é provado).
+* Textos são comparados pelos bytes, sem alocar. As representantes precisam ser UTF-8 válido, porque
+  bytes inválidos diferentes podem dar o mesmo texto (U+FFFD).
+* Se uma conferência falha, por exemplo por colisão de hash, o caminho é o de antes (`aggHash`).
+* Com menos de 512 linhas não compensa, e com menos de 262.144 a numeração usa uma tarefa só.
+
+1 milhão de linhas, soma de `float64` com nulos, em ms, provisório. "Antes" é em série:
+
+| chaves | grupos | antes | 1 tarefa | 16 tarefas | polars, 1 thread | polars, 16 |
+|---|---|---|---|---|---|---|
+| `int64`, `int64` | 1.855 | 120 | 16 | 7 | 11 | 3,5 |
+| `int64`, `utf8` | 1.060 | 146 | 33 | 14 | 18 | 7 |
+| `utf8` | 266 | 121 | 30 | 13 | 9 | 4 |
+| `utf8` | 125 mil | 340 a 420 | 159 | 160 | 21 | 11 |
+| `int64`, `int64` | 499 mil | 770 | 189 | 230 | 37 | 25 |
+
+Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
+
 ## Dívidas de prova
 
-1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
-   permutação ordenada e estável e usar `List.Perm.eq_of_pairwise` (unicidade da ordenação
-   estável, já no core) para igualar a `sortBy` (fora o caso NaN).
+1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
+   permutação em tempo de execução (acima).
 2. `GroupIdx` (hash/endereçamento direto, fusão paralela) e agregações por grupo ≠ teorema.
    Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
 3. Join (`innerJoin`/`leftJoin`) ≠ teorema. Especificação: `joinSpec` (compreensão de
@@ -331,7 +378,6 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
   sobre 256 valores).
 * `ofFn` paralelo com lema `read_append` na classe `Word` (concatenação de blocos): daria
   `map`/`zipWith`/gather de uma coluna em paralelo com prova por denotação.
-* groupBy multi-coluna (chave composta → hash de 64 bits + comparação das colunas).
 * Provar as dívidas 1–3 (ordem sugerida: join (listas), groupBy endereçamento direto, radix).
 
 ## Riscos de merge

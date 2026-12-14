@@ -242,7 +242,20 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 ## Limitações
 
 - **Leitura:**
-  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_*, BYTE_STREAM_SPLIT, LZ4/LZ4_RAW/BROTLI, INT96, FIXED_LEN_BYTE_ARRAY/decimal, date32 ou tipos lógicos de int8/16 e uint.
+  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_*, BYTE_STREAM_SPLIT ou LZ4/LZ4_RAW/BROTLI.
+  - **Tipos** (`Leaf.dtype?`, lista de permissão). Uma coluna só é lida se o valor devolvido é o gravado. O resto é recusado com erro que diz a coluna e o tipo do arquivo, em todas as formas de leitura, e fica fora de `parquet_schema%`, com aviso. Vale a anotação nova (`LogicalType`); sem ela, a antiga (`ConvertedType`). Anotação desconhecida é recusada.
+
+    | No arquivo | Lido como |
+    |---|---|
+    | BOOLEAN, INT32, INT64, FLOAT e DOUBLE sem anotação | `bool`, `int32`, `int64`, `float32`, `float64` |
+    | inteiros de 8 e 16 bits, com ou sem sinal | `int32` |
+    | TIMESTAMP em microssegundos | `timestamp` |
+    | BYTE_ARRAY com STRING, ENUM ou JSON | `utf8` |
+    | BYTE_ARRAY sem anotação | `utf8`, conferido: bytes que não são UTF-8 dão erro. Arquivos antigos gravam texto assim; o polars lê como binário, tipo que não existe aqui |
+    | coluna sem tipo, só de nulos | o tipo físico, com tudo nulo |
+    | `uint32`, `uint64`, DECIMAL, DATE, TIME, TIMESTAMP em ms ou ns, INT96, FIXED_LEN_BYTE_ARRAY (UUID, FLOAT16), BSON, INTERVAL | recusado |
+
+  - **Fuso horário:** `timestamp` não tem fuso. Uma coluna marcada como UTC (`isAdjustedToUTC`) é lida como os instantes em UTC, sem aviso, e a marca se perde ao gravar de novo. O polars mostra essas colunas como `datetime[μs, UTC]`. `.dt.hour` e as outras contas dão a hora em UTC.
   - O leitor não confere o CRC das páginas: mutações em dados não comprimidos (ou zstd sem checksum) passam silenciosamente. É uma limitação do formato quando não há CRC.
 - **Paralelismo no Q1 snappy** (199 ms contra 114 do pyarrow e 69 do polars): o paralelismo é por coluna (19 tarefas de decodificação). A hipótese principal é o custo de faltas de página e alocação de buffers grandes no Windows (cada leitura aloca ~1,4 GB); medir com um alocador que reaproveite buffers.
 - **Escrita:**
