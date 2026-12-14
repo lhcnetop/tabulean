@@ -1,4 +1,5 @@
 import Tabulean.Proof.SlotRep
+import Tabulean.Proof.SumLoop
 
 /-! # Um bloco: `aggHash` e `aggDirect` calculam a tabela da especificação
 
@@ -574,6 +575,18 @@ theorem aggBlock_good (lo hi : USize) (hhi : hi.toNat ≤ n) (hle : lo.toNat ≤
   · rename_i hc
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
     have hr : (mx - mn).toNat < 65536 := by have := UInt64.lt_iff_toNat_lt.mp hc.2; simpa using this
+    have e : (match (generalizing := false) op with
+        | .sumF =>
+          if repete key valid lo.toNat then aggSum key valid vv vx mn hi hhi (zeros32 ((mx - mn).toNat + 1)) false lo (zeros64 320) 0 0 false 0 0 0 0 0
+          else aggDirect .sumF key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false
+        | op => aggDirect op key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false) =
+        aggDirect op key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false := by
+      cases op <;> try rfl
+      dsimp only
+      split
+      · exact (aggSum_eq key valid vv vx mn hi hhi _ lo _ _ _ _ _ rfl).1 ..
+      · rfl
+    refine (congrArg (Good op key valid vv vx _) e).mpr ?_
     apply aggDirect_good op key valid vv vx lo.toNat hi hhi hn hn32 mn mx
       (fun i h h1 h2 hv => hkr i h h1 h2 hv) _ lo _ _ _ _ _ rfl (Nat.le_refl _) hle E
     rw [h0, hk0]; exact didx_empty mn mx hr

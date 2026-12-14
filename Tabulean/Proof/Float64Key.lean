@@ -268,4 +268,47 @@ theorem ofBits_clipB (lo hi : Float) (b : UInt64) :
       · exact Float.ofBits_toBits hi
       · rfl
 
+/-! ## O melhor até aqui -/
+
+/-- **`a` dá lugar a `b` como máximo**, nos bits: `NaN` tem a menor chave, e no empate fica o último. -/
+theorem okey_max (a b : UInt64) : decide (okey 0 a ≤ okey 0 b) =
+    ((Float.ofBits a).isNaN || (!DType.floatLt (Float.ofBits b) (Float.ofBits a) && !(Float.ofBits b).isNaN)) := by
+  classical
+  by_cases ha : isNan64 a
+  · have h0 : okey 0 a ≤ okey 0 b := by rw [okey_nan _ ha, UInt64.le_iff_toNat_le]; exact Nat.zero_le _
+    rw [(isNaN_ofBits a).mpr ha, decide_eq_true h0]; rfl
+  · have na : (Float.ofBits a).isNaN = false := by rw [Bool.eq_false_iff]; exact mt (isNaN_ofBits a).mp ha
+    have ka := okey_toNat 0 ha
+    have ra := rank_le ha
+    by_cases hb : isNan64 b
+    · have h0 : ¬ okey 0 a ≤ okey 0 b := by
+        rw [okey_nan _ hb, UInt64.le_iff_toNat_le]; have : (0 : UInt64).toNat = 0 := rfl; omega
+      rw [na, (isNaN_ofBits b).mpr hb, decide_eq_false h0]; simp
+    · have nb : (Float.ofBits b).isNaN = false := by rw [Bool.eq_false_iff]; exact mt (isNaN_ofBits b).mp hb
+      have kb := okey_toNat 0 hb
+      rw [na, nb, Bool.false_or, Bool.not_false, Bool.and_true, Bool.eq_iff_iff, decide_eq_true_eq, Bool.not_eq_true', Bool.eq_false_iff, Ne, lt_rank hb ha,
+        UInt64.le_iff_toNat_le]
+      omega
+
+/-- **`a` dá lugar a `b` como mínimo**: `NaN` tem a maior chave. -/
+theorem okey_min (a b : UInt64) : decide (okey 0xFFFFFFFFFFFFFFFF b ≤ okey 0xFFFFFFFFFFFFFFFF a) =
+    ((Float.ofBits a).isNaN || (!DType.floatLt (Float.ofBits a) (Float.ofBits b) && !(Float.ofBits b).isNaN)) := by
+  classical
+  have top : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := rfl
+  by_cases ha : isNan64 a
+  · have h0 : okey 0xFFFFFFFFFFFFFFFF b ≤ okey 0xFFFFFFFFFFFFFFFF a := by
+      rw [okey_nan _ ha, UInt64.le_iff_toNat_le, top]; have := (okey 0xFFFFFFFFFFFFFFFF b).toNat_lt; omega
+    rw [(isNaN_ofBits a).mpr ha, decide_eq_true h0]; rfl
+  · have na : (Float.ofBits a).isNaN = false := by rw [Bool.eq_false_iff]; exact mt (isNaN_ofBits a).mp ha
+    have ka := okey_toNat 0xFFFFFFFFFFFFFFFF ha
+    have ra := rank_le ha
+    by_cases hb : isNan64 b
+    · have h0 : ¬ okey 0xFFFFFFFFFFFFFFFF b ≤ okey 0xFFFFFFFFFFFFFFFF a := by rw [okey_nan _ hb, UInt64.le_iff_toNat_le, top]; omega
+      rw [na, (isNaN_ofBits b).mpr hb, decide_eq_false h0]; simp
+    · have nb : (Float.ofBits b).isNaN = false := by rw [Bool.eq_false_iff]; exact mt (isNaN_ofBits b).mp hb
+      have kb := okey_toNat 0xFFFFFFFFFFFFFFFF hb
+      rw [na, nb, Bool.false_or, Bool.not_false, Bool.and_true, Bool.eq_iff_iff, decide_eq_true_eq, Bool.not_eq_true', Bool.eq_false_iff, Ne, lt_rank ha hb,
+        UInt64.le_iff_toNat_le]
+      omega
+
 end Tabulean.Float64Key

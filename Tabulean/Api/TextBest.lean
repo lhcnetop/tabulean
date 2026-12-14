@@ -1,4 +1,5 @@
 import Tabulean.Api.GroupBest
+import Tabulean.Compute.TextIx
 
 /-! # `min` e `max` de texto na coluna toda
 
@@ -10,6 +11,7 @@ que começam e terminam entre caracteres; se achar outra, desiste do bloco, e o 
 
 namespace Tabulean
 namespace TextBest
+open TextIx
 
 /-- Os 8 bytes ao contrário: o primeiro vira o mais alto. -/
 @[inline] def be8 (w : UInt64) : UInt64 :=
@@ -18,12 +20,6 @@ namespace TextBest
 
 /-- Dígito `j` na base 256, a partir do mais alto. -/
 def dig (u : UInt64) (j : Nat) : Nat := u.toNat / 2 ^ (8 * (7 - j)) % 256
-
-theorem byte_nat (u : UInt64) (k : Nat) (hk : k < 8) : ((u >>> (8 * UInt64.ofNat k)).toUInt8).toNat = u.toNat / 2 ^ (8 * k) % 256 := by
-  have hs : (8 * UInt64.ofNat k).toNat % 64 = 8 * k := by
-    match k, hk with
-    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
-  rw [UInt64.toNat_toUInt8, UInt64.toNat_shiftRight, hs, Nat.shiftRight_eq_div_pow]
 
 theorem dig_be8 (w : UInt64) (j : Nat) (hj : j < 8) : dig (be8 w) j = ((w >>> (8 * UInt64.ofNat j)).toUInt8).toNat := by
   have h := Utf8.byte_of_join (fun k => (w >>> (8 * UInt64.ofNat (7 - k.val))).toUInt8) ⟨7 - j, by omega⟩
@@ -173,26 +169,6 @@ theorem cmpRow_swap {s : StrBuf n} {i j : Fin n} (hi : s.rowOk i = true) (hj : s
 
 /-- O resultado de um bloco que o laço rápido não sabe tratar. -/
 @[inline] def desiste : UInt32 := 0xFFFFFFFF
-
-/-- O byte em `p` começa um caractere, ou `p` é o fim. -/
-@[inline] def edgeU (d : ByteArray) (dU : USize) (hd : dU.toNat = d.size) (p : USize) : Bool :=
-  if h : p < dU then decide ((d.uget p (by have := USize.lt_iff_toNat_lt.mp h; omega)).IsUTF8FirstByte) else true
-
-theorem edgeU_eq (d : ByteArray) (dU : USize) (hd : dU.toNat = d.size) (p : USize) : edgeU d dU hd p = Utf8.edge d p.toNat := by
-  unfold edgeU Utf8.edge
-  by_cases h : p < dU
-  · have h' := USize.lt_iff_toNat_lt.mp h
-    rw [dite_eq_left h, dite_eq_left (show p.toNat < d.size by omega)]; rfl
-  · have h' : ¬ p.toNat < dU.toNat := fun x => h (USize.lt_iff_toNat_lt.mpr x)
-    rw [dite_eq_right h, dite_eq_right (show ¬ p.toNat < d.size by omega)]
-
-/-- Começo da linha `k` (o fim da linha `k - 1`). -/
-@[inline] def offU (s : StrBuf n) (k : USize) (h : k.toNat < n + 1) : USize := (s.offsets.getOff 0 (USize.ofNat 0) rfl k (by omega)).toUSize
-
-theorem offU_eq (s : StrBuf n) (k : USize) (h : k.toNat < n + 1) : (offU s k h).toNat = (s.offsets.get ⟨k.toNat, h⟩).toNat := by
-  unfold offU
-  rw [Buf.getOff_eq]
-  simp [Nat.zero_add]
 
 /-- O que o laço sabe da melhor linha até agora: a chave e o tamanho dela. -/
 def Sabe (s : StrBuf n) (valid : Fin n → Bool) (a : UInt32) (ka : UInt64) (la : USize) : Prop :=

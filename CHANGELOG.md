@@ -35,6 +35,8 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `abs` of `float64`, and `clip` of `float64` and `float32`, work on the stored bits. With `float64`, they take about 40% less time with one thread, and about the same with 16. ([#134](https://github.com/lhcnetop/tabulean/pull/134))
 - `unpivot` builds each output column once, at its final size. With 3 columns of 3 million rows, it takes about a third of the time, with 1 and with 16 threads. ([#137](https://github.com/lhcnetop/tabulean/pull/137))
 - `min` and `max` of a text column over the whole frame compare the first 8 bytes of each row, and the rest only in ties. On short ASCII text they are 4 to 8 times faster; on text with accents the gain is small. ([#138](https://github.com/lhcnetop/tabulean/pull/138))
+- `groupBy` with one key of short texts takes about half the time, with 1 and with 16 threads. Texts of up to 3 bytes become 32-bit codes, and a sum stays in registers while the key repeats. ([#140](https://github.com/lhcnetop/tabulean/pull/140))
+- `cumMax`, `cumMin`, `forwardFill` and `backwardFill` without `over` run in parallel, except on text columns. On 3 million rows, `cumMax` and `forwardFill` are about 4 times faster with 16 threads, and take 35% and 45% less time with one. ([#141](https://github.com/lhcnetop/tabulean/pull/141))
 
 ### Proved
 

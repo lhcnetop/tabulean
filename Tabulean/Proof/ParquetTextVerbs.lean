@@ -622,7 +622,7 @@ theorem winWF_shift {t : DType} (e : Expr σ t) (k : Int) : WinWF (e.shift k) :=
   · cases hr; exact colWF_takeOpt hc ..
   · cases hr
 
-theorem winKernWF_pick {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) : WinKernWF (WinKern.pickK (t := t) better keep) := by
+theorem winKernWF_pick {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) (fim : Bool := false) : WinKernWF (WinKern.pickK (t := t) better keep fim) := by
   intro n c p h T out hc hr
   replace hr : WinKern.pickRun better keep (c ()) p h T = some out := hr
   unfold WinKern.pickRun at hr
@@ -646,8 +646,8 @@ theorem winWF_scan {t u : DType} (e : Expr σ t) (nome : String) (g : List (Opti
 
 theorem winWF_cumMax (e : Expr σ .utf8) (reverse : Bool) : WinWF (e.cumMax reverse) := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
 theorem winWF_cumMin (e : Expr σ .utf8) (reverse : Bool) : WinWF (e.cumMin reverse) := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
-theorem winWF_forwardFill {t : DType} (e : Expr σ t) : WinWF e.forwardFill := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
-theorem winWF_backwardFill {t : DType} (e : Expr σ t) : WinWF e.backwardFill := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
+theorem winWF_forwardFill {t : DType} (e : Expr σ t) : WinWF e.forwardFill := winWF_scan _ _ _ _ (winKernWF_pick _ _ _) _
+theorem winWF_backwardFill {t : DType} (e : Expr σ t) : WinWF e.backwardFill := winWF_scan _ _ _ _ (winKernWF_pick _ _ _) _
 
 /-- Outra partição, mesma janela. -/
 theorem winWF_part {u : DType} {w : WinExpr σ u} (h : WinWF w) (ks : List String) {κ : Schema} [Project σ ks κ] : WinWF (w.over ks) := h

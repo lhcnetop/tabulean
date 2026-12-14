@@ -140,12 +140,65 @@ decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNa
 termination_by n - i.toNat
 decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
+/-- Grava as contagens `r`, `c` e a soma `x` do grupo `g`. -/
+@[inline] def grava (acc : ByteArray) (g : USize) (r : UInt64) (x : Float) (c : UInt64) : ByteArray :=
+  wr64 (wr64 (wr64 acc (g * 5 + 2) r) (g * 5 + 3) x.toBits) (g * 5 + 4) c
+
+/-- `aggDirect` de somas (`aggSum_eq`). Enquanto a chave se repete (`junto`), as contagens e a soma do grupo `g`, de chave `ck`, ficam
+em registradores, e a soma fica em `Float`: passar por bits a cada linha custa uma chamada de função. -/
+@[specialize] def aggSum {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool) (vx : Fin n → UInt64) (mn : UInt64)
+    (hi : USize) (hhi : hi.toNat ≤ n) (slots : ByteArray) (junto : Bool) (i : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool)
+    (g : USize) (ck r : UInt64) (x : Float) (c : UInt64) : Tbl :=
+  if h : i < hi then
+    have hi' : i.toNat < n := Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi
+    let fi : Fin n := ⟨i.toNat, hi'⟩
+    if junto then
+      if valid fi && key fi == ck then
+        if vv fi then aggSum key valid vv vx mn hi hhi slots true (i + 1) acc ng nullG hasNull g ck (r + 1) (x + Float.ofBits (vx fi)) (c + 1)
+        else aggSum key valid vv vx mn hi hhi slots true (i + 1) acc ng nullG hasNull g ck (r + 1) x c
+      else aggSum key valid vv vx mn hi hhi slots false i (grava acc g r x c) ng nullG hasNull 0 0 0 0 0
+    else if valid fi then
+      let k := key fi
+      let p := (k - mn).toUSize
+      let s := rd32 slots p
+      if s == 0 then
+        let acc := upd .sumF (newGroup acc ng k i.toUInt64) ng (vv fi) (vx fi)
+        aggSum key valid vv vx mn hi hhi (wr32 slots p (ng + 1).toUInt32) false (i + 1) acc (ng + 1) nullG hasNull 0 0 0 0 0
+      else
+        let g := s.toUSize - 1
+        let b := g * 5
+        if vv fi && decide (acc.size < 4294967296) && b + 2 < acc.usize / 8 && b + 3 < acc.usize / 8 && b + 4 < acc.usize / 8 then
+          aggSum key valid vv vx mn hi hhi slots true (i + 1) acc ng nullG hasNull g k (rd64 acc (b + 2) + 1)
+            (Float.ofBits (rd64 acc (b + 3)) + Float.ofBits (vx fi)) (rd64 acc (b + 4) + 1)
+        else aggSum key valid vv vx mn hi hhi slots false (i + 1) (upd .sumF acc g (vv fi) (vx fi)) ng nullG hasNull 0 0 0 0 0
+    else if hasNull then
+      aggSum key valid vv vx mn hi hhi slots false (i + 1) (upd .sumF acc nullG (vv fi) (vx fi)) ng nullG hasNull 0 0 0 0 0
+    else
+      let acc := upd .sumF (newGroup acc ng 0 i.toUInt64) ng (vv fi) (vx fi)
+      aggSum key valid vv vx mn hi hhi slots false (i + 1) acc (ng + 1) ng true 0 0 0 0 0
+  else { acc := if junto then grava acc g r x c else acc, ng, nullG, hasNull }
+termination_by (n - i.toNat, junto.toNat)
+decreasing_by all_goals (first
+  | (apply Prod.Lex.left; rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
+  | (simp_all; apply Prod.Lex.right; decide))
+
+/-- Nas primeiras linhas do bloco, a chave costuma repetir a da linha anterior? Só decide entre `aggSum` e `aggDirect`, que dão o mesmo. -/
+def repete {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (lo : Nat) : Bool :=
+  let iguais := (List.range 64).foldl (fun c k => if h : lo + k + 1 < n then
+    if valid ⟨lo + k, by omega⟩ && valid ⟨lo + k + 1, h⟩ && key ⟨lo + k, by omega⟩ == key ⟨lo + k + 1, h⟩ then c + 1 else c else c) 0
+  decide (32 ≤ iguais)
+
 /-- Um bloco: escolhe direto ou hash pela faixa de chaves do próprio bloco. -/
 @[specialize] def aggBlock (op : Op) {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
     (vx : Fin n → UInt64) (lo hi : USize) (hhi : hi.toNat ≤ n) : Tbl :=
   let (mn, mx) := Hash.keyRange key valid lo hi hhi 0xFFFFFFFFFFFFFFFF 0
   if mn ≤ mx && mx - mn < 65536 then
-    aggDirect op key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false
+    let slots := zeros32 ((mx - mn).toNat + 1)
+    match op with
+    | .sumF =>
+      if repete key valid lo.toNat then aggSum key valid vv vx mn hi hhi slots false lo (zeros64 320) 0 0 false 0 0 0 0 0
+      else aggDirect .sumF key valid vv vx mn lo hi hhi slots (zeros64 320) 0 0 false
+    | op => aggDirect op key valid vv vx mn lo hi hhi slots (zeros64 320) 0 0 false
   else
     aggHash op key valid vv vx lo hi hhi (zeros32 1024) 1023 (zeros64 320) 0 0 false
 
