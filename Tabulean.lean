@@ -65,6 +65,7 @@ import Tabulean.Proof.ParquetStrRead
 import Tabulean.Proof.ParquetStrChunk
 import Tabulean.Proof.ParquetStrCol
 import Tabulean.Proof.ParquetAll
+import Tabulean.Proof.ParquetTextWF
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
