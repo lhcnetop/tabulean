@@ -58,8 +58,8 @@ Em `Tabulean/IO/ParquetScan.lean`; provas em `Tabulean/Proof/ParquetSkip.lean`. 
 
 | Função | O que faz |
 |---|---|
-| `readChunksWhereBytes σ bs keep par`, `readChunksWhere σ path keep` | um `DataFrame σ` por row group com `keep = true`. **É a versão com prova** |
-| `readWhereBytes σ bs keep par`, `readWhere σ path keep` | o mesmo num `DataFrame σ` contíguo. Só testada: a igualdade com a versão em pedaços não está provada |
+| `readChunksWhereBytes σ bs keep par`, `readChunksWhere σ path keep` | um `DataFrame σ` por row group com `keep = true` |
+| `readWhereBytes σ bs keep par`, `readWhere σ path keep` | o mesmo num `DataFrame σ` contíguo. As linhas são as da versão em pedaços (`readWhereBytes_chunks`) |
 | `fileStats σ bs` | estatísticas de todos os row groups, lendo só o rodapé (para `explain`) |
 | `GroupStats σ` | `rows` e, por coluna, `ColStats t` = `nulls`, `lo`, `hi`, cada um `Option`; `none` = desconhecido. Acesso por `g.cols.getIdx ix` (o mesmo `Idx` das expressões) ou `g.col "fare"` |
 | `ColStats.mayLt/mayLe/mayGt/mayGe/mayEq x`, `mayNull`, `mayValue rows` | "alguma linha do bloco pode satisfazer isto?" |
@@ -70,6 +70,7 @@ Em `Tabulean/IO/ParquetScan.lean`; provas em `Tabulean/Proof/ParquetSkip.lean`. 
 - As comparações usam `DType.statLt`/`statLe`, iguais por definição às de `OrdT` nos tipos que a API ordena.
 - **Negação não é automática.** Em `float64`, `!(x > 5)` é verdadeiro para NaN, e a estatística não avisa que há NaN. Para o que não tiver lema, use `Safe.all` (ler tudo).
 - `readChunksWhere_filter`: se a leitura completa dá certo, `Safe keep p` e `StatsSound σ bs dfs`, a leitura seletiva dá certo e as linhas filtradas são as mesmas, na mesma ordem. Sugestão: definir a denotação de `scanParquet` como `chunkRows` da leitura completa.
+- `readBytes_chunks` e `readWhereBytes_chunks` (`Tabulean/Proof/ParquetConcat.lean`): se `readBytes` lê o arquivo, as outras três leituras também dão certo, e a contígua tem as linhas da leitura em pedaços, em ordem; a seletiva também. Valem para todos os tipos e para qualquer arquivo que `readBytes` aceite, mesmo malformado. A volta não é teorema, e é falsa: uma coluna de texto com mais de 2 GiB pode ser lida em pedaços e não inteira.
 - **`StatsSound` é hipótese sobre o arquivo** e deve aparecer no teorema público: um arquivo externo com estatísticas erradas faz qualquer leitor perder linhas. `statsCheck_sound` a troca por uma conferência em runtime.
 
 **Quando a estatística é ignorada (o bloco é lido):** campo ausente; só `min`/`max` do formato antigo; rodapé sem `column_orders`; anotação que pede outra ordem (inteiros sem sinal) ou desconhecida; min ou max que não decodifica (tamanho errado, UTF-8 cortado); NaN; min > max; contagem de nulos negativa ou maior que o bloco. Se um dos dois limites é suspeito, o outro também é descartado. Valores truncados valem como limites.

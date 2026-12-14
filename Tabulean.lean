@@ -52,3 +52,14 @@ import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
 import Tabulean.Proof.ParquetSkip
+import Tabulean.Proof.ParquetShift
+import Tabulean.Proof.ParquetShiftPage
+import Tabulean.Proof.ParquetGroups
+import Tabulean.Proof.ParquetColumnSeq
+import Tabulean.Proof.ParquetGroupsFixed
+import Tabulean.Proof.ParquetStrOffs
+import Tabulean.Proof.ParquetFrags
+import Tabulean.Proof.ParquetAssemble
+import Tabulean.Proof.ParquetGroupsCol
+import Tabulean.Proof.ParquetGroupsRows
+import Tabulean.Proof.ParquetConcat
