@@ -10,6 +10,10 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 
 ### Library
 
+#### Dataframes
+
+- `withColumns` and `withWindows` accept many more new columns at once on wide dataframes, without `set_option synthInstance.maxSize`: 23 instead of 5 on a dataframe with 19 columns, and 10 instead of 1 on one with 100. ([#136](https://github.com/lhcnetop/tabulean/pull/136))
+
 #### Parquet
 
 - Parquet files can be written in ZSTD: `df.writeParquet path { codec := .zstd }`. In one measurement, a month of NYC taxi trips took 28% less space than in Snappy, and about twice as long to write. Snappy is still the default. The round-trip theorems (`read_write_all` and the others) cover the new option. **Tested only:** that pyarrow reads these files. ([#122](https://github.com/lhcnetop/tabulean/pull/122))
@@ -29,6 +33,8 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `min` and `max` of a `float32` column over the whole frame take about a fifth of the time with one thread, and about a ninth with 16, when the column has no nulls. A column with only `NaN` is slower than before. ([#132](https://github.com/lhcnetop/tabulean/pull/132))
 - `semiJoin` and `antiJoin` on one text key compare bytes instead of building a string per row. On 3 million rows, `semiJoin` is 2 to 5 times faster and `antiJoin` 1.4 to 2.4 times. ([#133](https://github.com/lhcnetop/tabulean/pull/133))
 - `abs` of `float64`, and `clip` of `float64` and `float32`, work on the stored bits. With `float64`, they take about 40% less time with one thread, and about the same with 16. ([#134](https://github.com/lhcnetop/tabulean/pull/134))
+- `unpivot` builds each output column once, at its final size. With 3 columns of 3 million rows, it takes about a third of the time, with 1 and with 16 threads. ([#137](https://github.com/lhcnetop/tabulean/pull/137))
+- `min` and `max` of a text column over the whole frame compare the first 8 bytes of each row, and the rest only in ties. On short ASCII text they are 4 to 8 times faster; on text with accents the gain is small. ([#138](https://github.com/lhcnetop/tabulean/pull/138))
 
 ### Proved
 

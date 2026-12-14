@@ -207,7 +207,7 @@ As interfaces das operações que faltam (assinatura, teorema e estado) estão e
 - Faltam `pivot`, `var`, `unique` por algumas colunas, CSV, expressões regulares e a conversão entre texto e data. `fill_null` por estratégia existe só como janela (`forwardFill`, `backwardFill`). A lista com prioridades está em [docs/interfaces.md](docs/interfaces.md#o-que-falta-do-polars).
 - Só aceitam valores fixos, não expressões: os argumentos de `.str`, `fillNan`, `clip` e `isIn`.
 - `topK` e `unpivot` não existem no plano lazy.
-- `withColumns` e `withWindows` com muitas colunas novas numa tabela larga não compilam: a busca da instância `Upsert` passa do limite do Lean (`synthInstance.maxSize`, 128). Com 19 colunas, 4 novas passam e 8 não. `set_option synthInstance.maxSize 1000` resolve; testado até 19 + 20.
+- `withColumns` e `withWindows` com muitas colunas novas numa tabela larga não compilam: a busca da instância `Upsert` passa do limite do Lean (`synthInstance.maxSize`, 128). Numa tabela de 19 colunas passam até 23 novas; numa de 60, 16; numa de 100, 10. Acima disso, o certo é dividir em duas chamadas: `set_option synthInstance.maxSize 1000` resolve 19 + 30, mas não 60 + 20.
 - Agregações valem em `agg` e, como janela, em `withWindows`, com ou sem `over`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`): é preciso um `withWindows` e depois um `withColumns`.
 - Lazy: o plano não tem `group_by` nem `join`, e o filtro não atravessa `sort`.
 - O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Tabulean.Mathlib`).
