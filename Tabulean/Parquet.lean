@@ -225,11 +225,21 @@ structure Dict where
 def checkUtf8 (data : ByteArray) (bad : Bool) : Except String Unit :=
   if bad || !data.validateUTF8 then .error "BYTE_ARRAY com UTF-8 inválido" else .ok ()
 
+/-- Offsets de texto têm 32 bits: com mais bytes que isso eles dariam a volta, e as linhas sairiam trocadas. -/
+def checkStrTotal (tot : Nat) : Except String Unit :=
+  if tot ≥ 2 ^ 31 then .error "coluna utf8 com mais de 2 GiB (offsets int32)" else .ok ()
+
+/-- Mais valores do que isso numa página só não cabem em offsets de 32 bits (o formato guarda a contagem num `i32`). -/
+def checkStrCount (n : Nat) : Except String Unit :=
+  if n ≥ 2 ^ 31 ∨ n * 8 ≥ USize.size then .error "página de texto com valores demais" else .ok ()
+
 def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Except String Dict := do
   if dp.enc != 0 && dp.enc != 2 then throw s!"encoding de dicionário não suportada: {dp.enc}"
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
+    checkStrCount dp.n
     let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
+    checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
       (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate (tot + 8) 0) false dp.n
     -- 8 bytes de folga (zeros, UTF-8 válido): `copyBytes` lê sempre uma palavra inteira do
@@ -289,7 +299,7 @@ def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (p
   | .bool =>
     let bits ← match pg.enc with
       | 0 => do
-        if (ve - vs) * 8 < pres then throw "página BOOLEAN truncada"
+        if (ve - vs) * 8 < pres || ve > vb.size || vb.size ≥ USize.size then throw "página BOOLEAN truncada"
         pure (vb, vs)
       | 3 => do
         let len := (rd32 vb vs).toNat
@@ -329,6 +339,7 @@ structure Frag where
 
 def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : Except String Frag := do
   let nv := pg.nv
+  checkStrCount nv
   let (valid, pres) ← if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
   let nulls := nv - pres
   let valid := if nulls == 0 then .empty else valid
@@ -338,6 +349,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
   match pg.enc with
   | 0 =>
     let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
+    checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
     checkUtf8 data bad
     pure { nv, vals := data, offs, valid, nulls }
@@ -345,6 +357,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     let some d := dict | throw "página de dicionário ausente"
     let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
     let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    checkStrTotal tot
     let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
     pure { nv, vals := data, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
@@ -464,8 +477,18 @@ where
       pure (.cons nm c (← go σ tks))
     | _ :: _, [] => throw "interno: tarefas faltando"
 
+/-- Linhas dos row groups `rgs`, somadas. -/
+def groupsRows (rgs : Array (Nat × Array ColMeta)) : Nat := rgs.foldl (fun a rg => a + rg.1) 0
+
+/-- Os row groups somam as linhas que o rodapé diz que o arquivo tem. Sem isso, `readBytes` devolveria zeros nas linhas que
+nenhum row group tem. -/
+def checkRows (fm : FileMeta) : Except String Unit :=
+  if groupsRows fm.rowGroups = fm.numRows then .ok ()
+  else .error s!"rodapé inconsistente: diz {fm.numRows} linhas, e os row groups somam {groupsRows fm.rowGroups}"
+
 def readBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) : Except String (DataFrame σ) := do
   let fm ← readFooter bs
+  checkRows fm
   let n := fm.numRows
   if h : n * 8 < USize.size then
     pure { nrows := n, cols := ← buildCols bs fm fm.rowGroups n parallel σ, small := h }
