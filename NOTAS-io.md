@@ -27,6 +27,8 @@ Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
 |---|---|
 | `Tabulean/IO/Bytes.lean` | leituras e escritas LE com índice `Nat` e `USize`; lema `fits` (checagem de limites só em `USize`); `lzCopy`; CRC-32 (`crc32`, `crc32Pieces`) |
 | `Tabulean/IO/Inflate.lean` | DEFLATE, gzip (multi-membro, CRC e ISIZE conferidos) e zlib |
+| `Tabulean/IO/ZstdEnc.lean` | compressor ZSTD: duas tabelas de hash, Huffman e FSE por bloco |
+| `Tabulean/IO/ZstdSafe.lean` | compressão com conferência: descomprime e compara cada página |
 | `Tabulean/IO/Zstd.lean` | ZSTD (RFC 8878): frames, blocos raw/RLE/compressed, FSE, Huffman de 1 e 4 streams, repeat offsets, XXH64 |
 | `Tabulean/IO/Snappy.lean` | descompressor (USize, cópias curtas em 2 palavras; `loopF` trata num passo só um literal curto seguido de cópia, com a prova `loopF_eq` de que dá o mesmo que o laço simples) e compressor (guloso, hash de 2¹⁴) |
 | `Tabulean/IO/Kernels.lean` | kernels de leitura: híbrido RLE/bit-packed, gather de dicionário, níveis → bitmap, scatter de nulos, strings |
@@ -262,7 +264,7 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
   - O leitor não confere o CRC das páginas: mutações em dados não comprimidos (ou zstd sem checksum) passam silenciosamente. É uma limitação do formato quando não há CRC.
 - **Paralelismo no Q1 snappy** (199 ms contra 114 do pyarrow e 69 do polars): o paralelismo é por coluna (19 tarefas de decodificação). A hipótese principal é o custo de faltas de página e alocação de buffers grandes no Windows (cada leitura aloca ~1,4 GB); medir com um alocador que reaproveite buffers.
 - **Escrita:**
-  - Ainda não há dicionário para booleanos, nem fallback de dicionário no meio do chunk, estatísticas por página, page index (column/offset index), bloom filters, `ARROW:schema` em key_value_metadata, gzip ou zstd.
+  - Ainda não há dicionário para booleanos, nem fallback de dicionário no meio do chunk, estatísticas por página, page index (column/offset index), bloom filters, `ARROW:schema` em key_value_metadata nem gzip.
   - Uma coluna utf8 na forma `boxed` (rara) é convertida antes de escrever.
 - **Compressor snappy:** ~2–4× mais lento que o C.
 
@@ -272,7 +274,7 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 2. zstd: laço de sequências ainda ~2,5× o libzstd (ver “Codecs, 2ª rodada”). Inflate já empata com o zlib fora de timestamps.
 3. Paralelismo dentro da coluna sem cópia extra (exige um buffer final compartilhado: estudar `ByteArray` com regiões disjuntas ou montagem por `copySlice` só onde vale).
 4. Portar o kernel provado do spike para o gather de dicionário.
-5. Escritor: zstd e gzip (compressores), fallback de dicionário por página, page index, metadados `ARROW:schema`.
+5. Escritor: gzip (compressor), fallback de dicionário por página, page index, metadados `ARROW:schema`.
 6. Arrow IPC/Feather v2 (opcional da tarefa), **não feito**.
 
 ## Riscos de merge
