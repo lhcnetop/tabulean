@@ -4,10 +4,10 @@ import Tabulean.Compute.Cells
 /-! # Dobra por partição, em paralelo e na ordem das linhas
 
 `Parts.foldP` dobra as linhas de cada partição, em ordem, a partir do mesmo estado inicial. Serve para
-acumular em ponto flutuante quando a definição é uma soma em sequência (`mean` de inteiros, `std`):
+acumular quando a ordem das linhas importa, como numa soma em sequência de ponto flutuante:
 dividir as linhas em blocos mudaria o arredondamento. O trabalho se divide pelas partições: com `2^k`
 tarefas, cada uma lê o número de todas as linhas e acumula só as das partições que são suas, as de
-resto `t` por `2^k`.
+resto `t` por `2^k`. `Api/PartClass.lean` faz o mesmo sem reler as linhas, para várias dobras seguidas.
 
 `Parts.sumVals` é para somas de inteiros, que não dependem da ordem: cada tarefa lê um bloco de linhas (`Cells.fold`). -/
 
