@@ -15,6 +15,7 @@ import Tabulean.Api.Concat
 import Tabulean.Api.Unpivot
 import Tabulean.Api.Write
 import Tabulean.Api.Str
+import Tabulean.Api.StrReplace
 import Tabulean.Api.StrCut
 import Tabulean.Api.Dt
 import Tabulean.Api.DtParts

@@ -947,6 +947,11 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
       for o in [0, 1, 5, 26, 30, -1, -4, -26, -40, 2 ^ 70, -(2 ^ 70)] do
         for l in (if n < 100 then [none, some 0, some 1, some 7, some 30, some (2 ^ 70)] else [none, some 7]) do
           confere p s!"str.slice {o} {l} {nome} n={n}" (colIgual d (ea.str.slice o l))
+      for t in ["", "a", "aa", "é", "Z@", "aaaaaaaaa", "\x00b", "😀", "\uFFFD"] do
+        for v in ["", "a", "é-é", t ++ t] do
+          confere p s!"str.replace_all {nome} n={n}" (colIgual d (ea.str.replaceAll t v))
+          for k in [-1, 0, 1, 3] do
+            confere p s!"str.replace {k} {nome} n={n}" (colIgual d (ea.str.replace t v k))
       for t in [none, some "", some "a", some "bZa", some "é", some "a😀éb\uFFFD", some "\x00\x7fÉa"] do
         confere p s!"str.strip_chars {nome} n={n}" (colIgual d (ea.str.stripChars t))
         confere p s!"str.strip_chars_start {nome} n={n}" (colIgual d (ea.str.stripCharsStart t))
@@ -958,6 +963,7 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
         confere p s!"str.head {o} {nome} n={n}" (colIgual d (ea.str.head o))
         confere p s!"str.tail {o} {nome} n={n}" (colIgual d (ea.str.tail o))
       if nome == "ascii" || nome == "válido" then
+        confere p "replace pelos bytes" (StrKern.replace? "a".toByteArray "bc".toByteArray false 0 (by decide) a.data h).isSome
         confere p "strip pelos bytes" ((StrKern.strip StrExpr.spaces true true).col? a.data h).isSome
         confere p "slice pelos bytes" (StrKern.slice? (-4) (some 2) a.data h).isSome
 
