@@ -8,12 +8,16 @@ import Tabulean.Api.Agg
 import Tabulean.Api.Join
 import Tabulean.Api.JoinFull
 import Tabulean.Api.JoinWith
+import Tabulean.Api.JoinSemi
 import Tabulean.Api.Lazy
 import Tabulean.Api.Checked
 import Tabulean.Api.Concat
+import Tabulean.Api.Unpivot
 import Tabulean.Api.Write
 import Tabulean.Api.Str
+import Tabulean.Api.StrCut
 import Tabulean.Api.Dt
+import Tabulean.Api.DtParts
 import Tabulean.Api.Calendar
 import Tabulean.Api.Window
 import Tabulean.Api.Rank

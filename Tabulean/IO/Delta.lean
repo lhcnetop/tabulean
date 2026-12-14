@@ -3,7 +3,7 @@ import Tabulean.IO.Kernels
 /-! # Encodings DELTA do Parquet
 
 `deltaInts` lê `DELTA_BINARY_PACKED` e devolve os valores como numa página PLAIN, um depois do outro: o resto do leitor
-não muda. O formato guarda o primeiro valor e as diferenças, em blocos; cada bloco tem a menor diferença e alguns
+não muda. Os dois encodings de texto guardam os tamanhos desse jeito. O formato guarda o primeiro valor e as diferenças, em blocos; cada bloco tem a menor diferença e alguns
 miniblocos, e cada minibloco guarda o que passa dela em `bw` bits por valor.
 
 As contas são módulo 2⁶⁴, e em colunas de 32 bits só a metade de baixo é gravada: é o que o formato pede quando a
@@ -105,5 +105,77 @@ def deltaInts (b : ByteArray) (p stop n w : Nat) : Except String (ByteArray × N
   let acc := unzigzag first
   let s ← deltaBlocks b stop (block / mpb) mpb n w n ⟨putVal (ByteArray.replicate (n * w) 0) w.toUSize 0 acc, acc, 1, p⟩
   return (s.out, s.p)
+
+/-! ## Texto
+
+`DELTA_LENGTH_BYTE_ARRAY` guarda os tamanhos e, depois, os textos um atrás do outro. `DELTA_BYTE_ARRAY` guarda também quantos bytes
+cada texto repete do começo do anterior. `deltaText` devolve nos dois casos os tamanhos e os textos juntos, e `lenOffs` soma os
+tamanhos para dar os offsets. Os dados vêm do arquivo: `textRows` confere o resultado, e a prova de que a coluna é bem formada
+usa só essa conferência (`textRows_ok`). -/
+
+/-- Soma `n` tamanhos. -/
+def deltaTotal (lens : ByteArray) (i : USize) (tot : UInt64) : Nat → Except String UInt64
+  | 0 => .ok tot
+  | f + 1 =>
+    let a := (rdu32 lens (i <<< 2)).toUInt64
+    if a ≥ 0x80000000 then .error "DELTA: tamanho de texto negativo"
+    else deltaTotal lens (i + 1) (tot + a) f
+
+/-- Confere os prefixos de `n` textos (nenhum passa do tamanho do texto anterior, `last`) e soma os tamanhos: o total e o que vem da página. -/
+def deltaSizes (pre suf : ByteArray) (i : USize) (last tot fresh : UInt64) : Nat → Except String (UInt64 × UInt64)
+  | 0 => .ok (tot, fresh)
+  | f + 1 =>
+    let a := (rdu32 pre (i <<< 2)).toUInt64
+    let b := (rdu32 suf (i <<< 2)).toUInt64
+    if a > last then .error "DELTA: prefixo maior que o texto anterior"
+    else if b ≥ 0x80000000 then .error "DELTA: tamanho de texto negativo"
+    else deltaSizes pre suf (i + 1) (a + b) (tot + a + b) (fresh + b) f
+
+/-- Monta os textos e troca cada tamanho em `suf` pelo do texto inteiro. `p` anda nos bytes da página, `o` na saída, e `q` é onde
+começa o texto anterior. -/
+def deltaStrs (b pre suf : ByteArray) (i p o q : USize) (out : ByteArray) : Nat → ByteArray × ByteArray
+  | 0 => (suf, out)
+  | f + 1 =>
+    let x := (rdu32 pre (i <<< 2)).toUSize
+    let y := (rdu32 suf (i <<< 2)).toUSize
+    -- `x` não passa do tamanho do texto anterior: os `x` bytes a partir de `q` já estão prontos
+    let out := if x ≤ 8 && (o + 8).toNat ≤ out.size then wru64 out o (rdu64 out q) else if x == 0 then out else lzCopyU out o (o - q) x
+    deltaStrs b pre (wru32 suf (i <<< 2) (x + y).toUInt32) (i + 1) (p + y) (o + x + y) o (copyBytes b p out (o + x) y) f
+
+def deltaTooBig (tot : UInt64) : Except String Unit :=
+  if tot ≥ 0x80000000 then .error "coluna utf8 com mais de 2 GiB (offsets int32)" else .ok ()
+
+/-- `n` textos em `DELTA_BYTE_ARRAY` (com `prefixes`) ou `DELTA_LENGTH_BYTE_ARRAY`: os tamanhos, em 32 bits, e os textos. -/
+def deltaText (prefixes : Bool) (b : ByteArray) (p stop n : Nat) : Except String (ByteArray × ByteArray) := do
+  if n == 0 then return (.empty, .empty)  -- nem todo escritor grava o cabeçalho
+  if prefixes then
+    let (pre, p) ← deltaInts b p stop n 4
+    let (suf, p) ← deltaInts b p stop n 4
+    let (tot, fresh) ← deltaSizes pre suf 0 0 0 0 n
+    deltaTooBig tot
+    if p + fresh.toNat > stop then throw "DELTA: página de texto truncada"
+    return deltaStrs b pre suf 0 p.toUSize 0 0 (ByteArray.replicate tot.toNat 0) n
+  else
+    let (lens, p) ← deltaInts b p stop n 4
+    let tot ← deltaTotal lens 0 0 n
+    deltaTooBig tot
+    if p + tot.toNat > stop then throw "DELTA: página de texto truncada"
+    return (lens, b.extract p (p + tot.toNat))
+
+/-- Os offsets das linhas `[r, n)`: as válidas pegam o próximo tamanho, as nulas ficam vazias. -/
+def lenOffs (lens valid : ByteArray) (dense : Bool) (r k : USize) (o : UInt32) (offs : ByteArray) : Nat → ByteArray
+  | 0 => offs
+  | f + 1 =>
+    if dense || bitAtU valid r then
+      let o := o + rdu32 lens (k <<< 2)
+      lenOffs lens valid dense (r + 1) (k + 1) o (wru32 offs ((r + 1) <<< 2) o) f
+    else lenOffs lens valid dense (r + 1) k o (wru32 offs ((r + 1) <<< 2) o) f
+
+/-- Os offsets crescem de `prev` até `tot`, e nenhum cai no meio de um caractere UTF-8. -/
+def textRows (offs data : ByteArray) (tot : UInt32) (i : USize) (prev : UInt32) : Nat → Bool
+  | 0 => prev == tot
+  | f + 1 =>
+    let z := rdu32 offs (i <<< 2)
+    (prev == tot || gbu data prev.toUSize &&& 0xC0 != 0x80) && prev ≤ z && textRows offs data tot (i + 1) z f
 
 end Tabulean.IO.K
