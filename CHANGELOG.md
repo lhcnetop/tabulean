@@ -30,6 +30,7 @@ First public version.
 - `join`, `semiJoin` and `antiJoin` run on a hash table, with up to 16 tasks, instead of comparing every pair of rows. Signatures did not change. ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - `unique` and `valueCounts` also run by hash instead of comparing each row with every distinct value. Signatures did not change. ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `sum` of `int32` and `int64` inside `groupBy(...).agg(...)` runs in the parallel kernel, with its proof (`toRows_agg`), instead of single-threaded hash grouping. ([#29](https://github.com/lhcnetop/tabulean/pull/29))
+- `groupBy` with many groups uses the threads better: the block tables are merged by several tasks. Same result, bit for bit, and `build_spec` still covers it. ([#48](https://github.com/lhcnetop/tabulean/pull/48))
 - `groupBy(...).agg(...)` with several keys, or with a text key, also runs in the parallel kernel, 2 to 16 times faster on one million rows. Each row gets a group number, which is checked at run time, so the result is proved equal to the definition as before (`toRows_agg`). ([#46](https://github.com/lhcnetop/tabulean/pull/46))
 - `min` and `max` inside `groupBy(...).agg(...)` also run in the parallel kernel, with their proof. ([#30](https://github.com/lhcnetop/tabulean/pull/30))
 - `Examples/Taxi.lean`: a complete program on the NYC taxi data, from Parquet to Parquet, with a theorem that no trip is lost. ([#25](https://github.com/lhcnetop/tabulean/pull/25))

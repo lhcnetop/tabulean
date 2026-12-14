@@ -196,6 +196,21 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
+passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
+def testaPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  let key : Fin n → UInt64 := fun i => UInt64.ofNat (mistura i.val m 11) * 0x9E3779B97F4A7C15
+  let valid : Fin n → Bool := fun i => !nulos || i.val % 7 != 3
+  let vx : Fin n → UInt64 := fun i => (Float.ofNat (mistura i.val 1000 5) / 7).toBits
+  for (nome, op) in [("sumF", GAgg.Op.sumF), ("sumI", .sumI), ("extU", .extU true), ("count", .count)] do
+    let bs : Array GAgg.Tbl := (Array.range (nBlocks n)).map fun b =>
+      let hi := USize.ofNat (min ((b + 1) * blockSize) n)
+      if h : hi.toNat ≤ n then GAgg.aggBlock op key valid (fun i => i.val % 5 != 0) vx (USize.ofNat (b * blockSize)) hi h else default
+    let (ng, acc) := GAgg.mergeAll op bs
+    for P in [1, 2, 3, 16, 256] do
+      confere p s!"partes {nome} n={n} m={m} nulos={nulos} P={P}" <| match GAgg.mergeParts op bs P n with
+        | none => false
+        | some (ng', acc') => ng' == ng && (List.range (ng * 5)).all fun w => Raw.rd64 acc (USize.ofNat w) == Raw.rd64 acc' (USize.ofNat w)
 /-! ## group_by com várias chaves e com texto -/
 
 /-- `agg` do kernel com várias chaves contra a definição (`aggRows`), e se os números de grupo
@@ -314,6 +329,9 @@ def testaConferencia (p : IO.Ref Placar) : IO Unit := do
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
+  for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
+    testaPartes p n m true
+    testaPartes p n m false
   testaNumeros p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
@@ -455,7 +473,7 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | "--bench-agg" :: rest =>
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
-    for m in [265, n / 8] do benchAgg n m
+    for m in [265, 20000, n / 8, n / 2] do benchAgg n m
     return 0
   | "--bench-chaves" :: rest => benchChaves ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
