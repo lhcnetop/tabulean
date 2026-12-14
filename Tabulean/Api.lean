@@ -5,6 +5,7 @@ import Tabulean.Api.Schema
 import Tabulean.Api.Verbs
 import Tabulean.Api.Agg
 import Tabulean.Api.Join
+import Tabulean.Api.JoinFull
 import Tabulean.Api.Lazy
 import Tabulean.Api.Checked
 import Tabulean.Api.Concat
