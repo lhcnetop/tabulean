@@ -25,8 +25,8 @@ Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele
 
 | polars | Lean | Teorema | Estado | Arquivo |
 |---|---|---|---|---|
-| `pl.concat(dfs)` | `DataFrame.concat (dfs : List (DataFrame σ)) : DataFrame σ` | `toRows_concat`: se o total cabe, `(concat dfs).toRows = dfs.flatMap toRows`. `toRows_concat'`: sem hipótese, cortado em `maxRows` | simples | `Api/Concat.lean` |
-| `df.vstack(b)` | `DataFrame.vstack (a b : DataFrame σ)` | `toRows_vstack`: `a.toRows ++ b.toRows` | simples | `Api/Concat.lean` |
+| `pl.concat(dfs)` | `DataFrame.concat (dfs : List (DataFrame σ)) : DataFrame σ` | `toRows_concat`: se o total cabe, `(concat dfs).toRows = dfs.flatMap toRows`. `toRows_concat'`: sem hipótese, cortado em `maxRows` | rápida | `Api/Concat.lean`, `Compute/Concat.lean` |
+| `df.vstack(b)` | `DataFrame.vstack (a b : DataFrame σ)` | `toRows_vstack`: `a.toRows ++ b.toRows` | rápida | `Api/Concat.lean`, `Compute/Concat.lean` |
 | `df.write_parquet(p)` | `DataFrame.writeParquet df p (opts := {}) : IO Unit` | `writeBytes_eq`: com nomes distintos (exigidos na compilação), a serialização não falha. Conteúdo: `Parquet.RoundTrips df opts`, **só testado** | simples | `Api/Write.lean` |
 | `df.drop_nulls()` | `DataFrame.dropNulls df` | `toRows_dropNulls`: `df.toRows.filter Row.noNulls` | simples | `Api/Verbs.lean` |
 | `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | simples | `Api/Verbs.lean` |

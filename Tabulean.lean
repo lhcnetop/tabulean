@@ -8,6 +8,7 @@ import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
 import Tabulean.Compute.Chain
+import Tabulean.Compute.Concat
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api

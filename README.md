@@ -107,10 +107,9 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort`, `concat` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
+- **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
 - `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, much slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
-- `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
 - `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
 - Window expressions are single-threaded and not optimized.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
