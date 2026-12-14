@@ -141,6 +141,7 @@ First public version.
 - The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#52](https://github.com/lhcnetop/tabulean/pull/52))
 - Reading a whole Parquet file gives the rows of its row groups, in order (`readBytes_chunks`), and the same holds when row groups are skipped (`readWhereBytes_chunks`). This covers every column type and any file that `readBytes` accepts, whoever wrote it. ([#55](https://github.com/lhcnetop/tabulean/pull/55))
 - Task graphs have no data race, and every schedule ends in the same state, in a step-by-step model with shared memory and an arbitrary scheduler (`Conc.Graph.not_race`, `Conc.Graph.spec`). The Lean runtime itself is trusted, not proved.
+- The parallel shapes of the library are instances of that model: whatever the schedule, they end with the value of the library function, which is the one-thread value (`parCombine_yields`, `lanes_yields`, `gatherT_yields`, `forkJoin_yields`, `twoPhase_yields`, `pages_yields`).
 
 ### Tested only
 
