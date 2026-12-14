@@ -98,18 +98,19 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
-- Parquet round trip, in a limited case: writing a dataframe and reading it back returns the same rows, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns, with or without nulls, written with no dictionary and no compression, within size limits. The default write options use both a dictionary and Snappy, so they are not covered. See `read_write_fixed` in [`Tabulean/Proof/ParquetNullsRoundtrip.lean`](Tabulean/Proof/ParquetNullsRoundtrip.lean).
+- Parquet round trip: writing a dataframe and reading it back returns the same rows, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns, with or without nulls, with the default write options or any other, within size limits. `bool` and string columns are not covered. See `read_write_default` in [`Tabulean/Proof/ParquetDictRoundtrip.lean`](Tabulean/Proof/ParquetDictRoundtrip.lean).
 
 **Tested only**
-- The rest of the Parquet reader and writer (the default write options, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
+- The rest of the Parquet reader and writer (`bool` and strings, and files from other tools, Snappy included), and the GZIP and ZSTD codecs: checked against pyarrow, with edge cases and fuzzing.
 - `dt.truncate` by month, quarter and year.
 - The low-level radix sort `sortByFast`, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
 
-- **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
+- **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort`, `concat` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
 - `groupBy` uses the parallel kernel only with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other aggregations use single-threaded hash grouping, several times slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
+- `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
 - `sort` with a text key is a single-threaded merge sort, many times slower than with the other types. With the other types, only the check and the copy of the columns run in parallel.
 - Window expressions are single-threaded and not optimized.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.

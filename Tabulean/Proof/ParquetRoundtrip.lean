@@ -3,8 +3,8 @@ import Tabulean.Proof.ParquetColumn
 /-! # Ida e volta do Parquet
 
 `read_write`: gravar um dataframe e ler o resultado devolve as mesmas linhas. As hipóteses estão em
-`Writable`. As opções padrão do escritor usam dicionário e compressão, e ainda não estão cobertas (ver
-`docs/parquet-ida-e-volta.md`). -/
+`Writable`. As opções padrão do escritor usam dicionário e compressão, e estão em
+`ParquetDictRoundtrip` (ver `docs/parquet-ida-e-volta.md`). -/
 
 namespace Tabulean.Parquet
 open Tabulean.Thrift Tabulean.Thrift.W Tabulean.IO
@@ -249,11 +249,11 @@ theorem chunksUsize_eq {o : WriteOpts} {cols : Array RawCol} (hd : o.dictionary 
   obtain ⟨w, src, h⟩ := hv c hc'
   exact (encodeChunk_limits hd hc h a b).1
 
-/-- Os limites que `readFooter_writeRaw` pede, para colunas de largura fixa com ou sem nulos,
-se o tamanho descomprimido de cada row group cabe em 64 bits. -/
-theorem footerFits_of_usize {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hdict : o.dictionary = false)
+/-- Os limites que `readFooter_writeRaw` pede, se cada chunk cumpre `ChunkOK` e o tamanho descomprimido de cada row group
+cabe em 64 bits. -/
+theorem footerFits_of_chunks {σ : Schema} {df : DataFrame σ} {o : WriteOpts}
     (husize : ∀ x ∈ layoutOf (rawCols df.cols #[]) df.nrows o, chunksUsize ((rawCols df.cols #[]).zip x.2).toList < 2 ^ 64)
-    (hvals : ∀ c ∈ rawList df.cols, ∃ w src, c.vals = .fixed w src)
+    (hchunks : ∀ x ∈ (groupsOf df.nrows o).toList, ∀ c ∈ (rawCols df.cols #[]).toList, ChunkOK (encodeChunk o c x.1 x.2))
     (hncols : σ.length + 1 < 2 ^ 64) (hname : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (hfooter : footerSize df o < 2 ^ 32)
     (hfile : fileSize df o < USize.size) :
     FooterFits (rawCols df.cols #[]) df.nrows o := by
@@ -263,8 +263,6 @@ theorem footerFits_of_usize {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h
   have hsm := df.small
   have hf := hfile
   unfold fileSize footerSize at hf
-  have hv : ∀ c ∈ (rawCols df.cols #[]).toList, ∃ w src, c.vals = .fixed w src := by
-    rw [hl]; exact hvals
   obtain ⟨g1, g2⟩ := pageBounds_spec (pr := max 8 (o.rowGroupRows / 8 * 8)) (by omega) 0 df.nrows
   have hgs : (groupsOf df.nrows o).size ≤ df.nrows := by
     have := length_le_sum ((pageBounds (max 8 (o.rowGroupRows / 8 * 8)) 0 df.nrows).toList.map fun x => x.2 - x.1) (by
@@ -273,7 +271,7 @@ theorem footerFits_of_usize {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h
       have := (g2 y hy).1; omega)
     rw [g1] at this
     simpa [groupsOf] using this
-  refine ⟨?_, ?_, by omega, ⟨by omega, fun x hx => by have := (g2 x hx).2; omega⟩, husize, ?_, hfooter, hfile⟩
+  refine ⟨?_, ?_, by omega, ⟨by omega, fun x hx => by have := (g2 x hx).2; omega⟩, husize, hchunks, hfooter, hfile⟩
   · have : (rawCols df.cols #[]).size = σ.length := by
       rw [← Array.length_toList, hl, ← List.length_map (f := (·.name)), hnm, List.length_map]
     rw [this]; exact hncols
@@ -282,14 +280,27 @@ theorem footerFits_of_usize {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h
     have : c.name ∈ σ.map Prod.fst := by rw [← hnm]; exact List.mem_map_of_mem hc
     obtain ⟨p, hp, e⟩ := List.mem_map.1 this
     rw [← e]; exact hname p hp
-  · intro x hx c hc
-    obtain ⟨w, src, e⟩ := hv c hc
-    obtain ⟨_, nulls, mm, m1, m2, m3⟩ := encodeChunk_limitsK (K := fun _ _ => True) trivial (fun _ _ => trivial) hdict e x.1 x.2
-      fun _ _ _ => trivial
-    have := (g2 x hx).2
-    refine chunkOK_plain hdict c x.1 x.2 (by omega) ?_
-    rw [m3]
-    exact wf_statsW (by omega) (fun x he => by have := m2 x he; omega)
+
+/-- Os limites que `readFooter_writeRaw` pede, para colunas de largura fixa com ou sem nulos,
+se o tamanho descomprimido de cada row group cabe em 64 bits. -/
+theorem footerFits_of_usize {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hdict : o.dictionary = false)
+    (husize : ∀ x ∈ layoutOf (rawCols df.cols #[]) df.nrows o, chunksUsize ((rawCols df.cols #[]).zip x.2).toList < 2 ^ 64)
+    (hvals : ∀ c ∈ rawList df.cols, ∃ w src, c.vals = .fixed w src)
+    (hncols : σ.length + 1 < 2 ^ 64) (hname : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (hfooter : footerSize df o < 2 ^ 32)
+    (hfile : fileSize df o < USize.size) :
+    FooterFits (rawCols df.cols #[]) df.nrows o := by
+  have hu := usize_le
+  have hsm := df.small
+  refine footerFits_of_chunks husize ?_ hncols hname hfooter hfile
+  intro x hx c hc
+  rw [rawCols_eq, List.nil_append] at hc
+  obtain ⟨w, src, e⟩ := hvals c hc
+  obtain ⟨_, nulls, mm, m1, m2, m3⟩ := encodeChunk_limitsK (K := fun _ _ => True) trivial (fun _ _ => trivial) hdict e x.1 x.2
+    fun _ _ _ => trivial
+  have := ((pageBounds_spec (pr := max 8 (o.rowGroupRows / 8 * 8)) (by omega) 0 df.nrows).2 x hx).2
+  refine chunkOK_plain hdict c x.1 x.2 (by omega) ?_
+  rw [m3]
+  exact wf_statsW (by omega) (fun x he => by have := m2 x he; omega)
 
 /-- Um row group não passa do arquivo. -/
 theorem chunksSize_le {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : ∀ x ∈ layoutOf (rawCols df.cols #[]) df.nrows o,
@@ -322,6 +333,31 @@ theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts}
 
 /-! ## Ida e volta -/
 
+theorem groupSpec_rows (cols : Array RawCol) (codec : Codec) : ∀ (l : List ((Nat × Nat) × Array ChunkOut)) (pos a : Nat),
+    (groupSpec cols codec l pos).foldl (fun a rg => a + rg.1) a = a + (l.map fun x => x.1.2 - x.1.1).sum := by
+  intro l
+  induction l with
+  | nil => intro pos a; simp [groupSpec]
+  | cons x l ih =>
+    obtain ⟨⟨c, d⟩, chs⟩ := x
+    intro pos a; simp only [groupSpec, List.foldl_cons, ih, List.map_cons, List.sum_cons]; omega
+
+/-- O rodapé do escritor passa na conferência do total de linhas. -/
+theorem checkRows_writer (cols : Array RawCol) (n : Nat) (o : WriteOpts) (leaves : Array Leaf) :
+    checkRows { numRows := n, leaves, rowGroups := (groupSpec cols o.codec (layoutOf cols n o) 4).toArray } = .ok () := by
+  have h : groupsRows (groupSpec cols o.codec (layoutOf cols n o) 4).toArray = n := by
+    unfold groupsRows
+    rw [List.foldl_toArray, groupSpec_rows]
+    unfold layoutOf groupsOf
+    rw [pageBounds_eq]
+    simp only [List.map_map]
+    generalize hq : max 8 (o.rowGroupRows / 8 * 8) = q
+    have hp : 0 < q := by omega
+    have := (boundsFrom_spec (b := n) hp ((n - 0) / q + 1) 0 (by
+      rw [Nat.succ_mul]; have h1 := Nat.div_add_mod' (n - 0) q; have h2 := Nat.mod_lt (n - 0) hp; omega)).1
+    exact (Nat.zero_add _).trans this
+  simp only [checkRows, h, ↓reduceIte]
+
 /-- O arquivo gravado volta como o mesmo dataframe, buffers inclusive. -/
 theorem readBytes_writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : Writable df o) (parallel : Bool := true) :
     ∃ bs, writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df := by
@@ -342,7 +378,7 @@ theorem readBytes_writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (
     rfl parallel df.cols [] hl h.cols
   unfold readBytes
   rw [readFooter_writeRaw hF]
-  simp only [bind, Except.bind, df.small, ↓reduceDIte]
+  simp only [bind, Except.bind, checkRows_writer, df.small, ↓reduceDIte]
   unfold buildCols
   simp only [t1, bind, Except.bind, t2]
   rfl
