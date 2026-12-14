@@ -336,6 +336,30 @@ theorem forIn_frags {t : DType} {opt : Bool} {bs : ByteArray} {par : Bool} : ∀
     | error e => rfl
     | ok gs => cases fragChunks t opt bs cs <;> rfl
 
+/-- As `Task`s de texto dão, cada uma, o fragmento que o laço em sequência daria. -/
+theorem fragTask_get (par opt : Bool) (j : Job) : (fragTask par opt j).get = (do
+    let d ← j.1.get
+    let pb ← j.2.2.get
+    decodeStrPage opt d j.2.1 pb) := by
+  unfold fragTask
+  cases par <;> rfl
+
+theorem forIn_fragTasks (par opt : Bool) (js : List Job) : ∀ fs : Array Frag,
+    forIn (js.map (fragTask par opt)) fs (fun ft fs => do
+      let f ← ft.get
+      pure (ForInStep.yield (fs.push f)) : Task (Except String Frag) → Array Frag → Except String (ForInStep (Array Frag))) =
+    forIn js fs (fun j fs => do
+      let d ← j.1.get
+      let pb ← j.2.2.get
+      let f ← decodeStrPage opt d j.2.1 pb
+      pure (ForInStep.yield (fs.push f)) : Job → Array Frag → Except String (ForInStep (Array Frag))) := by
+  induction js with
+  | nil => intro fs; rfl
+  | cons j js ih =>
+    intro fs
+    rw [List.map_cons, List.forIn_cons, List.forIn_cons, fragTask_get]
+    simp only [ih, bind_assoc]
+
 /-- **A tarefa de uma coluna:** dá erro se algum chunk não puder ser varrido; senão, o resultado é percorrer os chunks em ordem. -/
 theorem columnTask_eq {bs : ByteArray} {fm : FileMeta} {nm : String} {t : DType} {leaf : Leaf} (hc : checkColumn fm nm t = .ok leaf)
     (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool) :
@@ -428,7 +452,8 @@ theorem columnTask_eq {bs : ByteArray} {fm : FileMeta} {nm : String} {t : DType}
     have ej : ∀ l : List Job, (#[] ++ l.toArray).toList = l := by simp
     rw [ej]
     by_cases hu : (t == .utf8) = true
-    · rw [ite_eq_left hu, ite_eq_left hu, forIn_frags cs #[]]
+    · simp only [ite_eq_left hu, Array.toList_map, ej]
+      rw [forIn_fragTasks, forIn_frags cs #[]]
       cases fragChunks t (leaf.rep == 1) bs cs with
       | error e => rfl
       | ok fs => show assembleStr n (#[] ++ fs.toArray).toList = assembleStr n fs; simp

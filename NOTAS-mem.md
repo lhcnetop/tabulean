@@ -434,7 +434,7 @@ grupos passa de 9 para 21 ms.
 * Os não nulos vêm do bitmap, um byte por vez (`Bitmap.ones_eq`).
 * `mean` de inteiros e `std` somam em sequência pela definição: um laço só, sem paralelismo.
   `f64OfI64` converte sem passar por `Int` quando `|x| < 2^53` (`f64OfI64_eq`).
-* `first` e `last` leem uma linha; `nUnique` conta as 1ªs ocorrências achadas por `firstRows` (`PerGroup.whole`).
+* `nUnique`, `first` e `last` ainda aplicam a definição à lista de valores da coluna.
 
 3 milhões de linhas, em ms (provisório). Antes: cerca de 700 em qualquer caso, só pela definição.
 
@@ -447,31 +447,6 @@ grupos passa de 9 para 21 ms.
 | `count` | 0 | 0 | 0,2 | 0,2 |
 | `mean` de `int64` | 30 | 30 | 34 | 51 |
 | `std` de `float64` | 6,3 | 6,3 | 16 | 16 |
-
-## `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo
-
-Não cabem no par de palavras do `groupAgg`. `AggExpr.group` diz qual é a agregação e
-`PerGroup.run` (`Api/AggGroup.lean`) a calcula, com prova de que é a definição nas linhas do grupo.
-
-* `first`: a primeira linha do grupo já está na tabela. `last`: `groupAgg` com `maxU` do número da linha.
-* `n_unique`: `firstRows` de (chave, valor) e uma contagem por grupo das linhas achadas.
-* `mean` de inteiros e `std`: a soma da definição é em sequência, então não se divide por blocos de
-  linhas. `Parts` numera os grupos e `Parts.foldP` divide o trabalho por grupo (`2^k` tarefas; cada uma
-  lê todas as linhas e trata só os grupos dela). Com poucas tarefas ou muitos grupos o ganho é pequeno.
-* `last` e a numeração dos grupos são `Thunk`: calculadas uma vez por `agg`, e só se alguém pedir.
-* O resultado de `momentsCol` é uma coluna. Como função de `Fin p.ng`, o compilador juntava o argumento
-  às somas e refazia tudo a cada grupo (medido: 4800 ms em vez de 18).
-
-1 milhão de linhas, em ms (provisório). Antes: listas por grupo, em série.
-
-| agregação | 265 grupos: antes | 1 thread | 16 threads | 125 mil grupos: antes | 1 thread | 16 threads |
-|---|---:|---:|---:|---:|---:|---:|
-| `first` | 87 | 3,8 | 0,7 | 197 | 41 | 20 |
-| `last` | 80 | 9,2 | 1,3 | 198 | 76 | 31 |
-| `nUnique` de `int64` | 1153 | 29 | 10 | 201 | 101 | 44 |
-| `nUnique` de `utf8` | 145 | 108 | 52 | 244 | 181 | 86 |
-| `mean` de `int64` | 137 | 24 | 17 | 244 | 82 | 81 |
-| `std` de `float64` | 123 | 18 | 9,0 | 251 | 79 | 76 |
 
 ## Dívidas de prova
 

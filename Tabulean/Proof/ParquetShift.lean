@@ -178,7 +178,8 @@ theorem twin_hybGather {w : Nat} (hw : w = 4 ∨ w = 8) (b : ByteArray) (stop bw
       have e1 := Nat.mul_le_mul_right w (show k + c ≤ n by omega)
       have e2 := Nat.mul_le_mul_right w (show k' + c ≤ n' by omega)
       rw [Nat.add_mul] at e1 e2; omega
-    generalize IO.K.uleb b p = hq at h ⊢
+    simp only [bpRun_eq] at h ⊢
+    generalize IO.K.ulebF b p = hq at h ⊢
     obtain ⟨hd, q⟩ := hq
     dsimp only at h ⊢
     split at h

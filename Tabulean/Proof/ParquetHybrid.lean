@@ -1,4 +1,5 @@
 import Tabulean.Proof.ParquetSnappy
+import Tabulean.Proof.ParquetGather8
 
 /-! # Índices do dicionário: ler o híbrido RLE/bit-packed
 
@@ -337,7 +338,7 @@ theorem hybU32_runs {b : ByteArray} {bw stop : Nat} (hbw : bw ≤ 32) (hst : sto
       have hx := hlt 0 (by omega)
       have hv' := rleVal hbw hv
       unfold hybU32
-      rw [ite_eq_right (by omega), ite_eq_right (by omega), uleb_eq (by omega) hh, ← hq]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ulebF_eq, uleb_eq (by omega) hh, ← hq]
       simp only [a1, a2, ↓reduceIte]
       rw [ite_eq_right (by omega)]
       generalize (rd32 b q).toUInt64 &&& (((1 : UInt64) <<< (8 * ((bw + 7) / 8)).toUInt64) - 1) = v at hv' ⊢
@@ -360,7 +361,7 @@ theorem hybU32_runs {b : ByteArray} {bw stop : Nat} (hbw : bw ≤ 32) (hst : sto
       have hcb : min (g * 8) m * bw ≤ 8 * (g * bw) := by
         rw [← Nat.mul_assoc, Nat.mul_comm 8 g]; exact Nat.mul_le_mul_right _ (by omega)
       unfold hybU32
-      rw [ite_eq_right (by omega), ite_eq_right (by omega), uleb_eq hg hh, ← hq]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ulebF_eq, uleb_eq hg hh, ← hq]
       simp only [a1, a2, Bool.false_eq_true, ↓reduceIte]
       rw [show min (g * 8) (n - k) = min (g * 8) m by omega, ite_eq_right (by omega)]
       have w1 := unpackU_spec (b := b) hbw (min (g * 8) m) (8 * q) (4 * k) X out hbt (fun j hj => hlt j (by omega)) (by omega) (by omega)
@@ -407,7 +408,7 @@ theorem hybGather_runs {b d : ByteArray} {bw stop w dn : Nat} (hw : w = 4 ∨ w 
       have hkc : k * w + c * w ≤ out.size := by
         rw [← Nat.add_mul]; exact Nat.le_trans (Nat.mul_le_mul_right _ (by omega)) hz
       unfold hybGather
-      rw [ite_eq_right (by omega), ite_eq_right (by omega), uleb_eq (by omega) hh, ← hq]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ulebF_eq, uleb_eq (by omega) hh, ← hq]
       simp only [a1, a2, ↓reduceIte]
       rw [ite_eq_right (by omega), rleVal hbw hv, ite_eq_right (by omega), show min c (n - k) = c by omega]
       have w1 : Wrote out (if w = 4 then fillU out (dictVal d w.toUSize (X 0).toUSize ||| (dictVal d w.toUSize (X 0).toUSize <<< 32))
@@ -443,12 +444,12 @@ theorem hybGather_runs {b d : ByteArray} {bw stop w dn : Nat} (hw : w = 4 ∨ w 
       have hkc : k * w + min (g * 8) m * w ≤ out.size := by
         rw [← Nat.add_mul]; exact Nat.le_trans (Nat.mul_le_mul_right _ (by omega)) hz
       unfold hybGather
-      rw [ite_eq_right (by omega), ite_eq_right (by omega), uleb_eq hg hh, ← hq]
+      rw [ite_eq_right (by omega), ite_eq_right (by omega), ulebF_eq, uleb_eq hg hh, ← hq]
       simp only [a1, a2, Bool.false_eq_true, ↓reduceIte]
       rw [show min (g * 8) (n - k) = min (g * 8) m by omega, ite_eq_right (by omega), Nat.mul_comm w k]
       obtain ⟨o1, e1, w1⟩ := bpGather_spec (b := b) (d := d) hw hbw hdn hdn2 (min (g * 8) m) (8 * q) (k * w) X out hbt
         (fun j hj => (hlt j (by omega)).1) (fun j hj => (hlt j (by omega)).2) (by omega) (by omega) (by omega) hkc
-      rw [e1]
+      rw [bpRun_eq, e1]
       dsimp only
       by_cases c : g * 8 ≤ m
       · rw [show min (g * 8) m = g * 8 by omega] at w1 ⊢
