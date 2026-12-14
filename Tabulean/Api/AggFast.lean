@@ -261,6 +261,7 @@ def tabOf {n : Nat} (c : Column k n) : {t : DType} → KernIn t → Column t n �
   | _, .extB mx, v, T => c.groupAggBool (.extU mx) v T
   | _, .ext32 mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 v T
   | _, .ext64 mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 v T
+  | _, .extT mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 ⟨v.data, v.valid⟩ T
   | _, .extF mx, v, T => c.groupAggF64 (.extF mx) v T
   | _, .valid, v, T | _, .none, v, T => c.groupAggValid v.valid T
 
@@ -279,6 +280,16 @@ theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (k
   | extB mx => exact groupAggBool_spec c hn _ v T g h
   | ext32 mx => exact groupAggI32_spec c hn _ _ v T g h
   | ext64 mx => exact groupAggI64_spec c hn _ _ v T g h
+  | extT mx =>
+    -- um `timestamp` é o `int64` dos microssegundos
+    have G := groupAggI64_spec c hn _ _ _ T g h
+    refine G.congr fun i p j => ?_
+    obtain ⟨d, b⟩ := v
+    cases b with
+    | none => rfl
+    | some b =>
+      show GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j) = GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j)
+      cases b.get i <;> rfl
   | extF mx => exact groupAggF64_spec c hn mx v T g h
   | valid => exact groupAggValid_spec c hn v T g h
   | none => exact groupAggValid_spec c hn v T g h
@@ -392,28 +403,6 @@ def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr �
           have h := tabOf_spec c hn _ _ T g hg
           some (⟨g, none, ⟨_, _, h⟩, fun s hs => by cases hs⟩ :: tabs,
             readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [evalCol_get] using h⟩)
-
-/-- Colunas de saída de `m` grupos: dadas as tabelas, a linha `j` são os agregados do grupo `j`. -/
-def ColsReader {α : Schema} (as : Aggs σ α) : Type :=
-  { r : Tab df c → (m : Nat) → m * 8 < USize.size → Cols α m //
-    ∀ b m hm (j : Fin m) (h : j.val < (grp c).length), (r b m hm).row j = as.eval (grpRows df c j h) }
-
-/-- Todas as agregações pelo kernel; `none` se alguma não for dele. -/
-def Aggs.fast (hn : KernelFits df.nrows) (T : Nat) : {α : Schema} → (as : Aggs σ α) → List (Tab df c) →
-    Option (List (Tab df c) × ColsReader df c as)
-  | [], .nil, tabs => some (tabs, ⟨fun _ _ _ => .nil, fun _ _ _ _ _ => rfl⟩)
-  | (_, u) :: _, .cons nm a rest, tabs =>
-    match a.fast df c hn T tabs with
-    | none => none
-    | some (tabs, r) =>
-      match rest.fast hn T tabs with
-      | none => none
-      | some (tabs, rs) =>
-        some (tabs, ⟨fun b m hm => .cons nm (Column.ofFn m (fun j => r.1 b j) hm) (rs.1 b m hm),
-          fun b m hm j h => by
-            show (((Column.ofFn m (fun j => r.1 b j) hm).get j), (rs.1 b m hm).row j) = _
-            rw [Column.get_ofFn, r.2 b j h, rs.2 b m hm j h, show u.canon = id from funext u.canon_id, Option.map_id]
-            rfl⟩)
 
 end
 

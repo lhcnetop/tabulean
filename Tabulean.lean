@@ -1,9 +1,11 @@
 import Tabulean.Ops
 import Tabulean.Compute.Agg
 import Tabulean.Compute.Sort
+import Tabulean.Compute.SortPar
 import Tabulean.Compute.GroupBy
 import Tabulean.Compute.Join
 import Tabulean.Compute.Filter
+import Tabulean.Compute.SelBuf
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
@@ -11,6 +13,9 @@ import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
 import Tabulean.Compute.Concat
+import Tabulean.Compute.Blocks
+import Tabulean.Compute.BufPar
+import Tabulean.Compute.TextCode
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
@@ -45,10 +50,12 @@ import Tabulean.Proof.ParquetBool
 import Tabulean.Proof.ParquetPages
 import Tabulean.Proof.ParquetBoolCol
 import Tabulean.Proof.ParquetEach
+import Tabulean.Proof.ParquetTextRead
 import Tabulean.Proof.ParquetNullsRoundtrip
 import Tabulean.Proof.ParquetSnappyDecode
 import Tabulean.Proof.ParquetSnappy
 import Tabulean.Proof.ParquetSnappyRoundtrip
+import Tabulean.Proof.ParquetGather8
 import Tabulean.Proof.ParquetHybrid
 import Tabulean.Proof.ParquetHybridWrite
 import Tabulean.Proof.ParquetDict
@@ -64,6 +71,7 @@ import Tabulean.Proof.ParquetStrRead
 import Tabulean.Proof.ParquetStrChunk
 import Tabulean.Proof.ParquetStrCol
 import Tabulean.Proof.ParquetAll
+import Tabulean.Proof.ParquetTextWF
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
@@ -74,6 +82,7 @@ import Tabulean.Proof.ParquetGroups
 import Tabulean.Proof.ParquetColumnSeq
 import Tabulean.Proof.ParquetGroupsFixed
 import Tabulean.Proof.ParquetStrOffs
+import Tabulean.Proof.ParquetStrFast
 import Tabulean.Proof.ParquetFrags
 import Tabulean.Proof.ParquetAssemble
 import Tabulean.Proof.ParquetGroupsCol

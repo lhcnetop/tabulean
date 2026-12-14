@@ -2,6 +2,7 @@ import Tabulean.Api.Agg
 import Tabulean.Api.GroupChain
 import Tabulean.Compute.Join
 import Tabulean.Api.Take
+import Tabulean.Api.JoinKeys
 
 /-! # Joins
 
@@ -12,13 +13,14 @@ ganha o sufixo `_right`, como no polars; se ainda assim sobrar nome repetido, o 
 Ordem: linhas da esquerda na ordem original; para cada uma, os pares da direita na ordem
 original (como `maintain_order="left_right"`).
 
-Limitação desta versão: uma coluna-chave.
+`on` é um nome, `"id"`, ou uma lista, `["a", "b"]`. As chaves têm o mesmo nome e o mesmo tipo nos dois
+lados. Com várias, uma linha com nulo em qualquer uma delas não casa.
 
-`joinList` é a definição, em listas. `joinT` calcula o mesmo por hash, com `T` tarefas: pares de
+`joinList` (uma chave) e `joinListOn` (qualquer `on`) são a definição, em listas. `joinT` calcula o mesmo por hash, com `T` tarefas: pares de
 linhas (`joinPairsOf`) e depois a escolha das linhas, coluna a coluna (`Cols.takeIx`). Se cada linha da
-esquerda sai uma vez, as colunas da esquerda saem sem cópia. `toRows_joinT` e `toRows_join` dizem que o
-resultado é `joinList`; `semiJoin` e `antiJoin` têm os teoremas `toRows_semiJoin` e
-`toRows_antiJoin`. Com 2^32 linhas ou mais à direita, roda a definição. -/
+esquerda sai uma vez, as colunas da esquerda saem sem cópia. `toRows_joinOn` diz que o resultado é
+`joinListOn`, e `toRows_join`, que com uma chave é `joinList`; `semiJoin` e `antiJoin` têm os teoremas
+`toRows_semiJoinOn`, `toRows_antiJoinOn`, `toRows_semiJoin` e `toRows_antiJoin`. Com 2^32 linhas ou mais à direita, roda a definição. -/
 
 namespace Tabulean
 
@@ -111,20 +113,34 @@ def joinList {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : Da
     [A : SAppend σ τ' ρ] : List (Row ρ) :=
   joinRows how (·.getIdx hl.idx) (·.getIdx hr.idx) (fun r => S.row (D.row r)) A.row df.toRows other.toRows
 
-/-- Os pares de linhas da definição, a partir das posições. -/
-theorem joinMatches_eq {t : DType} (df : DataFrame σ) (other : DataFrame τ) (ixl : Idx σ t) (ixr : Idx τ t) (i : Fin df.nrows) :
-    joinMatches (·.getIdx ixl) (·.getIdx ixr) (df.row i) other.toRows =
-      (matchRows (df.cols.getIdx ixl) (other.cols.getIdx ixr) i).map other.row := by
-  unfold joinMatches matchRows
-  simp only [show (df.row i).getIdx ixl = (df.cols.getIdx ixl).get i from Cols.row_getIdx _ _ _]
-  cases (df.cols.getIdx ixl).get i with
-  | none => rfl
-  | some k =>
-    simp only [toRows_eq_map, List.filter_map]
-    congr 1
-    apply List.filter_congr
-    intro r _
-    simp only [Function.comp, show (other.row r).getIdx ixr = (other.cols.getIdx ixr).get r from Cols.row_getIdx _ _ _]
+/-- Linhas do join para qualquer `on`: cada linha da esquerda com as da direita que casam (`JoinOn.rel`). -/
+def joinListOn {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K)
+    (how : JoinHow := .inner) [J : JoinOn σ τ on] [D : DropOn τ on τ₁] [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ] : List (Row ρ) :=
+  df.toRows.flatMap fun l =>
+    let ms := other.toRows.filter (J.rel l)
+    match how with
+    | .inner => ms.map (fun r => A.row l (S.row (D.row r)))
+    | .left => if ms.isEmpty then [A.row l (Row.nulls τ')] else ms.map (fun r => A.row l (S.row (D.row r)))
+
+theorem _root_.Tabulean.joinMatches_eq_rel {t : DType} (ixl : Idx σ t) (ixr : Idx τ t) (l : Row σ) (rs : List (Row τ)) :
+    joinMatches (·.getIdx ixl) (·.getIdx ixr) l rs = rs.filter (relOne ixl ixr l) := by
+  unfold joinMatches relOne
+  dsimp only
+  cases l.getIdx ixl <;> simp
+
+/-- Com uma chave, as duas definições são a mesma. -/
+theorem joinListOn_eq {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
+    (how : JoinHow) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
+    [A : SAppend σ τ' ρ] : df.joinListOn other on how = df.joinList other on how := by
+  unfold joinListOn joinList joinRows
+  simp only [joinMatches_eq_rel]
+  rfl
+
+/-- As linhas da direita que casam com a linha `i`, a partir das posições. -/
+theorem filter_rel (df : DataFrame σ) (other : DataFrame τ) (rel : Row σ → Row τ → Bool) (i : Fin df.nrows) :
+    other.toRows.filter (rel (df.row i)) =
+      ((List.finRange other.nrows).filter fun r => rel (df.cols.row i) (other.cols.row r)).map other.row := by
+  rw [toRows_eq_map, List.filter_map]; rfl
 
 /-- Com os pares em dois arrays, as linhas saem na ordem deles. -/
 theorem ofFn_pairs {m : Nat} {B C : Type} (x : Array (Fin m) × Array B) (l : List (Fin m × B)) (h : Chain.Rep x l)
@@ -144,48 +160,48 @@ theorem rep_size {m : Nat} {B : Type} {x : Array (Fin m) × Array B} {l : List (
   rw [← Array.length_toList, ← Array.length_toList, h.1, h.2, List.length_map, List.length_map]
 
 /-- `join` por hash com até `T` tarefas. -/
-def joinT {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    (how : JoinHow) (T : Nat) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
+def joinT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K)
+    (how : JoinHow) (T : Nat) [J : JoinOn σ τ on] [D : DropOn τ on τ₁] [S : Suffixed σ τ₁ τ']
     [A : SAppend σ τ' ρ] : DataFrame ρ :=
   let T := joinTasks (df.nrows + other.nrows) T
   if h32 : other.nrows < 2 ^ 32 then
     let right := S.cols (D.cols other.cols)
     match how with
     | .inner =>
-      let p := joinPairsOf (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) (fun r => r) none df.small other.small T
-      have hs : p.2.size = p.1.size := rep_size (joinPairsOf_spec _ _ _ _ _ _ h32 _)
+      let p := J.inner df.cols other.cols df.small other.small T
+      have hs : p.2.size = p.1.size := rep_size (J.inner_spec _ _ _ _ _ h32)
       if hm : p.1.size * 8 < USize.size then
         { nrows := p.1.size, small := hm
           cols := A.cols (df.cols.takeIx p.1 rfl hm T) (right.takeIx p.2 hs hm T) }
-      else ofRows ρ (df.joinList other on .inner)
+      else ofRows ρ (df.joinListOn other on .inner)
     | .left =>
       -- `nrows` marca a linha sem par: `takeOpt` devolve nulos
-      let p := joinPairsOf (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) (fun r => r.val) (some other.nrows) df.small other.small T
-      have hs : p.2.size = p.1.size := rep_size (joinPairsOf_spec _ _ _ _ _ _ h32 _)
+      let p := J.left df.cols other.cols df.small other.small T
+      have hs : p.2.size = p.1.size := rep_size (J.left_spec _ _ _ _ _ h32)
       if hm : p.1.size * 8 < USize.size then
         { nrows := p.1.size, small := hm
           cols := A.cols (df.cols.takeIx p.1 rfl hm T) (right.takeOpt p.2 hs hm T) }
-      else ofRows ρ (df.joinList other on .left)
-  else ofRows ρ (df.joinList other on how)
+      else ofRows ρ (df.joinListOn other on .left)
+  else ofRows ρ (df.joinListOn other on how)
 
-/-- **O join por hash é a definição**, com qualquer número de tarefas. -/
-theorem toRows_joinT {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    (how : JoinHow) (T : Nat) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
-    [A : SAppend σ τ' ρ] (hsize : (df.joinList other on how).length ≤ maxRows) :
-    (df.joinT other on how T).toRows = df.joinList other on how := by
+/-- **O join por hash é a definição**, com qualquer `on` e qualquer número de tarefas. -/
+theorem toRows_joinOnT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K)
+    (how : JoinHow) (T : Nat) [J : JoinOn σ τ on] [D : DropOn τ on τ₁] [S : Suffixed σ τ₁ τ']
+    [A : SAppend σ τ' ρ] (hsize : (df.joinListOn other on how).length ≤ maxRows) :
+    (df.joinT other on how T).toRows = df.joinListOn other on how := by
   have hc : ∀ l : List (Row ρ), l.map Row.canon = l := fun l => by
     rw [show Row.canon (σ := ρ) = id from funext Row.canon_id, List.map_id]
   have href := (toRows_ofRows _ _ hsize).trans (hc _)
   have hrow : ∀ r, (S.cols (D.cols other.cols)).row r = S.row (D.row (other.row r)) := fun r => by
     rw [S.row_cols, D.row_cols]; rfl
-  have hlist : df.joinList other on how = (List.finRange df.nrows).flatMap fun i =>
-      let ms := (matchRows (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) i).map other.row
+  have hlist : df.joinListOn other on how = (List.finRange df.nrows).flatMap fun i =>
+      let ms := ((List.finRange other.nrows).filter fun r => J.rel (df.cols.row i) (other.cols.row r)).map other.row
       match how with
       | .inner => ms.map (fun r => A.row (df.row i) (S.row (D.row r)))
       | .left => if ms.isEmpty then [A.row (df.row i) (Row.nulls τ')] else ms.map (fun r => A.row (df.row i) (S.row (D.row r))) := by
-    unfold joinList joinRows
+    unfold joinListOn
     rw [toRows_eq_map df, List.flatMap_map]
-    simp only [joinMatches_eq]
+    simp only [filter_rel]
   unfold joinT
   simp only
   split
@@ -194,21 +210,19 @@ theorem toRows_joinT {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (ot
     | inner =>
       simp only
       split
-      · have R := joinPairsOf_spec (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) (fun r => r) none df.small other.small h32
-          (joinTasks (df.nrows + other.nrows) T)
+      · have R := J.inner_spec df.cols other.cols df.small other.small (joinTasks (df.nrows + other.nrows) T) h32
         have := ofFn_pairs _ _ R (rep_size R) (fun i r => A.row (df.row i) (S.row (D.row (other.row r))))
         show List.ofFn (fun j => (A.cols _ _).row j) = _
         simp only [A.row_cols, Cols.row_takeIx, hrow]
         refine this.trans ?_
         rw [hlist, List.map_flatMap]
         congr 1; funext i
-        cases matchRows (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) i <;> simp
+        simp
       · exact href
     | left =>
       simp only
       split
-      · have R := joinPairsOf_spec (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) (fun r => r.val) (some other.nrows) df.small
-          other.small h32 (joinTasks (df.nrows + other.nrows) T)
+      · have R := J.left_spec df.cols other.cols df.small other.small (joinTasks (df.nrows + other.nrows) T) h32
         have := ofFn_pairs _ _ R (rep_size R) (fun i r => A.row (df.row i)
           (if hv : r < other.nrows then S.row (D.row (other.row ⟨r, hv⟩)) else Row.nulls τ'))
         show List.ofFn (fun j => (A.cols _ _).row j) = _
@@ -216,18 +230,33 @@ theorem toRows_joinT {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (ot
         refine this.trans ?_
         rw [hlist, List.map_flatMap]
         congr 1; funext i
-        cases matchRows (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) i <;> simp
+        cases (List.finRange other.nrows).filter fun r => J.rel (df.cols.row i) (other.cols.row r) <;> simp
       · exact href
   · exact href
 
-/-- `join` (inner/left) por uma coluna-chave de mesmo nome e tipo nos dois lados. Por hash, com até
-16 tarefas (`joinT` escolhe outro número; o resultado é o mesmo). -/
-def join {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    (how : JoinHow := .inner) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
+/-- **O join por hash é a definição**, com qualquer número de tarefas. -/
+theorem toRows_joinT {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
+    (how : JoinHow) (T : Nat) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ']
+    [A : SAppend σ τ' ρ] (hsize : (df.joinList other on how).length ≤ maxRows) :
+    (df.joinT other on how T).toRows = df.joinList other on how := by
+  rw [← joinListOn_eq] at hsize ⊢
+  exact toRows_joinOnT df other on how T hsize
+
+/-- `join` (inner/left) por uma chave, `on := "id"`, ou várias, `on := ["a", "b"]`, de mesmo nome e tipo
+nos dois lados. Por hash, com até 16 tarefas (`joinT` escolhe outro número; o resultado é o mesmo). -/
+def join {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K)
+    (how : JoinHow := .inner) [J : JoinOn σ τ on] [D : DropOn τ on τ₁] [S : Suffixed σ τ₁ τ']
     [A : SAppend σ τ' ρ] (_distinct : ρ.Distinct := by distinct_names) : DataFrame ρ :=
   df.joinT other on how 16
 
-/-- **Especificação de `join`** (vale sempre que o resultado cabe: < 2^61 linhas em 64 bits). -/
+/-- **Especificação de `join`** para qualquer `on` (vale sempre que o resultado cabe: < 2^61 linhas em 64 bits). -/
+theorem toRows_joinOn {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K)
+    (how : JoinHow) [J : JoinOn σ τ on] [D : DropOn τ on τ₁] [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ]
+    {hd : ρ.Distinct} (hsize : (df.joinListOn other on how).length ≤ maxRows) :
+    (df.join other on how hd).toRows = df.joinListOn other on how :=
+  toRows_joinOnT df other on how 16 hsize
+
+/-- **Especificação de `join`** com uma chave (vale sempre que o resultado cabe: < 2^61 linhas em 64 bits). -/
 theorem toRows_join {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
     (how : JoinHow) [hl : HasIdx σ on t] [hr : HasIdx τ on t] [D : DropCol τ on τ₁] [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ]
     {hd : ρ.Distinct} (hsize : (df.joinList other on how).length ≤ maxRows) :
@@ -274,6 +303,27 @@ theorem nrows_join_left {τ₁ τ' ρ : Schema} {t : DType} (df : DataFrame σ) 
   rw [← length_toRows, toRows_join _ _ _ _ (by rw [hlen]; exact maxRows_of_small df.small),
     List.length_map, hlen]
 
+/-- O mesmo para qualquer `on`: se nenhuma linha da esquerda casa com duas da direita, o left join preserva o
+número de linhas. -/
+theorem nrows_joinOn_left {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K)
+    [J : JoinOn σ τ on] [D : DropOn τ on τ₁] [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ]
+    {hd : ρ.Distinct} (huniq : ∀ l ∈ df.toRows, (other.toRows.filter (J.rel l)).length ≤ 1) :
+    (df.join other on .left hd).nrows = df.nrows := by
+  have hlen : (df.joinListOn other on .left).length = df.nrows := by
+    rw [← length_toRows]
+    unfold joinListOn
+    generalize df.toRows = ls at huniq
+    induction ls with
+    | nil => rfl
+    | cons l ls ih =>
+      rw [List.flatMap_cons, List.length_append, ih fun l h => huniq l (List.mem_cons_of_mem _ h), List.length_cons, Nat.add_comm]
+      congr 1
+      have := huniq l List.mem_cons_self
+      cases h : other.toRows.filter (J.rel l) with
+      | nil => rfl
+      | cons x xs => rw [h] at this; simp at this ⊢; exact this
+  rw [← length_toRows, toRows_joinOn _ _ _ _ (by rw [hlen]; exact maxRows_of_small df.small), hlen]
+
 /-- As linhas `a` (distintas, em ordem) do frame, com até `T` tarefas. -/
 def takeSel (df : DataFrame σ) (a : Array (Fin df.nrows)) (h : a.size ≤ df.nrows) (T : Nat) : DataFrame σ :=
   df.takeT (fun j : Fin a.size => a[j]) (by have := df.small; omega) T
@@ -303,7 +353,8 @@ theorem semiAntiT_eq {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on 
   · rename_i h32
     rw [takeSel_selIdx _ _ _ (matchIdx_eq _ _ _ _ _ h32 _), filter]
     congr 1; funext i
-    rw [joinMatches_eq, List.isEmpty_map]
+    rw [show (df.row i) = df.cols.row i from rfl, joinMatches_eq_rel, matchRows_eq_rel]
+    rw [show df.cols.row i = df.row i from rfl, filter_rel, List.isEmpty_map]; rfl
   · rfl
 
 /-- As linhas `a` do frame, com até `T` tarefas: como `takeSel`, com o texto copiado em bytes e sem cópia
@@ -320,33 +371,51 @@ theorem toRows_takeRows (df : DataFrame σ) (a : Array (Fin df.nrows)) (h : a.si
   congr 1; funext j
   rw [Cols.row_takeIx]; exact (Cols.row_gather ..).symm
 
-/-- `semiAntiT` com `takeRows`: o que `semiJoin` e `antiJoin` executam. -/
-def semiAntiRows {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String) (keep : Bool) (T : Nat)
-    [hl : HasIdx σ on t] [hr : HasIdx τ on t] : DataFrame σ :=
+/-- Semi ou anti join por hash, para qualquer `on`: o que `semiJoin` e `antiJoin` executam. -/
+def semiAntiRows {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) (keep : Bool) (T : Nat)
+    [J : JoinOn σ τ on] : DataFrame σ :=
   if h32 : other.nrows < 2 ^ 32 then
     let T := joinTasks (df.nrows + other.nrows) T
-    df.takeRows (matchIdx (df.cols.getIdx hl.idx) (other.cols.getIdx hr.idx) keep df.small other.small T)
-      (by rw [matchIdx_eq _ _ _ _ _ h32]; exact selIdx_size_le _ _) T
-  else df.semiAntiT other on keep T
+    df.takeRows (J.idx df.cols other.cols keep df.small other.small T)
+      (by rw [J.idx_eq _ _ _ _ _ _ h32]; exact selIdx_size_le _ _) T
+  else
+    let rs := other.toRows
+    df.filter fun l => (!(rs.filter (J.rel l)).isEmpty) == keep
+
+theorem toRows_semiAntiRowsOn {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) (keep : Bool) (T : Nat)
+    [J : JoinOn σ τ on] :
+    (df.semiAntiRows other on keep T).toRows = df.toRows.filter fun l => (!(other.toRows.filter (J.rel l)).isEmpty) == keep := by
+  unfold semiAntiRows
+  split
+  · rename_i h32
+    rw [toRows_takeRows, takeSel_selIdx _ _ _ (J.idx_eq _ _ _ _ _ _ h32), ← toRows_filter, filter]
+    congr 2; funext i
+    rw [filter_rel, List.isEmpty_map]
+  · rw [toRows_filter]
 
 theorem toRows_semiAntiRows {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String) (keep : Bool) (T : Nat)
     [hl : HasIdx σ on t] [hr : HasIdx τ on t] :
     (df.semiAntiRows other on keep T).toRows = (df.semiAntiT other on keep T).toRows := by
-  unfold semiAntiRows
-  split
-  · rename_i h32
-    rw [toRows_takeRows, semiAntiT, dite_eq_left h32]
-  · rfl
+  rw [toRows_semiAntiRowsOn, semiAntiT_eq, toRows_filter]
+  simp only [joinMatches_eq_rel]; rfl
 
-/-- `semi` join: linhas da esquerda que têm par à direita. -/
-def semiJoin {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    [hl : HasIdx σ on t] [hr : HasIdx τ on t] : DataFrame σ :=
+/-- `semi` join: linhas da esquerda que têm par à direita. `on` é um nome ou uma lista de nomes. -/
+def semiJoin {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [JoinOn σ τ on] : DataFrame σ :=
   df.semiAntiRows other on true 16
 
-/-- `anti` join: linhas da esquerda sem par à direita. -/
-def antiJoin {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)
-    [hl : HasIdx σ on t] [hr : HasIdx τ on t] : DataFrame σ :=
+/-- `anti` join: linhas da esquerda sem par à direita. `on` é um nome ou uma lista de nomes. -/
+def antiJoin {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [JoinOn σ τ on] : DataFrame σ :=
   df.semiAntiRows other on false 16
+
+/-- **Especificação de `semiJoin`** para qualquer `on`: as linhas com algum par. -/
+theorem toRows_semiJoinOn {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [J : JoinOn σ τ on] :
+    (df.semiJoin other on).toRows = df.toRows.filter fun l => !(other.toRows.filter (J.rel l)).isEmpty := by
+  rw [semiJoin, toRows_semiAntiRowsOn]; simp
+
+/-- **Especificação de `antiJoin`** para qualquer `on`: as linhas sem nenhum par (inclusive as de chave nula). -/
+theorem toRows_antiJoinOn {K : Type} (df : DataFrame σ) (other : DataFrame τ) (on : K) [J : JoinOn σ τ on] :
+    (df.antiJoin other on).toRows = df.toRows.filter fun l => (other.toRows.filter (J.rel l)).isEmpty := by
+  rw [antiJoin, toRows_semiAntiRowsOn]; simp
 
 /-- **Especificação de `semiJoin`**: as linhas com algum par. -/
 theorem toRows_semiJoin {t : DType} (df : DataFrame σ) (other : DataFrame τ) (on : String)

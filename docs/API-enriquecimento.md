@@ -6,18 +6,21 @@
 
 A API começou como **especificação executável**. Já foram ligados a caminhos rápidos, cada um com a prova de que o resultado não muda:
 - `group_by(k).agg(...)` com qualquer número de chaves e só `len`, `count`, `null_count`, `sum`, `min`, `max` e `mean` de `float64`: kernel paralelo `groupAgg` (`toRows_agg`);
+- no mesmo `agg`, `first`, `last`, `n_unique`, `std`, `median`, `quantile` e `mean` de inteiros: um cálculo por grupo, sem listas (`PerGroup.run`);
 - `agg` no frame todo: redução por blocos de cada coluna (`toRows_agg'`);
 - `join`, `semiJoin` e `antiJoin`: tabela hash (`toRows_join` e os outros);
 - `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`);
 - `concat` e `vstack`: cópia dos buffers em bloco (`toRows_concat`, `toRows_vstack`).
 
-O resto do `agg` (`std`, `nUnique`, …) agrupa por hash em série. `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em série (`get_evalCol`).
+O resto do `agg` (`min` e `max` de texto, `float32` e timestamp) agrupa por hash em série. `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em série (`get_evalCol`).
 
 **O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
-- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes; `rank` de texto: cerca de trinta;
-- `sort` com chave `utf8`: cerca de vinte vezes, quase tudo na cópia da coluna de texto;
-- `filterE`, `withColumns` e `select`: cerca de dez vezes;
-- `join`, `rank` e `sort` com as outras chaves: de duas a sete vezes.
+- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes;
+- `str.lenChars`: cerca de quarenta vezes; filtro por igualdade de texto: de 25 a 30;
+- `dt.hour` e `group_by` com chave de texto: cerca de quinze vezes;
+- `withColumns` com uma conta e `join` com uma chave: de sete a oito vezes;
+- `rank`, `sort` (também com chave de texto), `shift` com `over` e `join` com duas chaves: de duas a seis vezes;
+- `filterE` com números, `group_by` de duas chaves, `unique`, `nUnique` e `quantile` no `agg`: cerca de três vezes.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 

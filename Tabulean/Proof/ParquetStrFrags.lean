@@ -227,8 +227,9 @@ theorem decodeDict_str {o : WriteOpts} {d : E.DictOut} {vs : List ByteArray} (hv
     have r1' : plainStrs b .empty true p.toUSize 0 vs.length.toUSize 0 (ByteArray.replicate (4 * (vs.length + 1)) 0)
       (ByteArray.replicate ((joined vs).size + 8) 0) false vs.length = (of, da, false) := by
         have := r1; rw [List.length_map] at this; exact this
+    have hcr : checkStrRange b p (p + d.vals.size) = .ok () := checkStrRange_eq (by omega) (by rw [hv]; exact d4) (by omega) d2
     simp only [hb, d1, hn]
-    simp only [bind, Except.bind, pure, Except.pure, checkStrCount_eq (show vs.length < 2 ^ 31 by omega) (by omega), hT',
+    simp only [bind, Except.bind, pure, Except.pure, checkStrCount_eq (show vs.length < 2 ^ 31 by omega) (by omega), hcr, hT',
       checkStrTotal_eq (show (joined vs).size < 2 ^ 31 by omega), r1', Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_and, beq_self_eq_true]
     rw [hw, checkUtf8_eq (by
       intro v h

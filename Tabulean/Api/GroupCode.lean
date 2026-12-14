@@ -1,5 +1,6 @@
 import Tabulean.Api.GroupChain
 import Tabulean.IO.Bytes
+import Tabulean.Compute.TextCode
 
 /-! # Número de grupo por linha, conferido
 
@@ -17,10 +18,13 @@ Se alguma falha, por exemplo por colisão de hash, a API agrupa como antes (`Gro
 
 namespace Tabulean
 
-/-- Todas as agregações são do kernel? -/
+/-- Abaixo disto, uma tarefa só. -/
+def GroupBy.minParRows : Nat := 65536
+
+/-- Todas as agregações têm como sair de tabelas e de cálculos por grupo, sem listas? -/
 def Aggs.allKern {σ : Schema} : {α : Schema} → Aggs σ α → Bool
   | [], .nil => true
-  | _ :: _, .cons _ a rest => a.kern.isSome && rest.allKern
+  | _ :: _, .cons _ a rest => (a.kern.isSome || a.group.isSome) && rest.allKern
 
 /-! ## `∀ linha, p linha`, em paralelo -/
 
@@ -109,6 +113,46 @@ theorem load_eq_of (s : StrBuf n) (hb : s.boxed.isNone = true) (i j : Fin n) (h 
 
 end StrBuf
 
+/-! ## Textos curtos -/
+
+/-- Códigos que separam os textos válidos da coluna como a igualdade deles. `none` se algum tiver mais de 7
+bytes, ou se o texto não for UTF-8 válido. As primeiras linhas são vistas antes, para desistir cedo. -/
+def Column.shortCodes? {n : Nat} (c : Column .utf8 n) (h : n * 8 < USize.size) (T : Nat) :
+    Option { b : Buf UInt64 n // ∀ i j, validOf c.valid i = true → validOf c.valid j = true →
+      (b.get i = b.get j ↔ DType.load .utf8 c.data i = DType.load .utf8 c.data j) } :=
+  let s : StrBuf n := c.data
+  let ok : UInt64 → Fin n → Bool := fun x i => !validOf c.valid i || x != StrBuf.badCode
+  if (List.range 64).all (fun k => if hk : k < n then ok (s.codeAt ⟨k, hk⟩) ⟨k, hk⟩ else true) && s.clean then
+    if hs : s.clean = true then
+      let b := Buf.ofFnT n (fun i => s.codeAt i) h T
+      if hb : allRows (fun i => ok (b.get i) i) T = true then
+        some ⟨b, fun i j hi hj => by
+          have key : ∀ i, validOf c.valid i = true → s.codeAt i ≠ StrBuf.badCode := fun i hi => by
+            have := allRows_spec _ _ hb i
+            simpa [ok, hi, b] using this
+          simp only [b, Buf.get_ofFnT]
+          exact StrBuf.codeAt_inj hs i j (key i hi) (key j hj)⟩
+      else none
+    else none
+  else none
+
+/-- A coluna de textos curtos como coluna de inteiros, com os mesmos nulos. -/
+def Column.shortKey? {n : Nat} (c : Column .utf8 n) (h : n * 8 < USize.size) (T : Nat) :
+    Option { k : Column .int64 n // ∀ i j, (k.get i == k.get j) = (c.get i == c.get j) } :=
+  match c.shortCodes? h T with
+  | none => none
+  | some ⟨b, hb⟩ => some ⟨⟨b, c.valid⟩, fun i j => by
+      rw [Column.get_eq_validAt, Column.get_eq_validAt, c.get_eq_validAt, c.get_eq_validAt, ← validOf_eq, ← validOf_eq]
+      show ((if validOf c.valid i then some (b.get i).toInt64 else none) == (if validOf c.valid j then some (b.get j).toInt64 else none)) = _
+      cases hi : validOf c.valid i <;> cases hj : validOf c.valid j
+      · rfl
+      · rfl
+      · rfl
+      · have := hb i j hi hj
+        show ((b.get i).toInt64 == (b.get j).toInt64) = (DType.load .utf8 c.data i == DType.load .utf8 c.data j)
+        rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq (α := String), ← this]
+        exact ⟨fun e => by simpa using congrArg Int64.toUInt64 e, fun e => by rw [e]⟩⟩
+
 /-! ## As colunas-chave, como os laços as leem -/
 
 /-- Uma coluna-chave: códigos de 64 bits que decidem a igualdade, ou texto. -/
@@ -143,16 +187,16 @@ variable {n : Nat}
   hashBytes s.data a.toUSize b.toUSize (UInt64.ofNat (b - a) * nullCode) (b - a)
 
 /-- Junta a coluna ao hash das linhas. -/
-def addHash (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) : Buf UInt64 n :=
+def addHash (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) : Buf UInt64 n :=
   match acc, w with
   | none, .code b none => b
-  | none, .code b (some v) => Buf.ofFn n (fun i => if v.get i then b.get i else nullCode) h
-  | none, .text s none => Buf.ofFn n (fun i => textHash s i) h
-  | none, .text s (some v) => Buf.ofFn n (fun i => if v.get i then textHash s i else nullCode) h
-  | some a, .code b none => Buf.ofFn n (fun i => Chain.mix (a.get i) + b.get i) h
-  | some a, .code b (some v) => Buf.ofFn n (fun i => Chain.mix (a.get i) + if v.get i then b.get i else nullCode) h
-  | some a, .text s none => Buf.ofFn n (fun i => Chain.mix (a.get i) + textHash s i) h
-  | some a, .text s (some v) => Buf.ofFn n (fun i => Chain.mix (a.get i) + if v.get i then textHash s i else nullCode) h
+  | none, .code b (some v) => Buf.ofFnT n (fun i => if v.get i then b.get i else nullCode) h T
+  | none, .text s none => Buf.ofFnT n (fun i => textHash s i) h T
+  | none, .text s (some v) => Buf.ofFnT n (fun i => if v.get i then textHash s i else nullCode) h T
+  | some a, .code b none => Buf.ofFnT n (fun i => Chain.mix (a.get i) + b.get i) h T
+  | some a, .code b (some v) => Buf.ofFnT n (fun i => Chain.mix (a.get i) + if v.get i then b.get i else nullCode) h T
+  | some a, .text s none => Buf.ofFnT n (fun i => Chain.mix (a.get i) + textHash s i) h T
+  | some a, .text s (some v) => Buf.ofFnT n (fun i => Chain.mix (a.get i) + if v.get i then textHash s i else nullCode) h T
 
 /-- As linhas `i` e `j` têm o mesmo valor nesta coluna. -/
 def Same (w : KeyView n) (i j : Fin n) : Prop :=
@@ -216,16 +260,26 @@ theorem check_spec (w : KeyView n) (gid : Buf UInt32 n) (first : ByteArray) (h0 
 
 end KeyView
 
-def Column.view {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) : KeyView n :=
-  if ht : t = .utf8 then .text (ht ▸ c.data : DType.Store .utf8 n) c.valid else .code (c.codes h) c.valid
+/-- Um texto curto entra como código. -/
+def Column.view {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) : KeyView n :=
+  match t, c with
+  | .utf8, c => match c.shortCodes? h T with
+    | some b => .code b.1 c.valid
+    | none => .text c.data c.valid
+  | _, c => .code (c.codes h) c.valid
 
-theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i j : Fin n)
-    (hs : (c.view h).Same i j) : (c.get i == c.get j) = true := by
+theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (i j : Fin n)
+    (hs : (c.view h T).Same i j) : (c.get i == c.get j) = true := by
   rw [c.get_eq_validAt, c.get_eq_validAt, ← validOf_eq]
-  unfold Column.view at hs
-  split at hs
-  · rename_i ht
-    subst ht
+  by_cases ht : t = .utf8
+  · subst ht
+    have hs : validOf c.valid i = validOf c.valid j ∧ (validOf c.valid i = true → DType.load .utf8 c.data i = DType.load .utf8 c.data j) := by
+      unfold Column.view at hs
+      simp only at hs
+      split at hs
+      · rename_i b _
+        exact ⟨hs.1, fun hv => (b.2 i j hv (hs.1 ▸ hv)).mp (hs.2 hv)⟩
+      · exact hs
     obtain ⟨h1, h2⟩ := hs
     rw [← h1]
     cases hv : validOf c.valid i with
@@ -235,7 +289,8 @@ theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
       simp only [ite_true, this]
       show (_ == _) = true
       exact beq_iff_eq (α := String).mpr rfl
-  · rename_i ht
+  · have hs : (KeyView.code (c.codes h) c.valid).Same i j := by
+      cases t <;> first | exact absurd rfl ht | exact hs
     obtain ⟨h1, h2⟩ := hs
     rw [← h1]
     cases hv : validOf c.valid i with
@@ -246,17 +301,17 @@ theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
       show (t.load c.data i == t.load c.data j) = true
       rw [← t.code_eq ht, this]; simp
 
-def Cols.views {n : Nat} (h : n * 8 < USize.size) : {κ : Schema} → Cols κ n → List (KeyView n)
+def Cols.views {n : Nat} (h : n * 8 < USize.size) (T : Nat) : {κ : Schema} → Cols κ n → List (KeyView n)
   | [], .nil => []
-  | _ :: _, .cons _ c rest => c.view h :: rest.views h
+  | _ :: _, .cons _ c rest => c.view h T :: rest.views h T
 
-theorem Cols.views_same {n : Nat} (h : n * 8 < USize.size) {κ : Schema} (cs : Cols κ n) (i j : Fin n)
-    (hs : ∀ w ∈ cs.views h, w.Same i j) : (cs.row i == cs.row j) = true := by
+theorem Cols.views_same {n : Nat} (h : n * 8 < USize.size) (T : Nat) {κ : Schema} (cs : Cols κ n) (i j : Fin n)
+    (hs : ∀ w ∈ cs.views h T, w.Same i j) : (cs.row i == cs.row j) = true := by
   induction cs with
   | nil => rfl
   | cons nm c rest ih =>
     show (c.get i == c.get j && (rest.row i == rest.row j)) = true
-    rw [c.view_same h i j (hs _ (List.mem_cons_self ..)), ih h i j fun w hw => hs w (List.mem_cons_of_mem _ hw)]; rfl
+    rw [c.view_same h T i j (hs _ (List.mem_cons_self ..)), ih h i j fun w hw => hs w (List.mem_cons_of_mem _ hw)]; rfl
 
 /-! ## Os números de grupo -/
 
@@ -294,8 +349,8 @@ theorem distinct_of_firstRows {κ : Schema} {m : Nat} (cs : Cols κ m) (h : m * 
 def Cols.gidCol {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) :
     Option { c : Column .int32 n // ∀ i j, (c.get i == c.get j) = (cs.row i == cs.row j) } :=
   if hn : 0 < n ∧ n < 2 ^ 32 then
-    let ws := cs.views h
-    match ws.foldl (fun a w => some (w.addHash h a)) (none : Option (Buf UInt64 n)) with
+    let ws := cs.views h T
+    match ws.foldl (fun a w => some (w.addHash h a T)) (none : Option (Buf UInt64 n)) with
     | none => none
     | some a =>
       let g := GroupIdx.build (fun i => a.get i) (fun _ => true) T hn.2
@@ -306,7 +361,7 @@ def Cols.gidCol {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size
           some ⟨⟨gid, none⟩, fun i j => by
             have hng := g.ng_le
             have := decides_of cs (fun i => (gid.get i).toNat) g.ng (fun k => KeyView.rep g.first hn.1 (UInt32.ofNat k))
-              (fun i => cs.views_same h _ _ fun w hw => by
+              (fun i => cs.views_same h T _ _ fun w hw => by
                 have := w.check_spec gid g.first hn.1 g.ng T (List.all_eq_true.mp hc.2.1 w hw) i
                 simpa using this)
               (fun i => by simpa using allRows_spec _ _ hc.1 i)

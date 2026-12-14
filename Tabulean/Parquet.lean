@@ -299,6 +299,10 @@ def checkUtf8 (data : ByteArray) (bad : Bool) : Except String Unit :=
 def checkStrTotal (tot : Nat) : Except String Unit :=
   if tot ≥ 2 ^ 31 then .error "coluna utf8 com mais de 2 GiB (offsets int32)" else .ok ()
 
+/-- Os valores de texto `b[s, e)` estão dentro do buffer, e as contas de posição não dão a volta. -/
+def checkStrRange (b : ByteArray) (s e : Nat) : Except String Unit :=
+  if s ≤ e ∧ e ≤ b.size ∧ b.size < 2 ^ 62 ∧ b.size < USize.size then .ok () else .error "página de texto além do fim do buffer"
+
 /-- Mais valores do que isso numa página só não cabem em offsets de 32 bits (o formato guarda a contagem num `i32`). -/
 def checkStrCount (n : Nat) : Except String Unit :=
   if n ≥ 2 ^ 31 ∨ n * 8 ≥ USize.size then .error "página de texto com valores demais" else .ok ()
@@ -308,6 +312,7 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
     checkStrCount dp.n
+    checkStrRange b s e
     let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
     checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
@@ -430,6 +435,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
   let empty := ByteArray.replicate (4 * (nv + 1)) 0
   match pg.enc with
   | 0 =>
+    checkStrRange vb vs ve
     let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
     checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
@@ -437,10 +443,13 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     pure { nv, vals := data, offs, valid, nulls }
   | 2 | 8 =>
     let some d := dict | throw "página de dicionário ausente"
-    let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
-    let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    let bw := (gb vb vs).toNat
+    let idx ← IO.K.indices vb (vs + 1) ve bw pres
+    -- índices que ocupam menos da metade do que ocupariam sem RLE: quase tudo é valor repetido
+    let runs := (ve - vs) * 16 < pres * bw
+    let tot ← IO.K.dictTotF runs d.offs d.n.toUInt64 idx pres
     checkStrTotal tot
-    let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
+    let (offs, data) := IO.K.dictStrsF runs d.offs d.vals idx valid dense nv tot
     pure { nv, vals := data, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
 
@@ -463,7 +472,7 @@ def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
   for f in frags do
     let len := (rd32 f.offs (4 * f.nv)).toNat
     data := f.vals.copySlice 0 data base len false
-    offs := IO.K.shiftOffs f.offs offs row.toUSize base.toUInt32 1 (f.nv + 1).toUSize (f.nv + 1)
+    offs := IO.K.shiftOffsF f.offs offs row base.toUInt32 (f.nv + 1)
     if anyNull then
       valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
     base := base + len
@@ -508,8 +517,14 @@ def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf :
   if ft != t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
   pure leaf
 
+/-- O fragmento de uma página de texto, numa `Task` que começa quando o dicionário e a página descomprimida ficam prontos. -/
+def fragTask (par optional : Bool) (j : Task (Except String (Option Dict)) × Page × Task (Except String PageBuf)) : Task (Except String Frag) :=
+  let f (d : Except String (Option Dict)) (b : Except String PageBuf) : Except String Frag := do decodeStrPage optional (← d) j.2.1 (← b)
+  if par then j.1.bind (sync := true) fun d => j.2.2.map fun b => f d b else Task.pure (f j.1.get j.2.2.get)
+
 /-- Valida a coluna `nm : t` e dispara as `Task`s de descompressão de suas páginas (e dos
-dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. -/
+dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. Com `par`, as páginas
+de texto são decodificadas cada uma na sua `Task`, e a última só junta os fragmentos. -/
 def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool)
     (nm : String) (t : DType) : Except String (Task (Except String ColBufs)) := do
   let leaf ← checkColumn fm nm t
@@ -526,11 +541,12 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMe
     for pg in ch.pages do
       jobs := jobs.push (dictT, pg, spawnIf (par && ch.codec != 0) fun _ => pageBuf optional bs ch.codec pg)
     rowBase := rowBase + rows
+  let frTs := if t == .utf8 then jobs.map (fragTask par optional) else #[]
   let finish (_ : List Unit) : Except String ColBufs := do
     if t == .utf8 then
       let mut frags := #[]
-      for (dt, pg, pt) in jobs do
-        frags := frags.push (← decodeStrPage optional (← dt.get) pg (← pt.get))
+      for ft in frTs do
+        frags := frags.push (← ft.get)
       assembleStr n frags.toList
     else
       let w := width t
@@ -540,9 +556,10 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMe
       for (dt, pg, pt) in jobs do
         st ← decodeInto t optional (← dt.get) pg (← pt.get) (pg.row) st
       pure { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid }
-  let deps : List (Task Unit) := (jobs.toList.map fun (_, _, pt) => pt.map (fun _ => ())) ++
-    (jobs.toList.map fun (dt, _, _) => dt.map (fun _ => ()))
-  pure (if par then Task.mapList finish deps else Task.pure (finish []))
+  -- função, para não criar `Task`s à toa sem `par`
+  let deps (_ : Unit) : List (Task Unit) := if t == .utf8 then frTs.toList.map fun ft => ft.map (sync := true) fun _ => () else
+    (jobs.toList.map fun (_, _, pt) => pt.map (fun _ => ())) ++ (jobs.toList.map fun (dt, _, _) => dt.map (fun _ => ()))
+  pure (if par then Task.mapList finish (deps ()) else Task.pure (finish []))
 
 /-- Decodifica as colunas de `σ` nos row groups `rgs` (`n` linhas ao todo), num buffer só por
 coluna: todas as `Task`s são disparadas antes de esperar qualquer uma. Só as páginas das colunas
