@@ -53,11 +53,20 @@ theorem mod8 (i : Nat) : i % 8 < 8 := Nat.mod_lt _ (by decide)
 
 end Bitmap
 
+/-- O "e" de dois bitmaps, um byte por vez, com o contador do próprio laço. -/
+def Bitmap.and {n : Nat} (a b : Bitmap n) : Bitmap n :=
+  Buf.ofFnIx _ (fun k hk => a.getOff 0 0 rfl k (by omega) &&& b.getOff 0 0 rfl k (by omega)) (a.size_eq ▸ a.lt_usize)
+
+theorem Bitmap.get_and {n : Nat} (a b : Bitmap n) (i : Fin n) : (a.and b).get i = (a.get i && b.get i) := by
+  unfold Bitmap.and
+  rw [get_eq, Buf.ofFnIx_eq _ _ (fun q => Buf.get a q &&& Buf.get b q) (fun k hk => by simp only [Buf.getOff_eq, Nat.zero_add]), Buf.get_ofFn,
+    bit8_and _ _ _ (mod8 _)]; rfl
+
 /-- Bits de validade: linhas válidas nas duas colunas. -/
-@[inline] def andValid {n : Nat} (h : n * 8 < USize.size) : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)
+@[inline] def andValid {n : Nat} (_ : n * 8 < USize.size) : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)
   | none, v => v
   | v, none => v
-  | some a, some b => some (Bitmap.ofBytes n h fun q => Buf.get a q &&& Buf.get b q)
+  | some a, some b => some (a.and b)
 
 /-- Validade como função: sem bitmap, todas as linhas valem. -/
 @[inline] def vget {n : Nat} (v : Option (Bitmap n)) (i : Fin n) : Bool := match v with | none => true | some b => b.get i
@@ -69,7 +78,7 @@ theorem vget_andValid {n : Nat} (h : n * 8 < USize.size) (a b : Option (Bitmap n
   · rfl
   · exact (Bool.and_true _).symm
   · simp only [andValid, vget]
-    rw [Bitmap.get_ofBytes, bit8_and _ _ _ (Bitmap.mod8 _)]; rfl
+    exact Bitmap.get_and _ _ i
 
 theorem Column.get_eq_vget {t : DType} {n : Nat} (c : Column t n) (i : Fin n) :
     c.get i = if vget c.valid i then some (t.load c.data i) else none := by
@@ -164,6 +173,10 @@ structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
   run : {n : Nat} → n * 8 < USize.size → Opd t n → Opd u n → Column v n
   ok : ∀ {n : Nat} (h : n * 8 < USize.size) (a : Opd t n) (b : Opd u n) (i : Fin n),
     (run h a b).get i = match a.get i, b.get i with | some x, some y => f x y | _, _ => none
+  /-- Só os valores: a linha `i` de `a` com a linha `i - up` de `b`, lidas direto. `none`: use `run`. -/
+  lag : {n : Nat} → n * 8 < USize.size → t.Store n → u.Store n → Nat → Option (v.Store n) := fun _ _ _ _ => none
+  lagOk : ∀ {n : Nat} (h : n * 8 < USize.size) (a : t.Store n) (b : u.Store n) (up : Nat) (d : v.Store n), lag h a b up = some d →
+    ∀ (i : Fin n) (_ : up ≤ i.val), f (t.load a i) (u.load b ⟨i.val - up, by omega⟩) = some (v.load d i) := by intro _ _ _ _ _ _ e; cases e
 
 /-- Qualquer `f`, valor a valor. -/
 def Kern1.slow {t u : DType} (f : t.Val → Option u.Val) : Kern1 f where
@@ -229,6 +242,27 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
     | .lit none, _ => simp only [Opd.get, Opd.get_nulls]
     | .win a qa ha, .lit none => simp only [Opd.get, Opd.get_nulls]; cases a.get _ <;> rfl
     | .lit (some x), .lit none => simp only [Opd.get, Opd.get_nulls]
+  lag {n} h a b up :=
+    let uU := USize.ofNat (min up n)
+    have hu : uU.toNat = min up n := toNat_ofNat_lt (by omega)
+    some (v.buildIx n (fun k hk =>
+      if hc : uU ≤ k then
+        have e := USize.toNat_sub_of_le _ _ hc
+        g (t.loadOff a 0 0 rfl k (by omega)) (u.loadOff b 0 0 rfl (k - uU) (by omega))
+      else default) h)
+  lagOk {n} h a b up d e i hi := by
+    cases e
+    have hu : (USize.ofNat (min up n)).toNat = min up n := toNat_ofNat_lt (by omega)
+    rw [DType.load_buildIx (g := fun i => if hi : up ≤ i.val then g (t.load a i) (u.load b ⟨i.val - up, by omega⟩) else default), v.canon_id, dite_eq_left hi]
+    intro k hk
+    by_cases hc : USize.ofNat (min up n) ≤ k
+    · have e := USize.toNat_sub_of_le _ _ hc
+      have hc' := USize.le_iff_toNat_le.mp hc
+      rw [dite_eq_left hc, dite_eq_left (show up ≤ k.toNat by omega)]
+      simp only [DType.loadOff_eq, Nat.zero_add]
+      congr 2; apply Fin.ext; show (k - USize.ofNat (min up n)).toNat = k.toNat - up; omega
+    · have hc' : ¬ min up n ≤ k.toNat := fun x => hc (USize.le_iff_toNat_le.mpr (by rw [hu]; exact x))
+      rw [dite_eq_right hc, dite_eq_right (show ¬ up ≤ k.toNat by omega)]
 
 /-- Teste de dois operandos. Como `Kern2.total`, mas um trecho de coluna é copiado antes: no laço que monta o
 bitmap, 8 linhas por vez, somar o começo do trecho a cada índice custa mais do que a cópia. -/

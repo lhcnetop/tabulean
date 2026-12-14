@@ -671,6 +671,12 @@ theorem colsWF_wins {df : DataFrame σ} (hd : DfWF df) : ∀ {τ : Schema} {ws :
     · rename_i c hc
       unfold WinExpr.fast at hc
       split at hc
+      · rename_i hw
+        unfold WinExpr.whole at hw
+        split at hw
+        · rename_i ht; exact colWF_other ht.2 _
+        · cases hw
+      split at hc
       · cases hc
       · cases hk : w.kern with
         | none =>

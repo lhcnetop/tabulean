@@ -637,6 +637,32 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
       um "count s" (s.count.over [])
       um "nullCount k" (k.nullCount.over [])
 
+/-- `shift` e `diff` sem `over`, que copiam bytes e bits: todo tipo, com deslocamentos e tamanhos em volta de 8, e o trecho
+deslocado (`Column.shiftWin`) contra a definição, linha a linha. -/
+def testaDesloca (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let c := coluna t n 12 3 nulos h
+    let df : DataFrame [("k", t), ("i", .int64), ("j", .int32), ("f", .float64)] :=
+      ⟨n, .cons "k" c (.cons "i" (coluna .int64 n 50 1 nulos h) (.cons "j" (coluna .int32 n 50 4 nulos h) (.cons "f" (coluna .float64 n 40 5 nulos h) .nil))), h⟩
+    let N : Int := n
+    for k in [0, 1, -1, 5, -6, 7, 8, 9, -8, -13, 64, -67, N - 1, N, N + 3, 1 - N, -N, -N - 9] do
+      let nome := s!"desloca {k} {nomeTipo t} n={n} nulos={nulos}"
+      testaJanela p s!"{nome} shift" df ((col "k").shift k)
+      if t == .int64 then
+        testaJanela p s!"{nome} diff i" df ((col "i").diff k)
+        testaJanela p s!"{nome} diff j" df ((col "j").diff k)
+        testaJanela p s!"{nome} diff f" df ((col "f").diff k)
+        testaJanela p s!"{nome} pctChange f" df ((col "f").pctChange k)
+      let up := k.toNat
+      let down := (-k).toNat
+      for (q, len) in [(0, n), (0, n + 11), (1, 7), (2, 16), (n / 16, n / 2 + 3)] do
+        if hl : len * 8 < USize.size then
+          let r := c.shiftWin up down q len hl
+          confere p s!"{nome} trecho {q} {len}" ((List.finRange len).all fun i =>
+            let j := 8 * q + i.val + down - up
+            let quer := if hj : up ≤ 8 * q + i.val + down ∧ j < n then c.get ⟨j, hj.2⟩ else none
+            (r.get i).map (bits t) == quer.map (bits t))
+
 /-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
 `NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
 def testaNaN (p : IO.Ref Placar) : IO Unit := do
@@ -1266,6 +1292,10 @@ def testes : IO UInt32 := do
   testaQuantisGrandes p 70000 1000 true
   testaNaN p
   testaExprs p
+  for t in tipos do
+    for n in [0, 1, 7, 8, 9, 17, 64, 100, 1003] do
+      testaDesloca p t n true
+      testaDesloca p t n false
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
   testaTextoLiteral p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
