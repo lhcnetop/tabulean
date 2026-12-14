@@ -1,8 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet`,
-contratos e escolha de linhas do `join`.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet` e contratos.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -335,6 +334,9 @@ def escolha : IO Bool := do
     return ok
   else check "plataforma" false
 
+#print axioms DataFrame.toRows_join
+#print axioms DataFrame.toRows_semiJoin
+#print axioms DataFrame.toRows_antiJoin
 /-! ## rank -/
 
 abbrev R : Schema := [("g", .int64), ("x", .int64), ("f", .float64), ("s", .utf8), ("b", .bool)]
@@ -494,9 +496,6 @@ def contratos : IO Bool := do
   ok := (← check "join seguro" (j.1.nrows == 3)) && ok
   return ok
 
-#print axioms DataFrame.toRows_join
-#print axioms DataFrame.toRows_semiJoin
-#print axioms DataFrame.toRows_antiJoin
 #print axioms DataFrame.toRows_withWindows
 #print axioms Expr.rank_f
 #print axioms Expr.rankAverage_f
