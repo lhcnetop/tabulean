@@ -1,5 +1,6 @@
 import Tabulean.Api.Core
 import Tabulean.Api.Expr
+import Tabulean.Api.ExprNum
 import Tabulean.Api.Syntax
 import Tabulean.Api.Schema
 import Tabulean.Api.Verbs
