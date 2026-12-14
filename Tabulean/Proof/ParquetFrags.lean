@@ -187,6 +187,8 @@ theorem decodeDict_ok {bs : ByteArray} {codec : Nat} {dp : DictPage} {d : Dict} 
   rename_i hc
   split at h
   · cases h
+  split at h
+  · cases h
   rename_i T hT
   split at h
   · cases h
@@ -207,6 +209,7 @@ def strTail (dict : Option Dict) (pg : Page) (pb : PageBuf) (valid : ByteArray) 
   let empty := ByteArray.replicate (4 * (nv + 1)) 0
   match pg.enc with
   | 0 =>
+    checkStrRange vb vs ve
     let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
     checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
@@ -260,6 +263,8 @@ theorem decodeStrPage_ok {opt : Bool} {dict : Option Dict} {pg : Page} {pb : Pag
     intro c; rw [ite_eq_right (by simpa using c)]; exact l2
   split at h
   · split at h
+    · cases h
+    split at h
     · cases h
     rename_i T hT
     split at h

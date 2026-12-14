@@ -87,6 +87,9 @@ theorem checkStrCount_eq {n : Nat} (h1 : n < 2 ^ 31) (h2 : n * 8 < USize.size) :
 theorem checkStrTotal_eq {n : Nat} (h1 : n < 2 ^ 31) : checkStrTotal n = .ok () := by
   unfold checkStrTotal; rw [ite_eq_right (by omega)]
 
+theorem checkStrRange_eq {b : ByteArray} {s e : Nat} (h1 : s ≤ e) (h2 : e ≤ b.size) (h3 : b.size < 2 ^ 62) (h4 : b.size < USize.size) :
+    checkStrRange b s e = .ok () := ite_eq_left ⟨h1, h2, h3, h4⟩
+
 theorem checkUtf8_eq {vs : List ByteArray} (h : ∀ v ∈ vs, v.IsValidUTF8) : checkUtf8 (joined vs) false = .ok () := by
   unfold checkUtf8
   rw [ByteArray.validateUTF8_eq_true_iff.2 (utf8_joined h)]; rfl
@@ -132,7 +135,7 @@ theorem decodeStr_plain {R : List (Option ByteArray)} {pg : Page} {pb : PageBuf}
   rw [List.nil_append] at r2 hd
   refine ⟨_, ?_, built_rows (valid := if (R.length - pres == 0) = true then ByteArray.empty else pv) (nulls := R.length - pres) r2 c2⟩
   rw [decodeStrPage_eq, h1, checkStrCount_eq h2 (by omega)]
-  simp only [pageLevels, ↓reduceIte, l1, bind, Except.bind, strTail, he, h1, hp]
+  simp only [pageLevels, ↓reduceIte, l1, bind, Except.bind, strTail, he, h1, hp, checkStrRange_eq (b := pb.vb) (s := pb.vs) (e := pb.ve) (by omega) (by omega) (by omega) h8]
   rw [← hp, show (0 : UInt64) = (0 : Nat).toUInt64 from rfl, hp, hT, Nat.zero_add]
   simp only [checkStrTotal_eq h4]
   rw [← hp]

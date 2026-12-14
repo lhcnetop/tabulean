@@ -297,6 +297,10 @@ def checkUtf8 (data : ByteArray) (bad : Bool) : Except String Unit :=
 def checkStrTotal (tot : Nat) : Except String Unit :=
   if tot ≥ 2 ^ 31 then .error "coluna utf8 com mais de 2 GiB (offsets int32)" else .ok ()
 
+/-- Os valores de texto `b[s, e)` estão dentro do buffer, e as contas de posição não dão a volta. -/
+def checkStrRange (b : ByteArray) (s e : Nat) : Except String Unit :=
+  if s ≤ e ∧ e ≤ b.size ∧ b.size < 2 ^ 62 ∧ b.size < USize.size then .ok () else .error "página de texto além do fim do buffer"
+
 /-- Mais valores do que isso numa página só não cabem em offsets de 32 bits (o formato guarda a contagem num `i32`). -/
 def checkStrCount (n : Nat) : Except String Unit :=
   if n ≥ 2 ^ 31 ∨ n * 8 ≥ USize.size then .error "página de texto com valores demais" else .ok ()
@@ -306,6 +310,7 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
     checkStrCount dp.n
+    checkStrRange b s e
     let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
     checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
@@ -416,6 +421,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
   let empty := ByteArray.replicate (4 * (nv + 1)) 0
   match pg.enc with
   | 0 =>
+    checkStrRange vb vs ve
     let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
     checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
