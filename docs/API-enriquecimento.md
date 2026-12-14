@@ -18,8 +18,8 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 
 **O que falta**, do mais lento para o menos em relação ao polars. É a medição da `main` em 14/12/2026, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
 - `shift` sem `over`: 13 vezes, mas são 2,9 ms contra 0,2;
-- `unpivot`, `min` e `max` de texto no frame todo, `abs` e `ceil`: de quatro vezes e meia a seis;
-- `group_by` por texto, `forwardFill`, `cumMax`, `diff`, `rank`, `quantile` no `agg`, `str.head` com acentos, e `shift`, `nUnique` e `median` com `over`: de três a quatro vezes;
+- `abs` e `ceil`: quase cinco vezes;
+- `diff`, `rank`, `quantile` no `agg`, `str.head` com acentos, e `shift`, `nUnique` e `median` com `over`: de três a quatro vezes;
 - `sort` e filtro por texto, `group_by` de duas chaves, `nUnique` no `agg`, `rollingMax` de 7 linhas e `withColumns` com uma conta: de duas a três vezes.
 
 **Com uma thread** a distância costuma ser maior: 26 vezes em `shift` sem `over`, e de dez a dezessete em contas simples, `ceil`, `rollingMax` de 7 linhas, e `quantile` e `median` por grupo.

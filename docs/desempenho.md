@@ -7,16 +7,19 @@
 **O que mudou desde a v0.1.** Para comparar, as duas versões também rodaram intercaladas, cinco rodadas de cada:
 - Melhorou com 16 threads: `rolling_max` e `rolling_sum` de 100 linhas (17 e 11 vezes mais rápido) e de 7 linhas (2 vezes), `min` e `max` de `float32` (8 vezes), `shift` e `diff` sem `over` (5 vezes), `join` semi por texto com `nulls_equal` (4 a 5 vezes), `rank` com `over` (3 vezes), `filter` por texto (2 vezes), `sort` por `float64` (32% menos tempo), `rank` (17%) e `to_lowercase` com acentos (15%).
 - Melhorou com 1 thread: as mesmas janelas (2 a 24 vezes), `min` e `max` de `float32` (6 vezes), `join` semi por texto (4 vezes), `shift`, `diff` e `filter` por texto (3 vezes), `rank` com `over` (2 vezes), `abs` e `clip` (cerca de 40% menos tempo) e `to_lowercase` com acentos (19%).
+- Depois dessa comparação melhoraram mais cinco linhas, medidas de novo contra o polars: `min` e `max` de texto no frame todo (8 vezes mais rápido com 16 threads e 5 com 1), `cum_max` e `forward_fill` sem `over` (4 vezes com 16 threads, e cerca de 35% e 45% menos tempo com 1), `unpivot` (3 vezes) e `group_by` por texto (2 vezes).
 - Piorou com 1 thread: `sort` por `float64` (7% a 11%) e `filter` com `is_in` (5% a 6%), desde que as linhas de cada coluna são copiadas em blocos paralelos (PR #119), e `rank` (3% a 6%). Com 16 threads, os três ficaram mais rápidos.
 - `value_counts` com 1 thread foi de 4,9 para 5,3 ms, mas isso vem do lugar do código no executável: com os laços alinhados em 64 bytes, as duas versões levam 5,3 ms. O mesmo efeito move outros laços curtos de 6% a 13%.
 
-**Onde ainda estamos longe do polars com 16 threads:** `shift` sem `over` (13 vezes), `unpivot` (6), `min` e `max` de texto no frame todo (5), `abs` e `ceil` (5).
+**Onde ainda estamos longe do polars com 16 threads:** `shift` sem `over` (13 vezes), `abs` e `ceil` (5).
 
 O arquivo lido é o mês regravado em Snappy, com 4 grupos de linhas, como na medição da v0.1. O original da TLC é GZIP num grupo só, e com ele a leitura leva mais tempo nos dois lados: 199 ms contra 107 com 1 thread, e 33 contra 37 com 16.
 
 **14/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0. Dados: um mês de viagens de táxi da NYC TLC (3.066.766 linhas, 10 colunas).
 
 Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean ÷ polars: abaixo de 1, o Tabulean foi mais rápido.
+
+Medidas de novo em 14/12/2026: `group_by` de uma chave de texto: `len`, `sum`; `min` e `max` de texto no frame todo; `unpivot` de 3 colunas `float64`; `cum_max` sem `over`; `forward_fill` sem `over`.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão | Tabulean na v0.1 (1 e 16) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -28,11 +31,11 @@ Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean �
 | `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 24 | 21 | 1.1× | 3.9 | 10 | 0.4× | 28 e 4.1 |
 | `group_by` de uma chave `int64`: `min`, `max` | 29 | 13 | 2.2× | 4.7 | 7.8 | 0.6× | 30 e 4.7 |
 | `group_by` de duas chaves `int64`: `len`, `sum` | 76 | 35 | 2.1× | 34 | 13 | 2.6× | 76 e 34 |
-| `group_by` de uma chave de texto: `len`, `sum` | 33 | 8.1 | 4.1× | 6.3 | 1.7 | 3.8× | 33 e 6.8 |
+| `group_by` de uma chave de texto: `len`, `sum` | 15 | 8.1 | 1.9× | 2.6 | 1.7 | 1.6× | 33 e 6.8 |
 | `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 174 | 20 | 8.7× | 26 | 10 | 2.5× | 173 e 25 |
 | `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 180 | 14 | 13.2× | 27 | 8.6 | 3.2× | 181 e 28 |
 | `group_by` de uma chave `int64`: `min`, `max` de texto | 149 | 81 | 1.8× | 30 | 15 | 2.0× | 154 e 30 |
-| `min` e `max` de texto no frame todo | 64 | 24 | 2.6× | 16 | 3.1 | 5.2× | 65 e 16 |
+| `min` e `max` de texto no frame todo | 14 | 24 | 0.6× | 2.1 | 3.1 | 0.7× | 65 e 16 |
 | `join` à esquerda com 265 zonas | 38 | 18 | 2.2× | 7.7 | 6.0 | 1.3× | 40 e 7.6 |
 | `join` à esquerda com 265 zonas, com o nome da zona na saída | 56 | 19 | 3.0× | 13 | 7.4 | 1.8× | 58 e 13 |
 | `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | 64 | 33 | 2.0× | 11 | 15 | 0.7× | 66 e 11 |
@@ -61,7 +64,7 @@ Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean �
 | `filter` com `is_in` de 6 valores `int64` | 45 | 9.8 | 4.7× | 13 | 8.6 | 1.5× | 43 e 14 |
 | `min` e `max` de `float32` no frame todo | 1.3 | 0.3 | 4.1× | 0.2 | 0.2 | 1.2× | 7.5 e 1.7 |
 | `top_k` de 1000 linhas por uma coluna `float64` | 13 | 8.7 | 1.5× | 7.4 | 8.5 | 0.9× | 14 e 7.4 |
-| `unpivot` de 3 colunas `float64` | 113 | 14 | 8.3× | 76 | 14 | 5.6× | 120 e 76 |
+| `unpivot` de 3 colunas `float64` | 40 | 14 | 2.8× | 23 | 14 | 1.6× | 120 e 76 |
 | `join` semi com 6 zonas | 46 | 22 | 2.1× | 18 | 9.3 | 1.9× | 47 e 17 |
 | `join` semi por texto, com `nulls_equal` | 26 | 12 | 2.1× | 8.3 | 5.5 | 1.5× | 110 e 45 |
 | `str.to_uppercase` em texto ASCII | 54 | 46 | 1.2× | 27 | 46 | 0.6× | 57 e 29 |
@@ -73,8 +76,8 @@ Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean �
 | `dt.ordinal_day` | 35 | 24 | 1.5× | 6.0 | 23 | 0.3× | 36 e 6.0 |
 | `shift(1)` sem `over` | 5.5 | 0.2 | 26.5× | 2.9 | 0.2 | 12.9× | 16 e 13 |
 | `diff` de `int64` sem `over` | 5.4 | 0.9 | 6.3× | 2.9 | 0.9 | 3.4× | 19 e 17 |
-| `cum_max` sem `over` | 27 | 7.1 | 3.8× | 24 | 7.2 | 3.4× | 28 e 24 |
-| `forward_fill` sem `over` | 24 | 5.6 | 4.3× | 21 | 5.6 | 3.8× | 25 e 22 |
+| `cum_max` sem `over` | 18 | 7.3 | 2.4× | 5.6 | 7.2 | 0.8× | 28 e 24 |
+| `forward_fill` sem `over` | 13 | 5.6 | 2.3× | 5.5 | 5.6 | 1.0× | 25 e 22 |
 | `rolling_sum` com janela de 7 linhas | 15 | 14 | 1.1× | 4.3 | 14 | 0.3× | 60 e 11 |
 | `rolling_sum` com janela de 100 linhas | 31 | 14 | 2.2× | 5.9 | 14 | 0.4× | 529 e 69 |
 | `rolling_max` com janela de 7 linhas | 33 | 2.3 | 14.4× | 5.4 | 2.3 | 2.4× | 66 e 13 |
