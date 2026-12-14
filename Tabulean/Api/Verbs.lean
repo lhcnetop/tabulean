@@ -1,7 +1,7 @@
 import Tabulean.Api.Expr
 import Tabulean.Api.Schema
 import Tabulean.Api.SortFast
-import Tabulean.Compute.Filter
+import Tabulean.Api.TakeFrame
 
 /-! # Verbos de dataframe (modelo polars) com especificação em listas
 
@@ -57,14 +57,15 @@ theorem toRows_withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ �
 depois copia as linhas escolhidas. `threads` é o número de tarefas; não muda o resultado. -/
 def filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) : DataFrame σ :=
   let m := trueBits df.small (e.evalCol df)
-  df.filterIdxT (fun i => m.get i) (if df.nrows < 65536 then 1 else threads)
+  df.filterSel (fun i => m.get i) (if df.nrows < 65536 then 1 else threads)
 
-/-- O filtro por expressão é o filtro pelo predicado denotado. -/
+/-- O filtro por expressão tem as linhas do filtro pelo predicado denotado. -/
 theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
-    df.filterE e threads = df.filter e.holds := by
+    (df.filterE e threads).toRows = (df.filter e.holds).toRows := by
   unfold filterE filter
-  rw [filterIdxT_eq]
-  congr 1; funext i
+  simp only
+  rw [toRows_filterSel]
+  congr 2; funext i
   rw [get_trueBits, Expr.get_evalCol, Expr.evalM_eq_map_canon e _ DType.bool.canon_id]; rfl
 
 /-- **Especificação de `filterE`**. -/
@@ -258,7 +259,7 @@ def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : Da
   let T := if df.nrows < 65536 then 1 else threads
   match sortPerm cs with
   | some perm =>
-    if checkPerm cs perm T then df.takeT (permAt perm) df.small T
+    if checkPerm cs perm T then df.takeFn (permAt perm) df.small T
     else df.sortMerge ks
   | none => df.sortMerge ks
 
@@ -279,9 +280,7 @@ theorem toRows_sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat 
     · rename_i perm _ h
       have h := checkPerm_spec _ perm _ h
       rw [e] at h
-      have hm : (List.ofFn fun j => df.row (permAt perm j)) = (List.ofFn (permAt (n := df.nrows) perm)).map df.row := by
-        rw [List.map_ofFn]; rfl
-      rw [takeT_eq, toRows_take, hm, h, toRows_eq_map]
+      rw [toRows_takeFn, h, toRows_eq_map]
       exact List.map_mergeSort fun i _ j _ => rfl
     · exact toRows_sortMerge df ks
   · exact toRows_sortMerge df ks
@@ -353,21 +352,21 @@ theorem _root_.Tabulean.Cols.noNullsAt_eq {σ : Schema} {n : Nat} (cs : Cols σ 
     cases c.validAt i <;> rfl
 
 /-- `drop_nulls()`: só as linhas sem nenhum nulo (`NaN` não é nulo). -/
-def dropNulls (df : DataFrame σ) : DataFrame σ := df.filterIdx df.cols.noNullsAt
+def dropNulls (df : DataFrame σ) : DataFrame σ := df.filterSel df.cols.noNullsAt (if df.nrows < 65536 then 1 else 16)
 
 /-- **Especificação de `dropNulls`**. -/
 theorem toRows_dropNulls (df : DataFrame σ) : df.dropNulls.toRows = df.toRows.filter Row.noNulls := by
-  rw [← toRows_filter]; unfold dropNulls filter
+  rw [← toRows_filter]; unfold dropNulls filter; rw [toRows_filterSel]
   congr 2; funext i; exact Cols.noNullsAt_eq _ _
 
 /-- `drop_nulls(subset=ks)`: só as linhas sem nulo nas colunas `ks`. -/
 def dropNullsIn {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] : DataFrame σ :=
-  df.filterIdx (P.cols df.cols).noNullsAt
+  df.filterSel (P.cols df.cols).noNullsAt (if df.nrows < 65536 then 1 else 16)
 
 /-- **Especificação de `dropNullsIn`**. -/
 theorem toRows_dropNullsIn {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] :
     (df.dropNullsIn ks).toRows = df.toRows.filter (fun r => (P.row r).noNulls) := by
-  rw [← toRows_filter]; unfold dropNullsIn filter
+  rw [← toRows_filter]; unfold dropNullsIn filter; rw [toRows_filterSel]
   congr 2; funext i; rw [Cols.noNullsAt_eq, P.row_cols]; rfl
 
 /-! ## with_row_index -/

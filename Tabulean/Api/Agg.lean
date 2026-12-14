@@ -1,7 +1,5 @@
-import Tabulean.Api.AggFast
+import Tabulean.Api.AggGroup
 import Tabulean.Api.AggWhole
-import Tabulean.Api.GroupChain
-import Tabulean.Api.GroupCode
 
 /-! # `group_by`, `agg`, `unique`, `value_counts`, `describe`, `null_count`
 
@@ -10,7 +8,9 @@ import Tabulean.Api.GroupCode
 * só agregações do kernel (`sum`, `min`, `max`, `mean` de `float64`, `count`, `null_count`, `len`):
   kernel paralelo `groupAgg`, pela coluna-chave, se for uma só e de largura fixa, ou pelo número de
   grupo de cada linha (`Cols.gidCol`), se forem várias ou texto;
-* o resto (`std`, `n_unique`, …): grupos por `Std.HashMap`, em série.
+  `first`, `last`, `n_unique`, `mean` de inteiros e `std` saem pelo mesmo caminho, cada uma com seu
+  cálculo por grupo (`Api/AggGroup.lean`);
+* se houver alguma outra (`min` e `max` de texto, por exemplo): grupos por `Std.HashMap`, em série.
 
 `DataFrame.agg`, sem `group_by`, reduz cada coluna em blocos (`Api/AggWhole.lean`).
 
@@ -109,16 +109,15 @@ def aggHash {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend 
       simp only [List.getElem_ofFn, A.row_cols, Cols.row_pick, Aggs.row_slowCols, List.getElem_map,
         Array.getElem_toList, Fin.getElem_fin]⟩
 
-/-- Abaixo disto, uma tarefa só. -/
-def minParRows : Nat := 65536
-
 /-- Caminho pelo kernel, por uma coluna `c` que separa as linhas como as chaves do grupo. -/
 def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.df.nrows)
     (hc : ∀ i j, (c.get i == c.get j) = (g.keyCols.row i == g.keyCols.row j))
+    (parts : Nat → Option { p : Parts g.df.nrows // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) })
     (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : Option (g.Output as) :=
   if hn : KernelFits g.df.nrows then
     let T := if g.df.nrows < minParRows then 1 else T
-    match as.fast g.df c hn T [] with
+    let X : GroupCtx c := { last := ⟨fun _ => lastTab c hn T⟩, parts := ⟨fun _ => parts T⟩ }
+    match as.fast g.df c hn X T [] with
     | none => none
     | some (tabs, r) =>
       let base : Option (Tab g.df c) := match tabs with
@@ -165,7 +164,7 @@ def aggCoded {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend
   if 512 ≤ g.df.nrows && as.allKern then  -- em tabelas menores, agrupar direto por hash não custa mais
     -- numerar com poucas linhas por tarefa custa mais do que com uma só
     match g.keyCols.gidCol g.df.small (if g.df.nrows < 4 * minParRows then 1 else T) with
-    | some ⟨c, hc⟩ => aggKernel g c hc as T
+    | some ⟨c, hc⟩ => aggKernel g c hc (Parts.ofCol c) as T
     | none => none
   else none
 
@@ -175,7 +174,7 @@ def aggWith {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend 
     | [(nm, t)], ⟨df, key, .cons _ c .nil, ok⟩, A =>
       if t = .utf8 then none else aggKernel (κ := [(nm, t)]) ⟨df, key, .cons nm c .nil, ok⟩ c (fun i j => by
         show _ = (c.get i == c.get j && true)
-        rw [Bool.and_true]) as (A := A) T
+        rw [Bool.and_true]) (partsOfCol c df.small) as (A := A) T
     | _, _, _ => none
   match direct with
   | some d => d
@@ -273,7 +272,7 @@ def uniqueT (df : DataFrame σ) (T : Nat) : DataFrame σ :=
     let T := if df.nrows < GroupBy.minParRows then 1 else T
     let a := firstRows df.cols df.small T
     have ha : a.size ≤ df.nrows := by rw [show a = _ from firstRows_eq df.cols df.small h32 T]; exact selIdx_size_le _ _
-    df.takeT (fun j : Fin a.size => a[j]) (GroupBy.small_le ha df.small) T
+    df.takeArr a (GroupBy.small_le ha df.small) T
   else ofRows σ (distinct df.toRows)
 
 /-- **`unique` por hash é a definição**, com qualquer número de tarefas. -/
@@ -282,7 +281,7 @@ theorem toRows_uniqueT (df : DataFrame σ) (T : Nat) : (df.uniqueT T).toRows = d
   split
   · rename_i h32
     simp only
-    rw [takeT_eq, toRows_take, ofFn_getElem_map, show df.row = df.cols.row from rfl, distinct_firstRows _ _ h32, toRows_eq_map]
+    rw [toRows_takeArr, show df.row = df.cols.row from rfl, distinct_firstRows _ _ h32, toRows_eq_map]
     rfl
   · rw [toRows_ofRows _ _ (Nat.le_trans (length_distinct_le _) (by rw [length_toRows]; exact maxRows_of_small df.small)),
       show Row.canon (σ := σ) = id from funext Row.canon_id, List.map_id]
