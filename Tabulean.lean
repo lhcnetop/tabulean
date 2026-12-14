@@ -53,6 +53,7 @@ import Tabulean.Proof.ParquetEach
 import Tabulean.Proof.ParquetTextRead
 import Tabulean.Proof.ParquetNullsRoundtrip
 import Tabulean.Proof.ParquetSnappyDecode
+import Tabulean.Proof.ParquetSnappyFast
 import Tabulean.Proof.ParquetSnappy
 import Tabulean.Proof.ParquetSnappyRoundtrip
 import Tabulean.Proof.ParquetGather8
