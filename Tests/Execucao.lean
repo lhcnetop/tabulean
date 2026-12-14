@@ -685,6 +685,31 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-- `rollingMax` e `rollingMin` sem `over`, com valores que empatam e extremos (zeros com sinal, `NaN`, infinitos, o menor e o maior inteiro),
+contra a definição: janelas de 1 a mais que a coluna, com e sem nulos. -/
+def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let fs : Array Float := #[0.0, -0.0, 1.5, -1.5, 1.0 / 0.0, -1.0 / 0.0, 2.0, 0.0 / 0.0, -0.0, 3.0]
+    let is : Array Int64 := #[0, 1, -1, Int64.minValue, Int64.maxValue, 7, -7, 7, 3, 2]
+    -- `raro` deixa trechos sem `NaN` nem extremos
+    let pos (seed : Nat) (i : Nat) : Nat := let r := mistura i 1000 seed; if r < 6 then 7 else if r < 12 then 4 else r % 4
+    let gera {t : DType} (f : Nat → t.Val) (seed : Nat) : Column t n :=
+      if nulos then Column.ofFn n (fun i => if mistura i.val 3 (seed + 1) == 0 then none else some (f i.val)) h else Column.ofFnDense n (fun i => f i.val) h
+    let df : DataFrame [("f", .float64), ("g", .float32), ("i", .int64), ("j", .int32)] :=
+      ⟨n, .cons "f" (gera (fun i => fs[pos 1 i]!) 3) (.cons "g" (gera (fun i => (fs[pos 2 i]!).toFloat32) 4)
+        (.cons "i" (gera (fun i => is[mistura i 10 5]!) 5) (.cons "j" (gera (fun i => (is[mistura i 10 6]!).toInt32) 6) .nil))), h⟩
+    for w in ws do
+      for m in [w, 1, 0, w / 2 + 1, w + 1] do
+        let nome := s!"rola w={w} m={m} n={n} nulos={nulos}"
+        testaJanela p s!"{nome} max f" df ((col "f").rollingMax w (minSamples := m))
+        testaJanela p s!"{nome} min f" df ((col "f").rollingMin w (minSamples := m))
+        testaJanela p s!"{nome} max g" df ((col "g").rollingMax w (minSamples := m))
+        testaJanela p s!"{nome} min g" df ((col "g").rollingMin w (minSamples := m))
+        testaJanela p s!"{nome} max i" df ((col "i").rollingMax w (minSamples := m))
+        testaJanela p s!"{nome} min i" df ((col "i").rollingMin w (minSamples := m))
+        testaJanela p s!"{nome} max j" df ((col "j").rollingMax w (minSamples := m))
+        testaJanela p s!"{nome} min j" df ((col "j").rollingMin w (minSamples := m))
+
 /-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
 passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
 def testaPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
@@ -1298,6 +1323,9 @@ def testes : IO UInt32 := do
       testaDesloca p t n false
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
   testaTextoLiteral p
+  for nulos in [true, false] do
+    for n in [0, 1, 2, 9, 64, 301] do testaRola p n nulos [0, 1, 2, 3, 7, 8, 63, 100, n, n + 5]
+    testaRola p 140001 nulos [5]
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
