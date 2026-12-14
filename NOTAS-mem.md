@@ -350,6 +350,32 @@ O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.g
 
 Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
 
+## Expressões por coluna (provado)
+
+`Expr.evalCol` avaliava a função da linha, com `Option` e valor em caixa por elemento. Agora cada nó
+da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` continua com o mesmo enunciado.
+
+* Um literal fica literal (`Opd.lit`): `x * 0.5` não monta uma coluna de `0.5`.
+* Os nulos são tratados à parte, um byte do bitmap por vez. `&&`, `||`, `not` e `isNull` só mexem em bits.
+* Sem nulos na entrada, a saída também não tem bitmap de validade.
+* Um literal `Float` escrito dentro do laço é recalculado a cada linha (8 µs). Os limites do `cast` de
+  `float64` para `int64` são constantes com nome por isso.
+* A instância precisa dizer o tipo (`Kern2.total (t := .float64) …`), senão o laço não é especializado.
+
+3 milhões de linhas, 1 thread, em ms (provisório). Antes é a função da linha, medida no mesmo binário.
+
+| expressão | antes | agora | com nulos, antes | com nulos, agora |
+|---|---:|---:|---:|---:|
+| `f - g * 0.5` | 309 | 13 | 539 | 19 |
+| `i + i` | 213 | 1,8 | 347 | 2,4 |
+| `f < g` | 182 | 5,3 | 270 | 6,3 |
+| `f < g && i > 1000` | 347 | 7,7 | 727 | 9,0 |
+| `when f < g then f else g` | 370 | 13 | 425 | 15 |
+| `s == "chave-7"` | 596 | 143 | 556 | 115 |
+| `filterE` com duas condições, 2 colunas | 323 | 15 | 300 | 19 |
+
+Falta: comparar texto por bytes, e paralelismo na avaliação (só a seleção e a cópia do `filterE` usam tarefas).
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
