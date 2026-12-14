@@ -64,6 +64,7 @@ First public version.
 
 ### Verification
 
+- `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. Provisional results are in `docs/desempenho.md`.
 - CI compiles the library, runs the test suite, follows the README in an empty project and replays the proofs with `lake check`. Pull requests that only change documentation skip these jobs.
 - `scripts/Axiomas.lean` fails on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `sorry`, `native_decide`, `bv_decide`, `implemented_by`, `extern` and `unsafe`.
 - The test suite compares selective reading with pyarrow: rows, skipped row groups, and the same result when the unneeded bytes of the file are destroyed. ([#23](https://github.com/lhcnetop/tabulean/pull/23))
