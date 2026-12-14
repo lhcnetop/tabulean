@@ -141,6 +141,17 @@ def main (args : List String) : IO UInt32 := do
       | .ok v => k ≥ 24 && v == quer
       | .error e => k < 24 && (e.splitOn "truncada").length > 1)) && ok
   ok := (← check "DELTA_BINARY_PACKED com outro número de valores" (isError "eram esperados 9" (delta 99 9 8))) && ok
+  -- BYTE_STREAM_SPLIT contra a definição: o byte `j` do valor `i` está em `j * n + i`
+  let mut ruinsS := 0
+  for w in [4, 8] do
+    for n in [0:70] do
+      let pagina : ByteArray := ⟨(Array.range (n * w + 3)).map fun i => (i * 167 + i / 256 + 3).toUInt8⟩
+      match Tabulean.IO.K.unsplit pagina 3 (n * w + 3) n w with
+      | .ok v => if v.size != n * w || !(List.range (n * w)).all fun k =>
+          Tabulean.IO.gb v k == Tabulean.IO.gb pagina (3 + k % w * n + k / w) then ruinsS := ruinsS + 1
+      | .error _ => ruinsS := ruinsS + 1
+      if !(List.range (n * w)).all fun k => isError "truncada" (Tabulean.IO.K.unsplit pagina 3 (3 + k) n w) then ruinsS := ruinsS + 1
+  ok := (← check s!"BYTE_STREAM_SPLIT, inteiro e cortado ({ruinsS} falhas em 140)" (ruinsS == 0)) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p

@@ -5,6 +5,7 @@ import Tabulean.IO.Snappy
 import Tabulean.IO.Zstd
 import Tabulean.IO.Kernels
 import Tabulean.IO.Delta
+import Tabulean.IO.Split
 
 /-! Leitor Parquet (colunas planas): footer Thrift, páginas V1/V2, PLAIN e
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
@@ -360,6 +361,8 @@ def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except St
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
+  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 | 9, .timestamp =>
+    (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | _, _ => .ok (enc, b, s, e)
 
 /-- Estado da coluna sendo montada (larguras fixas e bool escrevem direto no buffer final). -/
