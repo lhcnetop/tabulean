@@ -1,6 +1,7 @@
 import Tabulean.Proof.Chain
 import Tabulean.Compute.ChainOne
 import Tabulean.Api.AggFast
+import Tabulean.Compute.TextHash
 
 /-! # Linhas iguais por hash: pares do join e 1ª ocorrência, sobre colunas
 
@@ -173,56 +174,111 @@ theorem lookOf?_spec {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
       (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
 
-/-! ## Semi e anti join -/
+/-! ## Semi e anti join
+
+Uma linha esquerda nula vale `nul`: `false` se nulo não casa, e se há nulo à direita quando nulo casa com nulo. -/
 
 @[inline] def matchIdxU64 {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
-    (keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
+    (nul keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
   let R := Chain.build (validOf vr) (fun r => cr.get r) (Chain.buckets nr) hr
   let nU := USize.ofNat nr
   DataFrame.selIdxT nl (fun i =>
     let k := cl.get i
-    Chain.anyGo R (fun r => cr.get r == k) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf vl i) k) == keep) T
+    (Chain.anyGo R (fun r => cr.get r == k) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf vl i) k) || (nul && !validOf vl i)) == keep) T
+
+/-- Os textos são comparados pelos bytes, sem criar `String`. -/
+@[inline] def matchIdxBytes {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : StrBuf nl) (vr : Option (Bitmap nr)) (cr : StrBuf nr)
+    (nul keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
+  let R := Chain.build (validOf vr) (fun r => cr.hashRow r) (Chain.buckets nr) hr
+  let nU := USize.ofNat nr
+  DataFrame.selIdxT nl (fun i =>
+    (if validOf vl i then
+      Chain.anyGo R (fun r => cl.eqRow cr i r) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start true (cl.hashRow i))
+    else nul) == keep) T
 
 @[inline] def matchIdxStr {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : StrBuf nl) (vr : Option (Bitmap nr)) (cr : StrBuf nr)
-    (keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
+    (nul keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
   let R := Chain.build (validOf vr) (fun r => (cr.load r).hash) (Chain.buckets nr) hr
   let nU := USize.ofNat nr
   DataFrame.selIdxT nl (fun i =>
     let k := cl.load i
-    Chain.anyGo R (fun r => cr.load r == k) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf vl i) k.hash) == keep) T
+    (Chain.anyGo R (fun r => cr.load r == k) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf vl i) k.hash) || (nul && !validOf vl i)) == keep) T
 
-/-- Linhas de `cl` que têm par em `cr` (`keep = true`) ou que não têm (`keep = false`). -/
-def matchIdx {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (keep : Bool) (hl : nl * 8 < USize.size)
+/-- Linhas de `cl` que têm par em `cr` (`keep = true`) ou que não têm (`keep = false`); as nulas valem `nul`. -/
+def matchIdxN {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (nul keep : Bool) (hl : nl * 8 < USize.size)
     (hr : nr * 8 < USize.size) (T : Nat) : Array (Fin nl) :=
   if ht : t = .utf8 then
-    matchIdxStr cl.valid (ht ▸ cl.data : DType.Store .utf8 nl) cr.valid (ht ▸ cr.data : DType.Store .utf8 nr) keep (by omega) T
-  else matchIdxU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) keep (by omega) T
+    let a : StrBuf nl := (ht ▸ cl.data : DType.Store .utf8 nl)
+    let b : StrBuf nr := (ht ▸ cr.data : DType.Store .utf8 nr)
+    if a.clean && b.clean then matchIdxBytes cl.valid a cr.valid b nul keep (by omega) T
+    else matchIdxStr cl.valid a cr.valid b nul keep (by omega) T
+  else matchIdxU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) nul keep (by omega) T
+
+theorem anyGo_matchRows {K : Type} {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) {hashR : Fin nr → UInt64} {hash : K → UInt64}
+    {same : K → Fin nr → Bool} (S : Chain.Sides (validOf cr.valid) hashR hash same) (key : Fin nl → K)
+    (h : ∀ i r, same (key i) r = (t.load cr.data r == t.load cl.data i)) (hr : nr < USize.size) (nul : Bool) (i : Fin nl) :
+    let R := Chain.build (validOf cr.valid) hashR (Chain.buckets nr) hr
+    let x := Chain.anyGo R (same (key i)) (USize.ofNat nr) (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf cl.valid i) (hash (key i)))
+    (x || (nul && !validOf cl.valid i)) = (if validOf cl.valid i then !(matchRows cl cr i).isEmpty else nul) := by
+  have := Chain.anyGo_matches S (validOf cl.valid) key (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) hr i
+  rw [show Chain.matchesOf (validOf cl.valid) key (validOf cr.valid) same i = matchRows cl cr i from matchesOf_eq cl cr key same h i] at this
+  intro R x
+  have hx : x = !(matchRows cl cr i).isEmpty := this
+  rw [hx]
+  by_cases hv : validOf cl.valid i = true
+  · rw [ite_eq_left hv, hv]; simp
+  · have hv' : cl.validAt i = false := by simpa [validOf_eq] using hv
+    have hm : matchRows cl cr i = [] := by unfold matchRows; rw [cl.get_eq_validAt, hv']; rfl
+    rw [ite_eq_right hv, hm, validOf_eq, hv']; simp
 
 /-- **As linhas com (ou sem) par são as da definição.** -/
-theorem matchIdx_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (keep : Bool) (hl : nl * 8 < USize.size)
+theorem matchIdxN_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (nul keep : Bool) (hl : nl * 8 < USize.size)
     (hr : nr * 8 < USize.size) (hr32 : nr < 2 ^ 32) (T : Nat) :
-    matchIdx cl cr keep hl hr T = DataFrame.selIdx nl fun i => (!(matchRows cl cr i).isEmpty) == keep := by
-  unfold matchIdx
+    matchIdxN cl cr nul keep hl hr T =
+      DataFrame.selIdx nl fun i => (if validOf cl.valid i then !(matchRows cl cr i).isEmpty else nul) == keep := by
+  unfold matchIdxN
   split
   · rename_i ht
     subst ht
-    unfold matchIdxStr
-    simp only [DataFrame.selIdxT_eq]
-    congr 1; funext i
-    have := Chain.anyGo_matches (sidesStr cr.valid cr.data hr hr32) (validOf cl.valid) (fun i => StrBuf.load cl.data i)
-      (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) i
-    simp only [validOf_eq, matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k)
-      (fun _ _ => rfl)] at this
-    exact congrArg (· == keep) this
+    simp only
+    split
+    · rename_i hc
+      obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp hc
+      unfold matchIdxBytes
+      simp only [DataFrame.selIdxT_eq]
+      congr 1; funext i
+      have := anyGo_matchRows cl cr (K := Fin nl) (hash := fun i => StrBuf.hashRow cl.data i) (same := fun i r => StrBuf.eqRow cl.data cr.data i r)
+        ⟨hr32, by omega, fun k r h => StrBuf.hashRow_congr ha hb k r h⟩ (fun i => i) (fun i r => StrBuf.eqRow_eq ha hb i r) (by omega) nul i
+      simp only at this
+      congr 1
+      by_cases hv : validOf cl.valid i = true
+      · rw [ite_eq_left hv, ← this, hv, Bool.not_true, Bool.and_false, Bool.or_false]
+      · rw [ite_eq_right hv, ite_eq_right hv]
+    · unfold matchIdxStr
+      simp only [DataFrame.selIdxT_eq]
+      congr 1; funext i
+      exact congrArg (· == keep) (anyGo_matchRows cl cr (sidesStr cr.valid cr.data hr hr32) (fun i => StrBuf.load cl.data i) (fun _ _ => rfl) (by omega) nul i)
   · rename_i ht
     unfold matchIdxU64
     simp only [DataFrame.selIdxT_eq]
     congr 1; funext i
-    have := Chain.anyGo_matches (sidesU64 cr hr hr32) (validOf cl.valid) (fun i => (cl.codes hl).get i)
-      (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) i
-    simp only [validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
-      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
-    exact congrArg (· == keep) this
+    exact congrArg (· == keep) (anyGo_matchRows cl cr (sidesU64 cr hr hr32) (fun i => (cl.codes hl).get i)
+      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _) (by omega) nul i)
+
+/-- Linhas de `cl` que têm par em `cr` (`keep = true`) ou que não têm (`keep = false`). Nulo não casa. -/
+def matchIdx {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (keep : Bool) (hl : nl * 8 < USize.size)
+    (hr : nr * 8 < USize.size) (T : Nat) : Array (Fin nl) := matchIdxN cl cr false keep hl hr T
+
+theorem matchIdx_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (keep : Bool) (hl : nl * 8 < USize.size)
+    (hr : nr * 8 < USize.size) (hr32 : nr < 2 ^ 32) (T : Nat) :
+    matchIdx cl cr keep hl hr T = DataFrame.selIdx nl fun i => (!(matchRows cl cr i).isEmpty) == keep := by
+  unfold matchIdx
+  rw [matchIdxN_eq _ _ _ _ _ _ hr32]
+  congr 1; funext i
+  congr 1
+  unfold matchRows
+  rw [Column.get_eq_validAt, validOf_eq]
+  cases cl.validAt i <;> rfl
 
 /-! ## 1ª ocorrência de cada linha -/
 

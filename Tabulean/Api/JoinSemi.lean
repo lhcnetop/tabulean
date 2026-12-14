@@ -59,13 +59,46 @@ theorem idxN_eq (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (kee
   rw [hm] at this
   exact congrArg (· == keep) this
 
-/-- Linhas da esquerda com par ou sem par. -/
+/-- Alguma linha é nula? -/
+def anyNull {n : Nat} (v : Option (Bitmap n)) : Bool :=
+  match v with
+  | none => false
+  | some b => foldR (fun a i => a || !b.get i) 0 n false
+
+theorem anyNull_eq {n : Nat} (v : Option (Bitmap n)) : anyNull v = (List.finRange n).any fun i => !validOf v i := by
+  have key : ∀ (p : Fin n → Bool) (l : List (Fin n)) (a : Bool), l.foldl (fun a i => a || p i) a = (a || l.any p) := by
+    intro p l
+    induction l with
+    | nil => intro a; simp
+    | cons x l ih => intro a; rw [List.foldl_cons, ih, List.any_cons, Bool.or_assoc]
+  cases v with
+  | none => exact (List.any_eq_false.mpr fun i _ => by simp [validOf]).symm
+  | some b => show foldR _ 0 n false = _; rw [foldR_full, key, Bool.false_or]; rfl
+
+theorem any_filter {α : Type} (p : α → Bool) (l : List α) : l.any p = !(l.filter p).isEmpty := by
+  induction l with
+  | nil => rfl
+  | cons r l ih => rw [List.any_cons, List.filter_cons]; cases p r <;> simp [ih]
+
+theorem relN_some (e : Bool) (x : t.Val) (b : Option t.Val) : relN (κ := [(k, t)]) e (some x, ()) (b, ()) = (b == some x) := by
+  have h : (some x == b && true) = (b == some x) := by
+    rw [Bool.and_true]
+    cases b with
+    | none => rfl
+    | some y => exact t.beq_comm x y
+  cases e
+  · exact h
+  · exact h
+
+theorem relN_none (e : Bool) (b : Option t.Val) : relN (κ := [(k, t)]) e (none, ()) (b, ()) = (e && b.isNone) := by
+  cases e <;> cases b <;> rfl
+
+/-- Linhas da esquerda com par ou sem par. Com uma chave só, uma linha nula casa com todos os nulos da direita ou com nada. -/
 def keyIdx (nullsEqual : Bool) (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (keep : Bool)
     (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (T : Nat) : Array (Fin nl) :=
-  if nullsEqual && (hasNulls cl && hasNulls cr) then idxN cl cr keep hl hr T
-  else match κ, cl, cr with
-    | [], .cons _ c _, .cons _ d _ => matchIdx c d keep hl hr T
-    | _ :: _, cl, cr => idx cl cr keep hl hr T
+  match κ, cl, cr with
+  | [], .cons _ c _, .cons _ d _ => matchIdxN c d (nullsEqual && anyNull d.valid) keep hl hr T
+  | _ :: _, cl, cr => if nullsEqual && (hasNulls cl && hasNulls cr) then idxN cl cr keep hl hr T else idx cl cr keep hl hr T
 
 theorem keyIdx_eq (nullsEqual : Bool) (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (keep : Bool)
     (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (hr32 : nr < 2 ^ 32) (T : Nat) :
@@ -73,20 +106,42 @@ theorem keyIdx_eq (nullsEqual : Bool) (cl : Cols ((k, t) :: κ) nl) (cr : Cols (
       (!((List.finRange nr).filter fun r => relN nullsEqual (cl.row i) (cr.row r)).isEmpty) == keep := by
   unfold keyIdx
   split
-  · rename_i h
-    rw [(Bool.and_eq_true_iff.mp h).1]; exact idxN_eq cl cr keep hl hr hr32 T
-  · rename_i h
-    simp only [relN_eq_rel nullsEqual cl cr (by simpa using h)]
-    split
-    · rename_i c x d y
-      rw [matchIdx_eq _ _ _ _ _ hr32]
-      congr 1; funext i
-      have hm : matchRows c d i = (List.finRange nr).filter fun r => rel ((Cols.cons k c .nil).row i) ((Cols.cons k d .nil).row r) := by
-        unfold matchRows
-        show _ = (List.finRange nr).filter fun r => (((c.get i).isSome && true) && (d.get r == c.get i && true))
-        cases c.get i <;> simp
-      rw [hm]; cases x; cases y; rfl
-    · exact idx_eq _ _ keep hl hr hr32 T
+  · rename_i c x d y
+    cases x; cases y
+    rw [matchIdxN_eq _ _ _ _ _ _ hr32]
+    congr 1; funext i
+    congr 1
+    unfold matchRows
+    rw [c.get_eq_validAt, ← validOf_eq]
+    show _ = !((List.finRange nr).filter fun r => relN (κ := [(k, t)]) nullsEqual (c.get i, ()) (d.get r, ())).isEmpty
+    cases hv : validOf c.valid i with
+    | true =>
+      have hc : c.get i = some (t.load c.data i) := by rw [c.get_eq_validAt, ← validOf_eq, hv]; rfl
+      rw [hc]
+      simp only [ite_true]
+      congr 2
+      apply List.filter_congr
+      intro r _
+      exact (relN_some nullsEqual _ _).symm
+    | false =>
+      have hc : c.get i = none := by rw [c.get_eq_validAt, ← validOf_eq, hv]; rfl
+      rw [hc, anyNull_eq]
+      simp only [relN_none]
+      cases nullsEqual with
+      | false => simp
+      | true =>
+        have e : ∀ r : Fin nr, (d.get r).isNone = !validOf d.valid r := by
+          intro r
+          rw [d.get_eq_validAt, ← validOf_eq]
+          cases validOf d.valid r <;> rfl
+        simp only [e, Bool.true_and]
+        exact any_filter _ _
+  · split
+    · rename_i h
+      rw [(Bool.and_eq_true_iff.mp h).1]; exact idxN_eq _ _ keep hl hr hr32 T
+    · rename_i h
+      simp only [relN_eq_rel nullsEqual _ _ (by simpa using h)]
+      exact idx_eq _ _ keep hl hr hr32 T
 
 end JoinKeys
 
