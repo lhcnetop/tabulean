@@ -42,12 +42,10 @@ pode ser completada e chega a ele. Ninguém trava, e ninguém roda para sempre.
 | Duas levas, a segunda com o resultado da primeira | `twoPhase_yields` | `sort`, numeração de grupos |
 | Dicionário, página, fragmento e coluna | `pages_yields` | leitura de Parquet |
 
-Cada função que cria tarefas está em `scripts/Tarefas.lean`, com a sua forma e o teorema que liga o resultado ao de uma thread. São 23:
+Cada função que cria tarefas está em `scripts/Tarefas.lean`, com a sua forma e o teorema que liga o resultado ao de uma thread. São 20:
 
-- 17 têm um teorema que diz o resultado sem falar no número de tarefas;
-- 4 só dão um palpite (a ordenação, a conferência dela, a numeração de grupos e o quantil). Quem chama confere o palpite, e o teorema é o da operação;
-- 2 não têm teorema: `Join.pairs` e `GroupIdx.accumulate`, do motor antigo, usado só pelos testes. Para um número fixo de tarefas o
-  resultado é sempre o mesmo. Mas a soma de `Float` de `GroupIdx.sumF64` junta somas parciais, e o último dígito muda com o número de tarefas.
+- 16 têm um teorema que diz o resultado sem falar no número de tarefas;
+- 4 só dão um palpite (a ordenação, a conferência dela, a numeração de grupos e o quantil). Quem chama confere o palpite, e o teorema é o da operação.
 
 `scripts/check.sh` roda esse inventário e falha se aparecer um uso fora da lista, ou outra forma de concorrência (`IO.asTask`,
 `IO.Promise`, `IO.mkRef`).

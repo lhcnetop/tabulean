@@ -59,11 +59,7 @@ def usos : List Uso := [
   -- leitura de Parquet
   ⟨``Parquet.spawnIf, 1, ``pages_yields, .igual ``Parquet.spawnIf_get⟩,
   ⟨``Parquet.fragTask, 2, ``pages_yields, .igual ``Parquet.fragTask_get⟩,
-  ⟨``Parquet.columnTask, 4, ``pages_yields, .igual ``Parquet.columnTask_eq⟩,
-  -- motor antigo, usado só pelos testes
-  ⟨``DataFrame.joinOfPairs, 1, ``forkJoin_yields, .igual ``joinOfPairs_eq⟩,
-  ⟨``Join.pairs, 1, ``forkJoin_yields, .semTeorema "testado contra uma implementação simples (mem-check)"⟩,
-  ⟨``GroupIdx.accumulate, 1, ``forkJoin_yields, .semTeorema "a soma de `Float` junta parciais e pode mudar com o número de tarefas"⟩]
+  ⟨``Parquet.columnTask, 4, ``pages_yields, .igual ``Parquet.columnTask_eq⟩]
 
 /-- As formas de criar tarefas que o modelo cobre. -/
 def criadoras : List Name := [``Task.spawn, ``Task.map, ``Task.bind, ``Task.mapList]
