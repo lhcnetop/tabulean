@@ -75,18 +75,21 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage : WinExpr σ .float64`, para o tipo de saída não depender do argumento.
 
-## Leitura preguiçosa, em `Api/Scan.lean`
+## Leitura preguiçosa, em `Api/Scan.lean` e `Api/ScanCols.lean`
 
 | polars | Lean | Teorema | Estado |
 |---|---|---|---|
 | `pl.scan_parquet(p)` | `scanParquet σ p : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
-| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `toRows_runWith`: a execução dá as linhas da denotação, e falha só quando ela falha | simples (lê tudo) |
+| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.runCols_implements`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem | rápida nas colunas; ainda lê todos os row groups |
+| `.collect()` sem otimizar | `plano.collectIO (opt := false)` | `toRows_runWith`: lê tudo, dá as linhas da denotação e falha só quando ela falha | simples |
 | otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
 
 `Plan σ` virou o caso `S = DataFrame` de `PlanOf S σ`, em que `S` é a origem dos dados. A notação com ponto (`p.filter`, `p.run`) e os teoremas (`Plan.denote_optimize`, …) são os mesmos; o nome completo das funções passou de `Plan.run` a `PlanOf.run`.
 
-**O que a leitura física precisa entregar** (frente Parquet): uma função
-`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre: pode não notar um defeito numa coluna que não precisou ler. `Implements.optimize` permite otimizar antes. Com isso, `collectIO` troca de executor sem mudar de assinatura.
+**Só as colunas usadas.** `ScanPlan.prune` reescreve o plano para um schema menor, com as colunas de que algum filtro, chave de ordenação ou coluna de saída precisa (`denote_prune`). O leitor só descomprime e decodifica as colunas do schema pedido (`Parquet.readBytes_sub`: ler um subconjunto é ler tudo e projetar). O schema declarado em `scanParquet` é conferido inteiro contra o rodapé. Um defeito nas páginas de uma coluna que o plano não usa não é notado.
+
+**Contrato para outro executor:** uma função
+`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. Falta pular row groups pelas estatísticas, o que exige supor que elas estão corretas.
 
 ## Contratos de dados, em `Api/Contract.lean`
 

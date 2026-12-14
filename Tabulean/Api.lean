@@ -12,4 +12,4 @@ import Tabulean.Api.Write
 import Tabulean.Api.Str
 import Tabulean.Api.Dt
 import Tabulean.Api.Window
-import Tabulean.Api.Scan
+import Tabulean.Api.ScanCols
