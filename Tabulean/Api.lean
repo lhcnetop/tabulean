@@ -16,3 +16,4 @@ import Tabulean.Api.Window
 import Tabulean.Api.Rank
 import Tabulean.Api.Scan
 import Tabulean.Api.Contract
+import Tabulean.Api.ScanCols

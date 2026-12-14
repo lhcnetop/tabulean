@@ -255,10 +255,9 @@ Mesma medição provisória da seção anterior, em ms:
 | valueCounts, `utf8` | 1 milhão | 265 | — | 114 | 112 |
 | valueCounts, `utf8` | 1 milhão | 250 mil | — | 814 | 939 |
 
-`valueCounts` com muitos valores distintos quase não escala: é o `groupAgg` com muitos grupos.
-Suspeito: em `Hash.mix` (`Compute/GroupBy.lean`) as duas metades da constante terminam em `01`, e o
-xor final cancela os bits baixos, que são os que escolhem a posição na tabela. `Chain.mix` evita
-isso com uma segunda multiplicação. Falta medir o efeito em `groupAgg`.
+`valueCounts` com muitos valores distintos escala pouco: é o `groupAgg` com muitos grupos (ver
+"Muitos grupos no `groupAgg`"). A suspeita anterior, os bits baixos de `Hash.mix`, não se confirmou:
+com a segunda multiplicação o tempo não muda além do ruído.
 
 ## Soma de inteiros no `groupAgg` (provado)
 
@@ -281,6 +280,32 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 
 `Float.toBits` é uma chamada de função no C gerado (`Float.ofBits`, não): por isso a soma de
 `float64` recebe os bits do buffer, sem passar por `Float`. Com a ida e volta ela custava 25% a mais.
+
+## Expressões por coluna (provado)
+
+`Expr.evalCol` avaliava a função da linha, com `Option` e valor em caixa por elemento. Agora cada nó
+da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` continua com o mesmo enunciado.
+
+* Um literal fica literal (`Opd.lit`): `x * 0.5` não monta uma coluna de `0.5`.
+* Os nulos são tratados à parte, um byte do bitmap por vez. `&&`, `||`, `not` e `isNull` só mexem em bits.
+* Sem nulos na entrada, a saída também não tem bitmap de validade.
+* Um literal `Float` escrito dentro do laço é recalculado a cada linha (8 µs). Os limites do `cast` de
+  `float64` para `int64` são constantes com nome por isso.
+* A instância precisa dizer o tipo (`Kern2.total (t := .float64) …`), senão o laço não é especializado.
+
+3 milhões de linhas, 1 thread, em ms (provisório). Antes é a função da linha, medida no mesmo binário.
+
+| expressão | antes | agora | com nulos, antes | com nulos, agora |
+|---|---:|---:|---:|---:|
+| `f - g * 0.5` | 309 | 13 | 539 | 19 |
+| `i + i` | 213 | 1,8 | 347 | 2,4 |
+| `f < g` | 182 | 5,3 | 270 | 6,3 |
+| `f < g && i > 1000` | 347 | 7,7 | 727 | 9,0 |
+| `when f < g then f else g` | 370 | 13 | 425 | 15 |
+| `s == "chave-7"` | 596 | 143 | 556 | 115 |
+| `filterE` com duas condições, 2 colunas | 323 | 15 | 300 | 19 |
+
+Falta: comparar texto por bytes, e paralelismo na avaliação (só a seleção e a cópia do `filterE` usam tarefas).
 
 ## `min` e `max` no `groupAgg` (provado)
 
@@ -363,6 +388,65 @@ O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.g
 | `int64`, `int64` | 499 mil | 770 | 189 | 230 | 37 | 25 |
 
 Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
+
+## Muitos grupos no `groupAgg` (provado)
+
+Com muitos grupos, o que não escalava era fundir em série as tabelas dos blocos. Agora, quando elas
+somam pelo menos 65536 grupos e há mais de uma tarefa, `mergeParts` divide as chaves: a tarefa `t`
+percorre todos os blocos, em ordem, e funde só as chaves da parte `t`. Os blocos e a ordem deles não
+mudam, então as somas de `float64` saem com os mesmos bits.
+
+No fim as partes são reunidas na ordem da 1ª linha de cada grupo. Essa ordem é calculada por um
+código sem prova (`order`), e `gather` confere que as primeiras linhas crescem. Basta
+(`mergeParts_spec`, em `Proof/PartMerge.lean`): são tantos grupos quantos os da especificação, todos
+dela, em ordem estrita. Se a conferência falhasse, valeria a fusão em série. `build_spec` não mudou
+de enunciado.
+
+Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; melhor de 7; `execucao
+--bench-agg`). 1 milhão de linhas, chave `int64`, `sum` de `float64` com nulos, em ms:
+
+| grupos | 1 thread, antes | 1 thread | 16 threads, antes | 16 threads |
+|---:|---:|---:|---:|---:|
+| 265 | 8,3 | 8,4 | 1,1 | 1,2 |
+| 20 mil | 20 | 20 | 8,3 | 7,7 |
+| 125 mil | 46 | 46 | 32 | 22 |
+| 499 mil | 107 | 101 | 92 | 67 |
+
+Com 125 mil grupos e 16 threads, o kernel leva cerca de 13 ms no protótipo. O resto é montar as
+colunas de saída, ainda em série. Só pôr essa montagem em tarefas piora (499 mil grupos: de 68 para
+117 ms): o leitor de cada agregação é uma closure, e as tarefas disputam a contagem de referências
+dela. Para ganhar ali, o laço precisa ser especializado por agregação e ler o acumulador direto.
+
+Dividir as linhas (cada tarefa relê tudo e agrupa só a sua parte) foi testado e rejeitado: com 265
+grupos passa de 9 para 21 ms.
+## `agg` no frame todo (provado)
+
+`DataFrame.agg` montava a lista de linhas. Agora cada coluna é reduzida direto no buffer
+(`Compute/WholeAgg.lean`, `Api/AggWhole.lean`), e `toRows_agg'` continua com o mesmo enunciado.
+
+* `GAgg.whole` é o `groupAgg` com um grupo só e sem tabela: uma palavra por bloco de 65536 linhas,
+  fundidas em ordem. `whole_eq` liga a `Op.blocks`, a mesma especificação do `group_by`, então a soma
+  de `float64` é igual bit a bit para qualquer número de tarefas.
+* Cada operação tem seu laço, com o acumulador fora de caixa. Na soma ele é um `Float`: guardar os
+  bits, como o `groupAgg` faz, custaria uma chamada de função por linha (`toBits`).
+* O último bloco termina em `n`, não em `(b + 1) * 65536`: com limite acima de `n`, `foldR` cai na
+  versão lenta, com contador `Nat`.
+* Os não nulos vêm do bitmap, um byte por vez (`Bitmap.ones_eq`).
+* `mean` de inteiros e `std` somam em sequência pela definição: um laço só, sem paralelismo.
+  `f64OfI64` converte sem passar por `Int` quando `|x| < 2^53` (`f64OfI64_eq`).
+* `nUnique`, `first` e `last` ainda aplicam a definição à lista de valores da coluna.
+
+3 milhões de linhas, em ms (provisório). Antes: cerca de 700 em qualquer caso, só pela definição.
+
+| agregação | 1 thread | 16 threads | com nulos, 1 | com nulos, 16 |
+|---|---:|---:|---:|---:|
+| `sum` e `mean` de `float64` | 2,7 | 0,4 | 4,6 | 1,0 |
+| `sum` de `int64` | 0,8 | 0,2 | 3,3 | 0,8 |
+| `max` de `int64` | 1,6 | 0,2 | 3,5 | 0,8 |
+| `max` de `float64` | 6,1 | 0,7 | 7,3 | 1,4 |
+| `count` | 0 | 0 | 0,2 | 0,2 |
+| `mean` de `int64` | 30 | 30 | 34 | 51 |
+| `std` de `float64` | 6,3 | 6,3 | 16 | 16 |
 
 ## Dívidas de prova
 

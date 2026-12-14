@@ -1,5 +1,7 @@
 import Tabulean.Api.Core
 import Tabulean.Proof.FloatOrder
+import Tabulean.Compute.VecOps
+import Tabulean.Compute.IntFloat
 
 /-! # Expressões tipadas (modelo polars)
 
@@ -12,13 +14,12 @@ Semântica de nulos (a do polars):
 * `filter` mantém só as linhas em que o predicado é `some true` (nulo conta como falso);
 * `when c then a otherwise b` escolhe `b` quando `c` é nulo.
 
-Avaliação vetorizada: `Expr.evalFn e df : Fin n → Option t.Val` lê das colunas (sem montar
-linhas) e `Expr.evalCol e df : Column t n` materializa. Especificações:
-`evalFn_eq : e.evalFn df i = e.eval (df.row i)` e
-`get_evalCol : (e.evalCol df).get i = e.evalM (df.row i)`.
-
-**Ponto de ligação** com os kernels rápidos: `evalCol` é a única função a substituir; o contrato
-é `get_evalCol`. -/
+Avaliação por coluna: `Expr.evalCol e df : Column t n` calcula um nó de cada vez, da folha para a
+raiz, com um laço especializado por operação (`Compute/VecOps.lean`). `map` e `zip` aceitam qualquer
+função Lean e por isso aplicam a função valor a valor; `mapK`, `zipK` e `cmp` levam a versão por
+coluna. `Expr.evalFn e df : Fin n → Option t.Val` lê uma linha das colunas, sem montar a linha.
+Especificações: `get_evalCol : (e.evalCol df).get i = e.evalM (df.row i)` e
+`evalFn_eq : e.evalFn df i = e.eval (df.row i)`. -/
 
 namespace Tabulean
 
@@ -33,6 +34,12 @@ class NumT (t : DType) where
   zero : t.Val
   ofNat : Nat → t.Val
   toFloat : t.Val → Float
+  /-- As mesmas operações por coluna; sem elas, valem valor a valor. -/
+  addK : Kern2 (t := t) (u := t) (v := t) (fun x y => some (add x y)) := .slow _
+  subK : Kern2 (t := t) (u := t) (v := t) (fun x y => some (sub x y)) := .slow _
+  mulK : Kern2 (t := t) (u := t) (v := t) (fun x y => some (mul x y)) := .slow _
+  divK : Kern2 (t := t) (u := t) (v := .float64) (fun x y => some (toFloat x / toFloat y)) := .slow _
+  negK : Kern1 (t := t) (u := t) (fun x => some (neg x)) := .slow _
 
 instance : NumT .int32 where
   add := (· + ·)
@@ -42,6 +49,12 @@ instance : NumT .int32 where
   zero := 0
   ofNat n := Int32.ofNat n
   toFloat x := Float.ofInt x.toInt
+  addK := .total (t := .int32) (u := .int32) (v := .int32) (· + ·)
+  subK := .total (t := .int32) (u := .int32) (v := .int32) (· - ·)
+  mulK := .total (t := .int32) (u := .int32) (v := .int32) (· * ·)
+  divK := (Kern2.total (t := .int32) (u := .int32) (v := .float64) (fun x y => f64OfI64 x.toInt64 / f64OfI64 y.toInt64)).congr
+    (fun x y => by rw [f64OfI32_eq, f64OfI32_eq])
+  negK := .total (t := .int32) (u := .int32) (fun x => -x)
 
 instance : NumT .int64 where
   add := (· + ·)
@@ -51,6 +64,12 @@ instance : NumT .int64 where
   zero := 0
   ofNat n := Int64.ofNat n
   toFloat x := Float.ofInt x.toInt
+  addK := .total (t := .int64) (u := .int64) (v := .int64) (· + ·)
+  subK := .total (t := .int64) (u := .int64) (v := .int64) (· - ·)
+  mulK := .total (t := .int64) (u := .int64) (v := .int64) (· * ·)
+  divK := (Kern2.total (t := .int64) (u := .int64) (v := .float64) (fun x y => f64OfI64 x / f64OfI64 y)).congr
+    (fun x y => by rw [f64OfI64_eq, f64OfI64_eq])
+  negK := .total (t := .int64) (u := .int64) (fun x => -x)
 
 instance : NumT .float64 where
   add := (· + ·)
@@ -60,6 +79,11 @@ instance : NumT .float64 where
   zero := 0
   ofNat n := Float.ofNat n
   toFloat x := x
+  addK := .total (t := .float64) (u := .float64) (v := .float64) (· + ·)
+  subK := .total (t := .float64) (u := .float64) (v := .float64) (· - ·)
+  mulK := .total (t := .float64) (u := .float64) (v := .float64) (· * ·)
+  divK := .total (t := .float64) (u := .float64) (v := .float64) (fun x y => x / y)
+  negK := .total (t := .float64) (u := .float64) (fun x => -x)
 
 /-- Tipos inteiros: divisão inteira e resto (divisor zero ↦ nulo, como no polars). -/
 class IntT (t : DType) where
@@ -205,22 +229,46 @@ instance : OrdT .timestamp where
   le a b := a ≤ b
   le_eq a b := OrdT.le_eq (t := .int64) a.micros b.micros
 
+/-- `2^63` e `-2^63`. São constantes com nome porque um literal dentro do laço é recalculado a cada linha. -/
+@[noinline] def two63 : Float := 9.2233720368547758e18
+@[noinline] def negTwo63 : Float := -9.2233720368547758e18
+
 /-- Conversão de tipo (não estrita, como `cast(strict=False)` do polars: falha ↦ nulo). -/
 class CastT (t u : DType) where
   cast : t.Val → Option u.Val
+  /-- A mesma conversão por coluna. -/
+  castK : Kern1 cast := .slow cast
 
-instance (priority := low) CastT.refl {t : DType} : CastT t t := ⟨some⟩
-instance : CastT .int32 .int64 := ⟨fun x => some x.toInt64⟩
-instance : CastT .int64 .int32 := ⟨fun x => if x.toInt < -2147483648 || x.toInt > 2147483647 then none else some x.toInt32⟩
-instance : CastT .int32 .float64 := ⟨fun x => some (Float.ofInt x.toInt)⟩
-instance : CastT .int64 .float64 := ⟨fun x => some (Float.ofInt x.toInt)⟩
-instance : CastT .float64 .int64 :=
-  ⟨fun x => if x.isNaN || x.isInf || x ≥ 9.2233720368547758e18 || x < -9.2233720368547758e18 then none
-            else some x.toInt64⟩
-instance : CastT .bool .int64 := ⟨fun b => some (if b then 1 else 0)⟩
-instance : CastT .bool .int32 := ⟨fun b => some (if b then 1 else 0)⟩
-instance : CastT .int64 .bool := ⟨fun x => some (x != 0)⟩
-instance : CastT .int32 .bool := ⟨fun x => some (x != 0)⟩
+instance (priority := low) CastT.refl {t : DType} : CastT t t := ⟨some, ⟨fun _ c => c, fun _ c i => by cases c.get i <;> rfl⟩⟩
+instance : CastT .int32 .int64 where
+  cast x := some (x.toInt64)
+  castK := .total (t := .int32) (u := .int64) (fun x => x.toInt64)
+instance : CastT .int64 .int32 where
+  cast x := if x.toInt < -2147483648 || x.toInt > 2147483647 then none else some x.toInt32
+  castK := .partial (t := .int64) (u := .int32) (fun x => x.toInt < -2147483648 || x.toInt > 2147483647) (fun x => x.toInt32)
+instance : CastT .int32 .float64 where
+  cast x := some (Float.ofInt x.toInt)
+  castK := (Kern1.total (t := .int32) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI32_eq])
+instance : CastT .int64 .float64 where
+  cast x := some (Float.ofInt x.toInt)
+  castK := (Kern1.total (t := .int64) (u := .float64) (fun x => f64OfI64 x)).congr (fun x => by rw [f64OfI64_eq])
+instance : CastT .float64 .int64 where
+  cast x := if x.isNaN || x.isInf || x ≥ 9.2233720368547758e18 || x < -9.2233720368547758e18 then none
+    else some x.toInt64
+  castK := .partial (t := .float64) (u := .int64)
+    (fun x => x.isNaN || x.isInf || x ≥ two63 || x < negTwo63) (fun x => x.toInt64)
+instance : CastT .bool .int64 where
+  cast b := some (if b then 1 else 0)
+  castK := .total (t := .bool) (u := .int64) (fun b => if b then 1 else 0)
+instance : CastT .bool .int32 where
+  cast b := some (if b then 1 else 0)
+  castK := .total (t := .bool) (u := .int32) (fun b => if b then 1 else 0)
+instance : CastT .int64 .bool where
+  cast x := some (x != 0)
+  castK := .total (t := .int64) (u := .bool) (fun x => x != 0)
+instance : CastT .int32 .bool where
+  cast x := some (x != 0)
+  castK := .total (t := .int32) (u := .bool) (fun x => x != 0)
 
 /-- Tipo Lean ↦ `DType`, para `lit`. -/
 class LitT (α : Type) (t : outParam DType) where
@@ -236,6 +284,51 @@ instance : LitT Timestamp .timestamp := ⟨id⟩
 
 /-! ## A árvore -/
 
+/-- As comparações que o otimizador sabe ler. -/
+inductive CmpOp where
+  | eq | ne | lt | le | gt | ge
+  deriving DecidableEq, Repr
+
+/-- O resultado da comparação, na ordem do tipo (`DType.ordLt`). -/
+def CmpOp.run (op : CmpOp) (t : DType) (a b : t.Val) : Bool :=
+  match op with
+  | .eq => a == b
+  | .ne => !(a == b)
+  | .lt => t.ordLt a b
+  | .le => !t.ordLt b a
+  | .gt => t.ordLt b a
+  | .ge => !t.ordLt a b
+
+/-- `<` por coluna, com um laço por tipo. -/
+def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (t.ordLt a b))
+  | .bool => .total (t := .bool) (u := .bool) (v := .bool) fun a b => !a && b
+  | .int32 => .total (t := .int32) (u := .int32) (v := .bool) fun a b => decide (a < b)
+  | .int64 => .total (t := .int64) (u := .int64) (v := .bool) fun a b => decide (a < b)
+  | .float64 => .total (t := .float64) (u := .float64) (v := .bool) fun a b => DType.floatLt a b
+  | .float32 => .total (t := .float32) (u := .float32) (v := .bool) fun a b => DType.float32Lt a b
+  | .utf8 => .total (t := .utf8) (u := .utf8) (v := .bool) fun a b => decide ((a : String) < b)
+  | .timestamp => .total (t := .timestamp) (u := .timestamp) (v := .bool) fun a b => decide (a < b)
+
+/-- `==` por coluna, com um laço por tipo. -/
+def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
+  | .bool => .total (t := .bool) (u := .bool) (v := .bool) fun a b => a == b
+  | .int32 => .total (t := .int32) (u := .int32) (v := .bool) fun a b => a == b
+  | .int64 => .total (t := .int64) (u := .int64) (v := .bool) fun a b => a == b
+  | .float64 => .total (t := .float64) (u := .float64) (v := .bool) fun a b => DType.floatEq a b
+  | .float32 => .total (t := .float32) (u := .float32) (v := .bool) fun a b => DType.float32Eq a b
+  | .utf8 => .total (t := .utf8) (u := .utf8) (v := .bool) fun a b => a == b
+  | .timestamp => .total (t := .timestamp) (u := .timestamp) (v := .bool) fun a b => a == b
+
+/-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/
+def CmpOp.kern (op : CmpOp) (t : DType) : Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (op.run t a b)) :=
+  match op with
+  | .eq => t.eqK
+  | .ne => t.eqK.not
+  | .lt => t.ltK
+  | .le => Kern2.not (p := fun a b => t.ordLt b a) t.ltK.flip
+  | .gt => t.ltK.flip
+  | .ge => t.ltK.not
+
 /-- Expressão tipada sobre linhas de schema `σ`. -/
 inductive Expr (σ : Schema) : DType → Type where
   /-- Coluna (por posição; o nome vem do schema). -/
@@ -246,6 +339,16 @@ inductive Expr (σ : Schema) : DType → Type where
   | map {t u : DType} (name : String) (f : t.Val → Option u.Val) (a : Expr σ t) : Expr σ u
   /-- Função binária elemento a elemento; nulo se algum lado for nulo. -/
   | zip {t u v : DType} (name : String) (f : t.Val → u.Val → Option v.Val) (a : Expr σ t) (b : Expr σ u) : Expr σ v
+  /-- `map` com a versão por coluna de `f`. -/
+  | mapK {t u : DType} (name : String) (f : t.Val → Option u.Val) (K : Kern1 f) (a : Expr σ t) : Expr σ u
+  /-- `zip` com a versão por coluna de `f`. -/
+  | zipK {t u v : DType} (name : String) (f : t.Val → u.Val → Option v.Val) (K : Kern2 f) (a : Expr σ t) (b : Expr σ u) :
+      Expr σ v
+  /-- Comparação; nulo se algum lado for nulo. `f` é quem executa, e `hf` diz que é `op`: é o que
+  deixa a leitura de Parquet decidir que blocos pular. -/
+  | cmp {t : DType} (name : String) (op : CmpOp) (f : t.Val → t.Val → Option Bool)
+      (hf : ∀ x y, f x y = some (op.run t x y))
+      (a b : Expr σ t) : Expr σ .bool
   /-- E de Kleene. -/
   | and (a b : Expr σ .bool) : Expr σ .bool
   /-- OU de Kleene. -/
@@ -284,6 +387,9 @@ def eval : {t : DType} → Expr σ t → Row σ → Option t.Val
   | _, .lit v, _ => v
   | _, .map _ f a, r => (a.eval r).bind f
   | _, .zip _ f a b, r => lift2 f (a.eval r) (b.eval r)
+  | _, .mapK _ f _ a, r => (a.eval r).bind f
+  | _, .zipK _ f _ a b, r => lift2 f (a.eval r) (b.eval r)
+  | _, .cmp _ _ f _ a b, r => lift2 f (a.eval r) (b.eval r)
   | _, .and a b, r => kand (a.eval r) (b.eval r)
   | _, .or a b, r => kor (a.eval r) (b.eval r)
   | _, .isNull a, r => some (a.eval r).isNone
@@ -301,13 +407,17 @@ def evalM : {t : DType} → Expr σ t → Row σ → Option t.Val
   | _, .col ix, r => r.getIdx ix
   | t, e, r => (e.eval r).map t.canon
 
-/-- Avaliação vetorizada de referência: lê das colunas, sem montar linhas. -/
+/-- Uma linha da expressão, lida das colunas sem montar a linha. Serve para ler poucas linhas; para
+todas, `evalCol` é mais rápido. -/
 def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Option t.Val :=
   match e with
   | .col ix => (df.cols.getIdx ix).get
   | .lit v => fun _ => v
   | .map _ f a => let fa := a.evalFn df; fun i => (fa i).bind f
   | .zip _ f a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
+  | .mapK _ f _ a => let fa := a.evalFn df; fun i => (fa i).bind f
+  | .zipK _ f _ a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
+  | .cmp _ _ f _ a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
   | .and a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => kand (fa i) (fb i)
   | .or a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => kor (fa i) (fb i)
   | .isNull a => let fa := a.evalFn df; fun i => some (fa i).isNone
@@ -325,22 +435,101 @@ def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Op
   | lit v => rfl
   | map _ f a ih => simp [evalFn, eval, ih]
   | zip _ f a b iha ihb => simp [evalFn, eval, iha, ihb]
+  | mapK _ f _ a ih => simp [evalFn, eval, ih]
+  | zipK _ f _ a b iha ihb => simp [evalFn, eval, iha, ihb]
+  | cmp _ _ f _ a b iha ihb => simp [evalFn, eval, iha, ihb]
   | and a b iha ihb => simp [evalFn, eval, iha, ihb]
   | or a b iha ihb => simp [evalFn, eval, iha, ihb]
   | isNull a ih => simp [evalFn, eval, ih]
   | fillNull a b iha ihb => simp [evalFn, eval, iha, ihb]
   | cond c a b ihc iha ihb => simp [evalFn, eval, ihc, iha, ihb]
 
-/-- Materializa a expressão numa coluna. Colunas passam sem cópia. -/
+/-- Avaliação por coluna, um nó de cada vez. Um literal fica literal (`Opd.lit`). -/
+def evalO : {t : DType} → Expr σ t → (df : DataFrame σ) → Opd t df.nrows
+  | _, .col ix, df => .col (df.cols.getIdx ix)
+  | _, .lit v, _ => .lit v
+  | _, .map _ f a, df => .col ((Kern1.slow f).run df.small ((a.evalO df).toCol df.small))
+  | _, .zip _ f a b, df => .col ((Kern2.slow f).run df.small (a.evalO df) (b.evalO df))
+  | _, .mapK _ f K a, df => match a.evalO df with
+    | .lit v => .lit (v.bind f)
+    | .col c => .col (K.run df.small c)
+  | _, .zipK _ _ K a b, df => .col (K.run df.small (a.evalO df) (b.evalO df))
+  | _, .cmp (t := t) _ op _ _ a b, df => .col ((op.kern t).run df.small (a.evalO df) (b.evalO df))
+  | _, .and a b, df => .col (kandCol df.small ((a.evalO df).toCol df.small) ((b.evalO df).toCol df.small))
+  | _, .or a b, df => .col (korCol df.small ((a.evalO df).toCol df.small) ((b.evalO df).toCol df.small))
+  | _, .isNull a, df => .col (isNullCol df.small ((a.evalO df).toCol df.small))
+  | _, .fillNull a b, df =>
+    let c := (a.evalO df).toCol df.small
+    match c.valid with
+    | none => .col c
+    | some v => .col (pickCol df.small v c ((b.evalO df).toCol df.small))
+  | _, .cond c a b, df =>
+    .col (pickCol df.small (trueBits df.small ((c.evalO df).toCol df.small)) ((a.evalO df).toCol df.small)
+      ((b.evalO df).toCol df.small))
+
+theorem get_evalO {t : DType} (e : Expr σ t) (df : DataFrame σ) (i : Fin df.nrows) :
+    (e.evalO df).get i = e.eval (df.row i) := by
+  induction e with
+  | col ix => simp [evalO, eval, Opd.get, DataFrame.row]
+  | lit v => rfl
+  | map _ f a ih => show ((Kern1.slow f).run _ _).get i = _; rw [Kern1.ok, Opd.get_toCol, ih]; rfl
+  | zip _ f a b iha ihb =>
+    show ((Kern2.slow f).run _ _ _).get i = _
+    rw [Kern2.ok, iha, ihb]; simp only [eval]; cases a.eval (df.row i) <;> cases b.eval (df.row i) <;> rfl
+  | mapK _ f K a ih =>
+    simp only [evalO, eval, ← ih]
+    cases a.evalO df with
+    | lit v => rfl
+    | col c => exact K.ok _ c i
+  | zipK _ f K a b iha ihb =>
+    show (K.run _ _ _).get i = _
+    rw [K.ok, iha, ihb]; simp only [eval]; cases a.eval (df.row i) <;> cases b.eval (df.row i) <;> rfl
+  | @cmp t _ op f hf a b iha ihb =>
+    show ((op.kern t).run _ _ _).get i = _
+    rw [Kern2.ok, iha, ihb]; simp only [eval]
+    cases a.eval (df.row i) <;> cases b.eval (df.row i) <;> first | rfl | exact (hf _ _).symm
+  | and a b iha ihb =>
+    show (kandCol _ _ _).get i = _
+    rw [get_kandCol, Opd.get_toCol, Opd.get_toCol, iha, ihb]; simp only [eval]
+    generalize a.eval (df.row i) = x; generalize b.eval (df.row i) = y
+    rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
+  | or a b iha ihb =>
+    show (korCol _ _ _).get i = _
+    rw [get_korCol, Opd.get_toCol, Opd.get_toCol, iha, ihb]; simp only [eval]
+    generalize a.eval (df.row i) = x; generalize b.eval (df.row i) = y
+    rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
+  | isNull a ih => show (isNullCol _ _).get i = _; rw [get_isNullCol, Opd.get_toCol, ih]; rfl
+  | fillNull a b iha ihb =>
+    have ha : ((a.evalO df).toCol df.small).get i = a.eval (df.row i) := by rw [Opd.get_toCol, iha]
+    have hb : ((b.evalO df).toCol df.small).get i = b.eval (df.row i) := by rw [Opd.get_toCol, ihb]
+    simp only [evalO, eval, ← ha, ← hb]
+    generalize (a.evalO df).toCol df.small = c
+    split
+    · rename_i h; show c.get i = _; rw [Column.get_eq_vget, h]; rfl
+    · rename_i v h
+      show (pickCol _ _ _ _).get i = _
+      rw [get_pickCol, Column.get_eq_vget c, h]; simp only [vget]
+      by_cases hv : v.get i = true
+      · simp only [hv, if_true]
+      · simp only [hv, if_false, Bool.false_eq_true]
+  | cond c a b ihc iha ihb =>
+    show (pickCol _ _ _ _).get i = _
+    rw [get_pickCol, get_trueBits, Opd.get_toCol, Opd.get_toCol, Opd.get_toCol, ihc, iha, ihb]; simp only [eval]
+    generalize c.eval (df.row i) = x
+    rcases x with _ | _ | _ <;> rfl
+
+/-- A expressão como coluna. Colunas passam sem cópia. -/
 def evalCol {t : DType} (e : Expr σ t) (df : DataFrame σ) : Column t df.nrows :=
   match e with
   | .col ix => df.cols.getIdx ix
-  | e => Column.ofFn df.nrows (e.evalFn df) df.small
+  | e => (e.evalO df).toCol df.small
 
-/-- **Especificação de `evalCol`** (contrato dos kernels rápidos). -/
+/-- **Especificação de `evalCol`**. -/
 @[simp] theorem get_evalCol {t : DType} (e : Expr σ t) (df : DataFrame σ) (i : Fin df.nrows) :
     (e.evalCol df).get i = e.evalM (df.row i) := by
-  cases e <;> simp [evalCol, evalM, DataFrame.row]
+  have h : ((e.evalO df).toCol df.small).get i = (e.eval (df.row i)).map t.canon := by
+    rw [Opd.get_toCol, get_evalO, show t.canon = id from funext t.canon_id, Option.map_id]; rfl
+  cases e <;> first | exact h | simp [evalCol, evalM, DataFrame.row]
 
 theorem evalM_eq_map_canon {t : DType} (e : Expr σ t) (r : Row σ) (h : ∀ x : t.Val, t.canon x = x) :
     e.evalM r = e.eval r := by
@@ -355,6 +544,9 @@ def lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) : 
   | _, .lit v => some (.lit v)
   | _, .map nm g a => (lower f a).map (.map nm g)
   | _, .zip nm g a b => do let a' ← lower f a; let b' ← lower f b; pure (.zip nm g a' b')
+  | _, .mapK nm g K a => (lower f a).map (.mapK nm g K)
+  | _, .zipK nm g K a b => do let a' ← lower f a; let b' ← lower f b; pure (.zipK nm g K a' b')
+  | _, .cmp nm op g h a b => do let a' ← lower f a; let b' ← lower f b; pure (.cmp nm op g h a' b')
   | _, .and a b => do let a' ← lower f a; let b' ← lower f b; pure (.and a' b')
   | _, .or a b => do let a' ← lower f a; let b' ← lower f b; pure (.or a' b')
   | _, .isNull a => (lower f a).map .isNull
@@ -378,6 +570,18 @@ theorem eval_lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx 
     obtain ⟨a', ha, rfl⟩ := he
     simp [eval, ih a' ha]
   | zip _ g' a b iha ihb =>
+    simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
+    obtain ⟨a', ha, b', hb, rfl⟩ := he
+    simp [eval, iha a' ha, ihb b' hb]
+  | mapK _ g' _ a ih =>
+    simp only [lower, Option.map_eq_some_iff] at he
+    obtain ⟨a', ha, rfl⟩ := he
+    simp [eval, ih a' ha]
+  | zipK _ g' _ a b iha ihb =>
+    simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
+    obtain ⟨a', ha, b', hb, rfl⟩ := he
+    simp [eval, iha a' ha, ihb b' hb]
+  | cmp _ _ g' _ a b iha ihb =>
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
     obtain ⟨a', ha, b', hb, rfl⟩ := he
     simp [eval, iha a' ha, ihb b' hb]
@@ -410,16 +614,16 @@ def litOf {α : Type} {t : DType} [LitT α t] (x : α) : Expr σ t := .lit (some
 /-- Literal nulo. -/
 def null : Expr σ t := .lit none
 
-def not (a : Expr σ .bool) : Expr σ .bool := .map "not" (fun b => some (!b)) a
+def not (a : Expr σ .bool) : Expr σ .bool := .mapK "not" (fun b => some (!b)) .not a
 def isNotNull (a : Expr σ t) : Expr σ .bool := not a.isNull
-def cast (a : Expr σ t) (u : DType) [CastT t u] : Expr σ u := .map s!"cast[{repr u}]" CastT.cast a
+def cast (a : Expr σ t) (u : DType) [CastT t u] : Expr σ u := .mapK s!"cast[{repr u}]" CastT.cast CastT.castK a
 
-def eq (a b : Expr σ t) : Expr σ .bool := .zip "==" (fun x y => some (x == y)) a b
-def ne (a b : Expr σ t) : Expr σ .bool := .zip "!=" (fun x y => some (x != y)) a b
-def lt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip "<" (fun x y => some (OrdT.lt x y)) a b
-def le [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip "<=" (fun x y => some (OrdT.le x y)) a b
-def gt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip ">" (fun x y => some (OrdT.lt y x)) a b
-def ge [OrdT t] (a b : Expr σ t) : Expr σ .bool := .zip ">=" (fun x y => some (OrdT.le y x)) a b
+def eq (a b : Expr σ t) : Expr σ .bool := .cmp "==" .eq (fun x y => some (x == y)) (fun _ _ => rfl) a b
+def ne (a b : Expr σ t) : Expr σ .bool := .cmp "!=" .ne (fun x y => some (x != y)) (fun _ _ => rfl) a b
+def lt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp "<" .lt (fun x y => some (OrdT.lt x y)) (fun x y => congrArg some (OrdT.lt_eq x y)) a b
+def le [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp "<=" .le (fun x y => some (OrdT.le x y)) (fun x y => congrArg some (OrdT.le_eq x y)) a b
+def gt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp ">" .gt (fun x y => some (OrdT.lt y x)) (fun x y => congrArg some (OrdT.lt_eq y x)) a b
+def ge [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp ">=" .ge (fun x y => some (OrdT.le y x)) (fun x y => congrArg some (OrdT.le_eq y x)) a b
 /-- `lo ≤ a ≤ hi`. -/
 def isBetween [OrdT t] (a lo hi : Expr σ t) : Expr σ .bool := .and (ge a lo) (le a hi)
 
@@ -428,7 +632,7 @@ def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .map "is_in" (fun 
 
 /-- Divisão verdadeira (sempre `float64`, como `/` no polars). -/
 def truediv [NumT t] (a b : Expr σ t) : Expr σ .float64 :=
-  .zip "/" (fun x y => some (NumT.toFloat x / NumT.toFloat y)) a b
+  .zipK "/" (fun x y => some (NumT.toFloat x / NumT.toFloat y)) NumT.divK a b
 /-- Divisão inteira (`//`); divisor zero ↦ nulo. -/
 def floordiv [IntT t] (a b : Expr σ t) : Expr σ t := .zip "//" IntT.div a b
 def abs [NumT t] [OrdT t] (a : Expr σ t) : Expr σ t :=
@@ -436,17 +640,22 @@ def abs [NumT t] [OrdT t] (a : Expr σ t) : Expr σ t :=
 /-- `clip(lo, hi)`. Como no polars, um valor `NaN` fica como está e um limite `NaN` não limita. -/
 def clip [OrdT t] (a : Expr σ t) (lo hi : t.Val) : Expr σ t :=
   .map "clip" (fun x => some (if OrdT.lt x lo && !OrdT.isNaN lo then lo else if OrdT.lt hi x && !OrdT.isNaN x then hi else x)) a
-def sqrt (a : Expr σ .float64) : Expr σ .float64 := .map "sqrt" (fun x => some (Float.sqrt x)) a
-def log (a : Expr σ .float64) : Expr σ .float64 := .map "log" (fun x => some (Float.log x)) a
-def exp (a : Expr σ .float64) : Expr σ .float64 := .map "exp" (fun x => some (Float.exp x)) a
-def round (a : Expr σ .float64) : Expr σ .float64 := .map "round" (fun x => some (Float.round x)) a
-def floor (a : Expr σ .float64) : Expr σ .float64 := .map "floor" (fun x => some (Float.floor x)) a
-def isNan (a : Expr σ .float64) : Expr σ .bool := .map "is_nan" (fun x => some (Float.isNaN x)) a
+/-- Função de `Float` por coluna. -/
+@[inline] def floatK (f : Float → Float) : Kern1 (t := .float64) (u := .float64) (fun x => some (f x)) :=
+  .total (t := .float64) (u := .float64) f
+def isNanK : Kern1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x)) :=
+  .total (t := .float64) (u := .bool) (fun x => Float.isNaN x)
+def sqrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "sqrt" (fun x => some (Float.sqrt x)) (floatK Float.sqrt) a
+def log (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "log" (fun x => some (Float.log x)) (floatK Float.log) a
+def exp (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "exp" (fun x => some (Float.exp x)) (floatK Float.exp) a
+def round (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "round" (fun x => some (Float.round x)) (floatK Float.round) a
+def floor (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "floor" (fun x => some (Float.floor x)) (floatK Float.floor) a
+def isNan (a : Expr σ .float64) : Expr σ .bool := .mapK (t := .float64) (u := .bool) "is_nan" (fun x => some (Float.isNaN x)) isNanK a
 
-instance [NumT t] : Add (Expr σ t) := ⟨.zip "+" (fun x y => some (NumT.add x y))⟩
-instance [NumT t] : Sub (Expr σ t) := ⟨.zip "-" (fun x y => some (NumT.sub x y))⟩
-instance [NumT t] : Mul (Expr σ t) := ⟨.zip "*" (fun x y => some (NumT.mul x y))⟩
-instance [NumT t] : Neg (Expr σ t) := ⟨.map "neg" (fun x => some (NumT.neg x))⟩
+instance [NumT t] : Add (Expr σ t) := ⟨.zipK "+" (fun x y => some (NumT.add x y)) NumT.addK⟩
+instance [NumT t] : Sub (Expr σ t) := ⟨.zipK "-" (fun x y => some (NumT.sub x y)) NumT.subK⟩
+instance [NumT t] : Mul (Expr σ t) := ⟨.zipK "*" (fun x y => some (NumT.mul x y)) NumT.mulK⟩
+instance [NumT t] : Neg (Expr σ t) := ⟨.mapK "neg" (fun x => some (NumT.neg x)) NumT.negK⟩
 instance [IntT t] : Mod (Expr σ t) := ⟨.zip "%" IntT.mod⟩
 instance : Div (Expr σ .float64) := ⟨truediv⟩
 instance {n : Nat} [NumT t] : OfNat (Expr σ t) n := ⟨.lit (some (NumT.ofNat n))⟩
@@ -480,6 +689,9 @@ def toStr : {t : DType} → Expr σ t → String
   | _, .lit none => "null"
   | _, .map nm _ a => s!"{a.toStr}.{nm}()"
   | _, .zip nm _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
+  | _, .mapK nm _ _ a => s!"{a.toStr}.{nm}()"
+  | _, .zipK nm _ _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
+  | _, .cmp nm _ _ _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
   | _, .and a b => s!"[{a.toStr} & {b.toStr}]"
   | _, .or a b => s!"[{a.toStr} | {b.toStr}]"
   | _, .isNull a => s!"{a.toStr}.is_null()"
@@ -492,8 +704,8 @@ instance : ToString (Expr σ t) := ⟨toStr⟩
 def columns : {t : DType} → Expr σ t → List String
   | _, .col ix => [ix.name]
   | _, .lit _ => []
-  | _, .map _ _ a | _, .isNull a => a.columns
-  | _, .zip _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.columns ++ b.columns
+  | _, .map _ _ a | _, .mapK _ _ _ a | _, .isNull a => a.columns
+  | _, .zip _ _ a b | _, .zipK _ _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.columns ++ b.columns
   | _, .cond c a b => c.columns ++ a.columns ++ b.columns
 
 end Expr

@@ -4,8 +4,8 @@ import Tabulean.Proof.ParquetNullsRoundtrip
 /-! # Ida e volta com compressão Snappy
 
 `read_write_codec`: gravar um dataframe de colunas de largura fixa, com ou sem nulos, com ou sem Snappy, e ler o
-resultado devolve as mesmas linhas. Junta `decompress_compress` (o codec) a `read_write_of` (o arquivo). Nas opções
-padrão falta o dicionário. -/
+resultado devolve as mesmas linhas. Junta `decompress_compress` (o codec) a `read_write_of` (o arquivo). As opções
+padrão, com dicionário, estão em `ParquetDictRoundtrip`. -/
 
 namespace Tabulean.Parquet
 open Tabulean.IO Tabulean.Thrift
