@@ -22,6 +22,7 @@ First public version.
 - `(col "s").str.toLowercase` follows Unicode 17, one character to one character. It differs from Polars in two cases: a final `Σ` becomes `σ` instead of `ς`, and `İ` becomes `i`. ([#33](https://github.com/lhcnetop/tabulean/pull/33))
 - Date expressions on `timestamp` columns, without time zones: `(col "t").dt.year`, `.dt.hour` and `.dt.truncate (.h 1)`. `Timestamp.datetime 2023 1 31` builds a literal. ([#13](https://github.com/lhcnetop/tabulean/pull/13))
 - `(col "t").dt.month`, `.dt.day` and `.dt.weekday` (1 is Monday, 7 is Sunday). ([#35](https://github.com/lhcnetop/tabulean/pull/35))
+- `(col "t").dt.minute`, `.dt.second`, `.dt.millisecond`, `.dt.microsecond`, `.dt.quarter` and `.dt.ordinalDay`. Milliseconds and microseconds count from the start of the second, and `time_spec` proves that day, hour, minute, second and microsecond add up to the instant. (PR-NUM)
 - Window expressions, with their own verb: `df.withWindows sel![prev := (col "x").shift 1, total := (col "x").sum.over ["g"]]`. There are `shift`, `cumSum`, any aggregation as a window, and `over`. Windows do not mix with arithmetic in the same expression. ([#14](https://github.com/lhcnetop/tabulean/pull/14))
 - A lazy plan can start from a file: `(scanParquet σ "x.parquet" |>.filter …).collectIO`. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
 - `collectIO` decompresses and decodes only the columns the plan uses. The whole file still comes from disk, and every declared column is still checked against the file. ([#42](https://github.com/lhcnetop/tabulean/pull/42))

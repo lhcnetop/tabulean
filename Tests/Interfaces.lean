@@ -214,6 +214,18 @@ def datas : IO Bool := do
     ["4", "3", "2", "2", "3", "2", "2", "null", "1", "7"]) && ok
   ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
     ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.minute" (dt.select sel![x := (col "t").dt.minute])
+    ["0", "59", "59", "0", "59", "0", "59", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.second" (dt.select sel![x := (col "t").dt.second])
+    ["0", "59", "59", "0", "59", "0", "59", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.millisecond" (dt.select sel![x := (col "t").dt.millisecond])
+    ["0", "999", "999", "0", "999", "0", "999", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.microsecond" (dt.select sel![x := (col "t").dt.microsecond])
+    ["0", "999999", "999999", "0", "999999", "0", "999999", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.quarter" (dt.select sel![x := (col "t").dt.quarter])
+    ["1", "4", "4", "1", "1", "4", "4", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.ordinal_day" (dt.select sel![x := (col "t").dt.ordinalDay])
+    ["1", "365", "364", "60", "59", "366", "366", "null", "1", "1"]) && ok
   ok := (← check "datetime" ((Timestamp.datetime 2024 2 29 23 59 59 999999).micros.toInt == 1709251199999999 &&
     (Timestamp.datetime (-44) 3 15).micros.toInt == -63549360000000000)) && ok
   ok := (← check "datetime em execução" ([(2024, 2, 29), (2023, 2, 29), (1900, 2, 29), (2000, 2, 29), (2023, 13, 1), (2023, 4, 31)].map
