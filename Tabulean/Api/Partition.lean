@@ -1,11 +1,13 @@
 import Tabulean.Api.GroupCode
+import Tabulean.Compute.Cells
+import Tabulean.Compute.SortPar
 
 /-! # A partição de cada linha
 
 `partsOf cs` numera as linhas: duas têm o mesmo número exatamente quando são iguais em `cs`
 (`Parts.For`). Os números são os de `Cols.gidCol`, que confere a numeração numa passada. Aqui entram o
 limite `ng`, para guardar um estado por partição num buffer, e o caso sem chaves, em que há uma
-partição só. -/
+partição só. Uma chave inteira de faixa pequena é numerada por uma tabela, sem hash (`Parts.ofCol?`). -/
 
 namespace Tabulean
 
@@ -54,15 +56,180 @@ theorem gid_ofGid {gid : Buf UInt32 n} {T : Nat} {p : Parts n} (e : ofGid gid T 
 
 end Parts
 
+/-! ## Uma chave inteira de faixa pequena
+
+Cada linha tem uma posição `slot` numa tabela do tamanho da faixa. Uma passada acha a primeira linha de cada posição, as posições
+usadas são numeradas na ordem dessas linhas, e outra passada lê o número de cada linha na tabela. -/
+
+namespace Parts
+open Raw
+
+/-- O primeiro que não é zero. -/
+@[inline] def firstNZ (a b : UInt32) : UInt32 := if a == 0 then b else a
+
+theorem foldl_firstNZ {β : Type} (f : β → UInt32) (l : List β) (a : UInt32) (h : a ≠ 0 ∨ ∃ x ∈ l, f x ≠ 0) :
+    l.foldl (fun a x => firstNZ a (f x)) a ≠ 0 := by
+  induction l generalizing a with
+  | nil => rcases h with h | ⟨_, h, _⟩; exact h; cases h
+  | cons x l ih =>
+    rw [List.foldl_cons]
+    apply ih
+    by_cases ha : a = 0
+    · rcases h with h | ⟨y, hy, hf⟩
+      · exact absurd ha h
+      · rcases List.mem_cons.mp hy with rfl | hy
+        · left; rw [ha]; exact hf
+        · exact .inr ⟨y, hy, hf⟩
+    · left; unfold firstNZ; rw [beq_eq_false_iff_ne.mpr ha]; exact ha
+
+/-- As posições usadas e a linha (mais um) em que cada uma aparece. -/
+def usadas (first : ByteArray) (s R : USize) (keys idx : ByteArray) (k : USize) : ByteArray × ByteArray × USize :=
+  if h : s < R then
+    let f := rd32 first s
+    if f == 0 then usadas first (s + 1) R keys idx k
+    else usadas first (s + 1) R (wr64 keys k f.toUInt64) (wr32 idx k s.toUInt32) (k + 1)
+  else (keys, idx, k)
+termination_by R.toNat - s.toNat
+decreasing_by all_goals (have := USize.lt_iff_toNat_lt.mp h; rw [usize_toNat_succ s R h]; omega)
+
+/-- O número de cada posição de `inv`. -/
+def inverte (inv : ByteArray) (j k : USize) (lut : ByteArray) : ByteArray :=
+  if h : j < k then inverte inv (j + 1) k (wr32 lut (rd32 inv j).toUSize j.toUInt32) else lut
+termination_by k.toNat - j.toNat
+decreasing_by have := USize.lt_iff_toNat_lt.mp h; rw [usize_toNat_succ j k h]; omega
+
+/-- A numeração das linhas pela posição `slot`, com a primeira linha de cada número em ordem crescente. -/
+@[inline] def dense {n : Nat} (slot : Fin n → UInt64) (R : Nat) (hs : ∀ i, (slot i).toNat < R) (h : n * 8 < USize.size) (hn : n < 2 ^ 32)
+    (hR : R * 8 < USize.size) (hR' : R < 2 ^ 32) (T : Nat) : Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (slot i == slot j) } :=
+  have hc : ∀ i, (slot i).toUSize.toNat = (slot i).toNat := fun i => by
+    rw [UInt64.toNat_toUSize]; exact Nat.mod_eq_of_lt (by have := hs i; show _ < USize.size; omega)
+  let first : Buf UInt32 R := Cells.fold (fun i => (slot i).toUSize) (fun i => by rw [hc]; exact hs i) firstNZ 0 (fun i => UInt32.ofNat (i.val + 1))
+    (by show R * 4 < _; omega) (by omega) T
+  let (keys, idx, k) := usadas first.bytes 0 (USize.ofNat R) (zeros64 R) (zeros32 R) 0
+  let inv := Radix.sortPairsSeq keys idx k
+  let lut := inverte inv 0 k (zeros32 R)
+  let ng := k.toNat
+  if hng : ng * 8 < USize.size ∧ allRows (n := R) (fun s => first.get s == 0 ||
+      ((rd32 lut (USize.ofNat s.val)).toNat < ng && rd32 inv (rd32 lut (USize.ofNat s.val)).toUSize == UInt32.ofNat s.val)) 1 = true then
+    have key : ∀ i, (rd32 lut (slot i).toUSize).toNat < ng ∧ rd32 inv (rd32 lut (slot i).toUSize).toUSize = UInt32.ofNat (slot i).toNat := fun i => by
+      have hne : first.get ⟨(slot i).toNat, hs i⟩ ≠ 0 := by
+        rw [Cells.get_fold _ _ _ _ _ _ _ _ (fun a b c => by unfold firstNZ; by_cases h : a == 0 <;> simp [h]) (fun a => rfl)
+          (fun a => by unfold firstNZ; split <;> simp_all)]
+        refine foldl_firstNZ _ _ _ (.inr ⟨i, by simp [hc], fun e => ?_⟩)
+        have := congrArg UInt32.toNat e
+        rw [UInt32.toNat_ofNat_of_lt' (by have := i.isLt; show _ < 2 ^ 32; omega)] at this
+        simp at this
+      have e : USize.ofNat (slot i).toNat = (slot i).toUSize := by
+        apply USize.toNat_inj.mp
+        rw [hc, toNat_ofNat_lt (by have := hs i; omega)]
+      have := allRows_spec _ _ hng.2 ⟨(slot i).toNat, hs i⟩
+      simpa only [beq_eq_false_iff_ne.mpr hne, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, e] using this
+    some ⟨{ ng, small := hng.1
+            gid := Buf.ofFnT n (fun i => rd32 lut (slot i).toUSize) (by show n * 4 < _; omega) T
+            lt := fun i => by rw [Buf.get_ofFnT]; exact (key i).1 }, fun i j => by
+      unfold g
+      simp only [Buf.get_ofFnT]
+      rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+      constructor
+      · intro e
+        have e' := (key i).2.symm.trans ((congrArg (fun x => rd32 inv x.toUSize) (UInt32.toNat_inj.mp e)).trans (key j).2)
+        have e' := congrArg UInt32.toNat e'
+        have := hs i; have := hs j
+        rw [UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega), UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega)] at e'
+        exact UInt64.toNat_inj.mp e'
+      · intro e; rw [e]⟩
+  else none
+
+/-- O menor e o maior código das linhas válidas, na ordem dos inteiros com sinal. -/
+def range {n : Nat} (b : Buf UInt64 n) (v : Option (Bitmap n)) (T : Nat) : UInt64 × UInt64 :=
+  let bloco (f : (hi : USize) → hi.toNat ≤ n → USize → UInt64 × UInt64) (q : Fin T) : UInt64 × UInt64 :=
+    let hi := USize.ofNat (cut n T (q.val + 1))
+    if hhi : hi.toNat ≤ n then f hi hhi (USize.ofNat (cut n T q.val)) else (0xFFFFFFFFFFFFFFFF, 0)
+  let junta (a r : UInt64 × UInt64) : UInt64 × UInt64 := (if r.1 < a.1 then r.1 else a.1, if a.2 < r.2 then r.2 else a.2)
+  match v with
+  | none => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i ^^^ 0x8000000000000000) (fun _ => true) lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
+      junta (0xFFFFFFFFFFFFFFFF, 0) T
+  | some v => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i ^^^ 0x8000000000000000) v.get lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
+      junta (0xFFFFFFFFFFFFFFFF, 0) T
+
+/-- A numeração de uma coluna de inteiros, se a faixa dos valores for pequena perto do número de linhas. Os nulos ficam numa posição só. -/
+def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) :
+    Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
+  let b := c.codes h
+  let (mn, mx) := range b c.valid T
+  let r := mx - mn + 1
+  let mn := mn ^^^ 0x8000000000000000
+  let R := r.toNat + 1
+  if hR : n < 2 ^ 32 ∧ 16 * R ≤ n ∧ r.toNat < 2 ^ 32 then
+    have hcode : ∀ i j, c.validAt i = true → c.validAt j = true → (b.get i == b.get j) = (c.get i == c.get j) := fun i j hi hj => by
+      simp only [b, Column.get_codes]
+      rw [t.code_eq ht, c.get_eq_validAt, c.get_eq_validAt, hi, hj]; rfl
+    match hv : c.valid with
+    | none =>
+      if hb : allRows (fun i => b.get i - mn < r) T = true then
+        (dense (fun i => b.get i - mn) R (fun i => by
+          have := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true (allRows_spec _ _ hb i)); omega) h hR.1 (by omega) (by omega) T).map fun p => ⟨p.1, fun i j => by
+            have hva : ∀ i, c.validAt i = true := fun i => by simp [Column.validAt, hv]
+            rw [p.2, ← hcode i j (hva i) (hva j), Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+            exact UInt64.sub_left_inj _⟩
+      else none
+    | some v =>
+      if hb : allRows (fun i => !v.get i || b.get i - mn < r) T = true then
+        have hb : ∀ i, v.get i = true → (b.get i - mn).toNat < r.toNat := fun i hi => by
+          have := allRows_spec _ _ hb i
+          rw [hi] at this
+          exact UInt64.lt_iff_toNat_lt.mp (by simpa using this)
+        (dense (fun i => if v.get i then b.get i - mn else r) R (fun i => by
+          split
+          · rename_i hi; have := hb i hi; omega
+          · omega) h hR.1 (by omega) (by omega) T).map fun p => ⟨p.1, fun i j => by
+            have hva : ∀ i, c.validAt i = v.get i := fun i => by simp [Column.validAt, hv]
+            rw [p.2]
+            cases hi : v.get i <;> cases hj : v.get j
+            · rw [c.get_eq_validAt, c.get_eq_validAt, hva, hva, hi, hj]; simp
+            · have := hb j hj
+              rw [c.get_eq_validAt, c.get_eq_validAt, hva, hva, hi, hj]
+              simp only [Bool.false_eq_true, ite_false, ite_true]
+              exact beq_eq_false_iff_ne.mpr fun e => by rw [← e] at this; omega
+            · have := hb i hi
+              rw [c.get_eq_validAt, c.get_eq_validAt, hva, hva, hi, hj]
+              simp only [Bool.false_eq_true, ite_false, ite_true]
+              exact beq_eq_false_iff_ne.mpr fun e => by rw [e] at this; omega
+            · simp only [ite_true]
+              rw [← hcode i j (by rw [hva, hi]) (by rw [hva, hj]), Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+              exact UInt64.sub_left_inj _⟩
+      else none
+  else none
+
+/-- `ofInts`, para os tipos inteiros. -/
+def ofCol? {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) :
+    Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
+  match t, c with
+  | .int64, c => ofInts (by decide) c h T
+  | .int32, c => ofInts (by decide) c h T
+  | .timestamp, c => ofInts (by decide) c h T
+  | .bool, c => ofInts (by decide) c h T
+  | _, _ => none
+
+/-- `ofCol?`, se há uma chave só. -/
+def ofOne? {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) : Option { p : Parts n // p.For cs } :=
+  match cs with
+  | .cons _ c .nil => (ofCol? c h T).map fun p => ⟨p.1, fun i j => (p.2 i j).trans (Bool.and_true _).symm⟩
+  | _ => none
+
+end Parts
+
 /-- Numera as partições de `cs`, com até `T` tarefas. `none` se alguma conferência falhar. -/
 def partsOf {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) : Option (Parts n) :=
   match κ with
   | [] => some (Parts.one n h)
   | _ :: _ =>
     let T := if n < GroupBy.minParRows then 1 else T
-    match cs.gidCol h T with
-    | some ⟨⟨gid, none⟩, _⟩ => Parts.ofGid gid T
-    | _ => none
+    match Parts.ofOne? cs h T with
+    | some p => some p.1
+    | none => match cs.gidCol h T with
+      | some ⟨⟨gid, none⟩, _⟩ => Parts.ofGid gid T
+      | _ => none
 
 /-- **A numeração separa as linhas pela chave.** -/
 theorem partsOf_spec {κ : Schema} {n : Nat} {cs : Cols κ n} {h : n * 8 < USize.size} {T : Nat} {p : Parts n}
@@ -76,6 +243,10 @@ theorem partsOf_spec {κ : Schema} {n : Nat} {cs : Cols κ n} {h : n * 8 < USize
     unfold partsOf at e
     simp only at e
     generalize (if n < GroupBy.minParRows then 1 else T) = T at e
+    split at e
+    · rename_i p' _
+      cases e
+      exact p'.2
     split at e
     · rename_i gid hg _
       intro i j
