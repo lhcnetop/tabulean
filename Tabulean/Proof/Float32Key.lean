@@ -192,4 +192,73 @@ theorem okey_gt (m x : UInt32) : decide (okey 0 m < okey 0 x) =
         UInt32.lt_iff_toNat_lt]
       omega
 
+/-! ## `clip` -/
+
+theorem ofBits_toBits (x : Float32) : Float32.ofBits x.toBits = x := by
+  obtain ⟨m⟩ := x
+  simp only [Float32.ofBits, Float32.toBits, Float32.ofModel.injEq]
+  obtain ⟨b, hv⟩ := m
+  simp only [Float32.Model.ofBits, Float32.Model.pack]
+  congr 1
+  rw [FloatBits.pack_unpack _ hv]
+
+/-- Todo `NaN` é o mesmo `Float32`. -/
+theorem nan_eq {a b : Float32} (ha : a.isNaN = true) (hb : b.isNaN = true) : a = b := by
+  have hn : ∀ x : Float32, x.isNaN = true → x.toModel.unpack = .notANumber := by
+    intro x h
+    have h : x.toModel.unpack.isNaN = true := h
+    cases e : x.toModel.unpack <;> simp [e, UnpackedFloat.isNaN] at h ⊢
+  have := (unpack_inj32 a b).mp ((hn a ha).trans (hn b hb).symm)
+  rw [← ofBits_toBits a, this, ofBits_toBits]
+
+/-- A chave do limite de baixo: `0`, menor que todas, se ele é `NaN` (não limita nada). -/
+def loKey (lo : Float32) : UInt32 := if lo.isNaN then 0 else okey 0xFFFFFFFF lo.toBits
+
+/-- `clip` nos bits; `kl` e `kh` são as chaves dos limites. -/
+@[inline] def clipB (lo hi kl kh b : UInt32) : UInt32 :=
+  let m := b &&& 0x7FFFFFFF
+  if m > 0x7F800000 then 0x7FC00000
+  else
+    let k := if b < 0x80000000 then 0x80000000 + m else 0x80000000 - m
+    if k < kl then lo else if kh < k then hi else b
+
+/-- **`clipB` é o `clip` da API**, com qualquer limite. -/
+theorem ofBits_clipB (lo hi : Float32) (b : UInt32) :
+    Float32.ofBits (clipB lo.toBits hi.toBits (loKey lo) (okey 0xFFFFFFFF hi.toBits) b) =
+      if DType.float32Lt (Float32.ofBits b) lo && !lo.isNaN then lo
+      else if DType.float32Lt hi (Float32.ofBits b) && !(Float32.ofBits b).isNaN then hi else Float32.ofBits b := by
+  classical
+  by_cases h : isNan32 b
+  · have hn := (isNaN_ofBits b).mpr h
+    have h1 : DType.float32Lt (Float32.ofBits b) lo = false := by
+      rw [Bool.eq_false_iff]; intro k; rw [DType.float32Lt_nan k] at hn; cases hn
+    simp only [clipB, (nanTest32 b).mpr h, ite_true, h1, hn, Bool.false_and, Bool.not_true, Bool.and_false, Bool.false_eq_true, ite_false]
+    exact nan_eq (by decide +kernel) hn
+  · have hn : (Float32.ofBits b).isNaN = false := by rw [Bool.eq_false_iff]; exact mt (isNaN_ofBits b).mp h
+    have k : (if b < 0x80000000 then 0x80000000 + (b &&& 0x7FFFFFFF) else 0x80000000 - (b &&& 0x7FFFFFFF)) =
+        okey 0xFFFFFFFF b := by simp only [okey, mt (nanTest32 b).mp h, ite_false]
+    have h1 : (okey 0xFFFFFFFF b < loKey lo) ↔ (DType.float32Lt (Float32.ofBits b) lo && !lo.isNaN) = true := by
+      unfold loKey
+      cases e : lo.isNaN with
+      | true =>
+        simp only [ite_true, Bool.not_true, Bool.and_false, Bool.false_eq_true, iff_false]
+        intro k
+        have k := UInt32.lt_iff_toNat_lt.mp k
+        have e0 : (0 : UInt32).toNat = 0 := rfl
+        omega
+      | false =>
+        have := okey_lt b lo.toBits
+        rw [ofBits_toBits] at this
+        simp only [Bool.false_eq_true, ite_false, Bool.not_false, Bool.and_true, ← this, decide_eq_true_eq]
+    have h2 : (okey 0xFFFFFFFF hi.toBits < okey 0xFFFFFFFF b) ↔ DType.float32Lt hi (Float32.ofBits b) = true := by
+      have := okey_lt hi.toBits b
+      rw [ofBits_toBits] at this
+      rw [← this, decide_eq_true_eq]
+    simp only [clipB, mt (nanTest32 b).mp h, ite_false, k, h1, h2, hn, Bool.not_false, Bool.and_true]
+    split
+    · exact ofBits_toBits lo
+    · split
+      · exact ofBits_toBits hi
+      · rfl
+
 end Tabulean.Float32Key

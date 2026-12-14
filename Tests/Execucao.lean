@@ -152,6 +152,51 @@ def testaSemiTexto (p : IO.Ref Placar) : IO Unit := do
             confere p s!"semiJoin {nome}" (tudoIgual (l.semiJoin r "s").toRows (so sem true))
             confere p s!"antiJoin {nome}" (tudoIgual (l.antiJoin r "s").toRows (so sem false))
 
+/-- `abs` e `clip` de float, que trabalham nos bits, contra as contas em `Float`, bit a bit: os dois zeros, `NaN` de
+qualquer sinal e carga, infinitos, subnormais e bits espalhados; limites `NaN`, iguais, com sinal trocado e invertidos. -/
+def testaAbsClip (p : IO.Ref Placar) : IO Unit := do
+  let d64 : Array UInt64 := #[0, 0x8000000000000000, 1, 0x8000000000000001, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x8010000000000000,
+    0x3FEFFFFFFFFFFFFF, 0x3FF0000000000000, 0x3FF0000000000001, 0xBFF0000000000000, 0xC059000000000000, 0x4059000000000000,
+    0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000000,
+    0x7FF0000000000001, 0xFFF0000000000001, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF]
+  let d32 : Array UInt32 := #[0, 0x80000000, 1, 0x80000001, 0x007FFFFF, 0x00800000, 0x80800000, 0x3F7FFFFF, 0x3F800000, 0x3F800001,
+    0xBF800000, 0xC2C80000, 0x42C80000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00000, 0x7F800001,
+    0xFF800001, 0x7FFFFFFF, 0xFFFFFFFF]
+  let n := 700
+  if h : n * 8 < USize.size then
+    let b64 := fun (i : Nat) => d64[i]?.getD (UInt64.ofNat ((i + 1) * 0x9E3779B97F4A7C15))
+    let b32 := fun (i : Nat) => d32[i]?.getD (UInt32.ofNat ((i + 1) * 0x9E3779B1))
+    for nulos in [false, true] do
+      let vale := fun (i : Nat) => !nulos || i % 5 != 3
+      let v : Option (Bitmap n) := if nulos then some (Bitmap.ofFn n (fun i => vale i.val) h) else none
+      let c64 : Column .float64 n := ⟨(Buf.ofFn n (fun i => b64 i.val) h : Buf UInt64 n), v⟩
+      let c32 : Column .float32 n := ⟨(Buf.ofFn n (fun i => b32 i.val) (by show n * 4 < _; omega) : Buf UInt32 n), v⟩
+      let d : DataFrame [("x", .float64), ("y", .float32)] := ⟨n, .cons "x" c64 (.cons "y" c32 .nil), h⟩
+      let x : Expr [("x", .float64), ("y", .float32)] .float64 := col "x"
+      let y : Expr [("x", .float64), ("y", .float32)] .float32 := col "y"
+      let certo64 := fun (e : Expr [("x", .float64), ("y", .float32)] .float64) (f : Float → Float) =>
+        let c := e.evalCol d
+        (List.finRange n).all fun i => (c.get i).map Float.toBits == if vale i.val then some (f (Float.ofBits (b64 i.val))).toBits else none
+      let certo32 := fun (e : Expr [("x", .float64), ("y", .float32)] .float32) (f : Float32 → Float32) =>
+        let c := e.evalCol d
+        (List.finRange n).all fun i => (c.get i).map Float32.toBits == if vale i.val then some (f (Float32.ofBits (b32 i.val))).toBits else none
+      confere p s!"abs pelos bits nulos={nulos}" (certo64 x.abs Float.abs)
+      for l in d64 do
+        for k in d64 do
+          let lo := Float.ofBits l
+          let hi := Float.ofBits k
+          confere p s!"clip pelos bits {l} {k} nulos={nulos}" (certo64 (x.clip lo hi) fun v =>
+            if v < lo then lo else if v > hi then hi else v)
+      for l in d32 do
+        for k in d32 do
+          let lo := Float32.ofBits l
+          let hi := Float32.ofBits k
+          confere p s!"clip de float32 pelos bits {l} {k} nulos={nulos}" (certo32 (y.clip lo hi) fun v =>
+            if v < lo then lo else if v > hi then hi else v)
+    let z : DataFrame [("x", .float64)] := DataFrame.ofRows _ [(some (-0.0), ()), (some 0.0, ()), (none, ())]
+    confere p "abs dos zeros" ((z.select (.cons "x" (col "x" : Expr [("x", .float64)] .float64).abs .nil)).toRows.map (fun r => r.1.map Float.toBits) ==
+      [some 0, some 0, none])
+
 abbrev Esq2 (t : DType) : Schema := [("k", t), ("i", .int64), ("s", .utf8), ("j", .int32), ("v", .int64)]
 abbrev Dir2 (t : DType) : Schema := [("w", .float64), ("s", .utf8), ("k", t), ("i", .int64), ("j", .int32)]
 
@@ -1378,6 +1423,7 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
   testaSemiTexto p
+  testaAbsClip p
   testaNaN p
   testaMelhor32 p
   testaExprs p

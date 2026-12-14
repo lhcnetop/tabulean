@@ -200,6 +200,28 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
     · cases vget c.valid i <;> rfl
     · intro k hk; simp only [DType.loadOff_eq, Nat.zero_add]
 
+/-- Função de `Float` feita nos bits guardados (`w`), sem converter cada valor. -/
+@[inline] def Kern1.bits64 (w : UInt64 → UInt64) (g : Float → Float) (e : ∀ b, Float.ofBits (w b) = g (Float.ofBits b)) :
+    Kern1 (t := .float64) (u := .float64) (fun x => some (g x)) where
+  run h c := { data := Buf.ofFnIx _ (fun k hk => w (Buf.getOff c.data 0 0 rfl k (by omega))) (by show _ * 8 < _; omega), valid := c.valid }
+  ok h c i := by
+    rw [Column.get_eq_vget, Column.get_eq_vget]
+    simp only
+    rw [Buf.ofFnIx_eq _ _ (fun i => w (Buf.get c.data i)) (fun k hk => by simp only [Buf.getOff_eq, Nat.zero_add])]
+    simp only [DType.load, Buf.get_ofFn, e]
+    cases vget c.valid i <;> rfl
+
+/-- `bits64` para `float32`. -/
+@[inline] def Kern1.bits32 (w : UInt32 → UInt32) (g : Float32 → Float32) (e : ∀ b, Float32.ofBits (w b) = g (Float32.ofBits b)) :
+    Kern1 (t := .float32) (u := .float32) (fun x => some (g x)) where
+  run h c := { data := Buf.ofFnIx _ (fun k hk => w (Buf.getOff c.data 0 0 rfl k (by omega))) (by show _ * 4 < _; omega), valid := c.valid }
+  ok h c i := by
+    rw [Column.get_eq_vget, Column.get_eq_vget]
+    simp only
+    rw [Buf.ofFnIx_eq _ _ (fun i => w (Buf.get c.data i)) (fun k hk => by simp only [Buf.getOff_eq, Nat.zero_add])]
+    simp only [DType.load, Buf.get_ofFn, e]
+    cases vget c.valid i <;> rfl
+
 /-- Função total de dois operandos: um laço por forma (coluna com coluna, coluna com literal, …). -/
 @[inline] def Kern2.total {t u v : DType} (g : t.Val → u.Val → v.Val) :
     Kern2 (t := t) (u := u) (v := v) (fun x y => some (g x y)) where

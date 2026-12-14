@@ -1,5 +1,6 @@
 import Tabulean.Api.Core
-import Tabulean.Proof.FloatOrder
+import Tabulean.Proof.Float32Key
+import Tabulean.Proof.Float64Key
 import Tabulean.Compute.TextEq
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Blocks
@@ -300,7 +301,7 @@ instance : AbsT .int64 where
   absK := .total (t := .int64) (u := .int64) (fun x => if x < 0 then -x else x)
 instance : AbsT .float64 where
   abs (x : Float) := x.abs
-  absK := .total (t := .float64) (u := .float64) (fun x => Float.abs x)
+  absK := .bits64 Float64Key.absB Float.abs Float64Key.ofBits_absB
 /-- Para um tipo genérico, com as classes que `abs` pedia antes. -/
 instance (priority := low) {t : DType} [NumT t] [OrdT t] : AbsT t where
   abs x := if OrdT.lt x NumT.zero then NumT.neg x else x
@@ -316,13 +317,13 @@ def clipK : (t : DType) → (lo hi : t.Val) → Kern1 (t := t) (u := t) (fun x =
   | .int64, lo, hi => (Kern1.total (t := .int64) (u := .int64) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .float64, lo, hi =>
-    let nan := Float.isNaN lo
-    .total (t := .float64) (u := .float64) fun x =>
-      if DType.floatLt x lo && !nan then lo else if DType.floatLt hi x && !Float.isNaN x then hi else x
+    let l := lo.toBits; let h := hi.toBits
+    let kl := Float64Key.loKey lo; let kh := Float64Key.okey 0xFFFFFFFFFFFFFFFF h
+    .bits64 (Float64Key.clipB l h kl kh) (DType.clip .float64 lo hi) (Float64Key.ofBits_clipB lo hi)
   | .float32, lo, hi =>
-    let nan := Float32.isNaN lo
-    .total (t := .float32) (u := .float32) fun x =>
-      if DType.float32Lt x lo && !nan then lo else if DType.float32Lt hi x && !Float32.isNaN x then hi else x
+    let l := lo.toBits; let h := hi.toBits
+    let kl := Float32Key.loKey lo; let kh := Float32Key.okey 0xFFFFFFFF h
+    .bits32 (Float32Key.clipB l h kl kh) (DType.clip .float32 lo hi) (Float32Key.ofBits_clipB lo hi)
   | .timestamp, lo, hi => (Kern1.total (t := .timestamp) (u := .timestamp) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .bool, lo, hi => .total (DType.clip .bool lo hi)
