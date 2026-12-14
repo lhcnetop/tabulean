@@ -205,6 +205,31 @@ def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (d
     | none => confere p s!"{nome} T={T}: sem caminho rápido" (df.nrows == 0)
     confere p s!"{nome} T={T}, coluna" (igual (w.evalColT df T))
 
+/-- `rank` contra a versão em listas, e o caminho ordenado só pode recusar a tabela vazia. -/
+def testaRank (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let df : DataFrame (Jan t) := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "s" (coluna .utf8 n 9 2 nulos h)
+      (.cons "i" (coluna .int64 n 50 1 nulos h) (.cons "j" (coluna .int32 n 50 4 nulos h)
+      (.cons "f" (coluna .float64 n 40 5 nulos h) (.cons "b" (coluna .bool n 2 7 nulos h) .nil))))), h⟩
+    let k : Expr (Jan t) t := col "k"
+    let um {u : DType} (nm : String) (w : WinExpr (Jan t) u) : IO Unit := do
+      let nome := s!"rank {nm} {nomeTipo t} n={n} m={m} nulos={nulos}"
+      testaJanela p nome df w
+      testaJanela p s!"{nome} over b" df (w.over ["b"])
+      testaJanela p s!"{nome} over j,s" df (w.over ["j", "s"])
+    let c : Column t n := coluna t n m 11 nulos h
+    for d in [false, true] do
+      for (nm, me) in [("min", RankMethod.min), ("max", .max), ("dense", .dense), ("ordinal", .ordinal)] do
+        um s!"{nm} desc={d}" (k.rank me (descending := d))
+      um s!"average desc={d}" (k.rankAverage (descending := d))
+      match partsOf (df.selectCols ["b", "j"]).cols df.small 1 with
+      | none => confere p s!"rank {nomeTipo t} n={n}: sem partições" (n == 0)
+      | some pt =>
+        let direto := n > 0
+        for T in [1, 4] do
+          confere p s!"rank {nomeTipo t} n={n} T={T}: caminho ordenado"
+            ((RankKern.run .dense d c pt h T).isSome == direto && (RankKern.runAvg d c pt h T).isSome == direto)
+
 def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let df : DataFrame (Jan t) := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "s" (coluna .utf8 n 9 2 nulos h)
@@ -571,6 +596,15 @@ def testes : IO UInt32 := do
       testaSort p .float32 n m nulos
       testaSort p .timestamp n m nulos
       testaSort p .utf8 n m nulos
+  for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
+    for nulos in (if n < 70000 then [true, false] else [true]) do
+      testaRank p .bool n m nulos
+      testaRank p .int32 n m nulos
+      testaRank p .int64 n m nulos
+      testaRank p .float64 n m nulos
+      testaRank p .float32 n m nulos
+      testaRank p .timestamp n m nulos
+      if n < 70000 then testaRank p .utf8 n m nulos
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaChaves p t n m true

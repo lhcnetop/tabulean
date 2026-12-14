@@ -305,26 +305,7 @@ da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` contin
 | `s == "chave-7"` | 596 | 143 | 556 | 115 |
 | `filterE` com duas condições, 2 colunas | 323 | 15 | 300 | 19 |
 
-### Comparação de textos pelos bytes (provado)
-
-`==`, `<` e os outros quatro comparam as linhas no próprio buffer (`Compute/TextCmp.lean`), sem criar uma
-`String` por linha. A ordem de `String` é a dos bytes, mas o valor de uma linha só são os bytes dela se eles
-forem UTF-8 válido. Por isso:
-
-* O buffer é validado uma vez. Primeiro se testa se é todo ASCII, 8 bytes por vez; só se não for, vale
-  `validateUTF8`. Num buffer inválido, a coluna toda segue pelo caminho antigo.
-* Cada linha confere que começa e termina entre dois caracteres. A que não confere é comparada como texto.
-* A comparação pula 8 bytes por vez enquanto são iguais e termina byte a byte.
-
-3 milhões de linhas, melhor de 3 execuções, em ms (provisório; 1 e 16 threads dão o mesmo, o laço é sequencial).
-
-| expressão | antes | agora | com nulos, antes | com nulos, agora |
-|---|---:|---:|---:|---:|
-| `s == "chave-7"` | 102 | 54 | 99 | 51 |
-| `s < "chave-7"` | 112 | 53 | 107 | 51 |
-| `s < s` | 201 | 77 | 192 | 72 |
-
-Falta: paralelismo na avaliação (só a seleção e a cópia do `filterE` usam tarefas).
+Falta: comparar texto por bytes, e paralelismo na avaliação (só a seleção e a cópia do `filterE` usam tarefas).
 
 ## `min` e `max` no `groupAgg` (provado)
 

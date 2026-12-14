@@ -27,7 +27,7 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | Arquivo | Conteúdo |
 |---|---|
 | `Tabulean/Api/Core.lean` | Define `Idx σ t` (posição tipada de coluna), `HasIdx` (nome → posição, em compilação), `Row.canon/nulls/beq/append`, `Cols.ofRowFn`, `DataFrame.ofRowFn/ofRows` (materializa linhas) e `DataFrame.as` (normaliza schema). |
-| `Tabulean/Api/Expr.lean` | Classes `NumT`, `IntT`, `OrdT`, `CastT`, `LitT`; a árvore `Expr`; `eval`, `evalFn` (uma linha, lida das colunas), `evalCol` (a coluna inteira, um laço por operação, com `Compute/VecOps.lean` e, para comparar textos, `Compute/TextCmp.lean`); `lower` (transporte entre schemas); construtores e operadores; `Exprs` (saídas nomeadas). |
+| `Tabulean/Api/Expr.lean` | Classes `NumT`, `IntT`, `OrdT`, `CastT`, `LitT`; a árvore `Expr`; `eval`, `evalFn` (uma linha, lida das colunas), `evalCol` (a coluna inteira, um laço por operação, com `Compute/VecOps.lean`); `lower` (transporte entre schemas); construtores e operadores; `Exprs` (saídas nomeadas). |
 | `Tabulean/Api/Syntax.lean` | Elaborador de `col "x"`, que adia até o schema ser conhecido e dá erro com sugestão; `inSchema%`/`binSchema%`; comparações `==. !=. <. <=. >. >=.`; `when … then … otherwise`; `sel![…]`/`aggs![…]`. |
 | `Tabulean/Api/Schema.lean` | Schemas de saída calculados por instâncias: `Upsert1`/`Upsert` (with_columns), `Rename`, `DropCol(s)`, `Project` (select por nomes, chaves), `SAppend`. |
 | `Tabulean/Api/Verbs.lean` | `select`, `withColumns`, `filterE`, `slice`/`head'`/`tail`, `sort` multi-chave, `rename`, `drop(Many)`, `selectCols`, `shape`, `eval`. |
