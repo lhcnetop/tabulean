@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet`.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -106,10 +106,44 @@ def checkCol (nome : String) {nm : String} {t : DType} (df : DataFrame [(nm, t)]
   unless col1 df == esperado do IO.println s!"       veio {col1 df}"
   check nome (col1 df == esperado)
 
+/-- Soma de verificação das minúsculas de todos os caracteres. O valor esperado foi calculado com o
+`str.to_lowercase` do polars (só `İ`, que lá vira dois caracteres, foi trocado por `i`). -/
+def somaMinusculas : UInt64 := Id.run do
+  let mut h : UInt64 := 0
+  for n in [0:0x110000] do
+    if n < 0xD800 || 0xE000 ≤ n then h := h * 31 + (lowerChar (Char.ofNat n)).val.toUInt64
+  return h
+
 def texto : IO Bool := do
   let mut ok := true
   ok := (← checkCol "str.lenChars" (ds.select sel![n := (col "s").str.lenChars])
     ["4", "8", "0", "null", "3", "3", "4"]) && ok
+  ok := (← checkCol "str.lenBytes" (ds.select sel![n := (col "s").str.lenBytes])
+    ["6", "13", "0", "null", "3", "3", "8"]) && ok
+  for (p, e) in [("a", ["false", "false", "false", "null", "true", "true", "false"]),
+      ("", ["true", "true", "true", "null", "true", "true", "true"]),
+      ("Éa", ["false", "false", "false", "null", "false", "false", "true"])] do
+    ok := (← checkCol s!"str.startsWith {p.quote}" (ds.select sel![b := (col "s").str.startsWith p]) e) && ok
+  for (p, e) in [("ão", ["true", "false", "false", "null", "false", "false", "false"]),
+      ("", ["true", "true", "true", "null", "true", "true", "true"]),
+      ("c", ["false", "false", "false", "null", "true", "true", "false"])] do
+    ok := (← checkCol s!"str.endsWith {p.quote}" (ds.select sel![b := (col "s").str.endsWith p]) e) && ok
+  let fatias : List (Int × Option Nat × List String) := [
+    (1, none, ["ção", " İ Σ ΑΣ", "", "null", ".c", "bc", "a😀b"]),
+    (1, some 2, ["çã", " İ", "", "null", ".c", "bc", "a😀"]),
+    (-2, none, ["ão", "ΑΣ", "", "null", ".c", "bc", "😀b"]),
+    (-2, some 1, ["ã", "Α", "", "null", ".", "b", "😀"]),
+    (-3, some 2, ["çã", " Α", "", "null", "a.", "ab", "a😀"]),
+    (0, some 0, ["", "", "", "null", "", "", ""]),
+    (9, none, ["", "", "", "null", "", "", ""]),
+    (-10, some 8, ["Aç", "ß İ Σ ", "", "null", "a", "a", "Éa"]),
+    (-4, some 2, ["Aç", "Σ ", "", "null", "a", "a", "Éa"])]
+  for (o, n, e) in fatias do
+    ok := (← checkCol s!"str.slice {o} {n}" (ds.select sel![f := (col "s").str.slice o n]) e) && ok
+  -- no polars, `Σ` no fim da palavra vira `ς` e `İ` vira dois caracteres
+  ok := (← checkCol "str.toLowercase" (ds.select sel![m := (col "s").str.toLowercase])
+    ["ação", "ß i σ ασ", "", "null", "a.c", "abc", "éa😀b"]) && ok
+  ok := (← check "toLowercase em todos os caracteres" (somaMinusculas == 12519783090209140203)) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
     ["false", "false", "false", "null", "true", "false", "false"]) && ok
   ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])
@@ -262,11 +296,42 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+/-! ## Plano sobre arquivo -/
+
+def plano {O : Schema → Type} (p : PlanOf O A) :=
+  p |>.withColumns sel![y := col "x" * 2.0]
+    |>.filter (col "a" >. 1)
+    |>.select sel![col "a", col "y"]
+    |>.sort [desc (col "a")]
+    |>.head 4
+
+def falha {α : Type} (parte : String) (x : IO α) : IO Bool := do
+  match ← x.toBaseIO with
+  | .ok _ => return false
+  | .error e => return (toString e).contains parte
+
+def arquivo (dir : System.FilePath) : IO Bool := do
+  let mut ok := true
+  let p := dir / "interfaces.parquet"
+  let df := concat [d1, d1, d1]
+  df.writeParquet p
+  for opt in [false, true] do
+    ok := (← checkRows s!"scanParquet = ler e aplicar, opt={opt}" (← (plano (scanParquet A p)).collectIO opt)
+      (rows ((plano df.lazy).run opt))) && ok
+  ok := (← check "explain mostra o arquivo" ((plano (scanParquet A p)).optimize.explain.contains "PARQUET SCAN")) && ok
+  ok := (← check "arquivo inexistente é erro" (← falha "nao-existe" (scanParquet A (dir / "nao-existe.parquet")).collectIO)) && ok
+  ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
+#print axioms StrExpr.eval_slice
+#print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
 #print axioms Timestamp.date_datetime
+#print axioms ScanPlan.denote_optimize
+#print axioms ScanPlan.runWith_implements
 #print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
@@ -274,5 +339,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← arquivo ".lake/interfaces") && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
