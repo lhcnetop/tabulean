@@ -10,29 +10,32 @@ Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean �
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler 10 colunas de Parquet (da memória) | 86 | 36 | 2.4× | 32 | 14 | 2.2× |
-| Gravar 10 colunas em Parquet, Snappy (na memória) | 298 | 223 | 1.3× | 64 | 90 | 0.7× |
-| `filter` com duas condições | 108 | 8.7 | 12.4× | 96 | 7.8 | 12.3× |
-| `with_columns` com uma expressão aritmética | 17 | 1.6 | 10.6× | 14 | 2.1 | 7.0× |
-| `sum` e `mean` no frame todo | 5.7 | 0.7 | 8.1× | 0.8 | 0.6 | 1.5× |
-| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 29 | 22 | 1.3× | 4.4 | 11 | 0.4× |
-| `group_by` de uma chave `int64`: `min`, `max` | 31 | 14 | 2.2× | 4.7 | 8.4 | 0.6× |
-| `group_by` de duas chaves `int64`: `len`, `sum` | 74 | 38 | 2.0× | 35 | 14 | 2.6× |
-| `group_by` de uma chave de texto: `len`, `sum` | 55 | 7.9 | 6.9× | 24 | 1.7 | 13.7× |
-| `join` à esquerda com 265 zonas | 72 | 18 | 4.0× | 48 | 5.9 | 8.1× |
-| `join` à esquerda com 265 zonas, com o nome da zona na saída | 96 | 19 | 5.1× | 58 | 7.4 | 7.9× |
-| `unique` de duas colunas `int64` | 170 | 25 | 6.8× | 25 | 11 | 2.2× |
-| `value_counts` de uma coluna `int64` | 5.0 | 6.2 | 0.8× | 0.9 | 6.4 | 0.1× |
-| `sort` decrescente por uma coluna `float64` | 1335 | 121 | 11.0× | 810 | 70 | 11.5× |
-| `sort` por uma coluna de texto (3 colunas) | 2218 | 444 | 5.0× | 1496 | 84 | 17.7× |
-| `filter` por igualdade de texto (3 colunas) | 148 | 3.7 | 40.3× | 136 | 2.3 | 58.9× |
-| `concat` do frame com ele mesmo | 51 | 24 | 2.1× | 21 | 23 | 0.9× |
-| `str.len_chars` | 216 | 5.5 | 39.3× | 210 | 5.8 | 36.3× |
-| `dt.hour` | 419 | 27 | 15.5× | 396 | 28 | 14.1× |
-| `cum_sum().over(...)` por zona | 30 | 30 | 1.0× | 19 | 26 | 0.7× |
-| `shift(1).over(...)` por zona | 109 | 29 | 3.8× | 92 | 29 | 3.1× |
-| `rank` (`min`) de uma coluna `float64` | 5379 | 61 | 87.6× | 4401 | 43 | 103.1× |
-| `rank` (`min`) com `over(...)` por zona | 2582 | 56 | 45.7× | 2537 | 37 | 68.8× |
+| Ler 10 colunas de Parquet (da memória) | 69 | 36 | 1.9× | 25 | 15 | 1.7× |
+| Gravar 10 colunas em Parquet, Snappy (na memória) | 306 | 231 | 1.3× | 63 | 88 | 0.7× |
+| `filter` com duas condições | 33 | 8.8 | 3.7× | 20 | 7.9 | 2.5× |
+| `with_columns` com uma expressão aritmética | 17 | 1.7 | 10.2× | 15 | 1.8 | 8.3× |
+| `sum` e `mean` no frame todo | 5.7 | 0.7 | 8.2× | 0.9 | 0.5 | 1.7× |
+| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 28 | 23 | 1.2× | 4.4 | 9.8 | 0.4× |
+| `group_by` de uma chave `int64`: `min`, `max` | 32 | 14 | 2.3× | 5.4 | 7.9 | 0.7× |
+| `group_by` de duas chaves `int64`: `len`, `sum` | 79 | 39 | 2.0× | 35 | 14 | 2.5× |
+| `group_by` de uma chave de texto: `len`, `sum` | 78 | 8.2 | 9.5× | 23 | 1.6 | 14.4× |
+| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 231 | 22 | 10.4× | 27 | 10 | 2.7× |
+| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 200 | 15 | 13.5× | 29 | 8.9 | 3.3× |
+| `join` à esquerda com 265 zonas | 73 | 18 | 3.9× | 43 | 6.0 | 7.2× |
+| `join` à esquerda com 265 zonas, com o nome da zona na saída | 122 | 19 | 6.3× | 59 | 7.2 | 8.2× |
+| `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | 112 | 32 | 3.5× | 49 | 15 | 3.3× |
+| `unique` de duas colunas `int64` | 238 | 26 | 9.1× | 29 | 11 | 2.7× |
+| `value_counts` de uma coluna `int64` | 5.5 | 7.7 | 0.7× | 1.0 | 6.2 | 0.2× |
+| `sort` decrescente por uma coluna `float64` | 508 | 127 | 4.0× | 163 | 70 | 2.3× |
+| `sort` por uma coluna de texto (3 colunas) | 854 | 508 | 1.7× | 319 | 81 | 3.9× |
+| `filter` por igualdade de texto (3 colunas) | 59 | 3.7 | 15.7× | 52 | 2.0 | 25.6× |
+| `concat` do frame com ele mesmo | 50 | 23 | 2.2× | 22 | 22 | 1.0× |
+| `str.len_chars` | 211 | 5.5 | 38.3× | 204 | 5.4 | 37.7× |
+| `dt.hour` | 410 | 28 | 14.9× | 414 | 27 | 15.3× |
+| `cum_sum().over(...)` por zona | 32 | 30 | 1.1× | 19 | 22 | 0.9× |
+| `shift(1).over(...)` por zona | 110 | 28 | 4.0× | 93 | 26 | 3.6× |
+| `rank` (`min`) de uma coluna `float64` | 458 | 60 | 7.6× | 171 | 40 | 4.3× |
+| `rank` (`min`) com `over(...)` por zona | 603 | 57 | 10.5× | 210 | 36 | 5.9× |
 
 ## Como foi medido
 

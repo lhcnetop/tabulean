@@ -305,7 +305,26 @@ da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` contin
 | `s == "chave-7"` | 596 | 143 | 556 | 115 |
 | `filterE` com duas condições, 2 colunas | 323 | 15 | 300 | 19 |
 
-Falta: comparar texto por bytes, e paralelismo na avaliação (só a seleção e a cópia do `filterE` usam tarefas).
+### Comparação de textos pelos bytes (provado)
+
+`==`, `<` e os outros quatro comparam as linhas no próprio buffer (`Compute/TextCmp.lean`), sem criar uma
+`String` por linha. A ordem de `String` é a dos bytes, mas o valor de uma linha só são os bytes dela se eles
+forem UTF-8 válido. Por isso:
+
+* O buffer é validado uma vez. Primeiro se testa se é todo ASCII, 8 bytes por vez; só se não for, vale
+  `validateUTF8`. Num buffer inválido, a coluna toda segue pelo caminho antigo.
+* Cada linha confere que começa e termina entre dois caracteres. A que não confere é comparada como texto.
+* A comparação pula 8 bytes por vez enquanto são iguais e termina byte a byte.
+
+3 milhões de linhas, melhor de 3 execuções, em ms (provisório; 1 e 16 threads dão o mesmo, o laço é sequencial).
+
+| expressão | antes | agora | com nulos, antes | com nulos, agora |
+|---|---:|---:|---:|---:|
+| `s == "chave-7"` | 102 | 54 | 99 | 51 |
+| `s < "chave-7"` | 112 | 53 | 107 | 51 |
+| `s < s` | 201 | 77 | 192 | 72 |
+
+Falta: paralelismo na avaliação (só a seleção e a cópia do `filterE` usam tarefas).
 
 ## `min` e `max` no `groupAgg` (provado)
 
@@ -346,7 +365,7 @@ os contadores de referência são atômicos e disputados.
 | `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
 | `int64` | 1181 | 38 | 23 | 26 | 6 |
 | `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
-| `utf8` (250 mil textos, com nulos) | 2596 | 457 | 367 | 161 | 19 |
+| `utf8` (250 mil textos, com nulos) | 2596 | 257 | 85 | 161 | 19 |
 
 Só a conferência e a cópia das colunas são paralelas; o radix é em série.
 
@@ -360,9 +379,10 @@ recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos,
 | permutação, em série | 29 a 34 |
 | conferência, 1 tarefa | 117 a 192 |
 | conferência, 16 tarefas | 16 a 23 |
-| cópia do frame (uma coluna de texto e uma `int64`), em série | 295 a 315 |
+| cópia do frame (uma coluna de texto e uma `int64`), uma `String` por linha | 295 a 315 |
 
-Falta a cópia de texto: `StrBuf.build` monta uma `String` por linha, duas vezes.
+A cópia agora é em bytes e em blocos (`Api/TakeFrame.lean`, sobre o `StrBuf.take` do `join`). O `sort` lê os
+índices direto da permutação: passar por um `Array (Fin n)` custava 15 ms por milhão de linhas.
 
 ## `group_by` com várias chaves e com texto
 
@@ -434,7 +454,7 @@ grupos passa de 9 para 21 ms.
 * Os não nulos vêm do bitmap, um byte por vez (`Bitmap.ones_eq`).
 * `mean` de inteiros e `std` somam em sequência pela definição: um laço só, sem paralelismo.
   `f64OfI64` converte sem passar por `Int` quando `|x| < 2^53` (`f64OfI64_eq`).
-* `nUnique`, `first` e `last` ainda aplicam a definição à lista de valores da coluna.
+* `first` e `last` leem uma linha; `nUnique` conta as 1ªs ocorrências achadas por `firstRows` (`PerGroup.whole`).
 
 3 milhões de linhas, em ms (provisório). Antes: cerca de 700 em qualquer caso, só pela definição.
 
@@ -447,6 +467,54 @@ grupos passa de 9 para 21 ms.
 | `count` | 0 | 0 | 0,2 | 0,2 |
 | `mean` de `int64` | 30 | 30 | 34 | 51 |
 | `std` de `float64` | 6,3 | 6,3 | 16 | 16 |
+
+## `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo
+
+Não cabem no par de palavras do `groupAgg`. `AggExpr.group` diz qual é a agregação e
+`PerGroup.run` (`Api/AggGroup.lean`) a calcula, com prova de que é a definição nas linhas do grupo.
+
+* `first`: a primeira linha do grupo já está na tabela. `last`: `groupAgg` com `maxU` do número da linha.
+* `n_unique`: `firstRows` de (chave, valor) e uma contagem por grupo das linhas achadas.
+* `mean` de inteiros e `std`: a soma da definição é em sequência, então não se divide por blocos de
+  linhas. `Parts` numera os grupos e `Parts.foldP` divide o trabalho por grupo (`2^k` tarefas; cada uma
+  lê todas as linhas e trata só os grupos dela). Com poucas tarefas ou muitos grupos o ganho é pequeno.
+* `last` e a numeração dos grupos são `Thunk`: calculadas uma vez por `agg`, e só se alguém pedir.
+* O resultado de `momentsCol` é uma coluna. Como função de `Fin p.ng`, o compilador juntava o argumento
+  às somas e refazia tudo a cada grupo (medido: 4800 ms em vez de 18).
+
+1 milhão de linhas, em ms (provisório). Antes: listas por grupo, em série.
+
+| agregação | 265 grupos: antes | 1 thread | 16 threads | 125 mil grupos: antes | 1 thread | 16 threads |
+|---|---:|---:|---:|---:|---:|---:|
+| `first` | 87 | 3,8 | 0,7 | 197 | 41 | 20 |
+| `last` | 80 | 9,2 | 1,3 | 198 | 76 | 31 |
+| `nUnique` de `int64` | 1153 | 29 | 10 | 201 | 101 | 44 |
+| `nUnique` de `utf8` | 145 | 108 | 52 | 244 | 181 | 86 |
+| `mean` de `int64` | 137 | 24 | 17 | 244 | 82 | 81 |
+| `std` de `float64` | 123 | 18 | 9,0 | 251 | 79 | 76 |
+
+## `median` e `quantile`
+
+A definição (`Quant.quantL`) ordena os valores e lê uma ou duas posições. O kernel não ordena:
+
+1. cada tarefa copia as chaves dos seus grupos para fatias seguidas e acha o valor com `quickselect`
+   (pivô de 3 ou 9 amostras, partição sem desvios). Nada disso tem prova;
+2. uma passada conta, por grupo, os valores menores que o candidato e os iguais a ele, numa palavra só;
+3. `menores ≤ k < menores + iguais` obriga o candidato a ser o `k`-ésimo (`sorted_of_counts`).
+
+A chave (`Quant.key`) é uma ordem total em que chave igual quer dizer bits iguais; por isso o resultado não
+depende de como se ordena. Se a conferência falhasse, o `agg` iria pelo caminho das listas.
+
+1 milhão de linhas, em ms (provisório):
+
+| agregação | listas | 1 thread | 16 threads |
+|---|---:|---:|---:|
+| `median` de `float64`, frame todo | 372 | 9,4 | 9,6 |
+| `median` de `float64`, 265 grupos | 195 | 20 | 10 |
+| `median` de `float64`, 125 mil grupos | 254 | 99 | 91 |
+| `quantile` de `int64`, frame todo | 462 | 16 | 16 |
+| `quantile` de `int64`, 265 grupos | 256 | 27 | 19 |
+| `quantile` de `int64`, 125 mil grupos | 308 | 104 | 96 |
 
 ## Dívidas de prova
 

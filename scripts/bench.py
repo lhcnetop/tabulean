@@ -38,8 +38,11 @@ CONSULTAS = {
     "group_by_min_max": "`group_by` de uma chave `int64`: `min`, `max`",
     "group_by_2_keys": "`group_by` de duas chaves `int64`: `len`, `sum`",
     "group_by_str": "`group_by` de uma chave de texto: `len`, `sum`",
+    "group_by_nunique": "`group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`",
+    "group_by_quantile": "`group_by` de uma chave `int64`: `quantile(0.9)` de `float64`",
     "join_left": "`join` à esquerda com 265 zonas",
     "join_text": "`join` à esquerda com 265 zonas, com o nome da zona na saída",
+    "join_2_keys": "`join` à esquerda por duas chaves `int64`, com uma linha por par de zonas",
     "unique": "`unique` de duas colunas `int64`",
     "value_counts": "`value_counts` de uma coluna `int64`",
     "sort": "`sort` decrescente por uma coluna `float64`",
@@ -64,6 +67,8 @@ def motor_polars(trips, zonas, reps, so):
     nomes = pl.read_parquet(zonas, columns=["PULocationID", "zone"])
     por_nome = df.select("PULocationID", "total_amount").join(nomes, on="PULocationID").rechunk()
 
+    pares = df.group_by("PULocationID", "DOLocationID").agg(n=pl.len().cast(pl.Int64)).rechunk()
+
     def grava():
         pl_out = io.BytesIO()
         df.write_parquet(pl_out, compression="snappy")
@@ -85,8 +90,11 @@ def motor_polars(trips, zonas, reps, so):
         "group_by_2_keys": (lambda: df.group_by("PULocationID", "DOLocationID").agg(
             n=pl.len(), s=c("total_amount").sum()), soma("s")),
         "group_by_str": (lambda: df.group_by("store_and_fwd_flag").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "group_by_nunique": (lambda: df.group_by("PULocationID").agg(k=c("DOLocationID").n_unique()), soma("k")),
+        "group_by_quantile": (lambda: df.group_by("PULocationID").agg(q=c("fare_amount").quantile(0.9)), soma("q")),
         "join_left": (lambda: df.join(z, on="PULocationID", how="left"), soma("borough")),
         "join_text": (lambda: df.join(nomes, on="PULocationID", how="left"), soma("total_amount")),
+        "join_2_keys": (lambda: df.join(pares, on=["PULocationID", "DOLocationID"], how="left"), soma("n")),
         "unique": (lambda: df.select("PULocationID", "DOLocationID").unique(), soma("DOLocationID")),
         "value_counts": (lambda: df["PULocationID"].value_counts(), soma("count")),
         "sort": (lambda: df.sort("total_amount", descending=True), lambda d: (d.height, d["total_amount"].head(1000).sum())),

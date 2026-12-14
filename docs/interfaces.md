@@ -32,6 +32,21 @@ Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele
 | `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | simples | `Api/Verbs.lean` |
 | `df.with_row_index(nm, offset)` | `DataFrame.withRowIndex df (name := "index") (offset := 0)` | `toRows_withRowIndex`: a linha `i` ganha `offset + i` na frente | simples | `Api/Verbs.lean` |
 
+## Joins, em `Api/Join.lean` e `Api/JoinFull.lean`
+
+Em todos, chave nula não casa, `NaN` casa com `NaN`, e a ordem é a de `maintain_order="left_right"`.
+
+| polars | Lean | Teorema | Estado |
+|---|---|---|---|
+| `df.join(o, on="id", how="inner")`, `how="left"` | `df.join o "id" (how := .left)` | `toRows_joinOn`: `df.joinListOn o on how` | rápida |
+| `on=["a", "b"]` | `["a", "b"]` no lugar de `"id"` | o mesmo, para qualquer `on` | rápida |
+| `left_on="a", right_on="k"` | `leftRight (leftOn := "a") (rightOn := "k")` no lugar de `"id"`, com dois nomes ou duas listas | o mesmo | rápida |
+| `how="semi"`, `how="anti"` | `df.semiJoin o on`, `df.antiJoin o on` | `toRows_semiJoinOn`, `toRows_antiJoinOn` | rápida |
+| `how="full"` | `df.fullJoin o on` | `toRows_fullJoin`: as linhas do left join e, no fim, as da direita sem par | rápida |
+| `how="cross"` | `df.crossJoin o` | `toRows_crossJoin`: cada linha da esquerda com todas as da direita | rápida |
+
+Em `inner` e `left`, as chaves da direita saem. Em `fullJoin` elas ficam, como no padrão do polars (`id` e `id_right`).
+
 ## Texto (`.str`), em `Api/Str.lean`
 
 Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `eval_*`: `(e.str.op …).eval r = (e.eval r).map f`, com `f` descrita em termos de `String.toList` (a lista de caracteres).
@@ -75,12 +90,25 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
-## Leitura preguiçosa, em `Api/Scan.lean` e `Api/ScanCols.lean`
+## Quantis no `agg`, em `Api/AggCore.lean` e `Compute/Quantile.lean`
 
 | polars | Lean | Teorema | Estado |
 |---|---|---|---|
-| `pl.scan_parquet(p)` | `scanParquet σ p : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
-| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.runCols_implements`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem | rápida nas colunas; ainda lê todos os row groups |
+| `.quantile(q, interpolation="nearest")` | `(col "x").quantile (q : Float) (interpolation : QuantileMethod := .nearest) : AggExpr σ .float64` | `toRows_agg`, com `Quant.quantL`: ordena os não nulos e lê uma ou duas posições | rápida |
+| `.median()` | `(col "x").median : AggExpr σ .float64` | o mesmo, com `q = 0.5` e `.linear`: a média dos dois do meio | rápida |
+
+`QuantileMethod` tem os seis métodos do polars: `.nearest`, `.lower`, `.higher`, `.midpoint`, `.linear` e `.equiprobable`. As contas são as de lá, na mesma ordem, e o resultado saiu igual bit a bit nos testes. Como lá, nulos ficam de fora, `NaN` é o maior valor e grupo sem valores dá nulo. Diferenças:
+- `q` fora de `[0, 1]` ou `NaN` dá nulo; no polars é erro. Um `agg` aqui não tem como falhar.
+- `q` é um número só; lá também pode ser uma lista ou uma expressão.
+- Só colunas `int32`, `int64` e `float64`, como em `mean` e `std`. No polars `bool`, `float32` e datas também valem.
+- `-0.0` vem antes de `0.0`. No polars a ordem entre os dois não é definida.
+
+## Leitura preguiçosa, em `Api/Scan.lean`, `Api/ScanCols.lean` e `Api/ScanSkip.lean`
+
+| polars | Lean | Teorema | Estado |
+|---|---|---|---|
+| `pl.scan_parquet(p, use_statistics=True)` | `scanParquet σ p (useStatistics := true) : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
+| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.exec_spec`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem. Com `useStatistics`, supõe que as estatísticas do arquivo estão corretas | rápida: só as colunas e os row groups necessários |
 | `.collect()` sem otimizar | `plano.collectIO (opt := false)` | `toRows_runWith`: lê tudo, dá as linhas da denotação e falha só quando ela falha | simples |
 | otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
 
@@ -88,8 +116,14 @@ No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outr
 
 **Só as colunas usadas.** `ScanPlan.prune` reescreve o plano para um schema menor, com as colunas de que algum filtro, chave de ordenação ou coluna de saída precisa (`denote_prune`). O leitor só descomprime e decodifica as colunas do schema pedido (`Parquet.readBytes_sub`: ler um subconjunto é ler tudo e projetar). O schema declarado em `scanParquet` é conferido inteiro contra o rodapé. Um defeito nas páginas de uma coluna que o plano não usa não é notado.
 
+**Só os row groups necessários.** `Expr.mayPass` lê o filtro e decide, pelo mínimo, máximo e número de nulos do rodapé, que row groups podem ter linhas que passam. Os outros não são descomprimidos. `Expr.safe_mayPass` prova que a decisão é segura para qualquer filtro: o que ela não entende vira "pode ter".
+- Pulam: `==`, `<`, `<=`, `>` e `>=` entre uma coluna e um literal, nos dois lados, `isBetween`, `isNull`, e essas formas combinadas com `&&&` e `|||`.
+- Não pulam: `!=`, negação, contas sobre a coluna, comparação entre colunas, texto e data calculados. Em floats, `>` e `>=` também não, porque `NaN` é maior que todos os valores e o rodapé não diz se há `NaN`.
+- O filtro precisa chegar à origem. O otimizador o leva para baixo de `select`, mas não através de `sort` nem `head`.
+- **Hipótese:** `Parquet.StatsCorrect`, isto é, quem gravou o arquivo calculou as estatísticas direito. Com um arquivo errado, linhas podem faltar sem aviso, como em qualquer leitor que pula blocos. `useStatistics := false` dispensa a hipótese e lê todos os row groups.
+
 **Contrato para outro executor:** uma função
-`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. Falta pular row groups pelas estatísticas, o que exige supor que elas estão corretas.
+`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. `ScanPlan.runCols`, que lê só as colunas, cumpre esse contrato sem outra hipótese.
 
 ## Contratos de dados, em `Api/Contract.lean`
 
@@ -114,9 +148,7 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 
 | polars | O que faz | Como fazer hoje, ou o que pesa na decisão |
 |---|---|---|
-| `df.join(on=[a, b])` | junção por várias chaves | só uma chave; o `group_by` já aceita várias |
-| `df.join(how="full")`, `how="cross"` | junção externa completa e produto | só `inner`, `left`, `semi` e `anti` |
-| `.median()`, `.quantile(q)` | mediana e quantil, no `agg` | o padrão da interpolação é `"nearest"` em `quantile`, mas `median` usa a média dos dois do meio |
+| `df.join(how="full", coalesce=True)` | junção externa com uma só coluna por chave | `fullJoin`, e depois `fillNull` de `id` com `id_right` |
 | `.var()` | variância | `std` no `agg`, e o quadrado depois |
 | `df.unique(subset, keep)` | distintos por algumas colunas | `unique` olha a linha toda |
 | `.str.to_uppercase()`, `.str.strip_chars()` | maiúsculas; tirar espaços das pontas | maiúsculas podem mudar o tamanho (`ß` vira `SS`), o que a decisão 9 deixa de fora |
@@ -171,9 +203,11 @@ Aprovadas pelo usuário em 13/dez/2026:
 10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
 11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
 
-Escolhida sem consulta, em 14/dez/2026:
+Escolhidas sem consulta, em 14/dez/2026:
 
 12. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
+13. **`fullJoin` e `crossJoin` são verbos próprios**, como `semiJoin` e `antiJoin`. No polars são valores de `how`, mas aqui o schema do resultado está no tipo e muda com eles.
+14. **`left_on` e `right_on` viram um valor, `leftRight a b`**, passado no lugar de `on`. Assim os dois vêm sempre juntos, sem `on`, e servem a todos os joins. No polars, esquecer um deles ou misturar com `on` é erro ao executar.
 
 ## Limites conhecidos
 

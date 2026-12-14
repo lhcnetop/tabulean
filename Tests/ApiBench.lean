@@ -63,6 +63,8 @@ def main (args : List String) : IO UInt32 := do
   let nomes ← Parquet.read Nomes zonesPath
   -- viagens com o nome da zona, para as consultas com chave de texto
   let porNome := (df.selectCols ["PULocationID", "total_amount"]).join nomes "PULocationID"
+  -- uma linha por par de zonas, para o join de duas chaves
+  let pares := (df.groupBy ["PULocationID", "DOLocationID"]).agg aggs![n := len]
   let nada : Nat × Float := (0, 0)
   medir "read_parquet" reps (fun k => le k bs)
     (fun r => match r with | .ok d => somaF "total_amount" d | .error _ => nada)
@@ -78,8 +80,13 @@ def main (args : List String) : IO UInt32 := do
     aggs![n := len, s := (col "total_amount").sum]) (somaF "s")
   medir "group_by_str" reps (fun _ => (df.groupBy ["store_and_fwd_flag"]).agg
     aggs![n := len, s := (col "total_amount").sum]) (somaF "s")
+  medir "group_by_nunique" reps (fun _ => (df.groupBy ["PULocationID"]).agg
+    aggs![k := (col "DOLocationID").nUnique]) (somaI "k")
+  medir "group_by_quantile" reps (fun _ => (df.groupBy ["PULocationID"]).agg
+    aggs![q := (col "fare_amount").quantile 0.9]) (somaF "q")
   medir "join_left" reps (fun _ => df.join zones "PULocationID" (how := .left)) (somaI "borough")
   medir "join_text" reps (fun _ => df.join nomes "PULocationID" (how := .left)) (somaF "total_amount")
+  medir "join_2_keys" reps (fun _ => df.join pares ["PULocationID", "DOLocationID"] (how := .left)) (somaI "n")
   medir "unique" reps (fun _ => (df.selectCols ["PULocationID", "DOLocationID"]).unique) (somaI "DOLocationID")
   medir "value_counts" reps (fun _ => df.valueCounts "PULocationID") (somaI "count")
   medir "sort" reps (fun _ => df.sort [desc (col "total_amount")])
