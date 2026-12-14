@@ -1,5 +1,5 @@
 import Tabulean.Api.Syntax
-import Tabulean.Api.Lower
+import Tabulean.Api.StrKern
 
 /-! # Texto: `e.str.…` (o `.str` do polars)
 
@@ -28,7 +28,7 @@ variable {σ : Schema}
 
 /-- `.str.len_chars()`: número de caracteres (code points), não de bytes. -/
 def lenChars (s : StrExpr σ) : Expr σ .int64 :=
-  .map "str.len_chars" (fun (x : String) => some (Int64.ofNat x.length)) s.e
+  .mapK (t := .utf8) (u := .int64) "str.len_chars" (fun (x : String) => some (Int64.ofNat x.length)) StrKern.lenChars s.e
 
 /-- **Especificação de `lenChars`**. -/
 theorem eval_lenChars (s : StrExpr σ) (r : Row σ) :
@@ -38,7 +38,7 @@ theorem eval_lenChars (s : StrExpr σ) (r : Row σ) :
 
 /-- `.str.len_bytes()`: número de bytes em UTF-8. -/
 def lenBytes (s : StrExpr σ) : Expr σ .int64 :=
-  .map "str.len_bytes" (fun (x : String) => some (Int64.ofNat x.utf8ByteSize)) s.e
+  .mapK (t := .utf8) (u := .int64) "str.len_bytes" (fun (x : String) => some (Int64.ofNat x.utf8ByteSize)) StrKern.lenBytes s.e
 
 /-- **Especificação de `lenBytes`**. -/
 theorem eval_lenBytes (s : StrExpr σ) (r : Row σ) :
@@ -48,7 +48,7 @@ theorem eval_lenBytes (s : StrExpr σ) (r : Row σ) :
 
 /-- `.str.starts_with(p)`: o texto começa com `p`. -/
 def startsWith (s : StrExpr σ) (p : String) : Expr σ .bool :=
-  .map s!"str.starts_with[{p.quote}]" (fun (x : String) => some (x.startsWith p)) s.e
+  .mapK (t := .utf8) (u := .bool) s!"str.starts_with[{p.quote}]" (fun (x : String) => some (x.startsWith p)) (StrKern.startsWith p) s.e
 
 /-- **Especificação de `startsWith`**: os caracteres de `p` são o começo do texto. -/
 theorem eval_startsWith (s : StrExpr σ) (p : String) (r : Row σ) :
@@ -60,7 +60,7 @@ theorem eval_startsWith (s : StrExpr σ) (p : String) (r : Row σ) :
 
 /-- `.str.ends_with(p)`: o texto termina com `p`. -/
 def endsWith (s : StrExpr σ) (p : String) : Expr σ .bool :=
-  .map s!"str.ends_with[{p.quote}]" (fun (x : String) => some (x.endsWith p)) s.e
+  .mapK (t := .utf8) (u := .bool) s!"str.ends_with[{p.quote}]" (fun (x : String) => some (x.endsWith p)) (StrKern.endsWith p) s.e
 
 /-- **Especificação de `endsWith`**: os caracteres de `p` são o fim do texto. -/
 theorem eval_endsWith (s : StrExpr σ) (p : String) (r : Row σ) :
@@ -72,41 +72,19 @@ theorem eval_endsWith (s : StrExpr σ) (p : String) (r : Row σ) :
   simp only [endsWith, Expr.eval, h]
   cases s.e.eval r <;> rfl
 
-/-- Os elementos das posições `[i, i + n)`, com `i = offset` ou, se `offset < 0`,
-`i = tamanho + offset`. Posições que não existem são puladas; sem `length`, vai até o fim. -/
-def sliceList {α : Type} (offset : Int) (length : Option Nat) (xs : List α) : List α :=
-  let i := if offset < 0 then xs.length + offset else offset
-  match length with
-  | none => xs.drop i.toNat
-  | some n => (xs.drop i.toNat).take ((i + n).toNat - i.toNat)
-
 /-- `.str.slice(offset, length)`: um trecho, contado em caracteres. `offset` negativo conta do fim.
 Como no polars, o que cai antes do início some, mas conta em `length`: `"abc"` com `(-10, 8)` dá
 `"a"`. -/
 def slice (s : StrExpr σ) (offset : Int) (length : Option Nat := none) : Expr σ .utf8 :=
-  .map s!"str.slice[{offset}{(length.map (s!", {·}")).getD ""}]" (fun (x : String) =>
-    -- só conta os caracteres quando o começo é relativo ao fim
-    let i := if offset < 0 then x.length + offset else offset
-    some (match length with
-      | none => (x.drop i.toNat).copy
-      | some n => ((x.drop i.toNat).take ((i + n).toNat - i.toNat)).copy)) s.e
+  .mapK (t := .utf8) (u := .utf8) s!"str.slice[{offset}{(length.map (s!", {·}")).getD ""}]"
+    (fun (x : String) => some (sliceStr offset length x)) (StrKern.slice offset length) s.e
 
 /-- **Especificação de `slice`**: os caracteres são os de `sliceList`. -/
 theorem eval_slice (s : StrExpr σ) (offset : Int) (length : Option Nat) (r : Row σ) :
     (s.slice offset length).eval r =
       (s.e.eval r).map (fun x : String => String.ofList (sliceList offset length x.toList)) := by
-  simp only [slice, Expr.eval]
-  cases s.e.eval r with
-  | none => rfl
-  | some x =>
-    simp only [Option.bind_some, Option.map_some]
-    congr 1
-    rw [← String.toList_inj, String.toList_ofList]
-    unfold sliceList
-    rw [String.length_toList]
-    cases length with
-    | none => exact String.toList_copy_drop
-    | some n => simp only [String.Slice.toList_copy_take, String.toList_copy_drop]
+  simp only [slice, Expr.eval, sliceStr_eq]
+  cases s.e.eval r <;> rfl
 
 /-- **Posição a posição**: o caractere `k` de `slice` é o caractere `i + k` do texto (com `i ≥ 0`). -/
 theorem getElem?_sliceList {α : Type} (offset : Int) (n : Nat) (xs : List α)
@@ -121,7 +99,7 @@ theorem getElem?_sliceList {α : Type} (offset : Int) (n : Nat) (xs : List α)
 /-- `.str.contains(pat, literal=True)`: `pat` aparece no texto. É sempre literal: não há
 expressões regulares. -/
 def contains (s : StrExpr σ) (pat : String) : Expr σ .bool :=
-  .map s!"str.contains[{pat.quote}]" (fun (x : String) => some (x.contains pat)) s.e
+  .mapK (t := .utf8) (u := .bool) s!"str.contains[{pat.quote}]" (fun (x : String) => some (x.contains pat)) (StrKern.contains pat) s.e
 
 /-- **Especificação de `contains`**: os caracteres de `pat` são um trecho contíguo do texto. -/
 theorem eval_contains (s : StrExpr σ) (pat : String) (r : Row σ) :
@@ -135,7 +113,7 @@ theorem eval_contains (s : StrExpr σ) (pat : String) (r : Row σ) :
 caracteres não muda. Difere do polars em dois casos: `Σ` no fim da palavra vira `σ` (lá, `ς`) e
 `İ` vira `i` (lá, `i` e um ponto combinante). -/
 def toLowercase (s : StrExpr σ) : Expr σ .utf8 :=
-  .map "str.to_lowercase" (fun (x : String) => some (x.map lowerChar)) s.e
+  .mapK (t := .utf8) (u := .utf8) "str.to_lowercase" (fun (x : String) => some (x.map lowerChar)) StrKern.toLowercase s.e
 
 /-- **Especificação de `toLowercase`**: cada caractere vira a sua minúscula simples. -/
 theorem eval_toLowercase (s : StrExpr σ) (r : Row σ) :
