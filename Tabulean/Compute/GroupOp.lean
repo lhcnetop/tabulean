@@ -1,4 +1,5 @@
 import Tabulean.Compute.Agg
+import Tabulean.Proof.FloatOrder
 
 /-! # O que o kernel `groupAgg` acumula em cada grupo
 
@@ -20,11 +21,30 @@ inductive Op where
   | sumF
   /-- Soma modular de 64 bits e não nulos. -/
   | sumI
+  /-- Maior palavra sem sinal e não nulos. -/
+  | maxU
+  /-- Menor palavra sem sinal, guardada com os bits invertidos (é o máximo dos invertidos, e o par
+  zero continua sendo o de quem não tem valores), e não nulos. -/
+  | minU
+  /-- Menor `Float`, com `NaN` acima de tudo (o primeiro, entre iguais), e não nulos. -/
+  | minF
+  /-- Maior `Float`, com `NaN` abaixo de tudo, idem. -/
+  | maxF
   deriving DecidableEq
+
+/-- `b` é estritamente melhor que `a`: maior se `mx`, senão menor. `NaN` é o pior valor nos dois casos. -/
+@[inline] def betterF (mx : Bool) (a b : UInt64) : Bool :=
+  if mx then DType.floatLtMax (Float.ofBits a) (Float.ofBits b) else DType.floatLt (Float.ofBits b) (Float.ofBits a)
+
+/-- O melhor entre `a` (anterior) e `b`; fica `a` em caso de empate. -/
+@[inline] def pickF (mx : Bool) (a b : UInt64) : UInt64 := if betterF mx a b then b else a
 
 namespace Op
 
-/-- Par acumulado de um grupo. O par de um grupo sem valores é zero. -/
+/-- Par acumulado de um grupo. O par de um grupo sem valores é zero.
+
+`minF`/`maxF` guardam o melhor valor com os bits invertidos: o zero inicial é então um `NaN`, que
+perde de qualquer valor. -/
 abbrev St := UInt64 × UInt64
 
 /-- 1ª palavra do par `(s, c)` depois do valor `x`. -/
@@ -32,20 +52,25 @@ abbrev St := UInt64 × UInt64
   | .count => s
   | .sumF => (Float.ofBits s + Float.ofBits x).toBits
   | .sumI => s + x
+  | .maxU => if s < x then x else s
+  | .minU => if s < ~~~x then ~~~x else s
+  | .minF => ~~~(pickF false (~~~s) x)
+  | .maxF => ~~~(pickF true (~~~s) x)
 
 /-- 2ª palavra do par `(s, c)` depois do valor `x`. -/
-@[inline] def addC (op : Op) (_s c _x : UInt64) : UInt64 := match op with
-  | .count | .sumF | .sumI => c + 1
+@[inline] def addC (_op : Op) (_s c _x : UInt64) : UInt64 := c + 1
 
 /-- 1ª palavra da fusão de `(s, c)` com o par `(s', c')` de um bloco posterior. -/
 @[inline] def mrgS (op : Op) (s _c s' _c' : UInt64) : UInt64 := match op with
   | .count => s
   | .sumF => (Float.ofBits s + Float.ofBits s').toBits
   | .sumI => s + s'
+  | .maxU | .minU => if s < s' then s' else s
+  | .minF => ~~~(pickF false (~~~s) (~~~s'))
+  | .maxF => ~~~(pickF true (~~~s) (~~~s'))
 
 /-- 2ª palavra da fusão. -/
-@[inline] def mrgC (op : Op) (_s c _s' c' : UInt64) : UInt64 := match op with
-  | .count | .sumF | .sumI => c + c'
+@[inline] def mrgC (_op : Op) (_s c _s' c' : UInt64) : UInt64 := c + c'
 
 def add (op : Op) (p : St) (x : UInt64) : St := (op.addS p.1 p.2 x, op.addC p.1 p.2 x)
 def mrg (op : Op) (p q : St) : St := (op.mrgS p.1 p.2 q.1 q.2, op.mrgC p.1 p.2 q.1 q.2)
@@ -158,8 +183,8 @@ theorem blocks_eq_run (op : Op) (h0 : ∀ p, op.mrg p (0, 0) = p)
 /-- A 2ª palavra conta os não nulos. -/
 theorem blocks_snd (op : Op) (l : List (Option UInt64 × Nat)) :
     (op.blocks l).2 = UInt64.ofNat (l.filter fun e => e.1.isSome).length := by
-  have hc : ∀ p x, (op.add p x).2 = p.2 + 1 := by intro p x; cases op <;> rfl
-  have hm : ∀ p q, (op.mrg p q).2 = p.2 + q.2 := by intro p q; cases op <;> rfl
+  have hc : ∀ p x, (op.add p x).2 = p.2 + 1 := by intro p x; rfl
+  have hm : ∀ p q, (op.mrg p q).2 = p.2 + q.2 := by intro p q; rfl
   have hO : ∀ p e, (op.addO p e).2 = p.2 + UInt64.ofNat (if e.1.isSome then 1 else 0) := by
     intro p e; unfold addO; cases e.1 <;> simp [hc]
   have hs : ∀ s e, (op.fin (op.step s e)).2 = (op.fin s).2 + UInt64.ofNat (if e.1.isSome then 1 else 0) := by
