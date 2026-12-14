@@ -27,6 +27,7 @@ First public version.
 - Reading dictionary-encoded Parquet columns decodes eight values at a time, with a proof that the result is the same as one by one (`bpRun_eq`). On one thread, reading a month of NYC taxi trips takes about 15% less time. ([#63](https://github.com/lhcnetop/tabulean/pull/63))
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - `parquet_schema%` reads a file's schema at compile time.
+- With parallel reading, the pages of a Parquet text column are decoded in parallel instead of one after the other. On 16 threads, reading ten columns of a month of NYC taxi trips takes about 20% less time. ([#65](https://github.com/lhcnetop/tabulean/pull/65))
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
 - Expressions in `select`, `withColumns` and `filterE` are computed one column at a time, with a typed loop for each operation, instead of one row at a time. About 10 to 100 times faster on 3 million rows, with the same theorems. `filterE` takes an optional number of threads. ([#64](https://github.com/lhcnetop/tabulean/pull/64))
