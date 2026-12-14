@@ -196,9 +196,28 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
+passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
+def testaPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  let key : Fin n → UInt64 := fun i => UInt64.ofNat (mistura i.val m 11) * 0x9E3779B97F4A7C15
+  let valid : Fin n → Bool := fun i => !nulos || i.val % 7 != 3
+  let vx : Fin n → UInt64 := fun i => (Float.ofNat (mistura i.val 1000 5) / 7).toBits
+  for (nome, op) in [("sumF", GAgg.Op.sumF), ("sumI", .sumI), ("extU", .extU true), ("count", .count)] do
+    let bs : Array GAgg.Tbl := (Array.range (nBlocks n)).map fun b =>
+      let hi := USize.ofNat (min ((b + 1) * blockSize) n)
+      if h : hi.toNat ≤ n then GAgg.aggBlock op key valid (fun i => i.val % 5 != 0) vx (USize.ofNat (b * blockSize)) hi h else default
+    let (ng, acc) := GAgg.mergeAll op bs
+    for P in [1, 2, 3, 16, 256] do
+      confere p s!"partes {nome} n={n} m={m} nulos={nulos} P={P}" <| match GAgg.mergeParts op bs P n with
+        | none => false
+        | some (ng', acc') => ng' == ng && (List.range (ng * 5)).all fun w => Raw.rd64 acc (USize.ofNat w) == Raw.rd64 acc' (USize.ofNat w)
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
+  for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
+    testaPartes p n m true
+    testaPartes p n m false
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 20), (400, 12), (600, 900)] do
       testaUnique p t n m true
@@ -275,6 +294,21 @@ def benchAgg (n m : Nat) : IO Unit := do
     mede s!"max int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).max .nil) T)
     mede s!"max float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).max .nil) T)
 
+/-- `group_by` com duas chaves e com texto. -/
+def benchChaves (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("a", .int64), ("b", .int64), ("s", .utf8), ("u", .utf8), ("w", .int64), ("f", .float64)] :=
+      ⟨n, .cons "a" (coluna .int64 n 265 11 false h) (.cons "b" (Column.ofFnDense n (fun i => Int64.ofNat (mistura i.val 7 13)) h)
+        (.cons "s" (coluna .utf8 n 265 3 true h) (.cons "u" (coluna .utf8 n (n / 8) 4 false h) (.cons "w" (coluna .int64 n (n / 8) 6 false h)
+          (.cons "f" (coluna .float64 n 1000 5 true h) .nil))))), h⟩
+    let as : Aggs _ [("x", .float64)] := .cons "x" (col "f" : Expr _ .float64).sum .nil
+    let m := s!"{n} linhas"
+    mede s!"a,b {m}" none (fun T _ => (d.groupBy ["a", "b"]).agg as T)
+    mede s!"a,s {m}" none (fun T _ => (d.groupBy ["a", "s"]).agg as T)
+    mede s!"s {m}" none (fun T _ => (d.groupBy ["s"]).agg as T)
+    mede s!"u {m}" none (fun T _ => (d.groupBy ["u"]).agg as T)
+    mede s!"w,b {m}" none (fun T _ => (d.groupBy ["w", "b"]).agg as T)
+
 def bench (n : Nat) : IO Unit := do
   for t in [DType.int64, .utf8] do
     benchUnique t 10000 1000 true
@@ -288,7 +322,8 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | "--bench-agg" :: rest =>
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
-    for m in [265, n / 8] do benchAgg n m
+    for m in [265, 20000, n / 8, n / 2] do benchAgg n m
     return 0
+  | "--bench-chaves" :: rest => benchChaves ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes

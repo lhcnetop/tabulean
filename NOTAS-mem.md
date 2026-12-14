@@ -255,10 +255,9 @@ Mesma medição provisória da seção anterior, em ms:
 | valueCounts, `utf8` | 1 milhão | 265 | — | 114 | 112 |
 | valueCounts, `utf8` | 1 milhão | 250 mil | — | 814 | 939 |
 
-`valueCounts` com muitos valores distintos quase não escala: é o `groupAgg` com muitos grupos.
-Suspeito: em `Hash.mix` (`Compute/GroupBy.lean`) as duas metades da constante terminam em `01`, e o
-xor final cancela os bits baixos, que são os que escolhem a posição na tabela. `Chain.mix` evita
-isso com uma segunda multiplicação. Falta medir o efeito em `groupAgg`.
+`valueCounts` com muitos valores distintos escala pouco: é o `groupAgg` com muitos grupos (ver
+"Muitos grupos no `groupAgg`"). A suspeita anterior, os bits baixos de `Hash.mix`, não se confirmou:
+com a segunda multiplicação o tempo não muda além do ruído.
 
 ## Soma de inteiros no `groupAgg` (provado)
 
@@ -302,6 +301,35 @@ Mesma medição provisória da seção anterior, em ms:
 | `max` de `float64` (com nulos) | 265 | 113 | 8,6 | 1,1 |
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
 | `max` de `float64` (com nulos) | 125 mil | 242 | 55 | 33 |
+
+## Muitos grupos no `groupAgg` (provado)
+
+Com muitos grupos, o que não escalava era fundir em série as tabelas dos blocos. Agora, quando elas
+somam pelo menos 65536 grupos e há mais de uma tarefa, `mergeParts` divide as chaves: a tarefa `t`
+percorre todos os blocos, em ordem, e funde só as chaves da parte `t`. Os blocos e a ordem deles não
+mudam, então as somas de `float64` saem com os mesmos bits.
+
+No fim as partes são reunidas na ordem da 1ª linha de cada grupo. Essa ordem é calculada por um
+código sem prova (`order`), e `gather` confere que as primeiras linhas crescem. Basta
+(`mergeParts_spec`, em `Proof/PartMerge.lean`): são tantos grupos quantos os da especificação, todos
+dela, em ordem estrita. Se a conferência falhasse, valeria a fusão em série. `build_spec` não mudou
+de enunciado.
+
+Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; melhor de 7; `execucao
+--bench-agg`). 1 milhão de linhas, chave `int64`, `sum` de `float64` com nulos, em ms:
+
+| grupos | 1 thread, antes | 1 thread | 16 threads, antes | 16 threads |
+|---:|---:|---:|---:|---:|
+| 265 | 8,3 | 8,4 | 1,1 | 1,2 |
+| 20 mil | 20 | 20 | 8,3 | 7,7 |
+| 125 mil | 46 | 46 | 32 | 22 |
+| 499 mil | 107 | 101 | 92 | 67 |
+
+Com 125 mil grupos e 16 threads, o kernel leva cerca de 13 ms no protótipo. O resto é montar as
+colunas de saída, ainda em série.
+
+Dividir as linhas (cada tarefa relê tudo e agrupa só a sua parte) foi testado e rejeitado: com 265
+grupos passa de 9 para 21 ms.
 
 ## Dívidas de prova
 
