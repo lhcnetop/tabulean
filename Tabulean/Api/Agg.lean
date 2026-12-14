@@ -1,4 +1,5 @@
 import Tabulean.Api.AggFast
+import Tabulean.Api.AggWhole
 import Tabulean.Api.GroupChain
 import Tabulean.Api.GroupCode
 
@@ -10,6 +11,8 @@ import Tabulean.Api.GroupCode
   kernel paralelo `groupAgg`, pela coluna-chave, se for uma só e de largura fixa, ou pelo número de
   grupo de cada linha (`Cols.gidCol`), se forem várias ou texto;
 * o resto (`std`, `n_unique`, …): grupos por `Std.HashMap`, em série.
+
+`DataFrame.agg`, sem `group_by`, reduz cada coluna em blocos (`Api/AggWhole.lean`).
 
 `unique` acha a 1ª ocorrência de cada linha por hash, em paralelo (`firstRows`), e `toRows_unique`
 continua valendo. `valueCounts` é um `group_by` com `len` (`toRows_valueCounts`). -/
@@ -33,14 +36,24 @@ variable {σ : Schema}
 def groupBy {κ : Schema} (df : DataFrame σ) (ks : List String) [P : Project σ ks κ] : GroupBy σ κ :=
   ⟨df, P.row, P.cols df.cols, fun i => P.row_cols df.cols i⟩
 
-/-- Agregação global (uma linha): `df.select(pl.col(..).sum(), ...)`. -/
-def agg {α : Schema} (df : DataFrame σ) (as : Aggs σ α) : DataFrame α :=
-  ofRows α [as.eval df.toRows.zipIdx]
+/-- Agregação global (uma linha): `df.select(pl.col(..).sum(), ...)`. `threads` é o número de
+tarefas; o resultado não depende dele (`toRows_agg'`). -/
+def agg {α : Schema} (df : DataFrame σ) (as : Aggs σ α) (threads : Nat := 16) : DataFrame α :=
+  if hn : df.nrows < 2 ^ 31 then
+    -- abaixo disto, uma tarefa só
+    ⟨1, (as.whole df hn (if df.nrows < 65536 then 1 else threads) []).1, Nat.lt_of_lt_of_le (by decide) USize.le_size⟩
+  else ofRows α [as.eval df.toRows.zipIdx]
 
-theorem toRows_agg' {α : Schema} (df : DataFrame σ) (as : Aggs σ α) :
-    (df.agg as).toRows = [(as.eval df.toRows.zipIdx).canon] := by
-  rw [agg, toRows_ofRows _ _ (maxRows_of_small (n := [as.eval df.toRows.zipIdx].length) (by simp only [List.length_singleton]; frame_small))]
-  rfl
+/-- **Especificação de `agg`**, com qualquer número de tarefas. -/
+theorem toRows_agg' {α : Schema} (df : DataFrame σ) (as : Aggs σ α) (threads : Nat := 16) :
+    (df.agg as threads).toRows = [(as.eval df.toRows.zipIdx).canon] := by
+  unfold agg
+  split
+  · rename_i hn
+    rw [Row.canon_id]
+    exact congrArg (fun r => [r]) (as.whole df hn (if df.nrows < 65536 then 1 else threads) []).2
+  · rw [toRows_ofRows _ _ (maxRows_of_small (n := [as.eval df.toRows.zipIdx].length) (by simp only [List.length_singleton]; frame_small))]
+    rfl
 
 end DataFrame
 

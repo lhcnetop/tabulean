@@ -1,5 +1,6 @@
 import Tabulean.Api.Verbs
 import Tabulean.Compute.GroupOp
+import Tabulean.Compute.IntFloat
 import Tabulean.Proof.GroupOp
 
 /-! # Agregações e agrupamento em listas (especificação)
@@ -84,11 +85,26 @@ def sumPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → t.Val
   | .int32, _, vs => sumI32 (vs.map (·.1))
   | _, _, vs => sumVals (vs.map (·.1))
 
+def meanI64 (vs : List (Option Int64)) : Option Float := meanVals (t := .int64) vs
+def meanI32 (vs : List (Option Int32)) : Option Float := meanVals (t := .int32) vs
+def stdF64 (vs : List (Option Float)) : Option Float := stdVals (t := .float64) vs
+def stdI64 (vs : List (Option Int64)) : Option Float := stdVals (t := .int64) vs
+def stdI32 (vs : List (Option Int32)) : Option Float := stdVals (t := .int32) vs
+
+/-- Desvio padrão amostral: `stdVals`, com as instâncias da biblioteca nos tipos dela. -/
+def stdPos : (t : DType) → [NumT t] → List (Option t.Val) → Option Float
+  | .float64, _, vs => stdF64 vs
+  | .int64, _, vs => stdI64 vs
+  | .int32, _, vs => stdI32 vs
+  | _, _, vs => stdVals vs
+
 /-- Média: soma em blocos / contagem para `float64`; para os demais, soma em `Float`. -/
 def meanPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → Option Float
   | .float64, _, vs =>
     let k := (nonNull (vs.map (·.1))).length
     if k = 0 then none else some (blockSumF vs / k.toFloat)
+  | .int64, _, vs => meanI64 (vs.map (·.1))
+  | .int32, _, vs => meanI32 (vs.map (·.1))
   | _, _, vs => meanVals (vs.map (·.1))
 
 /-! ### Agregações que o kernel `groupAgg` calcula
@@ -450,6 +466,96 @@ def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun 
         congr 1; funext m x; exact (DType.floatLtMax_eq m x).symm }
   | _, _ => none
 
+/-! ### `mean` de inteiros e `std` numa coluna inteira
+
+Não são do kernel: a definição soma em sequência. `Direct f` calcula `f` de uma coluna com um laço
+sobre o buffer, sem montar a lista. -/
+
+/-- Cálculo de `f` sobre todas as linhas de uma coluna. -/
+structure Direct {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) where
+  run : {n : Nat} → Column t n → Option u.Val
+  ok : ∀ {n : Nat} (c : Column t n), run c = f ((List.finRange n).map fun i => (c.get i, i.val))
+
+/-- Dobra dos valores não nulos de uma coluna, em ordem. -/
+@[inline] def foldVals {t : DType} {n : Nat} {β : Type} (c : Column t n) (g : β → t.Val → β) (a : β) : β :=
+  match c.valid with
+  | none => foldR (fun a i => g a (t.load c.data i)) 0 n a
+  | some b => foldR (fun a i => if b.get i then g a (t.load c.data i) else a) 0 n a
+
+theorem foldVals_eq {t : DType} {n : Nat} {β : Type} (c : Column t n) (g : β → t.Val → β) (a : β) :
+    foldVals c g a = (nonNull (((List.finRange n).map fun i => (c.get i, i.val)).map (·.1))).foldl g a := by
+  have key : foldVals c g a = (List.finRange n).foldl (fun a i => match c.get i with | some x => g a x | none => a) a := by
+    obtain ⟨d, v⟩ := c
+    unfold foldVals
+    cases v with
+    | none => simp only; rw [foldR_full]; rfl
+    | some b =>
+      simp only; rw [foldR_full]
+      congr 1; funext a i; simp only [Column.get]; cases b.get i <;> rfl
+  rw [key, List.map_map, nonNull]
+  clear key
+  generalize List.finRange n = l
+  induction l generalizing a with
+  | nil => rfl
+  | cons i l ih =>
+    rw [List.foldl_cons, ih, List.map_cons, List.filterMap_cons]
+    simp only [Function.comp, id]
+    cases c.get i <;> rfl
+
+theorem foldl_succ {α : Type} (l : List α) (k : Nat) : l.foldl (fun k _ => k + 1) k = k + l.length := by
+  induction l generalizing k with
+  | nil => rfl
+  | cons _ l ih => rw [List.foldl_cons, ih, List.length_cons]; omega
+
+@[inline] def meanCol {t : DType} {n : Nat} (tf : t.Val → Float) (c : Column t n) : Option Float :=
+  let k := foldVals c (fun k _ => k + 1) (0 : Nat)
+  if k = 0 then none else some (foldVals c (fun a x => a + tf x) 0 / k.toFloat)
+
+theorem meanCol_eq {t : DType} [NumT t] {n : Nat} (c : Column t n) :
+    meanCol NumT.toFloat c = meanVals (((List.finRange n).map fun i => (c.get i, i.val)).map (·.1)) := by
+  unfold meanCol meanVals
+  simp only [foldVals_eq, foldl_succ, Nat.zero_add]
+  generalize nonNull (((List.finRange n).map fun i => (c.get i, i.val)).map (·.1)) = xs
+  cases xs <;> simp
+
+@[inline] def stdCol {t : DType} {n : Nat} (tf : t.Val → Float) (c : Column t n) : Option Float :=
+  let k := foldVals c (fun k _ => k + 1) (0 : Nat)
+  if k < 2 then none else
+    let m := foldVals c (fun a x => a + tf x) 0 / k.toFloat
+    some (Float.sqrt (foldVals c (fun a x => let d := tf x - m; a + d * d) 0 / (k - 1).toFloat))
+
+theorem stdCol_eq {t : DType} [NumT t] {n : Nat} (c : Column t n) :
+    stdCol NumT.toFloat c = stdVals (((List.finRange n).map fun i => (c.get i, i.val)).map (·.1)) := by
+  unfold stdCol stdVals
+  simp only [foldVals_eq, foldl_succ, Nat.zero_add, List.length_map, List.foldl_map]
+
+/-! Uma definição por tipo, fora do `match`, para valerem as instâncias da biblioteca. -/
+
+theorem toFloat_i64 : f64OfI64 = NumT.toFloat (t := .int64) := funext f64OfI64_eq
+theorem toFloat_i32 : (fun x : Int32 => f64OfI64 x.toInt64) = NumT.toFloat (t := .int32) := funext f64OfI32_eq
+
+def Direct.meanI64 : Direct (t := .int64) (u := .float64) (fun vs => Tabulean.meanI64 (vs.map (·.1))) :=
+  ⟨fun c => meanCol f64OfI64 c, fun c => by rw [toFloat_i64]; exact meanCol_eq c⟩
+def Direct.meanI32 : Direct (t := .int32) (u := .float64) (fun vs => Tabulean.meanI32 (vs.map (·.1))) :=
+  ⟨fun c => meanCol (fun x : Int32 => f64OfI64 x.toInt64) c, fun c => by rw [toFloat_i32]; exact meanCol_eq c⟩
+def Direct.stdF64 : Direct (t := .float64) (u := .float64) (fun vs => Tabulean.stdF64 (vs.map (·.1))) :=
+  ⟨fun c => stdCol NumT.toFloat c, fun c => stdCol_eq c⟩
+def Direct.stdI64 : Direct (t := .int64) (u := .float64) (fun vs => Tabulean.stdI64 (vs.map (·.1))) :=
+  ⟨fun c => stdCol f64OfI64 c, fun c => by rw [toFloat_i64]; exact stdCol_eq c⟩
+def Direct.stdI32 : Direct (t := .int32) (u := .float64) (fun vs => Tabulean.stdI32 (vs.map (·.1))) :=
+  ⟨fun c => stdCol (fun x : Int32 => f64OfI64 x.toInt64) c, fun c => by rw [toFloat_i32]; exact stdCol_eq c⟩
+
+def Direct.mean : (t : DType) → [NumT t] → Option (Direct (t := t) (u := .float64) (meanPos t))
+  | .int64, _ => some Direct.meanI64
+  | .int32, _ => some Direct.meanI32
+  | _, _ => none
+
+def Direct.std : (t : DType) → [NumT t] → Option (Direct (t := t) (u := .float64) (fun vs => stdPos t (vs.map (·.1))))
+  | .float64, _ => some Direct.stdF64
+  | .int64, _ => some Direct.stdI64
+  | .int32, _ => some Direct.stdI32
+  | _, _ => none
+
 /-- Agregação: reduz os valores de `e` num grupo. -/
 structure AggExpr (σ : Schema) (u : DType) where
   name : String
@@ -458,6 +564,8 @@ structure AggExpr (σ : Schema) (u : DType) where
   f : List (Option t.Val × Nat) → Option u.Val
   /-- Como obtê-la do kernel `groupAgg`, se der (`none`: calculada linha a linha). -/
   kern : Option (Kern f) := none
+  /-- Como calculá-la direto de uma coluna inteira, se não for do kernel. -/
+  direct : Option (Direct f) := none
 
 namespace AggExpr
 variable {σ : Schema} {u : DType}
@@ -478,8 +586,8 @@ namespace Expr
 variable {σ : Schema} {t : DType}
 
 def sum [NumT t] (e : Expr σ t) : AggExpr σ t := { name := "sum", e, f := fun vs => some (sumPos t vs), kern := Kern.sum t }
-def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "mean", e, f := meanPos t, kern := Kern.mean t }
-def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "std", e, f := fun vs => stdVals (vs.map (·.1)) }
+def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "mean", e, f := meanPos t, kern := Kern.mean t, direct := Direct.mean t }
+def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "std", e, f := fun vs => stdPos t (vs.map (·.1)), direct := Direct.std t }
 def min [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t }
 def max [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "max", e, f := fun vs => maxVals (vs.map (·.1)), kern := Kern.max t }
 /-- Número de valores não nulos. -/
