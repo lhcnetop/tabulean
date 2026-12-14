@@ -56,6 +56,7 @@ First public version.
 - Snappy: decompressing what Tabulean compressed gives the original bytes, for blocks of up to 2 GiB (`decompress_compress`). Files compressed by other tools are only tested. ([#47](https://github.com/lhcnetop/tabulean/pull/47))
 - The same Parquet round trip now also covers files written with Snappy (`read_write_codec`), still with no dictionary. ([#49](https://github.com/lhcnetop/tabulean/pull/49))
 - Dictionary indexes written to Parquet are read back unchanged (`indices_hybrid`). The dictionary itself is not proved yet. ([#50](https://github.com/lhcnetop/tabulean/pull/50))
+- The dictionary the Parquet writer builds for a fixed-width column holds the value of every non-null row (`dictFixed_spec`), and a page written with it decodes to those rows (`decodeInto_dict`). Whole files with a dictionary are still only tested. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
 
 ### Tested only
 
