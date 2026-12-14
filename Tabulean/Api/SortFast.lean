@@ -1,6 +1,7 @@
 import Tabulean.Api.Expr
 import Tabulean.Compute.Par
 import Tabulean.Compute.SortText
+import Tabulean.Compute.TextCmp
 
 /-! # `sort` por radix, com o resultado conferido
 
@@ -184,6 +185,59 @@ theorem cmp_eq (k : SortCol n) (i j : Fin n) :
   | none => cases t <;> exact h1 _ s
   | some v => cases t <;> exact h2 _ s v
 
+/-- O texto da chave pode ser comparado pelos bytes? (`true` nos outros tipos.) Percorre a coluna toda. -/
+def clean (k : SortCol n) : Bool :=
+  match k.t, k.col.data with
+  | .utf8, s => StrBuf.clean s
+  | _, _ => true
+
+/-- `cmpAt` de textos, sem criar as `String`. -/
+@[inline] def cmpText (s : StrBuf n) (valid : Fin n → Bool) (descending nullsLast : Bool) (i j : Fin n) : Ordering :=
+  if valid i then
+    if valid j then (if descending then s.cmpRow s j i else s.cmpRow s i j)
+    else if nullsLast then .lt else .gt
+  else if valid j then (if nullsLast then .gt else .lt) else .eq
+
+theorem cmpText_eq {s : StrBuf n} (hs : s.clean = true) (valid : Fin n → Bool) (d l : Bool) (i j : Fin n) :
+    cmpText s valid d l i j = cmpAt .utf8 s valid d l i j := by
+  have key : ∀ x y : String, compare x y = if decide (x < y) then .lt else if decide (y < x) then .gt else .eq := by
+    intro x y
+    cases h : compare x y with
+    | lt => rw [Std.compare_eq_lt] at h; simp [h]
+    | gt => rw [Std.compare_eq_gt] at h; simp [h, Std.not_lt.mpr (Std.le_of_lt h)]
+    | eq => rw [Std.compare_eq_iff_eq] at h; subst h; simp [Std.lt_irrefl]
+  unfold cmpText cmpAt
+  rw [StrBuf.cmpRow_eq hs hs, StrBuf.cmpRow_eq hs hs, key, key]
+  cases d <;> rfl
+
+/-- `withCmp`, com o texto comparado pelos bytes se `cl`. -/
+@[inline] def withCmpT {β : Type} (k : SortCol n) (cl : Bool) (f : (Fin n → Fin n → Ordering) → β) : β :=
+  if cl then
+    let d := k.descending
+    let l := k.nullsLast
+    match k.t, k.col.data, k.col.valid with
+    | .utf8, s, none => f fun i j => cmpText s (fun _ => true) d l i j
+    | .utf8, s, some v => f fun i j => cmpText s (fun i => v.get i) d l i j
+    | _, _, _ => k.withCmp f
+  else k.withCmp f
+
+theorem withCmpT_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = true → k.clean = true) (f : (Fin n → Fin n → Ordering) → β) :
+    k.withCmpT cl f = f k.cmp := by
+  cases cl with
+  | false => exact k.withCmp_eq f
+  | true =>
+    replace h := h rfl
+    rw [← k.withCmp_eq f]
+    obtain ⟨⟨s, v⟩, d, l⟩ := k
+    rename_i t
+    cases t with
+    | utf8 =>
+      have e := cmpText_eq (s := s) h
+      cases v with
+      | none => exact congrArg f (funext fun i => funext fun j => e _ d l i j)
+      | some v => exact congrArg f (funext fun i => funext fun j => e _ d l i j)
+    | _ => rfl
+
 end SortCol
 
 /-- Comparação lexicográfica por várias chaves. -/
@@ -239,24 +293,25 @@ theorem allFrom_spec (p : Fin n → Bool) (hi k : Nat) (h : allFrom p hi k = tru
     some (Bitmap.ofFn m (fun j => tied tie j && c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) == .eq) hm)
   else none
 
-/-- Confere um trecho de `m` pares consecutivos a partir de `lo`, uma chave por vez. -/
-def checkRange (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) :
-    List (SortCol n) → Option (Bitmap m) → Bool
-  | [], _ => false
-  | [k], tie => k.withCmp (lastKey perm h0 lo m tie)
-  | k :: k' :: ks, tie => match k.withCmp (midKey perm h0 lo m hm tie) with
+/-- Confere um trecho de `m` pares consecutivos a partir de `lo`, uma chave por vez. Com `cl`, os textos
+são comparados pelos bytes. -/
+def checkRange {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) :
+    (ks : List (SortCol n)) → Option (Bitmap m) → (hcl : cl = true → ∀ k ∈ ks, k.clean = true) → Bool
+  | [], _, _ => false
+  | [k], tie, _ => k.withCmpT cl (lastKey perm h0 lo m tie)
+  | k :: k' :: ks, tie, hcl => match k.withCmpT cl (midKey perm h0 lo m hm tie) with
     | none => false
-    | some b => checkRange perm h0 lo m hm (k' :: ks) (some b)
+    | some b => checkRange perm h0 lo m hm (k' :: ks) (some b) fun h k hk => hcl h k (List.mem_cons_of_mem _ hk)
 
-theorem checkRange_spec (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) (ks : List (SortCol n))
-    (tie : Option (Bitmap m)) (h : checkRange perm h0 lo m hm ks tie = true) (j : Fin m) (hj : tied tie j = true) :
+theorem checkRange_spec {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) (ks : List (SortCol n))
+    (tie : Option (Bitmap m)) {hcl : cl = true → ∀ k ∈ ks, k.clean = true} (h : checkRange perm h0 lo m hm ks tie hcl = true) (j : Fin m) (hj : tied tie j = true) :
     before (lexCmp (ks.map (·.cmp))) (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) = true := by
   induction ks generalizing tie with
   | nil => cases h
   | cons k ks ih =>
     cases ks with
     | nil =>
-      rw [checkRange, SortCol.withCmp_eq] at h
+      rw [checkRange, SortCol.withCmpT_eq _ _ fun e => hcl e k List.mem_cons_self] at h
       have h1 : before k.cmp (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) = true := by
         cases tie with
         | none => exact allFrom_spec _ m 0 h j (Nat.zero_le _) j.isLt
@@ -270,7 +325,7 @@ theorem checkRange_spec (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8
       · left; rw [h1]
       · right; rw [h1]; exact ⟨rfl, h2⟩
     | cons k' ks =>
-      rw [checkRange, SortCol.withCmp_eq] at h
+      rw [checkRange, SortCol.withCmpT_eq _ _ fun e => hcl e k List.mem_cons_self] at h
       unfold midKey at h
       split at h
       · cases h
@@ -319,8 +374,11 @@ theorem allT_spec (n T : Nat) (r : Nat → Nat → Bool) (h : allT n T r = true)
 /-- Cada linha da permutação está estritamente antes da seguinte? Conferido por `T` tarefas. -/
 def checkPerm (ks : List (SortCol n)) (perm : ByteArray) (T : Nat) : Bool :=
   if h0 : 0 < n then
+    let cl := ks.all (·.clean)
     allT (n - 1) T fun lo hi =>
-      if hm : (hi - lo) * 8 < USize.size then checkRange perm h0 lo (hi - lo) hm ks none else false
+      if hm : (hi - lo) * 8 < USize.size then
+        checkRange (cl := cl) perm h0 lo (hi - lo) hm ks none (fun h => List.all_eq_true.mp h)
+      else false
   else true
 
 /-- **Permutação conferida é a do merge sort.** Nada se supõe sobre `perm`. -/
