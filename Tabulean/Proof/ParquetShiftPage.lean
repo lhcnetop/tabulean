@@ -308,8 +308,9 @@ theorem boolBits_fits {enc pres vs ve : Nat} {vb : ByteArray} {bits : ByteArray 
       · cases h
   · cases h
 
-/-- Os valores de uma página, depois dos níveis: a parte de `decodeInto` que escreve em `vals`. -/
-def decodeVals (t : DType) (dict : Option Dict) (enc nv : Nat) (pv : ByteArray) (pres : Nat) (vb : ByteArray) (vs ve row : Nat)
+/-- Os valores de uma página, depois dos níveis: a parte de `decodeInto` que escreve em `vals`, já com PLAIN ou
+dicionário. -/
+def decodeValsAt (t : DType) (dict : Option Dict) (enc nv : Nat) (pv : ByteArray) (pres : Nat) (vb : ByteArray) (vs ve row : Nat)
     (stVals : ByteArray) : Except String ByteArray := do
   let dense := pres == nv
   match t with
@@ -335,6 +336,12 @@ def decodeVals (t : DType) (dict : Option Dict) (enc nv : Nat) (pv : ByteArray) 
         let idx ← IO.K.indices vb (vs + 1) ve bw pres
         IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv stVals (row * w).toUSize 0 0 nv.toUSize nv
     | e => throw s!"encoding de valores não suportada: {e}"
+
+/-- O mesmo, a partir da encoding que está no arquivo. -/
+def decodeVals (t : DType) (dict : Option Dict) (enc nv : Nat) (pv : ByteArray) (pres : Nat) (vb : ByteArray) (vs ve row : Nat)
+    (stVals : ByteArray) : Except String ByteArray := do
+  let v ← asPlain t enc pres vb vs ve
+  decodeValsAt t dict v.1 nv pv pres v.2.1 v.2.2.1 v.2.2.2 row stVals
 
 /-- Os níveis de uma página. -/
 def pageLevels (optional : Bool) (pb : PageBuf) (nv : Nat) : Except String (ByteArray × Nat) :=
@@ -371,7 +378,7 @@ theorem decodeInto_eq (t : DType) (optional : Bool) (dict : Option Dict) (pg : P
     rw [← wide l]
     obtain ⟨pv, pres⟩ := l
     unfold pageLevels at hl
-    unfold decodeVals boolBits
+    unfold decodeVals decodeValsAt boolBits
     cases optional
     all_goals
       simp only [↓reduceIte, Bool.false_eq_true] at hl ⊢
@@ -411,15 +418,15 @@ theorem size_expandBits (src : ByteArray) (s : USize) (pv : ByteArray) (n : USiz
       · rw [ih]
     · rfl
 
-theorem decodeVals_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc nv pres vs ve n m R r : Nat} {pv vb S S' s : ByteArray}
+theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc nv pres vs ve n m R r : Nat} {pv vb S S' s : ByteArray}
     (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hp : pres ≤ nv) (h1 : R + nv ≤ n) (h2 : r + nv ≤ m)
     (hS : VSize t S n) (hs : VSize t s m) (bS : Blank t S R) (bs : Blank t s r)
-    (h : decodeVals t dict enc nv pv pres vb vs ve R S = .ok S') :
-    ∃ s', decodeVals t dict enc nv pv pres vb vs ve r s = .ok s' ∧ PageEq t n m R r nv S S' s s' := by
+    (h : decodeValsAt t dict enc nv pv pres vb vs ve R S = .ok S') :
+    ∃ s', decodeValsAt t dict enc nv pv pres vb vs ve r s = .ok s' ∧ PageEq t n m R r nv S S' s s' := by
   have hU := usize_big
   by_cases hb : t = .bool
   · subst hb
-    unfold decodeVals at h ⊢
+    unfold decodeValsAt at h ⊢
     dsimp only at h ⊢
     cases hbb : boolBits enc pres vb vs ve with
     | error e => rw [hbb] at h; cases h
@@ -447,7 +454,7 @@ theorem decodeVals_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc
     have rS : Room (width t) S := ⟨by omega, fun h4 => by rw [eS, h4]; omega⟩
     have rs : Room (width t) s := ⟨by omega, fun h4 => by rw [es, h4]; omega⟩
     have nvU : nv.toUSize.toNat = nv := toUSize_toNat (by omega)
-    have eqn : ∀ (row : Nat) (st : ByteArray), decodeVals t dict enc nv pv pres vb vs ve row st = (do
+    have eqn : ∀ (row : Nat) (st : ByteArray), decodeValsAt t dict enc nv pv pres vb vs ve row st = (do
         let w := width t
         if w == 0 then throw "tipo não suportado"
         match enc with
@@ -522,5 +529,17 @@ theorem decodeVals_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc
       | none => cases h
       | some d => exact dic d h
     · cases h
+
+theorem decodeVals_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc nv pres vs ve n m R r : Nat} {pv vb S S' s : ByteArray}
+    (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hp : pres ≤ nv) (h1 : R + nv ≤ n) (h2 : r + nv ≤ m)
+    (hS : VSize t S n) (hs : VSize t s m) (bS : Blank t S R) (bs : Blank t s r)
+    (h : decodeVals t dict enc nv pv pres vb vs ve R S = .ok S') :
+    ∃ s', decodeVals t dict enc nv pv pres vb vs ve r s = .ok s' ∧ PageEq t n m R r nv S S' s s' := by
+  unfold decodeVals at h ⊢
+  cases ha : asPlain t enc pres vb vs ve with
+  | error e => rw [ha] at h; cases h
+  | ok v =>
+    rw [ha] at h
+    exact decodeValsAt_pair ht hn hm hp h1 h2 hS hs bS bs h
 
 end Tabulean.Parquet
