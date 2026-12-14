@@ -11,7 +11,7 @@
 
 Tabulean is a dataframe library written entirely in Lean 4, with no FFI and no C. The schema is part of the type, so a missing column is a compile error. Columns use the Apache Arrow memory layout, Parquet is read and written in pure Lean, and the API follows the style of polars.
 
-> **Status: version 0.1.0, early work.** The API is unstable, and most design notes are in Portuguese. First commit 2026-12-10, published 2026-12-13.
+> **Status: version 0.1.0, early work.** The API is unstable, and most design notes are in Portuguese. This page follows `main`, which has changes [made after 0.1.0](CHANGELOG.md#unreleased), such as writing Parquet in ZSTD. First commit 2026-12-10, published 2026-12-13.
 
 ```lean
 (df.filterE (col "fare_amount" >. 10.0 &&& col "passenger_count" >=. 2)).sort [desc (col "fare_amount")]
@@ -78,7 +78,7 @@ On Windows, keep the project in a folder with a short path: the build writes dee
 ## What is here
 
 - **Columns and dataframes.** `DataFrame σ` carries its schema in the type, so column names and types are checked at compile time. Buffers follow the Arrow layout (values, validity bitmap, string offsets).
-- **Parquet.** Reader and writer for flat tables, with Snappy, GZIP and ZSTD decompression written in Lean. There is no FFI and no C. `parquet_schema%` reads a file's schema at compile time, and `Parquet.readWhere` skips row groups that the footer statistics rule out.
+- **Parquet.** Reader and writer for flat tables. It reads Snappy, GZIP and ZSTD, and writes Snappy (the default), ZSTD or no compression. The codecs are written in Lean, with no FFI and no C. `parquet_schema%` reads a file's schema at compile time, and `Parquet.readWhere` skips row groups that the footer statistics rule out.
 - **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `topK`, `groupBy`/`agg`, `join`, `unique`, `concat`, `unpivot`, `dropNulls` and `withRowIndex`; text (`.str`) and date (`.dt`) expressions; windows, with or without `over` (`shift`, `diff`, `cumSum`, `rank`, `rollingMean`, `forwardFill` and others); and a small lazy plan with a proved optimizer.
 - **Parallel kernels.** Filter, aggregation, radix sort, hash group-by and hash join.
 
@@ -98,17 +98,19 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). Rolling windows look at exactly the last `w` rows of the group (`getElem?_rollList`). Each text and date function, and `round`, `isBetween`, `ceil`, `sign` and others, has a theorem that says what it computes (`eval_*`): `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean). Under the same assumption, a `scanParquet` plan gives the rows of reading everything first. See `ScanPlan.exec_spec` in [`Tabulean/Api/ScanSkip.lean`](Tabulean/Api/ScanSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
-- Parquet round trip: writing a dataframe and reading it back returns the same rows, for every column type, with or without nulls, with the default write options or any other, within size limits (for strings: valid UTF-8, less than 2 GiB per column and at most 512 MiB per page of rows). Strings read from any file are valid UTF-8 (`readBytes_wf`), and so are those of `ofRows` and `concat` (`dfWF_ofRows`, `dfWF_concat`). Copying rows, as `sort`, `filterE` and the joins do, keeps them valid (`dfWF_takeArr`, `colsWF_takeOpt`). See `read_write_all` in [`Tabulean/Proof/ParquetAll.lean`](Tabulean/Proof/ParquetAll.lean).
+- Parquet round trip: writing a dataframe and reading it back returns the same rows, for every column type, with or without nulls, with the default write options or any other, within size limits (for strings: valid UTF-8, less than 2 GiB per column and at most 512 MiB per page of rows). This covers Snappy, ZSTD and no compression. See `read_write_all` in [`Tabulean/Proof/ParquetAll.lean`](Tabulean/Proof/ParquetAll.lean).
+- Text stays well formed: strings read from any file and those of `ofRows` have valid offsets and valid UTF-8 (`readBytes_wf`, `dfWF_ofRows`), and every verb that returns a dataframe keeps them so, the `.str` functions and lazy plans over dataframes included (`dfWF_join`, `dfWF_agg`, `dfWF_run` and others). So the result can be written to Parquet and read back with up to 512 MiB of text per column (`read_write_wf`). Only an expression with a text kernel written by hand needs its own proof. See [`Tabulean/Proof/ParquetTextVerbs.lean`](Tabulean/Proof/ParquetTextVerbs.lean).
+- Concurrency, in a model with shared memory and any scheduler: task graphs of the shapes the library uses have no data race and always end with the one-thread result. That the code follows its graph, and the Lean runtime itself, are trusted, not proved. See [docs/concorrencia.md](docs/concorrencia.md) (in Portuguese).
 
 **Tested only**
-- Parquet files from other tools, including the `DELTA_BINARY_PACKED`, `DELTA_LENGTH_BYTE_ARRAY`, `DELTA_BYTE_ARRAY` and `BYTE_STREAM_SPLIT` encodings, and files written here when read by other tools; and the GZIP and ZSTD codecs: checked against pyarrow, with edge cases and fuzzing.
+- Parquet files from other tools, including the `DELTA_BINARY_PACKED`, `DELTA_LENGTH_BYTE_ARRAY`, `DELTA_BYTE_ARRAY` and `BYTE_STREAM_SPLIT` encodings, and files written here when read by other tools; and reading GZIP and ZSTD data compressed by other tools: checked against pyarrow, with edge cases and fuzzing.
 - `dt.truncate` by month, quarter and year.
 - That the results are those of polars, including how `round` treats halves and the Unicode tables of `toLowercase` and `toUppercase`: compared with polars 2.2.0.
 - The low-level radix sort `sortByFast`, the `topKF64` kernel (the API's `topK` does not use it), the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
 
-- **Many API operations are slower than polars.** These are times on 3 million rows with 16 threads, from the [full table](docs/desempenho.md) of 59 operations:
+- **Many API operations are slower than polars.** These are times of version 0.1.0 on 3 million rows with 16 threads, from the [full table](docs/desempenho.md) of 59 operations:
   - As fast or faster: `groupBy` with one integer key, `valueCounts`, `topK`, `concat`, `join` on two keys, writing Parquet, `cumSum` over groups, the `.dt` functions, and most `.str` functions, such as `contains`, `replaceAll`, `toLowercase` and `toUppercase`.
   - Up to twice as long: reading Parquet, `filterE` on numbers, `agg` on a whole dataframe, `sort` by a number, `crossJoin`, and `join` with a small table.
   - 2 to 4 times as long: `unique`, `groupBy` with two keys or a text key, `nUnique` and `quantile` per group, `withColumns` with simple arithmetic, `sort` by text, and most windows.
@@ -116,7 +118,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - **With one thread, the gap is often larger:** 10 to 17 times for simple arithmetic in `withColumns`, `abs`, `ceil`, text filters, `rank` over groups, and `quantile` and `median` per group. Computing expressions in parallel blocks also has a cost there: with `LEAN_NUM_THREADS=1`, simple arithmetic took 5% to 15% longer than in a single pass when that was measured. `(threads := 1)` avoids it.
 - **A few operations are far behind:** `shift` and `diff` without `over` take 13 and 17 ms, against 1 ms or less in polars. Rolling windows take time proportional to the window: with 16 threads, `rollingSum` is on par at 7 rows and 5 times slower at 100, and `rollingMax` is 6 times slower at 7 rows and 24 times at 100. With one thread, `rollingMax` over 100 rows is 190 times slower. `min` and `max` of `float32` on a whole dataframe are 9 times slower, and `semiJoin` on text with `nullsEqual` 8 times.
 - There are no regular expressions, CSV files or `pivot`. The [list of what is missing](docs/interfaces.md#o-que-falta-do-polars) is in Portuguese.
-- Nested columns, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
+- Nested columns, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing has no GZIP.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
 - The time zone of a Parquet timestamp is dropped, without a warning. The values stay in UTC, and so do `.dt.hour` and the other date expressions.
 - **Adding many columns at once to a wide dataframe may not compile:** the error is `failed to synthesize instance of type class Upsert`. With 19 columns, 4 new ones in one `withColumns` or `withWindows` are fine and 8 are not. Put `set_option synthInstance.maxSize 1000` before the definition, or split the call in two.
@@ -145,7 +147,7 @@ bash scripts/check.sh --sem-taxi        # what CI runs
 
 Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
 
-`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The table for this version is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
+`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The table for 0.1.0 is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 
