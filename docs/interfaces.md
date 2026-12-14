@@ -52,11 +52,11 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 
 | polars | Lean | Significado | Estado |
 |---|---|---|---|
-| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário é só **testado** (dia a dia, anos 1 a 4000) | simples (`eval_year`) |
+| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário está provado em `Api/Calendar.lean`: `civil_spec` e `civil_daysOf`, para qualquer ano | simples (`eval_year`) |
 | `.dt.hour()` | `e.dt.hour : Expr σ .int32` | `Timestamp.hour_spec`: instante = dia + hora + resto menor que 1 h, com hora de 0 a 23 | simples (`eval_hour`) |
 | `.dt.truncate("1h")` | `e.dt.truncate (.h 1) : Expr σ .timestamp` | `Timestamp.truncate_fixed`: o múltiplo da duração com `t' ≤ t < t' + len`. Vale de `us` a `w`; em `mo`, `q` e `y`, só **testado** | simples (`eval_truncate`) |
-| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2` | esqueleto |
-| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1` | esqueleto |
+| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2`; a data existe (`month_day_spec`) | simples (`eval_month`, `eval_day`) |
+| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | simples (`eval_weekday`) |
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 
@@ -71,9 +71,9 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 | `pl.col(x).sum().over("g")` | `(col "x").sum.over ["g"]`, e o mesmo para qualquer `AggExpr` | `AggExpr.evalAt_over`: o valor é `AggExpr.eval` do grupo, o mesmo do `group_by` | simples |
 | `.shift(n)` | `(col "x").shift (n : Int := 1)` | `getElem?_shiftList`: a posição `i` recebe a `i - n`, ou nulo | simples |
 | `.cum_sum()` | `(col "x").cumSum` | `getElem?_cumGo`: nulo onde a entrada é nula; senão, soma dos não nulos até `i` | simples |
-| `.rank(method, descending)` | `(col "x").rank (method : RankMethod) (descending := false) : WinExpr σ .int64` | nulo fica nulo; `.min` é 1 + quantos não nulos são menores, `max` é quantos são menores ou iguais, `dense` é 1 + quantos valores distintos são menores, `ordinal` desempata pela posição | esqueleto |
+| `.rank(method, descending)` | `(col "x").rank (method : RankMethod) (descending := false) : WinExpr σ .int64` | `rank_f`, com `rankSpec`: nulo fica nulo; `.min` é 1 + quantos não nulos são menores, `.max` é quantos são menores ou iguais, `.dense` é 1 + quantos valores distintos são menores, `.ordinal` desempata pela posição | simples, em `Api/Rank.lean` |
 
-No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage : WinExpr σ .float64`, para o tipo de saída não depender do argumento.
+No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
 ## Leitura preguiçosa, em `Api/Scan.lean`
 

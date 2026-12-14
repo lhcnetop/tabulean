@@ -102,13 +102,13 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 **Tested only**
 - The rest of the Parquet reader and writer (the default write options, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
-- The calendar behind `dt.year` and `Timestamp.datetime`, day by day from year 1 to 4000, and `dt.truncate` by month, quarter and year.
+- `dt.truncate` by month, quarter and year.
 - The low-level radix sort `sortByFast`, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
 
 - **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
-- `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, much slower.
+- `groupBy` uses the parallel kernel only with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other aggregations use single-threaded hash grouping, several times slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `sort` with a text key is a single-threaded merge sort, many times slower than with the other types. With the other types, only the check and the copy of the columns run in parallel.
 - Window expressions are single-threaded and not optimized.
