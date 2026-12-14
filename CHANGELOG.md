@@ -140,6 +140,9 @@ First public version.
 - The dictionary the Parquet writer builds for a fixed-width column holds the value of every non-null row (`dictFixed_spec`), and a page written with it decodes to those rows (`decodeInto_dict`). ([#51](https://github.com/lhcnetop/tabulean/pull/51))
 - The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#52](https://github.com/lhcnetop/tabulean/pull/52))
 - Reading a whole Parquet file gives the rows of its row groups, in order (`readBytes_chunks`), and the same holds when row groups are skipped (`readWhereBytes_chunks`). This covers every column type and any file that `readBytes` accepts, whoever wrote it. ([#55](https://github.com/lhcnetop/tabulean/pull/55))
+- Task graphs have no data race, and every schedule ends in the same state, in a step-by-step model with shared memory and an arbitrary scheduler (`Conc.Graph.not_race`, `Conc.Graph.spec`). The Lean runtime itself is trusted, not proved.
+- The parallel shapes of the library are instances of that model: whatever the schedule, they end with the value of the library function, which is the one-thread value (`parCombine_yields`, `lanes_yields`, `gatherT_yields`, `forkJoin_yields`, `twoPhase_yields`, `pages_yields`).
+- With a free processor for each task, `parCombine` is strictly faster than one thread when creating, starting and awaiting the tasks, plus the blocks of the busiest task, cost less than all the blocks (`Conc.faster`, `Conc.faster_const`). The minimum gain is stated too (`gain`, `speedup`), and so are the limits (`serial_le`, `speedup_le`). It is a cost model: memory bandwidth and the scheduler are not in it.
 
 ### Tested only
 
@@ -152,5 +155,7 @@ First public version.
 - `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. With `--so`, it measures only the chosen operations and replaces only their rows. Provisional results are in `docs/desempenho.md`.
 - CI compiles the library, runs the test suite, follows the README in an empty project and replays the proofs with `lake check`. Pull requests that only change documentation skip these jobs.
 - `scripts/Axiomas.lean` fails on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `sorry`, `native_decide`, `bv_decide`, `implemented_by`, `extern` and `unsafe`.
+- `docs/concorrencia.md` explains what is proved about tasks, what is trusted, and how the cost model compares with measurements (`conc-bench`).
+- `scripts/Tarefas.lean` lists every function that creates tasks, with the theorem that covers it, and fails when a new use is not in the list.
 - The test suite compares selective reading with pyarrow: rows, skipped row groups, and the same result when the unneeded bytes of the file are destroyed. ([#23](https://github.com/lhcnetop/tabulean/pull/23))
 - The quick test suite went from 6.5 minutes to about 30 seconds. The parallel top-k kernel is now tested with values spread over all blocks; before, a defect in merging blocks would have gone unnoticed.
