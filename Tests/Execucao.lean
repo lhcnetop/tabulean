@@ -1600,6 +1600,41 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
           let cs := ks.map fun k => k.col d
           confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
 
+/-- A conferência do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort` e em ordens erradas, que têm de
+ser recusadas. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
+    let esp32 : Array UInt32 := #[0, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00001, 0x7F800001, 1]
+    let base : Column t n := coluna t n m 11 nulos h
+    let c : Column t n := match t, base with
+      | .float64, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp64[mistura i.val 8 3]! else Buf.get c.data i) h, c.valid⟩
+      | .float32, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp32[mistura i.val 8 3]! else Buf.get c.data i) (by show n * 4 < _; omega), c.valid⟩
+      | _, c => c
+    let g : Column .int64 n := coluna .int64 n 7 4 nulos h
+    for umaSo in [true, false] do
+      if let some pt := if umaSo then some (Parts.one n h) else partsOf (.cons "g" g .nil : Cols [("g", .int64)] n) h 1 then
+        for d in [false, true] do
+          let nome := s!"marcas {nomeTipo t} n={n} m={m} nulos={nulos} uma={umaSo} desc={d}"
+          let k := RankKern.vkey c d
+          -- a comparação, linha a linha, pelos valores
+          let certo (a : ByteArray) (q : Nat) (hq : q + 1 < n) : UInt8 :=
+            let i : Fin n := permAt a ⟨q, by omega⟩
+            let j : Fin n := permAt a ⟨q + 1, hq⟩
+            if pt.g i < pt.g j then 2 else if pt.g j < pt.g i then 3 else
+              match SortCol.cmpOpt t d true (c.get i) (c.get j) with
+              | .lt => 1 | .gt => 3 | .eq => if i.val < j.val then 0 else 3
+          let bom := (sortPerm [RankKern.gkey pt, k] 1).getD .empty
+          let troca (a : ByteArray) (x y : Nat) : ByteArray := Raw.wr32 (Raw.wr32 a (USize.ofNat x) (Raw.rd32 a (USize.ofNat y))) (USize.ofNat y) (Raw.rd32 a (USize.ofNat x))
+          let repetida := if n > 1 then Raw.wr32 bom (USize.ofNat (n / 2)) (Raw.rd32 bom (USize.ofNat (n / 2 - 1))) else bom
+          for (rot, a, ok) in [("sort", bom, true), ("trocada", troca bom 0 (n - 1), n ≤ 1), ("vizinhas", if n > 1 then troca bom (n / 2 - 1) (n / 2) else bom, n ≤ 1), ("repetida", repetida, n ≤ 1)] do
+            for T in [1, 3, 16] do
+              let b := RankKern.marks c d pt a h T
+              let iguais := (List.range (n - 1)).all fun q => if hq : q + 1 < n then Bytes.get b q == certo a q hq else true
+              confere p s!"{nome} {rot} T={T}" (b.size == n && iguais)
+              confere p s!"{nome} {rot} recusa T={T}" (allRows (fun q : Fin n => Bytes.get b q.val != 3) T == ok)
+          for T in [1, 16] do confere p s!"{nome} ordem T={T}" (RankKern.ordered c d pt h T).isSome
+
 /-- A conferência recusa permutações erradas: fora de ordem, instável, com repetição e fora de faixa. -/
 def testaConferencia (p : IO.Ref Placar) : IO Unit := do
   let c : Column .int64 4 := Column.ofFn 4 (fun i => [some 2, some 1, some 1, none][i.val]?.join) (by have := USize.le_size; omega)
@@ -1734,6 +1769,10 @@ def testes : IO UInt32 := do
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
+  for t in tipos do
+    for nulos in [true, false] do
+      for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 3), (600, 40)] do testaMarcas p t n m nulos
+      testaMarcas p t 70003 900 nulos
   for n in [65535, 65536, 150001] do
     testaRadixPar p .bool n
     testaRadixPar p .int32 n
