@@ -696,10 +696,10 @@ bytes fora de UTF-8 e linhas que cortam um caractere ao meio (nessas, o valor é
 def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
   if h : n * 8 < USize.size then
   if h4 : (n + 1) * Word.width UInt32 < USize.size then
-    let letras := #['a', '\x00', 'b', 'é', '😀', '\x7f']
+    let letras := #['a', '\x00', 'b', 'Z', '@', 'é', '😀', '\x7f', 'É']
     let texto (ascii : Bool) (i : Nat) : String :=
       String.ofList ((List.range (mistura i 27 3)).map fun k =>
-        if k < mistura i 20 5 then 'a' else letras[mistura (i * 31 + k) (if ascii then 3 else 6) 9]!)
+        if k < mistura i 20 5 then 'a' else letras[mistura (i * 31 + k) (if ascii then 5 else 9) 9]!)
     let coluna (ascii : Bool) (s : Nat) : Column .utf8 n :=
       Column.ofFn n (fun i => if mistura i.val 7 s == 0 then none else some (texto ascii (i.val / 2 * 2 + s * (i.val % 2)))) h
     let estraga (c : Column .utf8 n) : Column .utf8 n :=
@@ -732,6 +732,24 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
       for (u, v) in [(ea, eb), (eb, ea), (ea, ea)] ++ lits.flatMap (fun l => [(ea, l), (l, eb)]) do
         for (op, e) in [("==", u.eq v), ("!=", u.ne v), ("<", u.lt v), ("<=", u.le v), (">", u.gt v), (">=", u.ge v)] do
           confere p s!"texto {op} {nome} n={n}" (colIgual d e)
+      let modo := (a.data : StrBuf n).mode
+      if 9 < n then confere p s!"caminho dos bytes {nome}" (modo == match nome with
+        | "ascii" => some true
+        | "válido" | "misto" | "cortado" => some false
+        | _ => none)
+      confere p s!"str.len_chars {nome} n={n}" (colIgual d ea.str.lenChars)
+      confere p s!"str.len_bytes {nome} n={n}" (colIgual d ea.str.lenBytes)
+      confere p s!"str.to_lowercase {nome} n={n}" (colIgual d ea.str.toLowercase)
+      if nome == "ascii" then confere p "to_lowercase pelos bytes" (StrKern.lower? a.data h).isSome
+      for t in ["", "a", "aa", "é", "Z@", "aaaaaaaaa", "aaaaaaaaaaaaaaaaé", "\x00b", "😀", "\uFFFD"] do
+        confere p s!"str.starts_with {nome} n={n}" (colIgual d (ea.str.startsWith t))
+        confere p s!"str.ends_with {nome} n={n}" (colIgual d (ea.str.endsWith t))
+        confere p s!"str.contains {nome} n={n}" (colIgual d (ea.str.contains t))
+      for o in [0, 1, 5, 26, 30, -1, -4, -26, -40, 2 ^ 70, -(2 ^ 70)] do
+        for l in (if n < 100 then [none, some 0, some 1, some 7, some 30, some (2 ^ 70)] else [none, some 7]) do
+          confere p s!"str.slice {o} {l} {nome} n={n}" (colIgual d (ea.str.slice o l))
+      if nome == "ascii" || nome == "válido" then
+        confere p "slice pelos bytes" (StrKern.slice? (-4) (some 2) a.data h).isSome
 
 /-! ## sort -/
 
