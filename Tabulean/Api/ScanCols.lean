@@ -113,8 +113,8 @@ end Sub
 def Expr.uses {σ : Schema} : {t : DType} → Expr σ t → List Nat
   | _, .col ix => [ix.toNat]
   | _, .lit _ => []
-  | _, .map _ _ a | _, .isNull a => a.uses
-  | _, .zip _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.uses ++ b.uses
+  | _, .map _ _ a | _, .mapK _ _ _ a | _, .isNull a => a.uses
+  | _, .zip _ _ a b | _, .zipK _ _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.uses ++ b.uses
   | _, .cond c a b => c.uses ++ a.uses ++ b.uses
 
 theorem Expr.evalM_eq_eval {σ : Schema} {t : DType} (e : Expr σ t) (r : Row σ) : e.evalM r = e.eval r :=

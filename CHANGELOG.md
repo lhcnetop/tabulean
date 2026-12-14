@@ -28,6 +28,7 @@ First public version.
 - `parquet_schema%` reads a file's schema at compile time.
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
+- Expressions in `select`, `withColumns` and `filterE` are computed one column at a time, with a typed loop for each operation, instead of one row at a time. About 10 to 100 times faster on 3 million rows, with the same theorems. `filterE` takes an optional number of threads. ([#64](https://github.com/lhcnetop/tabulean/pull/64))
 - `join`, `semiJoin` and `antiJoin` run on a hash table, with up to 16 tasks, instead of comparing every pair of rows. Signatures did not change. ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - Building the result of `join`, `semiJoin` and `antiJoin` is faster: text columns are copied as bytes instead of one string per row, and when every row of the left side comes out exactly once its columns are not copied. Signatures did not change. ([#57](https://github.com/lhcnetop/tabulean/pull/57))
 - `agg` on a whole dataframe reduces each column in parallel blocks instead of building rows, with the same theorem (`toRows_agg'`). `agg` takes an optional number of threads. ([#59](https://github.com/lhcnetop/tabulean/pull/59))
