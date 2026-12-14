@@ -1,4 +1,5 @@
 import Tabulean.Api.Syntax
+import Tabulean.Compute.DateInt
 
 /-! # Data e hora: `e.dt.…` (o `.dt` do polars)
 
@@ -7,7 +8,8 @@ import Tabulean.Api.Syntax
 Partes de data são `int32` (no polars, `year` é `Int32` e as outras são `Int8`).
 
 **Padrão para acrescentar uma operação**: a função sobre `Timestamp`, uma especificação dela em
-`Int` (como `hour_spec`), a versão em `DtExpr` com `Expr.map` e o teorema `eval_…`. -/
+`Int` (como `hour_spec`), a versão por coluna (`DtKern`, com as contas de `Compute/DateInt.lean`), a versão
+em `DtExpr` com `Expr.mapK` e o teorema `eval_…`. -/
 
 namespace Tabulean
 
@@ -52,14 +54,6 @@ theorem weekday_spec (t : Timestamp) : 1 ≤ t.weekday.toInt ∧ t.weekday.toInt
   have e : t.weekday.toInt = (t.days + 3) % 7 + 1 := by
     unfold weekday; exact Int32.toInt_ofInt_of_le (by omega) (by omega)
   rw [e]; omega
-
-/-- Dias desde 1970-01-01 do dia `d/m/y` (algoritmo `days_from_civil` de H. Hinnant; inverso de `civil`). -/
-def daysOf (y : Int) (m d : Nat) : Int :=
-  let y := if m ≤ 2 then y - 1 else y
-  let era := y / 400
-  let yoe := y - era * 400
-  let doy : Int := ((153 * ((m + 9) % 12) + 2) / 5 + d - 1 : Nat)
-  era * 146097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468
 
 /-- Instante a partir de microssegundos; `none` se não couber em `Int64`. -/
 def ofInt? (x : Int) : Option Timestamp :=
@@ -150,9 +144,6 @@ def toStr : Every → String
 
 end Every
 
-/-- Maior múltiplo de `len` (a partir de `origin`) que não passa de `x`; `len = 0` devolve `x`. -/
-def floorTo (x len origin : Int) : Int := if len = 0 then x else x - (x - origin) % len
-
 /-- Início do intervalo que contém `t`. `none` só se o início não couber em `Int64` (antes do
 ano −290 000). Com duração zero devolve `t`, como o polars. -/
 def truncate (e : Every) (t : Timestamp) : Option Timestamp :=
@@ -184,6 +175,80 @@ theorem truncate_fixed {e : Every} {len origin : Int} (he : e.fixed? = some (len
 
 end Timestamp
 
+/-! ## Versões por coluna -/
+
+namespace DtKern
+open DateInt
+
+/-- Uma parte da data, com a conta em inteiros de máquina. -/
+@[inline] def part (f : Timestamp → Int32) (g : Int64 → Int32) (h : ∀ x, g x = f ⟨x⟩) :
+    Kern1 (t := .timestamp) (u := .int32) (fun t => some (f t)) :=
+  (Kern1.total (t := .timestamp) (u := .int32) (fun t => g (Timestamp.micros t))).congr (fun t => congrArg some (h t.micros))
+
+def year := part Timestamp.year yearI fun x => yearI_eq x
+def month := part Timestamp.month monthI fun x => monthI_eq x
+def day := part Timestamp.day dayI fun x => dayI_eq x
+def weekday := part Timestamp.weekday weekdayI fun x => weekdayI_eq x
+def hour := part Timestamp.hour hourI fun x => hourI_eq x
+
+/-- `f` dada por `g` se todas as linhas passam em `ok`; senão, valor a valor. -/
+@[inline] def guarded (f : Timestamp → Option Timestamp) (ok : Int64 → Bool) (g : Int64 → Int64)
+    (hg : ∀ x, ok x = true → f ⟨x⟩ = some ⟨g x⟩) : Kern1 (t := .timestamp) (u := .timestamp) f where
+  run {n} h c :=
+    if Utf8.allFin n (fun i => ok (Timestamp.micros (DType.load .timestamp c.data i))) 0 then
+      (Kern1.total (t := .timestamp) (u := .timestamp) (fun t => ⟨g (Timestamp.micros t)⟩)).run h c
+    else (Kern1.slow (t := .timestamp) (u := .timestamp) f).run h c
+  ok {n} h c i := by
+    split
+    · rename_i k
+      rw [Kern1.ok, Column.get_eq_vget]
+      cases vget c.valid i
+      · rfl
+      · exact (hg _ (Utf8.allFin_spec _ _ 0 k i (Nat.zero_le _))).symm
+    · exact Kern1.ok _ h c i
+
+theorem ofInt?_eq {x : Int} {y : Int64} (h : y.toInt = x) : Timestamp.ofInt? x = some ⟨y⟩ := by
+  have h1 := y.le_toInt
+  have h2 := y.toInt_lt
+  unfold Timestamp.ofInt?
+  rw [ite_eq_left (by omega), ← h, Int64.ofInt_toInt]
+
+/-- `truncate` com as contas em `Int64`, para as durações e datas em que elas não estouram. -/
+def truncate (e : Timestamp.Every) : Kern1 (t := .timestamp) (u := .timestamp) (Timestamp.truncate e) :=
+  match he : e.fixed? with
+  | some (len, origin) =>
+    if h : 0 < len ∧ len ≤ 2 ^ 61 ∧ 0 ≤ origin ∧ origin ≤ 2 ^ 61 then
+      let l := Int64.ofInt len
+      let o := Int64.ofInt origin
+      guarded _ (fun x => decide (-4611686018427387904 ≤ x)) (fun x => floorI l o x) (by
+        intro x hx
+        have hx := Int64.le_iff_toInt_le.mp (of_decide_eq_true hx)
+        have hl : l.toInt = len := Int64.toInt_ofInt_of_le (by omega) (by omega)
+        have ho : o.toInt = origin := Int64.toInt_ofInt_of_le (by omega) (by omega)
+        unfold Timestamp.truncate
+        rw [he]
+        refine ofInt?_eq ?_
+        rw [toInt_floorI (by omega) (by omega) (by omega) (by omega) hx, hl, ho])
+    else .slow _
+  | none =>
+    if h : 0 < e.months ∧ e.months ≤ 12000 then
+      let m := Int64.ofInt e.months
+      guarded _ (fun x => decide (-8640000000000000000 ≤ x) && decide (x ≤ 8640000000000000000)) (fun x => monthsI m x) (by
+        intro x hx
+        have hx := Bool.and_eq_true_iff.mp hx
+        have h1 := Int64.le_iff_toInt_le.mp (of_decide_eq_true hx.1)
+        have h2 := Int64.le_iff_toInt_le.mp (of_decide_eq_true hx.2)
+        have hm : m.toInt = e.months := Int64.toInt_ofInt_of_le (by omega) (by omega)
+        have key := (toInt_monthsI (m := m) (x := x) (by omega) (by omega) h1 h2).1
+        unfold Timestamp.truncate
+        rw [he]
+        refine ofInt?_eq ?_
+        simp only
+        rw [ite_eq_right (by omega), key, hm]; rfl)
+    else .slow _
+
+end DtKern
+
 /-- O espaço de nomes `.dt` de uma expressão de data. -/
 structure DtExpr (σ : Schema) where
   e : Expr σ .timestamp
@@ -195,32 +260,32 @@ namespace DtExpr
 variable {σ : Schema}
 
 /-- `.dt.year()`. -/
-def year (d : DtExpr σ) : Expr σ .int32 := .map "dt.year" (fun t => some (Timestamp.year t)) d.e
+def year (d : DtExpr σ) : Expr σ .int32 := .mapK (t := .timestamp) (u := .int32) "dt.year" (fun t => some (Timestamp.year t)) DtKern.year d.e
 
 theorem eval_year (d : DtExpr σ) (r : Row σ) : d.year.eval r = (d.e.eval r).map Timestamp.year := by
   simp only [year, Expr.eval]; cases d.e.eval r <;> rfl
 
 /-- `.dt.month()`, 1 a 12. -/
-def month (d : DtExpr σ) : Expr σ .int32 := .map "dt.month" (fun t => some (Timestamp.month t)) d.e
+def month (d : DtExpr σ) : Expr σ .int32 := .mapK (t := .timestamp) (u := .int32) "dt.month" (fun t => some (Timestamp.month t)) DtKern.month d.e
 
 theorem eval_month (d : DtExpr σ) (r : Row σ) : d.month.eval r = (d.e.eval r).map Timestamp.month := by
   simp only [month, Expr.eval]; cases d.e.eval r <;> rfl
 
 /-- `.dt.day()`, 1 a 31. -/
-def day (d : DtExpr σ) : Expr σ .int32 := .map "dt.day" (fun t => some (Timestamp.day t)) d.e
+def day (d : DtExpr σ) : Expr σ .int32 := .mapK (t := .timestamp) (u := .int32) "dt.day" (fun t => some (Timestamp.day t)) DtKern.day d.e
 
 theorem eval_day (d : DtExpr σ) (r : Row σ) : d.day.eval r = (d.e.eval r).map Timestamp.day := by
   simp only [day, Expr.eval]; cases d.e.eval r <;> rfl
 
 /-- `.dt.weekday()`: 1 é segunda, 7 é domingo. -/
-def weekday (d : DtExpr σ) : Expr σ .int32 := .map "dt.weekday" (fun t => some (Timestamp.weekday t)) d.e
+def weekday (d : DtExpr σ) : Expr σ .int32 := .mapK (t := .timestamp) (u := .int32) "dt.weekday" (fun t => some (Timestamp.weekday t)) DtKern.weekday d.e
 
 /-- **Especificação de `weekday`** (veja `Timestamp.weekday_spec`). -/
 theorem eval_weekday (d : DtExpr σ) (r : Row σ) : d.weekday.eval r = (d.e.eval r).map Timestamp.weekday := by
   simp only [weekday, Expr.eval]; cases d.e.eval r <;> rfl
 
 /-- `.dt.hour()`, 0 a 23. -/
-def hour (d : DtExpr σ) : Expr σ .int32 := .map "dt.hour" (fun t => some (Timestamp.hour t)) d.e
+def hour (d : DtExpr σ) : Expr σ .int32 := .mapK (t := .timestamp) (u := .int32) "dt.hour" (fun t => some (Timestamp.hour t)) DtKern.hour d.e
 
 /-- **Especificação de `hour`** (o que `Timestamp.hour` significa: `Timestamp.hour_spec`). -/
 theorem eval_hour (d : DtExpr σ) (r : Row σ) : d.hour.eval r = (d.e.eval r).map Timestamp.hour := by
@@ -228,7 +293,7 @@ theorem eval_hour (d : DtExpr σ) (r : Row σ) : d.hour.eval r = (d.e.eval r).ma
 
 /-- `.dt.truncate(every)`: começo do intervalo. `(col "t").dt.truncate (.mo 1)`. -/
 def truncate (d : DtExpr σ) (every : Timestamp.Every) : Expr σ .timestamp :=
-  .map s!"dt.truncate[{every.toStr}]" (Timestamp.truncate every) d.e
+  .mapK (t := .timestamp) (u := .timestamp) s!"dt.truncate[{every.toStr}]" (Timestamp.truncate every) (DtKern.truncate every) d.e
 
 /-- **Especificação de `truncate`** (veja `Timestamp.truncate_fixed`). -/
 theorem eval_truncate (d : DtExpr σ) (every : Timestamp.Every) (r : Row σ) :

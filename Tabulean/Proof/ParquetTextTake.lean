@@ -1,0 +1,153 @@
+import Tabulean.Proof.ParquetTextWF
+import Tabulean.Api.TakeFrame
+
+/-! # Textos de `takeIx`, `takeOpt`, `takeFn` e `takeArr`
+
+Escolher linhas de colunas bem formadas (`TextWF`), como fazem `join`, `sort`, `filterE`, `dropNulls` e `unique`, dá colunas bem formadas. -/
+
+namespace Tabulean.Parquet
+open Tabulean.IO
+
+/-- Trechos `[lo j, hi j)` de um buffer, copiados por `StrBuf.slices?`: basta o UTF-8 dos trechos das linhas não nulas. -/
+theorem slices_wf {m : Nat} {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : StrBuf m}
+    (e : StrBuf.slices? d lo hi h T = some r) (v : Option (Bitmap m))
+    (hu : ∀ j, (⟨r, v⟩ : Column .utf8 m).validAt j = true → (d.extract (lo j) (hi j)).IsValidUTF8) : TextWF (⟨r, v⟩ : Column .utf8 m) := by
+  have hU := usize_big
+  unfold StrBuf.slices? at e
+  simp only [Slices.bytes_eq] at e
+  split at e
+  case isFalse => cases e
+  rename_i hb
+  cases e
+  generalize hw : (fun j => d.extract (lo j) (hi j)) = w at *
+  have hle : ∀ k, k ≤ m → (Slices.cat w k).size ≤ (Slices.cat w m).size := fun k hk => Slices.size_cat_le w k hk
+  have hg := Slices.get_ends w (fun j => min (hi j) d.size - lo j) (fun j => by subst hw; exact ByteArray.size_extract.symm) h
+  generalize Slices.ends (fun j => min (hi j) d.size - lo j) h = E at *
+  have hoff : ∀ i ≤ m, offAt E.bytes i = (Slices.cat w i).size := by
+    intro i hi
+    have := congrArg UInt32.toNat (hg ⟨i, by omega⟩)
+    rw [buf32_rd, UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (hle i hi) (Nat.lt_trans hb (by decide)))] at this
+    unfold offAt; rw [Nat.mul_comm]; exact this
+  refine ⟨fun _ => ⟨fun i hi => ?_, ?_, ?_, ?_, fun j hj => ?_⟩, fun a e => by cases e⟩
+  · dsimp only; rw [hoff i (by omega), hoff (i + 1) (by omega), Slices.cat_succ w i hi, ByteArray.size_append]; omega
+  · dsimp only; rw [hoff m (Nat.le_refl _)]; exact Nat.le_refl _
+  · dsimp only; omega
+  · dsimp only; rw [hoff m (Nat.le_refl _)]; exact hb
+  · have hs : ∀ (d : ByteArray), (d.extract (E.get ⟨j.val, by omega⟩).toNat (E.get ⟨j.val + 1, by omega⟩).toNat) = d.extract (Slices.cat w j.val).size (Slices.cat w (j.val + 1)).size := by
+      intro d
+      rw [buf32_rd, buf32_rd]
+      have a := hoff j.val (by omega)
+      have b := hoff (j.val + 1) (by omega)
+      unfold offAt at a b
+      rw [Nat.mul_comm] at a b
+      rw [a, b]
+    refine Eq.mpr (congrArg ByteArray.IsValidUTF8 (hs _)) ?_
+    rw [Slices.extract_cat]
+    subst hw
+    exact hu j hj
+
+/-- Escolher linhas de uma coluna bem formada. Onde `ok` é falso, a linha de saída tem de ser nula ou não importa. -/
+theorem take_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (idx : Fin m → Fin n) (ok : Fin m → Bool) (h : m * 8 < USize.size) (T : Nat)
+    (v : Option (Bitmap m)) (hv : ∀ (d : StrBuf m) j, (⟨d, v⟩ : Column .utf8 m).validAt j = true → c.validAt (idx j) = true) :
+    TextWF (⟨StrBuf.take c.data idx ok h T, v⟩ : Column .utf8 m) := by
+  unfold StrBuf.take
+  simp only
+  split
+  · exact textWF_build _ h v
+  · rename_i hb
+    split
+    · rename_i r e
+      refine slices_wf e v fun j hj => ?_
+      by_cases k : ok j = true
+      · rw [ite_eq_left k, ite_eq_left k]; exact (hc.arrow hb).2.2.2.2 (idx j) (hv _ j hj)
+      · rw [ite_eq_right k, ite_eq_right k, show c.data.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
+        exact ByteArray.isValidUTF8_empty
+    · exact textWF_build _ h v
+
+theorem colWF_takeIx {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (ix : Array (Fin n)) (hm : ix.size = m) (h : m * 8 < USize.size) (T : Nat) :
+    ColWF t m (c.takeIx ix hm h T) := by
+  cases t <;> try exact trivial
+  refine take_wf hc _ _ h T _ fun d j hj => ?_
+  obtain ⟨cd, cv⟩ := c
+  cases cv with
+  | none => rfl
+  | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
+
+theorem colWF_takeOpt {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (ix : Array Nat) (hm : ix.size = m) (h : m * 8 < USize.size) (T : Nat) :
+    ColWF t m (c.takeOpt ix hm h T) := by
+  by_cases ht : t = .utf8
+  case neg => cases t <;> first | exact trivial | exact absurd rfl ht
+  subst ht
+  unfold Column.takeOpt
+  split
+  · refine take_wf hc _ _ h T _ fun d j hj => ?_
+    simp only [Column.validAt, Bitmap.get_ofFn, Bool.and_eq_true] at hj
+    exact hj.2
+  · exact textWF_ofFn _ h
+
+theorem colsWF_takeEach {n m : Nat} (ix : Array (Fin n)) (hm : ix.size = m) (h : m * 8 < USize.size) (T : Nat) : ∀ {σ : Schema} {cs : Cols σ n},
+    EachCol ColWF cs → EachCol ColWF (cs.takeEach ix hm h T)
+  | [], .nil, _ => by unfold Cols.takeEach; trivial
+  | _ :: _, .cons _ c rest, hc => by
+    rw [Cols.takeEach.eq_def]
+    simp only
+    split <;> exact ⟨colWF_takeIx hc.1 ix hm h _, colsWF_takeEach ix hm h T hc.2⟩
+
+/-- **`takeIx` mantém as colunas bem formadas.** -/
+theorem colsWF_takeIx {σ : Schema} {n m : Nat} {cs : Cols σ n} (hc : EachCol ColWF cs) (ix : Array (Fin n)) (hm : ix.size = m) (h : m * 8 < USize.size) (T : Nat) :
+    EachCol ColWF (cs.takeIx ix hm h T) := by
+  unfold Cols.takeIx
+  split
+  · rename_i hi
+    subst hi
+    split
+    · exact hc
+    · exact colsWF_takeEach ix hm h T hc
+  · exact colsWF_takeEach ix hm h T hc
+
+/-- **`takeOpt` mantém as colunas bem formadas.** -/
+theorem colsWF_takeOpt {n m : Nat} (ix : Array Nat) (hm : ix.size = m) (h : m * 8 < USize.size) (T : Nat) : ∀ {σ : Schema} {cs : Cols σ n},
+    EachCol ColWF cs → EachCol ColWF (cs.takeOpt ix hm h T)
+  | [], .nil, _ => by unfold Cols.takeOpt; trivial
+  | _ :: _, .cons _ c rest, hc => by
+    rw [Cols.takeOpt.eq_def]
+    simp only
+    split <;> exact ⟨colWF_takeOpt hc.1 ix hm h _, colsWF_takeOpt ix hm h T hc.2⟩
+
+theorem colWF_takeFn {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) :
+    ColWF t m (c.takeFn idx h T) := by
+  cases t <;> try exact trivial
+  refine take_wf hc idx _ h T _ fun d j hj => ?_
+  obtain ⟨cd, cv⟩ := c
+  cases cv with
+  | none => rfl
+  | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
+
+theorem colsWF_takeFn {n m : Nat} (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : ∀ {σ : Schema} {cs : Cols σ n},
+    EachCol ColWF cs → EachCol ColWF (cs.takeFn idx h T)
+  | [], .nil, _ => by unfold Cols.takeFn; trivial
+  | _ :: _, .cons _ c rest, hc => by
+    rw [Cols.takeFn.eq_def]
+    simp only
+    split <;> exact ⟨colWF_takeFn hc.1 idx h _, colsWF_takeFn idx h T hc.2⟩
+
+/-! ## Dataframes -/
+
+section
+variable {σ : Schema} {df : DataFrame σ}
+
+theorem dfWF_takeFn (hd : DfWF df) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) (T : Nat) : DfWF (df.takeFn idx h T) :=
+  colsWF_takeFn idx h T hd
+
+theorem dfWF_takeArr (hd : DfWF df) (a : Array (Fin df.nrows)) (h : a.size * 8 < USize.size) (T : Nat) : DfWF (df.takeArr a h T) :=
+  colsWF_takeIx hd a rfl h T
+
+theorem dfWF_filterSel (hd : DfWF df) (p : Fin df.nrows → Bool) (T : Nat) : DfWF (df.filterSel p T) := by
+  unfold DataFrame.filterSel
+  simp only
+  repeat' split
+  all_goals first | exact dfWF_takeFn hd .. | exact dfWF_takeArr hd ..
+
+end
+
+end Tabulean.Parquet

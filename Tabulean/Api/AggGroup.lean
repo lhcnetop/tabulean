@@ -1,4 +1,5 @@
 import Tabulean.Api.PartQuantile
+import Tabulean.Api.GroupBest
 
 /-! # `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo, com prova
 
@@ -12,6 +13,7 @@ montar a lista de valores de cada grupo, `PerGroup.run` calcula cada uma assim:
 * `mean` de inteiros e `std`: a soma da definição é em sequência, então as linhas não podem ser
   divididas em blocos. Cada linha recebe o número do grupo (`Parts`) e `Parts.foldP` divide o trabalho
   pelos grupos.
+* `min` e `max` de texto e de `float32`: do mesmo jeito, guardando a linha do melhor valor (`GroupBest`).
 
 `Aggs.fast` junta estas e as do kernel num `agg` só. -/
 
@@ -344,6 +346,16 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
           refine congrArg (Quant.quantL q m) ?_
           show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
           rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _⟩
+  | _, _, .best mx hf => match X.parts.get with
+    | none => none
+    | some ⟨p, hp⟩ =>
+      let m := p.bestRows v mx h T
+      some ⟨fun b j => match firstOf b j with | some i => bestVal v (m.get ⟨p.g i, p.lt i⟩) | none => none, fun b ⟨_, _, G⟩ j hj => by
+        simp only [firstOf_eq G hn.2 j hj, m]
+        rw [p.bestRows_eq v hn.2, hf]
+        refine congrArg (GAgg.best (betterOf t mx) none) ?_
+        show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
+        rw [rowsOf_grp c p hp j hj, grpVals, List.filterMap_map]; rfl⟩
 end
 
 /-! ## Todas as agregações de um `agg` -/

@@ -7,7 +7,8 @@ import Tabulean.Api.AggWhole
 
 * só agregações do kernel (`sum`, `min`, `max`, `mean` de `float64`, `count`, `null_count`, `len`):
   kernel paralelo `groupAgg`, pela coluna-chave, se for uma só e de largura fixa, ou pelo número de
-  grupo de cada linha (`Cols.gidCol`), se forem várias ou texto;
+  grupo de cada linha (`Cols.gidCol`), se forem várias ou texto. Uma chave só, de textos de até 7 bytes,
+  vira uma coluna de inteiros (`Column.shortKey?`);
   `first`, `last`, `n_unique`, `mean` de inteiros, `std`, `median` e `quantile` saem pelo mesmo caminho, cada uma com seu
   cálculo por grupo (`Api/AggGroup.lean`);
 * se houver alguma outra (`min` e `max` de texto, por exemplo): grupos por `Std.HashMap`, em série.
@@ -171,8 +172,16 @@ def aggCoded {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend
 /-- Escolhe o caminho. -/
 def aggWith {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : g.Output as :=
   let direct : Option (g.Output as) := match κ, g, A with
-    | [(nm, t)], ⟨df, key, .cons _ c .nil, ok⟩, A =>
-      if t = .utf8 then none else aggKernel (κ := [(nm, t)]) ⟨df, key, .cons nm c .nil, ok⟩ c (fun i j => by
+    | [(nm, .utf8)], ⟨df, key, .cons _ c .nil, ok⟩, A =>
+      -- textos curtos viram inteiros; os outros seguem em `aggCoded`
+      if 512 ≤ df.nrows && as.allKern then
+        match c.shortKey? df.small (if df.nrows < 4 * minParRows then 1 else T) with
+        | none => none
+        | some ⟨k, hk⟩ => aggKernel (κ := [(nm, .utf8)]) ⟨df, key, .cons nm c .nil, ok⟩ k (fun i j => by
+            show _ = (c.get i == c.get j && true)
+            rw [Bool.and_true, hk]) (partsOfCol k df.small) as (A := A) T
+      else none
+    | [(nm, t)], ⟨df, key, .cons _ c .nil, ok⟩, A => aggKernel (κ := [(nm, t)]) ⟨df, key, .cons nm c .nil, ok⟩ c (fun i j => by
         show _ = (c.get i == c.get j && true)
         rw [Bool.and_true]) (partsOfCol c df.small) as (A := A) T
     | _, _, _ => none
