@@ -56,6 +56,14 @@ import Tabulean.Proof.ParquetDictPage
 import Tabulean.Proof.ParquetDictChunk
 import Tabulean.Proof.ParquetDictRead
 import Tabulean.Proof.ParquetDictRoundtrip
+import Tabulean.Proof.ParquetStr
+import Tabulean.Proof.ParquetStrFrags
+import Tabulean.Proof.ParquetStrPage
+import Tabulean.Proof.ParquetStrDict
+import Tabulean.Proof.ParquetStrRead
+import Tabulean.Proof.ParquetStrChunk
+import Tabulean.Proof.ParquetStrCol
+import Tabulean.Proof.ParquetAll
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
