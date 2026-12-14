@@ -29,7 +29,7 @@ First public version.
 ### Fixed
 
 - Reading Parquet could return wrong `bool` values, with no error, when a page or row group had a number of rows that is not a multiple of 8. Files written by Tabulean were not affected. ([#4](https://github.com/lhcnetop/tabulean/pull/4))
-- Parquet columns whose type the library cannot represent were read as raw numbers, with no error: the decimal `1.50` came back as `150` and the `uint32` 4000000000 as `-294967296`. They are now refused, with the column and its type in the message: decimals, `uint32`, `uint64`, dates, times, and timestamps not in microseconds. `parquet_schema%` leaves them out with a warning. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- Parquet columns whose type the library cannot represent were read as raw numbers, with no error: the decimal `1.50` came back as `150` and the `uint32` 4000000000 as `-294967296`. They are now refused, with the column and its type in the message: decimals, `uint32`, `uint64`, dates, times, and timestamps not in microseconds. `parquet_schema%` leaves them out with a warning. ([#39](https://github.com/lhcnetop/tabulean/pull/39))
 
 ### Proved
 
