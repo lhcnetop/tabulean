@@ -359,7 +359,7 @@ theorem read_write_cols {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (paral
   · unfold writeBytes; simp [hnm]
   · unfold readBytes
     rw [readFooter_writeRaw hF]
-    simp only [bind, Except.bind, df.small, ↓reduceDIte]
+    simp only [bind, Except.bind, checkRows_writer, df.small, ↓reduceDIte]
     unfold buildCols
     simp only [t1, bind, Except.bind, t2]
     rfl

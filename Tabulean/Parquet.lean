@@ -464,8 +464,18 @@ where
       pure (.cons nm c (← go σ tks))
     | _ :: _, [] => throw "interno: tarefas faltando"
 
+/-- Linhas dos row groups `rgs`, somadas. -/
+def groupsRows (rgs : Array (Nat × Array ColMeta)) : Nat := rgs.foldl (fun a rg => a + rg.1) 0
+
+/-- Os row groups somam as linhas que o rodapé diz que o arquivo tem. Sem isso, `readBytes` devolveria zeros nas linhas que
+nenhum row group tem. -/
+def checkRows (fm : FileMeta) : Except String Unit :=
+  if groupsRows fm.rowGroups = fm.numRows then .ok ()
+  else .error s!"rodapé inconsistente: diz {fm.numRows} linhas, e os row groups somam {groupsRows fm.rowGroups}"
+
 def readBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) : Except String (DataFrame σ) := do
   let fm ← readFooter bs
+  checkRows fm
   let n := fm.numRows
   if h : n * 8 < USize.size then
     pure { nrows := n, cols := ← buildCols bs fm fm.rowGroups n parallel σ, small := h }

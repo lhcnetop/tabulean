@@ -40,6 +40,12 @@ example := l.join (r.rename "w" "v_right") "id"
 #guard_msgs (error, substring := true) in
 example (a : DataFrame [("id", .int64), ("v", .int64), ("v_right", .int64)]) := a.join r "id"
 
+/-- Rodapé que diz ter 5 linhas, num arquivo sem nenhum row group. -/
+def semRowGroup : ByteArray :=
+  let c : Parquet.RawCol := { name := "x", t := .int64, valid := none, vals := .fixed 8 .empty }
+  let fmd := Thrift.W.encode (.struct (Parquet.fileMetaFields #[c] 5 #[]))
+  Parquet.assemble #[] fmd (4 + fmd.size + 8)
+
 /-! ## Execução -/
 
 def rows {σ : Schema} (df : DataFrame σ) : List (List String) := df.toRows.map Row.toStrings
@@ -93,6 +99,9 @@ def main (args : List String) : IO UInt32 := do
         let quer := row ≤ i && i < row + c && Tabulean.IO.K.bitAt src (i - row)
         if Tabulean.IO.K.bitAt out i != quer then ruinsB := ruinsB + 1
   ok := (← check s!"orBits copia só os bits pedidos ({ruinsB} bits errados)" (ruinsB == 0)) && ok
+  -- O total de linhas do rodapé não era comparado com a soma dos row groups: aqui vinham 5 zeros, sem erro.
+  ok := (← check "rodapé com total de linhas errado é erro"
+    (isError "rodapé inconsistente" (Parquet.readBytes [("x", .int64)] semRowGroup))) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p
