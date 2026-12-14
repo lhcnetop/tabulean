@@ -15,6 +15,7 @@ import Tabulean.Api.Str
 import Tabulean.Api.Dt
 import Tabulean.Api.Calendar
 import Tabulean.Api.Window
+import Tabulean.Api.WindowScan
 import Tabulean.Api.Rank
 import Tabulean.Api.Scan
 import Tabulean.Api.Contract
