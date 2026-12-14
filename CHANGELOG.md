@@ -29,6 +29,7 @@ First public version.
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
 - `join`, `semiJoin` and `antiJoin` run on a hash table, with up to 16 tasks, instead of comparing every pair of rows. Signatures did not change. ([#18](https://github.com/lhcnetop/tabulean/pull/18))
+- Building the result of `join`, `semiJoin` and `antiJoin` is faster: text columns are copied as bytes instead of one string per row, and when every row of the left side comes out exactly once its columns are not copied. Signatures did not change. ([#57](https://github.com/lhcnetop/tabulean/pull/57))
 - `unique` and `valueCounts` also run by hash instead of comparing each row with every distinct value. Signatures did not change. ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `sum` of `int32` and `int64` inside `groupBy(...).agg(...)` runs in the parallel kernel, with its proof (`toRows_agg`), instead of single-threaded hash grouping. ([#29](https://github.com/lhcnetop/tabulean/pull/29))
 - `groupBy` with many groups uses the threads better: the block tables are merged by several tasks. Same result, bit for bit, and `build_spec` still covers it. ([#48](https://github.com/lhcnetop/tabulean/pull/48))

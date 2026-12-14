@@ -100,6 +100,8 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     for T in [1, 16] do
       confere p s!"semi T={T} {nome}" (tudoIgual (l.semiAntiT r "k" true T).toRows com)
       confere p s!"anti T={T} {nome}" (tudoIgual (l.semiAntiT r "k" false T).toRows sem)
+      confere p s!"semiJoin T={T} {nome}" (tudoIgual (l.semiAntiRows r "k" true T).toRows com)
+      confere p s!"antiJoin T={T} {nome}" (tudoIgual (l.semiAntiRows r "k" false T).toRows sem)
     -- os mesmos pares com tarefas, mesmo em tabelas pequenas (a API usa uma tarefa só)
     let a := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 1
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
