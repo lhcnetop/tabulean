@@ -155,6 +155,95 @@ def texto : IO Bool := do
     "FILTER col(\"s\").str.contains[\"a\"]()")) && ok
   return ok
 
+def dtr : DataFrame S :=
+  { nrows := 8, small := by frame_small,
+    cols := .cons "s" (colOf .utf8 [some "aaa", some "abcabc", some "ÉaÉ", some "ação, ação", some "", none, some "é€é€é", some "xaax"]) .nil }
+
+/-- `.str.replace` e `.str.replace_all` com `literal=True`, contra o polars. -/
+def trocas : IO Bool := do
+  let mut ok := true
+  let c := (col "s" : Expr S .utf8).str
+  let casos : List (String × Expr S .utf8 × List String) := [
+    ("replaceAll 'a' '-'", c.replaceAll "a" "-", ["---", "-bc-bc", "É-É", "-ção, -ção", "", "null", "é€é€é", "x--x"]),
+    ("replace 'a' '-'", c.replace "a" "-", ["-aa", "-bcabc", "É-É", "-ção, ação", "", "null", "é€é€é", "x-ax"]),
+    ("replace 'a' '-' 2", c.replace "a" "-" (2), ["--a", "-bc-bc", "É-É", "-ção, -ção", "", "null", "é€é€é", "x--x"]),
+    ("replace 'a' '-' 0", c.replace "a" "-" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'a' '-' -1", c.replace "a" "-" (-1), ["---", "-bc-bc", "É-É", "-ção, -ção", "", "null", "é€é€é", "x--x"]),
+    ("replaceAll 'aa' 'b'", c.replaceAll "aa" "b", ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replace 'aa' 'b'", c.replace "aa" "b", ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replace 'aa' 'b' 2", c.replace "aa" "b" (2), ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replace 'aa' 'b' 0", c.replace "aa" "b" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'aa' 'b' -1", c.replace "aa" "b" (-1), ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replaceAll 'ação' 'x'", c.replaceAll "ação" "x", ["aaa", "abcabc", "ÉaÉ", "x, x", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x'", c.replace "ação" "x", ["aaa", "abcabc", "ÉaÉ", "x, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x' 2", c.replace "ação" "x" (2), ["aaa", "abcabc", "ÉaÉ", "x, x", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x' 0", c.replace "ação" "x" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x' -1", c.replace "ação" "x" (-1), ["aaa", "abcabc", "ÉaÉ", "x, x", "", "null", "é€é€é", "xaax"]),
+    ("replaceAll 'é' 'éé'", c.replaceAll "é" "éé", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€éé€éé", "xaax"]),
+    ("replace 'é' 'éé'", c.replace "é" "éé", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€é€é", "xaax"]),
+    ("replace 'é' 'éé' 2", c.replace "é" "éé" (2), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€éé€é", "xaax"]),
+    ("replace 'é' 'éé' 0", c.replace "é" "éé" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'é' 'éé' -1", c.replace "é" "éé" (-1), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€éé€éé", "xaax"]),
+    ("replaceAll 'a' ''", c.replaceAll "a" "", ["", "bcbc", "ÉÉ", "ção, ção", "", "null", "é€é€é", "xx"]),
+    ("replace 'a' ''", c.replace "a" "", ["aa", "bcabc", "ÉÉ", "ção, ação", "", "null", "é€é€é", "xax"]),
+    ("replace 'a' '' 2", c.replace "a" "" (2), ["a", "bcbc", "ÉÉ", "ção, ção", "", "null", "é€é€é", "xx"]),
+    ("replace 'a' '' 0", c.replace "a" "" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'a' '' -1", c.replace "a" "" (-1), ["", "bcbc", "ÉÉ", "ção, ção", "", "null", "é€é€é", "xx"]),
+    ("replaceAll '' '-'", c.replaceAll "" "-", ["-a-a-a-", "-a-b-c-a-b-c-", "-É-a-É-", "-a-ç-ã-o-,- -a-ç-ã-o-", "-", "null", "-é-€-é-€-é-", "-x-a-a-x-"]),
+    ("replace '' '-'", c.replace "" "-", ["-aaa", "-abcabc", "-ÉaÉ", "-ação, ação", "-", "null", "-é€é€é", "-xaax"]),
+    ("replace '' '-' 2", c.replace "" "-" (2), ["-a-aa", "-a-bcabc", "-É-aÉ", "-a-ção, ação", "-", "null", "-é-€é€é", "-x-aax"]),
+    ("replace '' '-' 0", c.replace "" "-" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace '' '-' -1", c.replace "" "-" (-1), ["-a-a-a-", "-a-b-c-a-b-c-", "-É-a-É-", "-a-ç-ã-o-,- -a-ç-ã-o-", "-", "null", "-é-€-é-€-é-", "-x-a-a-x-"]),
+    ("replaceAll 'É' '$0'", c.replaceAll "É" "$0", ["aaa", "abcabc", "$0a$0", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0'", c.replace "É" "$0", ["aaa", "abcabc", "$0aÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0' 2", c.replace "É" "$0" (2), ["aaa", "abcabc", "$0a$0", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0' 0", c.replace "É" "$0" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0' -1", c.replace "É" "$0" (-1), ["aaa", "abcabc", "$0a$0", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replaceAll 'zz' 'q'", c.replaceAll "zz" "q", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q'", c.replace "zz" "q", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q' 2", c.replace "zz" "q" (2), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q' 0", c.replace "zz" "q" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q' -1", c.replace "zz" "q" (-1), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"])]
+  for (nome, e, esperado) in casos do
+    ok := (← checkCol s!"str.{nome}" (dtr.select sel![x := e]) esperado) && ok
+  return ok
+
+def dc : DataFrame S :=
+  { nrows := 10, small := by frame_small,
+    cols := .cons "s" (colOf .utf8 [some "  ab  ", some "\u0009ação\u000a", some "\u00a0x\u3000", some "", none, some "aaa", some "abcabc", some "ÉaÉ", some "xxaxbxx", some "\u200b \u0085"]) .nil }
+
+/-- `.str` que recorta as pontas, contra o polars. O conjunto de espaços em branco foi conferido nos 1 112 064 caracteres. -/
+def recortes : IO Bool := do
+  let mut ok := true
+  let c := (col "s" : Expr S .utf8).str
+  let casos : List (String × Expr S .utf8 × List String) := [
+    ("stripChars", c.stripChars, ["ab", "ação", "x", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b"]),
+    ("stripChars ''", c.stripChars "", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripChars 'ab'", c.stripChars "ab", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "", "cabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripChars 'É x'", c.stripChars "É x", ["ab", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "a", "axb", "\u200b \u0085"]),
+    ("stripCharsStart", c.stripCharsStart, ["ab  ", "ação\u000a", "x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripCharsStart 'xÉ'", c.stripCharsStart "xÉ", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "aÉ", "axbxx", "\u200b \u0085"]),
+    ("stripCharsEnd", c.stripCharsEnd, ["  ab", "\u0009ação", "\u00a0x", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b"]),
+    ("stripCharsEnd 'xÉ'", c.stripCharsEnd "xÉ", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "Éa", "xxaxb", "\u200b \u0085"]),
+    ("stripPrefix 'a'", c.stripPrefix "a", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aa", "bcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripPrefix ''", c.stripPrefix "", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripPrefix 'Éa'", c.stripPrefix "Éa", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "É", "xxaxbxx", "\u200b \u0085"]),
+    ("stripSuffix 'bc'", c.stripSuffix "bc", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abca", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripSuffix 'aÉ'", c.stripSuffix "aÉ", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "É", "xxaxbxx", "\u200b \u0085"]),
+    ("head 0", c.head 0, ["", "", "", "", "null", "", "", "", "", ""]),
+    ("head 2", c.head 2, ["  ", "\u0009a", "\u00a0x", "", "null", "aa", "ab", "Éa", "xx", "\u200b "]),
+    ("head (-2)", c.head (-2), ["  ab", "\u0009açã", "\u00a0", "", "null", "a", "abca", "É", "xxaxb", "\u200b"]),
+    ("head 9", c.head 9, ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("head (-9)", c.head (-9), ["", "", "", "", "null", "", "", "", "", ""]),
+    ("tail 0", c.tail 0, ["", "", "", "", "null", "", "", "", "", ""]),
+    ("tail 2", c.tail 2, ["  ", "o\u000a", "x\u3000", "", "null", "aa", "bc", "aÉ", "xx", " \u0085"]),
+    ("tail (-2)", c.tail (-2), ["ab  ", "ção\u000a", "\u3000", "", "null", "a", "cabc", "É", "axbxx", "\u0085"]),
+    ("tail 9", c.tail 9, ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("tail (-9)", c.tail (-9), ["", "", "", "", "null", "", "", "", "", ""])]
+  for (nome, e, esperado) in casos do
+    ok := (← checkCol s!"str.{nome}" (dc.select sel![x := e]) esperado) && ok
+  return ok
+
 /-! ## Data -/
 
 abbrev T : Schema := [("t", .timestamp)]
@@ -214,6 +303,18 @@ def datas : IO Bool := do
     ["4", "3", "2", "2", "3", "2", "2", "null", "1", "7"]) && ok
   ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
     ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.minute" (dt.select sel![x := (col "t").dt.minute])
+    ["0", "59", "59", "0", "59", "0", "59", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.second" (dt.select sel![x := (col "t").dt.second])
+    ["0", "59", "59", "0", "59", "0", "59", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.millisecond" (dt.select sel![x := (col "t").dt.millisecond])
+    ["0", "999", "999", "0", "999", "0", "999", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.microsecond" (dt.select sel![x := (col "t").dt.microsecond])
+    ["0", "999999", "999999", "0", "999999", "0", "999999", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.quarter" (dt.select sel![x := (col "t").dt.quarter])
+    ["1", "4", "4", "1", "1", "4", "4", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.ordinal_day" (dt.select sel![x := (col "t").dt.ordinalDay])
+    ["1", "365", "364", "60", "59", "366", "366", "null", "1", "1"]) && ok
   ok := (← check "datetime" ((Timestamp.datetime 2024 2 29 23 59 59 999999).micros.toInt == 1709251199999999 &&
     (Timestamp.datetime (-44) 3 15).micros.toInt == -63549360000000000)) && ok
   ok := (← check "datetime em execução" ([(2024, 2, 29), (2023, 2, 29), (1900, 2, 29), (2000, 2, 29), (2023, 13, 1), (2023, 4, 31)].map
@@ -296,13 +397,218 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+abbrev WS : Schema := [("g", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)]
+
+def dws : DataFrame WS :=
+  { nrows := 7, small := by frame_small,
+    cols := .cons "g" (colOf .int64 [some 1, some 1, some 2, some 2, some 1, some 2, some 1])
+      (.cons "a" (colOf .int64 [some 5, none, some 3, some 8, none, some 1, some 7])
+      (.cons "f" (colOf .float64 [some (0.0 / 0.0), some 1.5, none, some (-2), some 4, some 0.5, some 0])
+      (.cons "s" (colOf .utf8 [some "b", some "a", none, some "c", some "c", some "é", none]) .nil))) }
+
+/-- `diff`, `pct_change`, `cum_max`, `cum_min`, `cum_count`, `forward_fill` e `backward_fill`, contra o polars. -/
+def janelasScan : IO Bool := do
+  let mut ok := true
+  let w1 := fun {u : DType} (w : WinExpr WS u) => col1 ((dws.withWindows sel![x := w]).selectCols ["x"])
+  let casos : List (String × List String × List String) := [
+    ("a.diff (1)", w1 ((col "a" : Expr WS .int64).diff (1)), ["null", "null", "null", "5", "null", "null", "6"]),
+    ("a.diff (1) over", w1 (((col "a" : Expr WS .int64).diff (1)).over ["g"]), ["null", "null", "null", "5", "null", "-7", "null"]),
+    ("a.diff (2)", w1 ((col "a" : Expr WS .int64).diff (2)), ["null", "null", "-2", "null", "null", "-7", "null"]),
+    ("a.diff (2) over", w1 (((col "a" : Expr WS .int64).diff (2)).over ["g"]), ["null", "null", "null", "null", "null", "-2", "null"]),
+    ("a.diff (-1)", w1 ((col "a" : Expr WS .int64).diff (-1)), ["null", "null", "-5", "null", "null", "-6", "null"]),
+    ("a.diff (-1) over", w1 (((col "a" : Expr WS .int64).diff (-1)).over ["g"]), ["null", "null", "-5", "7", "null", "null", "null"]),
+    ("a.diff (0)", w1 ((col "a" : Expr WS .int64).diff (0)), ["0", "null", "0", "0", "null", "0", "0"]),
+    ("a.diff (0) over", w1 (((col "a" : Expr WS .int64).diff (0)).over ["g"]), ["0", "null", "0", "0", "null", "0", "0"]),
+    ("a.pctChange", w1 ((col "a" : Expr WS .int64).pctChange), ["null", "null", "null", "1.666667", "null", "null", "6.000000"]),
+    ("a.pctChange over", w1 (((col "a" : Expr WS .int64).pctChange).over ["g"]), ["null", "null", "null", "1.666667", "null", "-0.875000", "null"]),
+    ("a.pctChange (-2)", w1 ((col "a" : Expr WS .int64).pctChange (-2)), ["0.666667", "null", "null", "7.000000", "null", "null", "null"]),
+    ("a.pctChange (-2) over", w1 (((col "a" : Expr WS .int64).pctChange (-2)).over ["g"]), ["null", "null", "2.000000", "null", "null", "null", "null"]),
+    ("f.diff (1)", w1 ((col "f" : Expr WS .float64).diff (1)), ["null", "NaN", "null", "null", "6.000000", "-3.500000", "-0.500000"]),
+    ("f.diff (1) over", w1 (((col "f" : Expr WS .float64).diff (1)).over ["g"]), ["null", "NaN", "null", "null", "2.500000", "2.500000", "-4.000000"]),
+    ("f.diff (2)", w1 ((col "f" : Expr WS .float64).diff (2)), ["null", "null", "null", "-3.500000", "null", "2.500000", "-4.000000"]),
+    ("f.diff (2) over", w1 (((col "f" : Expr WS .float64).diff (2)).over ["g"]), ["null", "null", "null", "null", "NaN", "null", "-1.500000"]),
+    ("f.diff (-1)", w1 ((col "f" : Expr WS .float64).diff (-1)), ["NaN", "null", "null", "-6.000000", "3.500000", "0.500000", "null"]),
+    ("f.diff (-1) over", w1 (((col "f" : Expr WS .float64).diff (-1)).over ["g"]), ["NaN", "-2.500000", "null", "-2.500000", "4.000000", "null", "null"]),
+    ("f.diff (0)", w1 ((col "f" : Expr WS .float64).diff (0)), ["NaN", "0.000000", "null", "0.000000", "0.000000", "0.000000", "0.000000"]),
+    ("f.diff (0) over", w1 (((col "f" : Expr WS .float64).diff (0)).over ["g"]), ["NaN", "0.000000", "null", "0.000000", "0.000000", "0.000000", "0.000000"]),
+    ("f.pctChange", w1 ((col "f" : Expr WS .float64).pctChange), ["null", "NaN", "null", "null", "-3.000000", "-0.875000", "-1.000000"]),
+    ("f.pctChange over", w1 (((col "f" : Expr WS .float64).pctChange).over ["g"]), ["null", "NaN", "null", "null", "1.666667", "-1.250000", "-1.000000"]),
+    ("f.pctChange (-2)", w1 ((col "f" : Expr WS .float64).pctChange (-2)), ["null", "-1.750000", "null", "-5.000000", "inf", "null", "null"]),
+    ("f.pctChange (-2) over", w1 (((col "f" : Expr WS .float64).pctChange (-2)).over ["g"]), ["NaN", "inf", "null", "null", "null", "null", "null"]),
+    ("a.cumMax false", w1 ((col "a" : Expr WS .int64).cumMax false), ["5", "null", "5", "8", "null", "8", "8"]),
+    ("a.cumMax false over", w1 (((col "a" : Expr WS .int64).cumMax false).over ["g"]), ["5", "null", "3", "8", "null", "8", "7"]),
+    ("a.cumMax true", w1 ((col "a" : Expr WS .int64).cumMax true), ["8", "null", "8", "8", "null", "7", "7"]),
+    ("a.cumMax true over", w1 (((col "a" : Expr WS .int64).cumMax true).over ["g"]), ["7", "null", "8", "8", "null", "1", "7"]),
+    ("a.cumMin false", w1 ((col "a" : Expr WS .int64).cumMin false), ["5", "null", "3", "3", "null", "1", "1"]),
+    ("a.cumMin false over", w1 (((col "a" : Expr WS .int64).cumMin false).over ["g"]), ["5", "null", "3", "3", "null", "1", "5"]),
+    ("a.cumMin true", w1 ((col "a" : Expr WS .int64).cumMin true), ["1", "null", "1", "1", "null", "1", "7"]),
+    ("a.cumMin true over", w1 (((col "a" : Expr WS .int64).cumMin true).over ["g"]), ["5", "null", "1", "1", "null", "1", "7"]),
+    ("a.cumCount false", w1 ((col "a" : Expr WS .int64).cumCount false), ["1", "1", "2", "3", "3", "4", "5"]),
+    ("a.cumCount false over", w1 (((col "a" : Expr WS .int64).cumCount false).over ["g"]), ["1", "1", "1", "2", "1", "3", "2"]),
+    ("a.cumCount true", w1 ((col "a" : Expr WS .int64).cumCount true), ["5", "4", "4", "3", "2", "2", "1"]),
+    ("a.cumCount true over", w1 (((col "a" : Expr WS .int64).cumCount true).over ["g"]), ["2", "1", "3", "2", "1", "1", "1"]),
+    ("a.forwardFill", w1 ((col "a" : Expr WS .int64).forwardFill), ["5", "5", "3", "8", "8", "1", "7"]),
+    ("a.forwardFill over", w1 (((col "a" : Expr WS .int64).forwardFill).over ["g"]), ["5", "5", "3", "8", "5", "1", "7"]),
+    ("a.backwardFill", w1 ((col "a" : Expr WS .int64).backwardFill), ["5", "3", "3", "8", "1", "1", "7"]),
+    ("a.backwardFill over", w1 (((col "a" : Expr WS .int64).backwardFill).over ["g"]), ["5", "7", "3", "8", "7", "1", "7"]),
+    ("f.cumMax false", w1 ((col "f" : Expr WS .float64).cumMax false), ["NaN", "1.500000", "null", "1.500000", "4.000000", "4.000000", "4.000000"]),
+    ("f.cumMax false over", w1 (((col "f" : Expr WS .float64).cumMax false).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "4.000000"]),
+    ("f.cumMax true", w1 ((col "f" : Expr WS .float64).cumMax true), ["4.000000", "4.000000", "null", "4.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.cumMax true over", w1 (((col "f" : Expr WS .float64).cumMax true).over ["g"]), ["4.000000", "4.000000", "null", "0.500000", "4.000000", "0.500000", "0.000000"]),
+    ("f.cumMin false", w1 ((col "f" : Expr WS .float64).cumMin false), ["NaN", "1.500000", "null", "-2.000000", "-2.000000", "-2.000000", "-2.000000"]),
+    ("f.cumMin false over", w1 (((col "f" : Expr WS .float64).cumMin false).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "1.500000", "-2.000000", "0.000000"]),
+    ("f.cumMin true", w1 ((col "f" : Expr WS .float64).cumMin true), ["-2.000000", "-2.000000", "null", "-2.000000", "0.000000", "0.000000", "0.000000"]),
+    ("f.cumMin true over", w1 (((col "f" : Expr WS .float64).cumMin true).over ["g"]), ["0.000000", "0.000000", "null", "-2.000000", "0.000000", "0.500000", "0.000000"]),
+    ("f.cumCount false", w1 ((col "f" : Expr WS .float64).cumCount false), ["1", "2", "2", "3", "4", "5", "6"]),
+    ("f.cumCount false over", w1 (((col "f" : Expr WS .float64).cumCount false).over ["g"]), ["1", "2", "0", "1", "3", "2", "4"]),
+    ("f.cumCount true", w1 ((col "f" : Expr WS .float64).cumCount true), ["6", "5", "4", "4", "3", "2", "1"]),
+    ("f.cumCount true over", w1 (((col "f" : Expr WS .float64).cumCount true).over ["g"]), ["4", "3", "2", "2", "2", "1", "1"]),
+    ("f.forwardFill", w1 ((col "f" : Expr WS .float64).forwardFill), ["NaN", "1.500000", "1.500000", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.forwardFill over", w1 (((col "f" : Expr WS .float64).forwardFill).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.backwardFill", w1 ((col "f" : Expr WS .float64).backwardFill), ["NaN", "1.500000", "-2.000000", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.backwardFill over", w1 (((col "f" : Expr WS .float64).backwardFill).over ["g"]), ["NaN", "1.500000", "-2.000000", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("s.cumMax false", w1 ((col "s" : Expr WS .utf8).cumMax false), ["b", "b", "null", "c", "c", "é", "null"]),
+    ("s.cumMax false over", w1 (((col "s" : Expr WS .utf8).cumMax false).over ["g"]), ["b", "b", "null", "c", "c", "é", "null"]),
+    ("s.cumMax true", w1 ((col "s" : Expr WS .utf8).cumMax true), ["é", "é", "null", "é", "é", "é", "null"]),
+    ("s.cumMax true over", w1 (((col "s" : Expr WS .utf8).cumMax true).over ["g"]), ["c", "c", "null", "é", "c", "é", "null"]),
+    ("s.cumMin false", w1 ((col "s" : Expr WS .utf8).cumMin false), ["b", "a", "null", "a", "a", "a", "null"]),
+    ("s.cumMin false over", w1 (((col "s" : Expr WS .utf8).cumMin false).over ["g"]), ["b", "a", "null", "c", "a", "c", "null"]),
+    ("s.cumMin true", w1 ((col "s" : Expr WS .utf8).cumMin true), ["a", "a", "null", "c", "c", "é", "null"]),
+    ("s.cumMin true over", w1 (((col "s" : Expr WS .utf8).cumMin true).over ["g"]), ["a", "a", "null", "c", "c", "é", "null"]),
+    ("s.cumCount false", w1 ((col "s" : Expr WS .utf8).cumCount false), ["1", "2", "2", "3", "4", "5", "5"]),
+    ("s.cumCount false over", w1 (((col "s" : Expr WS .utf8).cumCount false).over ["g"]), ["1", "2", "0", "1", "3", "2", "3"]),
+    ("s.cumCount true", w1 ((col "s" : Expr WS .utf8).cumCount true), ["5", "4", "3", "3", "2", "1", "0"]),
+    ("s.cumCount true over", w1 (((col "s" : Expr WS .utf8).cumCount true).over ["g"]), ["3", "2", "2", "2", "1", "1", "0"]),
+    ("s.forwardFill", w1 ((col "s" : Expr WS .utf8).forwardFill), ["b", "a", "a", "c", "c", "é", "é"]),
+    ("s.forwardFill over", w1 (((col "s" : Expr WS .utf8).forwardFill).over ["g"]), ["b", "a", "null", "c", "c", "é", "c"]),
+    ("s.backwardFill", w1 ((col "s" : Expr WS .utf8).backwardFill), ["b", "a", "c", "c", "c", "é", "null"]),
+    ("s.backwardFill over", w1 (((col "s" : Expr WS .utf8).backwardFill).over ["g"]), ["b", "a", "c", "c", "c", "é", "null"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
+
 /-! ## Escolha de linhas: texto copiado em bytes -/
+
+/-- As janelas rolantes contra o polars. -/
+def janelasRoll : IO Bool := do
+  let mut ok := true
+  let w1 := fun {u : DType} (w : WinExpr WS u) => col1 ((dws.withWindows sel![x := w]).selectCols ["x"])
+  let casos : List (String × List String × List String) := [
+    ("a.rollingSum 2 None", w1 (((col "a" : Expr WS .int64).rollingSum 2)), ["null", "null", "null", "11", "null", "null", "8"]),
+    ("a.rollingSum 2 None over", w1 (((col "a" : Expr WS .int64).rollingSum 2).over ["g"]), ["null", "null", "null", "11", "null", "9", "null"]),
+    ("a.rollingSum 3 1", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 1))), ["5", "5", "8", "11", "11", "9", "8"]),
+    ("a.rollingSum 3 1 over", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 1)).over ["g"]), ["5", "5", "3", "11", "5", "12", "7"]),
+    ("a.rollingSum 3 2", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 2))), ["null", "null", "8", "11", "11", "9", "8"]),
+    ("a.rollingSum 3 2 over", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "11", "null", "12", "null"]),
+    ("a.rollingSum 2 0", w1 (((col "a" : Expr WS .int64).rollingSum 2 (minSamples := 0))), ["5", "5", "3", "11", "8", "1", "8"]),
+    ("a.rollingSum 2 0 over", w1 (((col "a" : Expr WS .int64).rollingSum 2 (minSamples := 0)).over ["g"]), ["5", "5", "3", "11", "0", "9", "7"]),
+    ("a.rollingSum 10 2", w1 (((col "a" : Expr WS .int64).rollingSum 10 (minSamples := 2))), ["null", "null", "8", "16", "16", "17", "24"]),
+    ("a.rollingSum 10 2 over", w1 (((col "a" : Expr WS .int64).rollingSum 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "11", "null", "12", "12"]),
+    ("a.rollingSum 1 None", w1 (((col "a" : Expr WS .int64).rollingSum 1)), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingSum 1 None over", w1 (((col "a" : Expr WS .int64).rollingSum 1).over ["g"]), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMean 2 None", w1 (((col "a" : Expr WS .int64).rollingMean 2)), ["null", "null", "null", "5.500000", "null", "null", "4.000000"]),
+    ("a.rollingMean 2 None over", w1 (((col "a" : Expr WS .int64).rollingMean 2).over ["g"]), ["null", "null", "null", "5.500000", "null", "4.500000", "null"]),
+    ("a.rollingMean 3 1", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 1))), ["5.000000", "5.000000", "4.000000", "5.500000", "5.500000", "4.500000", "4.000000"]),
+    ("a.rollingMean 3 1 over", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 1)).over ["g"]), ["5.000000", "5.000000", "3.000000", "5.500000", "5.000000", "4.000000", "7.000000"]),
+    ("a.rollingMean 3 2", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 2))), ["null", "null", "4.000000", "5.500000", "5.500000", "4.500000", "4.000000"]),
+    ("a.rollingMean 3 2 over", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "5.500000", "null", "4.000000", "null"]),
+    ("a.rollingMean 2 0", w1 (((col "a" : Expr WS .int64).rollingMean 2 (minSamples := 0))), ["5.000000", "5.000000", "3.000000", "5.500000", "8.000000", "1.000000", "4.000000"]),
+    ("a.rollingMean 2 0 over", w1 (((col "a" : Expr WS .int64).rollingMean 2 (minSamples := 0)).over ["g"]), ["5.000000", "5.000000", "3.000000", "5.500000", "null", "4.500000", "7.000000"]),
+    ("a.rollingMean 10 2", w1 (((col "a" : Expr WS .int64).rollingMean 10 (minSamples := 2))), ["null", "null", "4.000000", "5.333333", "5.333333", "4.250000", "4.800000"]),
+    ("a.rollingMean 10 2 over", w1 (((col "a" : Expr WS .int64).rollingMean 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "5.500000", "null", "4.000000", "6.000000"]),
+    ("a.rollingMean 1 None", w1 (((col "a" : Expr WS .int64).rollingMean 1)), ["5.000000", "null", "3.000000", "8.000000", "null", "1.000000", "7.000000"]),
+    ("a.rollingMean 1 None over", w1 (((col "a" : Expr WS .int64).rollingMean 1).over ["g"]), ["5.000000", "null", "3.000000", "8.000000", "null", "1.000000", "7.000000"]),
+    ("a.rollingMin 2 None", w1 (((col "a" : Expr WS .int64).rollingMin 2)), ["null", "null", "null", "3", "null", "null", "1"]),
+    ("a.rollingMin 2 None over", w1 (((col "a" : Expr WS .int64).rollingMin 2).over ["g"]), ["null", "null", "null", "3", "null", "1", "null"]),
+    ("a.rollingMin 3 1", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 1))), ["5", "5", "3", "3", "3", "1", "1"]),
+    ("a.rollingMin 3 1 over", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 1)).over ["g"]), ["5", "5", "3", "3", "5", "1", "7"]),
+    ("a.rollingMin 3 2", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 2))), ["null", "null", "3", "3", "3", "1", "1"]),
+    ("a.rollingMin 3 2 over", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "3", "null", "1", "null"]),
+    ("a.rollingMin 2 0", w1 (((col "a" : Expr WS .int64).rollingMin 2 (minSamples := 0))), ["5", "5", "3", "3", "8", "1", "1"]),
+    ("a.rollingMin 2 0 over", w1 (((col "a" : Expr WS .int64).rollingMin 2 (minSamples := 0)).over ["g"]), ["5", "5", "3", "3", "null", "1", "7"]),
+    ("a.rollingMin 10 2", w1 (((col "a" : Expr WS .int64).rollingMin 10 (minSamples := 2))), ["null", "null", "3", "3", "3", "1", "1"]),
+    ("a.rollingMin 10 2 over", w1 (((col "a" : Expr WS .int64).rollingMin 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "3", "null", "1", "5"]),
+    ("a.rollingMin 1 None", w1 (((col "a" : Expr WS .int64).rollingMin 1)), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMin 1 None over", w1 (((col "a" : Expr WS .int64).rollingMin 1).over ["g"]), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMax 2 None", w1 (((col "a" : Expr WS .int64).rollingMax 2)), ["null", "null", "null", "8", "null", "null", "7"]),
+    ("a.rollingMax 2 None over", w1 (((col "a" : Expr WS .int64).rollingMax 2).over ["g"]), ["null", "null", "null", "8", "null", "8", "null"]),
+    ("a.rollingMax 3 1", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 1))), ["5", "5", "5", "8", "8", "8", "7"]),
+    ("a.rollingMax 3 1 over", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 1)).over ["g"]), ["5", "5", "3", "8", "5", "8", "7"]),
+    ("a.rollingMax 3 2", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 2))), ["null", "null", "5", "8", "8", "8", "7"]),
+    ("a.rollingMax 3 2 over", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "8", "null", "8", "null"]),
+    ("a.rollingMax 2 0", w1 (((col "a" : Expr WS .int64).rollingMax 2 (minSamples := 0))), ["5", "5", "3", "8", "8", "1", "7"]),
+    ("a.rollingMax 2 0 over", w1 (((col "a" : Expr WS .int64).rollingMax 2 (minSamples := 0)).over ["g"]), ["5", "5", "3", "8", "null", "8", "7"]),
+    ("a.rollingMax 10 2", w1 (((col "a" : Expr WS .int64).rollingMax 10 (minSamples := 2))), ["null", "null", "5", "8", "8", "8", "8"]),
+    ("a.rollingMax 10 2 over", w1 (((col "a" : Expr WS .int64).rollingMax 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "8", "null", "8", "7"]),
+    ("a.rollingMax 1 None", w1 (((col "a" : Expr WS .int64).rollingMax 1)), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMax 1 None over", w1 (((col "a" : Expr WS .int64).rollingMax 1).over ["g"]), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("f.rollingMin 2 None", w1 (((col "f" : Expr WS .float64).rollingMin 2)), ["null", "NaN", "null", "null", "-2.000000", "0.500000", "0.000000"]),
+    ("f.rollingMin 2 None over", w1 (((col "f" : Expr WS .float64).rollingMin 2).over ["g"]), ["null", "NaN", "null", "null", "1.500000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 1", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 1))), ["NaN", "NaN", "NaN", "-2.000000", "-2.000000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 1 over", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 1)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "NaN", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 2", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 2))), ["null", "NaN", "NaN", "-2.000000", "-2.000000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 2 over", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "-2.000000", "0.000000"]),
+    ("f.rollingMin 2 0", w1 (((col "f" : Expr WS .float64).rollingMin 2 (minSamples := 0))), ["NaN", "NaN", "1.500000", "-2.000000", "-2.000000", "0.500000", "0.000000"]),
+    ("f.rollingMin 2 0 over", w1 (((col "f" : Expr WS .float64).rollingMin 2 (minSamples := 0)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "1.500000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 10 2", w1 (((col "f" : Expr WS .float64).rollingMin 10 (minSamples := 2))), ["null", "NaN", "NaN", "NaN", "NaN", "NaN", "NaN"]),
+    ("f.rollingMin 10 2 over", w1 (((col "f" : Expr WS .float64).rollingMin 10 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "-2.000000", "NaN"]),
+    ("f.rollingMin 1 None", w1 (((col "f" : Expr WS .float64).rollingMin 1)), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.rollingMin 1 None over", w1 (((col "f" : Expr WS .float64).rollingMin 1).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.rollingMax 2 None", w1 (((col "f" : Expr WS .float64).rollingMax 2)), ["null", "NaN", "null", "null", "4.000000", "4.000000", "0.500000"]),
+    ("f.rollingMax 2 None over", w1 (((col "f" : Expr WS .float64).rollingMax 2).over ["g"]), ["null", "NaN", "null", "null", "4.000000", "0.500000", "4.000000"]),
+    ("f.rollingMax 3 1", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 1))), ["NaN", "NaN", "NaN", "1.500000", "4.000000", "4.000000", "4.000000"]),
+    ("f.rollingMax 3 1 over", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 1)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "NaN", "0.500000", "4.000000"]),
+    ("f.rollingMax 3 2", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 2))), ["null", "NaN", "NaN", "1.500000", "4.000000", "4.000000", "4.000000"]),
+    ("f.rollingMax 3 2 over", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "0.500000", "4.000000"]),
+    ("f.rollingMax 2 0", w1 (((col "f" : Expr WS .float64).rollingMax 2 (minSamples := 0))), ["NaN", "NaN", "1.500000", "-2.000000", "4.000000", "4.000000", "0.500000"]),
+    ("f.rollingMax 2 0 over", w1 (((col "f" : Expr WS .float64).rollingMax 2 (minSamples := 0)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "4.000000", "0.500000", "4.000000"]),
+    ("f.rollingMax 10 2", w1 (((col "f" : Expr WS .float64).rollingMax 10 (minSamples := 2))), ["null", "NaN", "NaN", "NaN", "NaN", "NaN", "NaN"]),
+    ("f.rollingMax 10 2 over", w1 (((col "f" : Expr WS .float64).rollingMax 10 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "0.500000", "NaN"]),
+    ("f.rollingMax 1 None", w1 (((col "f" : Expr WS .float64).rollingMax 1)), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.rollingMax 1 None over", w1 (((col "f" : Expr WS .float64).rollingMax 1).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
 
 /-- `n` textos de 0 a 4 bytes quaisquer, inclusive UTF-8 inválido e cortado no meio. -/
 def brutos (n : Nat) (h : n * 8 < USize.size) : StrBuf n :=
   let b := (List.range (2 * n + 8)).foldl (fun (b : ByteArray) k =>
     b.push ((#[0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xFF, 0xF0, 0x9F, 0x98, 0x80, 0x80, 0xED, 0xA0] : Array UInt8)[(k * k + k / 7) % 14]!)) .empty
   { offsets := Buf.ofFn (n + 1) (fun j => UInt32.ofNat (2 * j.val + (if j.val % 3 == 1 then 2 else 0))) (StrBuf.offs_small n h), data := b }
+
+def dtop : DataFrame [("i", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)] :=
+  { nrows := 9, small := by frame_small,
+    cols := .cons "i" (colOf .int64 [some 0, some 1, some 2, some 3, some 4, some 5, some 6, some 7, some 8])
+      (.cons "a" (colOf .int64 [some 3, none, some 5, some 3, some 1, some 5, none, some 2, some 3])
+      (.cons "f" (colOf .float64 [some 1, some (0.0 / 0.0), some 2, none, some (-1), some (0.0 / 0.0), some 0, some 2, some 5])
+      (.cons "s" (colOf .utf8 [some "b", some "a", none, some "c", some "c", some "é", none, some "b", some "z"]) .nil))) }
+
+/-- `top_k` e `bottom_k` contra o polars: as linhas que saem, pelo número. -/
+def maiores : IO Bool := do
+  let mut ok := true
+  let ii := fun (d : DataFrame [("i", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)]) => d.toRows.map fun r => (r.1.map (·.toInt)).getD (-1)
+  let casos : List (String × List Int × List Int) := [
+    ("topK 0 a", ii (dtop.topK 0 [key (col "a")]), []), ("bottomK 0 a", ii (dtop.bottomK 0 [key (col "a")]), []),
+    ("topK 3 a", ii (dtop.topK 3 [key (col "a")]), [2, 5, 0]), ("bottomK 3 a", ii (dtop.bottomK 3 [key (col "a")]), [4, 7, 0]),
+    ("topK 8 a", ii (dtop.topK 8 [key (col "a")]), [2, 5, 0, 3, 8, 7, 4, 1]), ("bottomK 8 a", ii (dtop.bottomK 8 [key (col "a")]), [4, 7, 0, 3, 8, 2, 5, 1]),
+    ("topK 20 a", ii (dtop.topK 20 [key (col "a")]), [2, 5, 0, 3, 8, 7, 4, 1, 6]), ("bottomK 20 a", ii (dtop.bottomK 20 [key (col "a")]), [4, 7, 0, 3, 8, 2, 5, 1, 6]),
+    ("topK 0 f", ii (dtop.topK 0 [key (col "f")]), []), ("bottomK 0 f", ii (dtop.bottomK 0 [key (col "f")]), []),
+    ("topK 3 f", ii (dtop.topK 3 [key (col "f")]), [1, 5, 8]), ("bottomK 3 f", ii (dtop.bottomK 3 [key (col "f")]), [4, 6, 0]),
+    ("topK 8 f", ii (dtop.topK 8 [key (col "f")]), [1, 5, 8, 2, 7, 0, 6, 4]), ("bottomK 8 f", ii (dtop.bottomK 8 [key (col "f")]), [4, 6, 0, 2, 7, 8, 1, 5]),
+    ("topK 20 f", ii (dtop.topK 20 [key (col "f")]), [1, 5, 8, 2, 7, 0, 6, 4, 3]), ("bottomK 20 f", ii (dtop.bottomK 20 [key (col "f")]), [4, 6, 0, 2, 7, 8, 1, 5, 3]),
+    ("topK 0 s", ii (dtop.topK 0 [key (col "s")]), []), ("bottomK 0 s", ii (dtop.bottomK 0 [key (col "s")]), []),
+    ("topK 3 s", ii (dtop.topK 3 [key (col "s")]), [5, 8, 3]), ("bottomK 3 s", ii (dtop.bottomK 3 [key (col "s")]), [1, 0, 7]),
+    ("topK 7 s", ii (dtop.topK 7 [key (col "s")]), [5, 8, 3, 4, 0, 7, 1]), ("bottomK 7 s", ii (dtop.bottomK 7 [key (col "s")]), [1, 0, 7, 3, 4, 8, 5]),
+    ("topK 20 s", ii (dtop.topK 20 [key (col "s")]), [5, 8, 3, 4, 0, 7, 1, 2, 6]), ("bottomK 20 s", ii (dtop.bottomK 20 [key (col "s")]), [1, 0, 7, 3, 4, 8, 5, 2, 6]),
+    ("topK 2 chaves", ii (dtop.topK 5 [key (col "a"), key (col "s")]), [5, 2, 8, 3, 0]),
+    ("topK reverse", ii (dtop.topK 5 [key (col "a"), key (col "i") (reverse := true)]), [2, 5, 0, 3, 8]),
+    ("bottomK reverse", ii (dtop.bottomK 5 [key (col "a"), key (col "i") (reverse := true)]), [4, 7, 8, 3, 0])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
 
 def escolha : IO Bool := do
   let n := 20000
@@ -928,7 +1234,56 @@ def arredonda : IO Bool := do
     ok := (← check "round sem argumentos" ((d.select sel![r := (col "x").round]).toRows == (d.select sel![r := (col "x").round 0 .halfToEven]).toRows)) && ok
   return ok
 
+/-! ## `unpivot`, conferido com o polars 2.2.0 -/
+
+def fu : DataFrame [("i", .utf8), ("x", .float64), ("y", .float64), ("z", .float64)] :=
+  { nrows := 3, small := by frame_small, cols :=
+      .cons "i" (colOf .utf8 [some "p", some "é", none]) (.cons "x" (colOf .float64 [some 1, none, some 3])
+      (.cons "y" (colOf .float64 [some 4, some 5, some 6]) (.cons "z" (colOf .float64 [some 7, some 8, none]) .nil))) }
+
+example : DataFrame [("b", .utf8), ("variable", .utf8), ("value", .int64)] := fe.unpivot ["a", "v"] (index := ["b"])
+-- tipos diferentes, coluna que não existe e nome que já está em `index` não compilam
+#guard_msgs (drop error) in
+example := fe.unpivot ["a", "b"]
+#guard_msgs (drop error) in
+example := fe.unpivot ["a", "c"]
+#guard_msgs (drop error) in
+example := fe.unpivot ["a"] (index := ["b"]) (valueName := "b")
+
+def despivota : IO Bool := do
+  let mut ok := true
+  let casos : List (String × List String × List (List String) × List String × List (List String)) := [
+    ("unpivot 2 colunas", ["b", "variable", "value"], rows (fe.unpivot ["a", "v"] (index := ["b"])), ((fe.unpivot ["a", "v"] (index := ["b"])).columnNames), [["x", "a", "1"], ["y", "a", "1"], ["x", "a", "2"], ["x", "a", "null"], ["null", "a", "3"], ["x", "v", "10"], ["y", "v", "20"], ["x", "v", "30"], ["x", "v", "40"], ["null", "v", "50"]]),
+    ("unpivot sem index", ["variable", "value"], rows (fe.unpivot ["v", "a"]), ((fe.unpivot ["v", "a"]).columnNames), [["v", "10"], ["v", "20"], ["v", "30"], ["v", "40"], ["v", "50"], ["a", "1"], ["a", "1"], ["a", "2"], ["a", "null"], ["a", "3"]]),
+    ("unpivot texto e nomes", ["v", "a", "col", "txt"], rows (fe.unpivot ["b"] (index := ["v", "a"]) (variableName := "col") (valueName := "txt")), ((fe.unpivot ["b"] (index := ["v", "a"]) (variableName := "col") (valueName := "txt")).columnNames), [["10", "1", "b", "x"], ["20", "1", "b", "y"], ["30", "2", "b", "x"], ["40", "null", "b", "x"], ["50", "3", "b", "null"]]),
+    ("unpivot float", ["i", "variable", "value"], rows (fu.unpivot ["x", "y", "z"] (index := ["i"])), ((fu.unpivot ["x", "y", "z"] (index := ["i"])).columnNames), [["p", "x", "1.000000"], ["é", "x", "null"], ["null", "x", "3.000000"], ["p", "y", "4.000000"], ["é", "y", "5.000000"], ["null", "y", "6.000000"], ["p", "z", "7.000000"], ["é", "z", "8.000000"], ["null", "z", "null"]]),
+    ("unpivot vazio", ["i", "variable", "value"], rows ((fu.head 0).unpivot ["x", "y", "z"] (index := ["i"])), (((fu.head 0).unpivot ["x", "y", "z"] (index := ["i"])).columnNames), [])]
+  for (nome, nomes, veio, vieram, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado && nomes == vieram)) && ok
+  return ok
+
 /-! ## `joinWith`: `how`, `suffix`, `nullsEqual` e `coalesce`, conferidos com o polars 2.2.0 -/
+
+/-! ## Funções numéricas, conferidas com o polars 2.2.0 -/
+
+def fx : DataFrame [("x", .float64)] :=
+  { nrows := 13, small := by frame_small, cols := .cons "x" (colOf .float64 [some 0.5, some 1.5, some (-2.5), some (-0.5), some 2.675, some 1e300,
+      some (0.0 / 0.0), some (1.0 / 0.0), some (-1.0 / 0.0), none, some (-0.0), some 0.0, some 27.0]) .nil }
+
+def numericas : IO Bool := do
+  let mut ok := true
+  let cf (x : Float) : String := toString x
+  ok := (← checkCol "ceil" (fx.select sel![m := (col "x").ceil]) [cf (1.0), cf (2.0), cf (-2.0), cf (-0.0), cf (3.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "truncate" (fx.select sel![m := (col "x").truncate]) [cf (0.0), cf (1.0), cf (-2.0), cf (-0.0), cf (2.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "sign" (fx.select sel![m := (col "x").sign]) [cf (1.0), cf (1.0), cf (-1.0), cf (-1.0), cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (1.0), cf (-1.0), "null", cf (-0.0), cf (0.0), cf (1.0)]) && ok
+  ok := (← checkCol "isFinite" (fx.select sel![m := (col "x").isFinite]) ["true", "true", "true", "true", "true", "true", "false", "false", "false", "null", "true", "true", "true"]) && ok
+  ok := (← checkCol "isInfinite" (fx.select sel![m := (col "x").isInfinite]) ["false", "false", "false", "false", "false", "false", "false", "true", "true", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isNotNan" (fx.select sel![m := (col "x").isNotNan]) ["true", "true", "true", "true", "true", "true", "false", "true", "true", "null", "true", "true", "true"]) && ok
+  ok := (← checkCol "fillNan 9.0" (fx.select sel![m := (col "x").fillNan 9.0]) [cf (0.5), cf (1.5), cf (-2.5), cf (-0.5), cf (2.675), cf (1e+300), cf (9.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "cbrt" (fx.select sel![m := (col "x").cbrt]) [cf (0.7937005259840997), cf (1.1447142425533319), cf (-1.3572088082974534), cf (-0.7937005259840997), cf (1.3881655492727805), cf (1e+100), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (3.0)]) && ok
+  ok := (← checkCol "sign de inteiro" (fe.select sel![m := ((col "v") - 30).sign]) ["-1", "-1", "0", "1", "1"]) && ok
+  return ok
 
 def fg : DataFrame FD :=
   { nrows := 6, small := by frame_small, cols :=
@@ -937,6 +1292,36 @@ def fg : DataFrame FD :=
       (.cons "v" (colOf .int64 [some 7, some 8, some 9, some 11, some 12, some 13])
       (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4, some 5, some 6]) .nil))) }
 def fh : DataFrame FQ := (fg.rename "a" "k").rename "b" "c"
+
+/-- `semiJoin` e `antiJoin`, com e sem `nullsEqual`, pela coluna `v` das linhas que ficam. -/
+def semiNulos : IO Bool := do
+  let mut ok := true
+  let vs := fun (d : DataFrame FE) => d.toRows.map fun r => (r.2.2.1.map (·.toInt)).getD (-1)
+  let casos : List (String × List Int × List Int) := [
+    ("semi fg ’a’ False", vs (fe.semiJoin fg "a"), [10, 20, 30, 50]),
+    ("semi fg ’b’ False", vs (fe.semiJoin fg "b"), [10, 20, 30, 40]),
+    ("semi fg [’a’,’b’] False", vs (fe.semiJoin fg ["a", "b"]), [20, 30]),
+    ("semi fh leftRight False", vs (fe.semiJoin fh (leftRight ["a", "b"] ["k", "c"])), [20, 30]),
+    ("semi sem nulos [’a’,’b’] False", vs (fe.semiJoin (fg.dropNulls) ["a", "b"]), [20, 30]),
+    ("semi fg ’a’ True", vs (fe.semiJoin fg "a" (nullsEqual := true)), [10, 20, 30, 40, 50]),
+    ("semi fg ’b’ True", vs (fe.semiJoin fg "b" (nullsEqual := true)), [10, 20, 30, 40, 50]),
+    ("semi fg [’a’,’b’] True", vs (fe.semiJoin fg ["a", "b"] (nullsEqual := true)), [20, 30, 40, 50]),
+    ("semi fh leftRight True", vs (fe.semiJoin fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true)), [20, 30, 40, 50]),
+    ("semi sem nulos [’a’,’b’] True", vs (fe.semiJoin (fg.dropNulls) ["a", "b"] (nullsEqual := true)), [20, 30]),
+    ("anti fg ’a’ False", vs (fe.antiJoin fg "a"), [40]),
+    ("anti fg ’b’ False", vs (fe.antiJoin fg "b"), [50]),
+    ("anti fg [’a’,’b’] False", vs (fe.antiJoin fg ["a", "b"]), [10, 40, 50]),
+    ("anti fh leftRight False", vs (fe.antiJoin fh (leftRight ["a", "b"] ["k", "c"])), [10, 40, 50]),
+    ("anti sem nulos [’a’,’b’] False", vs (fe.antiJoin (fg.dropNulls) ["a", "b"]), [10, 40, 50]),
+    ("anti fg ’a’ True", vs (fe.antiJoin fg "a" (nullsEqual := true)), []),
+    ("anti fg ’b’ True", vs (fe.antiJoin fg "b" (nullsEqual := true)), []),
+    ("anti fg [’a’,’b’] True", vs (fe.antiJoin fg ["a", "b"] (nullsEqual := true)), [10]),
+    ("anti fh leftRight True", vs (fe.antiJoin fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true)), [10]),
+    ("anti sem nulos [’a’,’b’] True", vs (fe.antiJoin (fg.dropNulls) ["a", "b"] (nullsEqual := true)), [10, 40, 50])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
 
 /-- Confere os nomes das colunas e as linhas. -/
 def confereJoin {σ : Schema} (nome : String) (df : DataFrame σ) (nomes : List String) (linhas : List (List String)) : IO Bool :=
@@ -957,6 +1342,27 @@ example := fe.joinWith fd "a" (suffix := "")
 example := (fe.rename "b" "v_r").joinWith fd "a" (suffix := "_r")
 #guard_msgs (drop error) in
 example := fe.joinWith fd ["a", "c"] (how := .right)
+
+/-! ## `isBetween`, conferido com o polars 2.2.0 -/
+
+def fbt : DataFrame [("x", .float64), ("h", .float64)] :=
+  { nrows := 12, small := by frame_small, cols :=
+      .cons "x" (colOf .float64 [some 1.0, some 2.0, some (0.0 / 0.0), some (-0.0), some 0.0, none, some (-5.0), some 1.5, some 2.0, some 3.0, some (0.0 / 0.0), none])
+      (.cons "h" (colOf .float64 [some 2.0, some 2.0, some (0.0 / 0.0), some 2.0, some 0.0, some 2.0, some 2.0, none, none, none, some 2.0, none]) .nil) }
+
+def intervalos : IO Bool := do
+  let mut ok := true
+  ok := (← checkCol "x entre 0 e 2 both" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .both)]) ["true", "true", "false", "true", "true", "null", "false", "true", "true", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h both" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .both)]) ["true", "true", "true", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← checkCol "x entre 0 e 2 left" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .left)]) ["true", "false", "false", "true", "true", "null", "false", "true", "false", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h left" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .left)]) ["true", "false", "false", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← checkCol "x entre 0 e 2 right" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .right)]) ["true", "true", "false", "false", "false", "null", "false", "true", "true", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h right" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .right)]) ["false", "true", "true", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← checkCol "x entre 0 e 2 none" (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .none)]) ["true", "false", "false", "false", "false", "null", "false", "true", "false", "false", "false", "null"]) && ok
+  ok := (← checkCol "x entre 1 e h none" (fbt.select sel![m := (col "x").isBetween 1.0 (col "h") (closed := .none)]) ["false", "false", "false", "false", "false", "null", "false", "null", "null", "null", "false", "null"]) && ok
+  ok := (← check "isBetween sem closed" ((fbt.select sel![m := (col "x").isBetween 0.0 2.0]).toRows ==
+    (fbt.select sel![m := (col "x").isBetween 0.0 2.0 (closed := .both)]).toRows)) && ok
+  return ok
 
 def juncoesOpcoes : IO Bool := do
   let mut ok := true
@@ -1099,13 +1505,62 @@ def juncoesOpcoes : IO Bool := do
 
 #print axioms DataFrame.toRows_joinWith
 #print axioms Expr.eval_round
+#print axioms DataFrame.toRows_semiJoinNulls
+#print axioms DataFrame.toRows_antiJoinNulls
 #print axioms DataFrame.toRows_fullJoin
+#print axioms DataFrame.toRows_unpivot
 #print axioms DataFrame.toRows_crossJoin
+#print axioms Expr.eval_ceil
+#print axioms Expr.eval_truncate
+#print axioms Expr.eval_cbrt
+#print axioms Expr.eval_sign
+#print axioms Expr.eval_isFinite
+#print axioms Expr.eval_isInfinite
+#print axioms Expr.eval_isNotNan
+#print axioms Expr.eval_fillNan
 #print axioms DataFrame.nrows_crossJoin
+#print axioms Expr.eval_isBetween
 #print axioms DataFrame.toRows_joinOn
+#print axioms isInK
+#print axioms clipK
 #print axioms DataFrame.toRows_semiJoinOn
 #print axioms DataFrame.toRows_antiJoinOn
 #print axioms DataFrame.nrows_joinOn_left
+
+/-! ## `isIn`, `abs` e `clip`, conferidos com o polars 2.2.0 -/
+
+def fin : DataFrame [("x", .float64)] :=
+  { nrows := 9, small := by frame_small, cols :=
+      .cons "x" (colOf .float64 [some 1.0, some 2.0, some (0.0 / 0.0), some (-0.0), some 0.0, none, some (-5.0), some (-1.0 / 0.0), some 7.0]) .nil }
+def tin : DataFrame [("s", .utf8)] :=
+  { nrows := 7, small := by frame_small, cols :=
+      .cons "s" (colOf .utf8 [some "ação", some "a", some "", none, some "abcdefghij", some "A", some "acao"]) .nil }
+def iin : DataFrame [("i", .int64)] :=
+  { nrows := 6, small := by frame_small, cols := .cons "i" (colOf .int64 [some Int64.minValue, some (-1), some 5, some 0, none, some 40]) .nil }
+
+def pertinencia : IO Bool := do
+  let mut ok := true
+  let cf (x : Float) : String := toString x
+  ok := (← checkCol "isIn com NaN" (fin.select sel![m := (col "x").isIn [0.0 / 0.0, 0.0]]) ["false", "false", "true", "true", "true", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn -0.0" (fin.select sel![m := (col "x").isIn [-0.0, 2.0]]) ["false", "true", "false", "true", "true", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn []" (fin.select sel![m := (col "x").isIn []]) ["false", "false", "false", "false", "false", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn longo" (fin.select sel![m := (col "x").isIn [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]]) ["true", "true", "false", "false", "false", "null", "false", "false", "true"]) && ok
+  ok := (← checkCol "isIn texto" (tin.select sel![m := (col "s").isIn ["ação", "", "abcdefghij"]]) ["true", "false", "true", "null", "true", "false", "false"]) && ok
+  ok := (← checkCol "isIn um texto" (tin.select sel![m := (col "s").isIn ["a"]]) ["false", "true", "false", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn texto vazio" (tin.select sel![m := (col "s").isIn []]) ["false", "false", "false", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn texto longo" (tin.select sel![m := (col "s").isIn ["ação", "A", "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19"]]) ["true", "false", "false", "null", "false", "true", "false"]) && ok
+  ok := (← checkCol "isIn inteiro" (iin.select sel![m := (col "i").isIn [5, -1]]) ["false", "true", "true", "false", "null", "false"]) && ok
+  ok := (← checkCol "isIn inteiro longo" (iin.select sel![m := (col "i").isIn [0, -1, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]]) ["false", "true", "false", "true", "null", "true"]) && ok
+  ok := (← checkCol "abs inteiro" (iin.select sel![m := (col "i").abs]) ["-9223372036854775808", "1", "5", "0", "null", "40"]) && ok
+  ok := (← checkCol "abs" (fin.select sel![m := (col "x").abs]) [cf (1.0), cf (2.0), cf (0.0 / 0.0), cf (0.0), cf (0.0), "null", cf (5.0), cf (1.0 / 0.0), cf (7.0)]) && ok
+  ok := (← checkCol "clip inteiro" (iin.select sel![m := (col "i").clip (-1) 5]) ["-1", "-1", "5", "0", "null", "5"]) && ok
+  ok := (← checkCol "clip 0.0 1.0" (fin.select sel![m := (col "x").clip 0.0 1.0]) [cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (0.0), cf (0.0), cf (1.0)]) && ok
+  ok := (← checkCol "clip -0.0 1.0" (fin.select sel![m := (col "x").clip (-0.0) 1.0]) [cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (-0.0), cf (-0.0), cf (1.0)]) && ok
+  ok := (← checkCol "clip nan nan" (fin.select sel![m := (col "x").clip (0.0 / 0.0) (0.0 / 0.0)]) [cf (1.0), cf (2.0), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (-5.0), cf (-1.0 / 0.0), cf (7.0)]) && ok
+  ok := (← checkCol "clip 3.0 1.0" (fin.select sel![m := (col "x").clip 3.0 1.0]) [cf (3.0), cf (3.0), cf (0.0 / 0.0), cf (3.0), cf (3.0), "null", cf (3.0), cf (3.0), cf (1.0)]) && ok
+  ok := (← checkCol "clip -inf 1.5" (fin.select sel![m := (col "x").clip (-1.0 / 0.0) 1.5]) [cf (1.0), cf (1.5), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (-5.0), cf (-1.0 / 0.0), cf (1.5)]) && ok
+  ok := (← checkCol "clip 1.5 inf" (fin.select sel![m := (col "x").clip 1.5 (1.0 / 0.0)]) [cf (1.5), cf (2.0), cf (0.0 / 0.0), cf (1.5), cf (1.5), "null", cf (1.5), cf (1.5), cf (7.0)]) && ok
+  return ok
 
 /-! ## Pular row groups -/
 
@@ -1160,6 +1615,9 @@ def blocos : IO Bool := do
     ("17 != i", Expr.ne (lit (17 : Int64)) i, []),
     ("10 < i", Expr.lt (lit (10 : Int64)) i, [0]),
     ("entre 10 e 20", i.isBetween (lit (10 : Int64)) (lit (20 : Int64)), [0, 3, 4, 5]),
+    ("8 <= i < 32", i.isBetween (lit (8 : Int64)) (lit (32 : Int64)) (closed := .left), [0, 4, 5]),
+    ("7 < i <= 32", i.isBetween (lit (7 : Int64)) (lit (32 : Int64)) (closed := .right), [0, 5]),
+    ("7 < i < 32", i.isBetween (lit (7 : Int64)) (lit (32 : Int64)) (closed := .none), [0, 4, 5]),
     ("i < 3 ou i > 45", (i <. 3) ||| (i >. 45), [1, 2, 3, 4]),
     ("i > 100", i >. 100, [0, 1, 2, 3, 4, 5]),
     ("f < 4", f <. 4.0, [1, 2, 3, 4, 5]),
@@ -1189,21 +1647,42 @@ def blocos : IO Bool := do
 #print axioms Timestamp.date_datetime
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
+#print axioms cumMax_spec
+#print axioms getElem?_diffList
+#print axioms getElem?_fill
 #print axioms Timestamp.days_hour_datetime
+#print axioms StrExpr.eval_replace
+#print axioms replaceList_first
+#print axioms StrExpr.stripList_spec
+#print axioms toRows_topK
+#print axioms toRows_bottomK
+#print axioms StrExpr.eval_stripChars
+#print axioms getElem?_rollList
+#print axioms WinKern.rollRun_ok
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
+  ok := (← trocas) && ok
+  ok := (← recortes) && ok
   ok := (← datas) && ok
   ok := (← variasChaves) && ok
+  ok := (← janelasRoll) && ok
   ok := (← janelas) && ok
+  ok := (← janelasScan) && ok
   ok := (← escolha) && ok
+  ok := (← maiores) && ok
   ok := (← contratos) && ok
   ok := (← blocos) && ok
+  ok := (← intervalos) && ok
   ok := (← juncoesNovas) && ok
+  ok := (← despivota) && ok
   ok := (← juncoesOpcoes) && ok
   ok := (← arredonda) && ok
+  ok := (← semiNulos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
+  ok := (← numericas) && ok
   ok := (← postos) && ok
+  ok := (← pertinencia) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
