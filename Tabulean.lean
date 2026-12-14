@@ -36,6 +36,9 @@ import Tabulean.Proof.ParquetLevels
 import Tabulean.Proof.ParquetDecode
 import Tabulean.Proof.ParquetColumn
 import Tabulean.Proof.ParquetRoundtrip
+import Tabulean.Proof.ParquetBits
+import Tabulean.Proof.ParquetNulls
+import Tabulean.Proof.ParquetNullsRoundtrip
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan

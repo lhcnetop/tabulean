@@ -210,6 +210,22 @@ theorem float32Lt_asymm {a b : Float32} (h : float32Lt a b = true) : float32Lt b
 theorem float32Lt_trans_false {a b c : Float32} (h1 : float32Lt a b = false) (h2 : float32Lt b c = false) : float32Lt a c = false := by
   rw [← Bool.not_eq_true, float32Lt_iff] at *; exact not_lex_trans h1 h2
 
+theorem float32_beq_self (a : Float32) : (a == a) = !a.isNaN := by
+  show a.toModel.unpack.beq a.toModel.unpack = !a.toModel.unpack.isNaN
+  have := FloatKey.compare_eq_iff a.toModel.unpack a.toModel.unpack
+  cases h : a.toModel.unpack <;> simp_all [UnpackedFloat.beq, UnpackedFloat.isNaN]
+
+theorem float32Lt_nan {a b : Float32} (h : float32Lt a b = true) : a.isNaN = false := by
+  unfold float32Lt at h; rw [float32_beq_self] at h; simp at h; exact h.1
+
+theorem float32Lt_nan_right {a b : Float32} (ha : a.isNaN = false) (hb : b.isNaN = true) : float32Lt a b = true := by
+  have hle : decide (b ≤ a) = false := by
+    refine decide_eq_false fun k => ?_
+    have k : b.toModel.unpack.le a.toModel.unpack = true := k
+    unfold UnpackedFloat.le at k
+    rw [(cmp_none b.toModel.unpack a.toModel.unpack).mpr (.inl hb)] at k; cases k
+  unfold float32Lt; rw [float32_beq_self, ha, hle]; rfl
+
 theorem float32Eq_eq (a b : Float32) : float32Eq a b = (!float32Lt a b && !float32Lt b a) := by
   rw [Bool.eq_iff_iff, float32Eq_iff, ← float32Lt_iff, ← float32Lt_iff]; simp
 
