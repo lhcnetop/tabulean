@@ -81,6 +81,20 @@ def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
 
 def tipos : List DType := [.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8]
 
+/-! ## Textos pelos bytes -/
+
+/-- Comparação de textos pelos bytes (`StrBuf.sameBytes`): tamanhos 0 a 40, iguais ou com um byte trocado em cada
+posição, e textos que são prefixo um do outro. -/
+def testaBytes (p : IO.Ref Placar) : IO Unit := do
+  for len in List.range 41 do
+    let base := (List.range len).map fun i => Char.ofNat (97 + i % 23)
+    let outros := (List.range len).map fun k => String.ofList (base.set k 'Z')
+    let xs := (String.ofList base :: String.ofList base :: String.ofList (base ++ ['a']) :: String.ofList (base.drop 1) :: outros).toArray
+    if h : xs.size * 8 < USize.size then
+      let s : StrBuf xs.size := StrBuf.build xs.size (fun i => xs[i]) h
+      let ruim := (List.finRange xs.size).any fun i => (List.finRange xs.size).any fun j => s.sameBytes i j != (xs[i] == xs[j])
+      confere p s!"mesmos bytes, tamanho {len}" (!ruim)
+
 /-! ## Joins -/
 
 def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
@@ -1040,6 +1054,7 @@ def testes : IO UInt32 := do
       testaRank p .float32 n m nulos
       testaRank p .timestamp n m nulos
       if n < 70000 then testaRank p .utf8 n m nulos
+  testaBytes p
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaChaves p t n m true
