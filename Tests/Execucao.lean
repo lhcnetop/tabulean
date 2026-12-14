@@ -718,6 +718,18 @@ def testaTrecho (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO Un
           confere p s!"trecho {nomeTipo t} {n} q={q} len={len}"
             ((List.finRange len).all fun i => (d.get i).map (bits t) == (c.get ⟨8 * q + i.val, by omega⟩).map (bits t))
 
+/-- Índices num buffer (`selBuf?`) contra os de `selIdx`. -/
+def testaSelBuf (p : IO.Ref Placar) : IO Unit := do
+  for n in [1, 7, 65535, 65536, 65537, 131072 + 5] do
+    if hn : 0 < n then
+      for (nome, f) in [("nenhuma", fun _ => false), ("todas", fun _ => true), ("última", fun i => i + 1 == n), ("primeira", fun i => i == 0),
+          ("metade", fun i => mistura i 2 1 == 0), ("poucas", fun i => mistura i 1000 2 == 0), ("bloco 2", fun i => i ≥ 65536)] do
+        let q : Fin n → Bool := fun i => f i.val
+        for T in [1, 2, 16, 40] do
+          confere p s!"selBuf {nome} {n} T={T}" (match selBuf? n q T with
+            | some ⟨_, b⟩ => List.ofFn (selAt hn b) == (DataFrame.selIdx n q).toList
+            | none => false)
+
 /-- Expressões por blocos, em várias tarefas, contra a coluna calculada de uma vez. -/
 def testaBlocos (p : IO.Ref Placar) (t : DType) [OrdT t] (n : Nat) (na nb : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -736,10 +748,14 @@ def testaBlocos (p : IO.Ref Placar) (t : DType) [OrdT t] (n : Nat) (na nb : Bool
     ver "<" (a.lt b); ver "== literal" (a.eq l); ver "&&" (a.lt b &&& x); ver "is_null" a.isNull
     ver "fill_null" (a.fillNull b); ver "when" (.cond x a b); ver "when literal" (.cond (a.ne b) l a)
     ver "map" (Expr.map "id" some a)
+    for (nome, e) in [("<", a.lt b), ("== literal", a.eq l), ("== literal não", a.ne l)] do
+      let um := (d.filterE e 1).toRows
+      for T in [3, 16] do confere p s!"blocos filter {nome} {nomeTipo t} {n} T={T}" (tudoIgual (d.filterE e T).toRows um)
     let s16 := d.select sel![u := Expr.cond x a b, v := a, w := a.lt b]
     confere p s!"blocos select {nomeTipo t} {n}" (tudoIgual s16.toRows (d.select sel![u := Expr.cond x a b, v := a, w := a.lt b] 1).toRows)
 
 def testaExprs (p : IO.Ref Placar) : IO Unit := do
+  testaSelBuf p
   for nulos in [false, true] do
     for n in [1, 8, 29] do
       for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8] do testaTrecho p t n nulos
