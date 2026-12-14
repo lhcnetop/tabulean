@@ -30,12 +30,14 @@ First public version.
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - Reading dictionary-encoded Parquet columns decodes eight values at a time, with a proof that the result is the same as one by one (`bpRun_eq`). On one thread, reading a month of NYC taxi trips takes about 15% less time. ([#63](https://github.com/lhcnetop/tabulean/pull/63))
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
+- The Parquet reader accepts `DELTA_BINARY_PACKED` integer and timestamp columns, written by other tools. Truncated data gives an error. **Tested only:** against pyarrow, with fuzzing. ([#81](https://github.com/lhcnetop/tabulean/pull/81))
 - `parquet_schema%` reads a file's schema at compile time.
 - With parallel reading, the pages of a Parquet text column are decoded in parallel instead of one after the other. On 16 threads, reading ten columns of a month of NYC taxi trips takes about 20% less time. ([#65](https://github.com/lhcnetop/tabulean/pull/65))
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
 - `sort`, `filterE`, `dropNulls`, `dropNullsIn` and `unique` also copy text as bytes. On 3 million taxi rows with one text column, `filterE` and `sort` are about 4 times faster, and `sort` about 10 times with 16 threads. **Changed:** `filterE_eq_filter` now says that `filterE` and `filter` have the same rows (`toRows`), not that the two dataframes are equal. `toRows_filterE` and `toRows_sort` are unchanged. ([#69](https://github.com/lhcnetop/tabulean/pull/69))
 - Expressions in `select`, `withColumns` and `filterE` are computed one column at a time, with a typed loop for each operation, instead of one row at a time. About 10 to 100 times faster on 3 million rows, with the same theorems. `filterE` takes an optional number of threads. ([#64](https://github.com/lhcnetop/tabulean/pull/64))
+- `select`, `withColumns` and `filterE` compute their expressions in parallel blocks of rows. With 16 threads, on 3 million taxi rows, `str.lenChars` and `dt.hour` are about 5 times faster, filtering by text about 4 times, and arithmetic about 2.5 times. `select` and `withColumns` take an optional number of threads, which does not change the result (`Expr.get_evalColT`). ([#80](https://github.com/lhcnetop/tabulean/pull/80))
 - `join`, `semiJoin` and `antiJoin` run on a hash table, with up to 16 tasks, instead of comparing every pair of rows. Signatures did not change. ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - Comparing text columns (`==`, `!=`, `<`, `<=`, `>`, `>=`) reads the UTF-8 bytes in place instead of building one string per row. Bytes that are not valid UTF-8 still compare as their decoded text. ([#73](https://github.com/lhcnetop/tabulean/pull/73))
 - Building the result of `join`, `semiJoin` and `antiJoin` is faster: text columns are copied as bytes instead of one string per row, and when every row of the left side comes out exactly once its columns are not copied. Signatures did not change. ([#57](https://github.com/lhcnetop/tabulean/pull/57))
@@ -70,7 +72,7 @@ First public version.
 - `groupBy(...).agg(...)` gives the rows of its definition on every execution path, for every key type and number of threads (`toRows_agg`).
 - The parallel group-by kernel computes its list-level specification, with bit-identical sums (`build_spec`). It assumes fewer than 2^31 rows.
 - `sort` gives the same rows, sorted, for any list of keys, NaN included (`sort_pairwise`, `sort_perm`). ([#36](https://github.com/lhcnetop/tabulean/pull/36))
-- `sort` now runs on a radix sort for every key type except text, 30 to 80 times faster on one million rows. The permutation is checked at run time, and the result is proved equal to the stable merge sort, for any number of threads (`checkPerm_spec`, `toRows_sort`). ([#45](https://github.com/lhcnetop/tabulean/pull/45))
+- `sort` now runs on a radix sort for every key type, 30 to 80 times faster on one million rows, and about 6 times with text keys. The permutation is checked at run time, and the result is proved equal to the stable merge sort, for any number of threads (`checkPerm_spec`, `toRows_sort`). ([#45](https://github.com/lhcnetop/tabulean/pull/45), [#67](https://github.com/lhcnetop/tabulean/pull/67))
 - `join`, `semiJoin` and `antiJoin` by hash give the rows of their definition, for every key type and number of threads (`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`). ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - `unique` and `valueCounts` by hash give the rows of their definition (`toRows_unique`, `toRows_valueCounts`). ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `concat` gives the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`). Writing does not fail when column names are distinct (`writeBytes_eq`). ([#9](https://github.com/lhcnetop/tabulean/pull/9))
@@ -115,7 +117,7 @@ First public version.
 
 ### Verification
 
-- `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. Provisional results are in `docs/desempenho.md`.
+- `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. With `--so`, it measures only the chosen operations and replaces only their rows. Provisional results are in `docs/desempenho.md`.
 - CI compiles the library, runs the test suite, follows the README in an empty project and replays the proofs with `lake check`. Pull requests that only change documentation skip these jobs.
 - `scripts/Axiomas.lean` fails on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `sorry`, `native_decide`, `bv_decide`, `implemented_by`, `extern` and `unsafe`.
 - The test suite compares selective reading with pyarrow: rows, skipped row groups, and the same result when the unneeded bytes of the file are destroyed. ([#23](https://github.com/lhcnetop/tabulean/pull/23))

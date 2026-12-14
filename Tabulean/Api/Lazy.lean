@@ -82,7 +82,7 @@ def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .scan df => df
   | _, .filter p e => (collect p).filterE e
   | _, .select p es => (collect p).select es
-  | _, .withCols p es U => @DataFrame.withColumns _ _ _ (collect p) es U
+  | _, .withCols p es U => @DataFrame.withColumns _ _ _ (collect p) es 16 U
   | _, .sort p ks => (collect p).sort ks
   | _, .slice p o n => (collect p).slice o n
 
