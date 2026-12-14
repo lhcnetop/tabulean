@@ -97,10 +97,10 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
-- Parquet round trip, in a limited case: writing a dataframe and reading it back returns the same rows, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns, with or without nulls, with or without Snappy, written with no dictionary, within size limits. The default write options use a dictionary, so they are not covered. See `read_write_codec` in [`Tabulean/Proof/ParquetSnappyRoundtrip.lean`](Tabulean/Proof/ParquetSnappyRoundtrip.lean).
+- Parquet round trip: writing a dataframe and reading it back returns the same rows, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns, with or without nulls, with the default write options or any other, within size limits. `bool` and string columns are not covered. See `read_write_default` in [`Tabulean/Proof/ParquetDictRoundtrip.lean`](Tabulean/Proof/ParquetDictRoundtrip.lean).
 
 **Tested only**
-- The rest of the Parquet reader and writer (the default write options, `bool` and strings, and files from other tools, Snappy included), and the GZIP and ZSTD codecs: checked against pyarrow, with edge cases and fuzzing.
+- The rest of the Parquet reader and writer (`bool` and strings, and files from other tools, Snappy included), and the GZIP and ZSTD codecs: checked against pyarrow, with edge cases and fuzzing.
 - The calendar behind `dt.year` and `Timestamp.datetime`, day by day from year 1 to 4000, and `dt.truncate` by month, quarter and year.
 - Radix sort, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
