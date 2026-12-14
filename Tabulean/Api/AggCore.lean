@@ -46,15 +46,17 @@ def stdVals {t : DType} [NumT t] (vs : List (Option t.Val)) : Option Float :=
     let m := xs.foldl (· + ·) 0 / xs.length.toFloat
     some (Float.sqrt (xs.foldl (fun a x => a + (x - m) * (x - m)) 0 / (xs.length - 1).toFloat))
 
+/-- Menor valor: o primeiro, entre iguais. `NaN` é o maior de todos, então só sai se não há outro. -/
 def minVals {t : DType} [OrdT t] (vs : List (Option t.Val)) : Option t.Val :=
   (nonNull vs).foldl (fun acc x => match acc with
     | none => some x
     | some m => if OrdT.lt x m then some x else some m) none
 
+/-- Maior valor que não é `NaN`: o primeiro, entre iguais. Só `NaN`s dão `NaN`, como no polars. -/
 def maxVals {t : DType} [OrdT t] (vs : List (Option t.Val)) : Option t.Val :=
   (nonNull vs).foldl (fun acc x => match acc with
     | none => some x
-    | some m => if OrdT.lt m x then some x else some m) none
+    | some m => if !OrdT.isNaN x && (OrdT.isNaN m || OrdT.lt m x) then some x else some m) none
 
 /-- **Soma em blocos** de `Float` (nulos ignorados): cada bloco de `blockSize` linhas (pela
 posição `i / blockSize`) soma em ordem a partir de `0`; as somas dos blocos presentes são
@@ -81,31 +83,6 @@ def sumPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → t.Val
   | .int64, _, vs => sumI64 (vs.map (·.1))
   | .int32, _, vs => sumI32 (vs.map (·.1))
   | _, _, vs => sumVals (vs.map (·.1))
-
-def minBool (vs : List (Option Bool)) : Option Bool := minVals (t := .bool) vs
-def maxBool (vs : List (Option Bool)) : Option Bool := maxVals (t := .bool) vs
-def minI32 (vs : List (Option Int32)) : Option Int32 := minVals (t := .int32) vs
-def maxI32 (vs : List (Option Int32)) : Option Int32 := maxVals (t := .int32) vs
-def minI64 (vs : List (Option Int64)) : Option Int64 := minVals (t := .int64) vs
-def maxI64 (vs : List (Option Int64)) : Option Int64 := maxVals (t := .int64) vs
-def minF64 (vs : List (Option Float)) : Option Float := minVals (t := .float64) vs
-def maxF64 (vs : List (Option Float)) : Option Float := maxVals (t := .float64) vs
-
-/-- Mínimo e máximo de um grupo. Nos tipos com ordem na biblioteca, `minVals` e `maxVals` com as
-instâncias dela. -/
-def minPos : (t : DType) → [OrdT t] → List (Option t.Val) → Option t.Val
-  | .bool, _, vs => minBool vs
-  | .int32, _, vs => minI32 vs
-  | .int64, _, vs => minI64 vs
-  | .float64, _, vs => minF64 vs
-  | _, _, vs => minVals vs
-
-def maxPos : (t : DType) → [OrdT t] → List (Option t.Val) → Option t.Val
-  | .bool, _, vs => maxBool vs
-  | .int32, _, vs => maxI32 vs
-  | .int64, _, vs => maxI64 vs
-  | .float64, _, vs => maxF64 vs
-  | _, _, vs => maxVals vs
 
 /-- Média: soma em blocos / contagem para `float64`; para os demais, soma em `Float`. -/
 def meanPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → Option Float
@@ -171,10 +148,9 @@ def Sees : {t : DType} → KernIn t → List (Option t.Val × Nat) → UInt64 �
   | _, .valid, vs, _, c => c = (KernIn.valid.pair vs).2
   | _, kd, vs, s, c => (s, c) = kd.pair vs
 
-/-- A tabela feita para `a` responde também a `b`? Quase toda tabela conta os não nulos. -/
+/-- A tabela feita para `a` responde também a `b`? Toda tabela conta os não nulos. -/
 def serves : {t : DType} → (a b : KernIn t) → Bool
-  | _, _, .none => true
-  | _, a, .valid => a.op.counts
+  | _, _, .none | _, _, .valid => true
   | _, .sumF, .sumF | _, .sum64, .sum64 | _, .sum32, .sum32 => true
   | _, .extB a, .extB b | _, .ext32 a, .ext32 b | _, .ext64 a, .ext64 b | _, .extF a, .extF b => a == b
   | _, _, _ => false
@@ -190,9 +166,9 @@ end KernIn
 def cntOf {t : DType} (vs : List (Option t.Val × Nat)) : UInt64 :=
   UInt64.ofNat (vs.filter fun r => r.1.isSome).length
 
-theorem KernIn.pair_snd {t : DType} (kd : KernIn t) (hk : kd.op.counts = true) (vs : List (Option t.Val × Nat)) :
+theorem KernIn.pair_snd {t : DType} (kd : KernIn t) (vs : List (Option t.Val × Nat)) :
     (kd.pair vs).2 = cntOf vs := by
-  rw [pair, Op.blocks_snd _ hk, cntOf, List.filter_map, List.length_map]
+  rw [pair, Op.blocks_snd, cntOf, List.filter_map, List.length_map]
   congr 2
   apply List.filter_congr; intro r _; simp
 
@@ -201,8 +177,7 @@ theorem KernIn.sees_of_serves {t : DType} (a b : KernIn t) (h : a.serves b = tru
   cases b with
   | none => exact trivial
   | valid =>
-    have h : a.op.counts = true := by cases a <;> exact h
-    show _ = _; rw [pair_snd _ h, pair_snd _ rfl]
+    show _ = _; rw [pair_snd, pair_snd]
   | _ => cases a <;> first | rfl | (cases h; done) | (cases eq_of_beq h; rfl)
 
 theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true := by
@@ -240,14 +215,14 @@ def Kern.count {t : DType} :
     Kern (t := t) (u := .int64) (fun vs => some (Int64.ofNat (nonNull (vs.map (·.1))).length)) where
   kind := .valid
   out _ _ c := some c.toInt64
-  ok vs _ _ c h := by rw [show c = cntOf vs from h.trans (KernIn.pair_snd _ rfl _), length_nonNull]; rfl
+  ok vs _ _ c h := by rw [show c = cntOf vs from h.trans (KernIn.pair_snd ..), length_nonNull]; rfl
 
 def Kern.nullCount {t : DType} :
     Kern (t := t) (u := .int64) (fun vs => some (Int64.ofNat ((vs.map (·.1)).filter Option.isNone).length)) where
   kind := .valid
   out n _ c := some (n - c).toInt64
   ok vs hl s c h := by
-    rw [show c = cntOf vs from h.trans (KernIn.pair_snd _ rfl _)]
+    rw [show c = cntOf vs from h.trans (KernIn.pair_snd ..)]
     clear h hl
     have : ((vs.map (·.1)).filter Option.isNone).length + (vs.filter fun r => r.1.isSome).length = vs.length := by
       induction vs with
@@ -347,7 +322,7 @@ def Kern.mean : (t : DType) → [NumT t] → Option (Kern (t := t) (u := .float6
   | .float64, _ => some
     { kind := .sumF, out := fun _ s c => if c.toNat = 0 then none else some (Float.ofBits s / c.toNat.toFloat)
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, KernIn.pair_snd _ rfl, sumF_pair,
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, KernIn.pair_snd, sumF_pair,
           toNat_cntOf vs hl]; rfl }
   | _, _ => none
 
@@ -362,7 +337,7 @@ theorem minVals_eq {t : DType} [OrdT t] (vs : List (Option t.Val × Nat)) :
   congr 1; funext acc x; cases acc <;> rfl
 
 theorem maxVals_eq {t : DType} [OrdT t] (vs : List (Option t.Val × Nat)) :
-    maxVals (vs.map (·.1)) = GAgg.best (fun m x => OrdT.lt m x) none (vs.filterMap (·.1)) := by
+    maxVals (vs.map (·.1)) = GAgg.best (fun m x => !OrdT.isNaN x && (OrdT.isNaN m || OrdT.lt m x)) none (vs.filterMap (·.1)) := by
   rw [maxVals, nonNull_map, GAgg.best]
   congr 1; funext acc x; cases acc <;> rfl
 
@@ -392,7 +367,7 @@ theorem off64_dec (x : Int64) : (x.toUInt64 + 0x8000000000000000 - 0x80000000000
 
 /-- Leitura do par de `extF`. -/
 @[inline] def outF (s c : UInt64) : Option Float :=
-  if c = 0 then none else some (if c = 2 then Float.ofBits 0x7FF8000000000000 else Float.ofBits s)
+  if c = 0 then none else some (Float.ofBits (~~~s))
 
 def decB (w : UInt64) : Bool := w != 0
 def dec32 (w : UInt64) : Int32 := (w - 0x8000000000000000).toInt64.toInt32
@@ -417,76 +392,62 @@ theorem ext64_spec (mx : Bool) (better : Int64 → Int64 → Bool) (hb : ∀ a b
   GAgg.extU_spec mx (KernIn.ext64 mx).enc dec64 better off64_dec
     (fun a b => by rw [hb]; cases mx <;> simp [KernIn.enc, off64_lt]) vs hl
 
-theorem minBool_spec (vs : List (Option Bool × Nat)) (hl : vs.length < 2 ^ 31) : minBool (vs.map (·.1)) =
-    outU false decB ((KernIn.extB false).pair vs).1 ((KernIn.extB false).pair vs).2 :=
-  (minVals_eq (t := .bool) vs).trans (extB_spec false (fun m x => !x && m) (fun _ _ => rfl) vs hl)
+/-- `minVals` e `maxVals` pela ordem do tipo. -/
+theorem minVals_ord {t : DType} [OrdT t] (vs : List (Option t.Val × Nat)) :
+    minVals (vs.map (·.1)) = GAgg.best (fun m x => t.ordLt x m) none (vs.filterMap (·.1)) := by
+  rw [minVals_eq]; congr 1; funext m x; exact OrdT.lt_eq x m
 
-theorem minI32_spec (vs : List (Option Int32 × Nat)) (hl : vs.length < 2 ^ 31) : minI32 (vs.map (·.1)) =
-    outU false dec32 ((KernIn.ext32 false).pair vs).1 ((KernIn.ext32 false).pair vs).2 :=
-  (minVals_eq (t := .int32) vs).trans (ext32_spec false (fun m x => decide (x < m)) (fun _ _ => by simp) vs hl)
+theorem maxVals_ord {t : DType} [OrdT t] (vs : List (Option t.Val × Nat)) :
+    maxVals (vs.map (·.1)) =
+      GAgg.best (fun m x => !t.ordNaN x && (t.ordNaN m || t.ordLt m x)) none (vs.filterMap (·.1)) := by
+  rw [maxVals_eq]; congr 1; funext m x; rw [OrdT.lt_eq, OrdT.isNaN_eq, OrdT.isNaN_eq]
 
-theorem minI64_spec (vs : List (Option Int64 × Nat)) (hl : vs.length < 2 ^ 31) : minI64 (vs.map (·.1)) =
-    outU false dec64 ((KernIn.ext64 false).pair vs).1 ((KernIn.ext64 false).pair vs).2 :=
-  (minVals_eq (t := .int64) vs).trans (ext64_spec false (fun m x => decide (x < m)) (fun _ _ => by simp) vs hl)
-
-theorem minF64_spec (vs : List (Option Float × Nat)) : minF64 (vs.map (·.1)) =
-    outF ((KernIn.extF false).pair vs).1 ((KernIn.extF false).pair vs).2 := by
-  refine (minVals_eq (t := .float64) vs).trans (Eq.trans ?_ (GAgg.extF_spec false vs))
-  simp only [Bool.false_eq_true, ite_false]; rfl
-
-theorem maxBool_spec (vs : List (Option Bool × Nat)) (hl : vs.length < 2 ^ 31) : maxBool (vs.map (·.1)) =
-    outU true decB ((KernIn.extB true).pair vs).1 ((KernIn.extB true).pair vs).2 :=
-  (maxVals_eq (t := .bool) vs).trans (extB_spec true (fun m x => !m && x) (fun _ _ => rfl) vs hl)
-
-theorem maxI32_spec (vs : List (Option Int32 × Nat)) (hl : vs.length < 2 ^ 31) : maxI32 (vs.map (·.1)) =
-    outU true dec32 ((KernIn.ext32 true).pair vs).1 ((KernIn.ext32 true).pair vs).2 :=
-  (maxVals_eq (t := .int32) vs).trans (ext32_spec true (fun m x => decide (m < x)) (fun _ _ => by simp) vs hl)
-
-theorem maxI64_spec (vs : List (Option Int64 × Nat)) (hl : vs.length < 2 ^ 31) : maxI64 (vs.map (·.1)) =
-    outU true dec64 ((KernIn.ext64 true).pair vs).1 ((KernIn.ext64 true).pair vs).2 :=
-  (maxVals_eq (t := .int64) vs).trans (ext64_spec true (fun m x => decide (m < x)) (fun _ _ => by simp) vs hl)
-
-theorem maxF64_spec (vs : List (Option Float × Nat)) : maxF64 (vs.map (·.1)) =
-    outF ((KernIn.extF true).pair vs).1 ((KernIn.extF true).pair vs).2 := by
-  refine (maxVals_eq (t := .float64) vs).trans (Eq.trans ?_ (GAgg.extF_spec true vs))
-  simp only [ite_true]; rfl
-
-def Kern.min : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun vs => minPos t (vs.map (·.1))))
+def Kern.min : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun vs => minVals (vs.map (·.1))))
   | .bool, _ => some
     { kind := .extB false, out := fun _ s c => outU false decB s c
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact minBool_spec vs hl }
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
+        exact extB_spec false _ (fun _ _ => rfl) vs hl }
   | .int32, _ => some
     { kind := .ext32 false, out := fun _ s c => outU false dec32 s c
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact minI32_spec vs hl }
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
+        exact ext32_spec false _ (fun _ _ => by simp [DType.ordLt]) vs hl }
   | .int64, _ => some
     { kind := .ext64 false, out := fun _ s c => outU false dec64 s c
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact minI64_spec vs hl }
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
+        exact ext64_spec false _ (fun _ _ => by simp [DType.ordLt]) vs hl }
   | .float64, _ => some
     { kind := .extF false, out := fun _ s c => outF s c
-      ok := fun vs _ s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact minF64_spec vs }
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
+        refine Eq.trans ?_ (GAgg.extF_spec false vs hl)
+        rfl }
   | _, _ => none
 
-def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun vs => maxPos t (vs.map (·.1))))
+def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun vs => maxVals (vs.map (·.1))))
   | .bool, _ => some
     { kind := .extB true, out := fun _ s c => outU true decB s c
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact maxBool_spec vs hl }
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
+        exact extB_spec true _ (fun _ _ => rfl) vs hl }
   | .int32, _ => some
     { kind := .ext32 true, out := fun _ s c => outU true dec32 s c
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact maxI32_spec vs hl }
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
+        exact ext32_spec true _ (fun _ _ => by simp [DType.ordLt, DType.ordNaN]) vs hl }
   | .int64, _ => some
     { kind := .ext64 true, out := fun _ s c => outU true dec64 s c
       ok := fun vs hl s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact maxI64_spec vs hl }
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
+        exact ext64_spec true _ (fun _ _ => by simp [DType.ordLt, DType.ordNaN]) vs hl }
   | .float64, _ => some
     { kind := .extF true, out := fun _ s c => outF s c
-      ok := fun vs _ s c h => by
-        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]; exact maxF64_spec vs }
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
+        refine Eq.trans ?_ (GAgg.extF_spec true vs hl)
+        congr 1; funext m x; exact (DType.floatLtMax_eq m x).symm }
   | _, _ => none
 
 /-- Agregação: reduz os valores de `e` num grupo. -/
@@ -519,8 +480,8 @@ variable {σ : Schema} {t : DType}
 def sum [NumT t] (e : Expr σ t) : AggExpr σ t := { name := "sum", e, f := fun vs => some (sumPos t vs), kern := Kern.sum t }
 def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "mean", e, f := meanPos t, kern := Kern.mean t }
 def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "std", e, f := fun vs => stdVals (vs.map (·.1)) }
-def min [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "min", e, f := fun vs => minPos t (vs.map (·.1)), kern := Kern.min t }
-def max [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "max", e, f := fun vs => maxPos t (vs.map (·.1)), kern := Kern.max t }
+def min [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t }
+def max [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "max", e, f := fun vs => maxVals (vs.map (·.1)), kern := Kern.max t }
 /-- Número de valores não nulos. -/
 def count (e : Expr σ t) : AggExpr σ .int64 :=
   { name := "count", e, f := fun vs => some (Int64.ofNat (nonNull (vs.map (·.1))).length), kern := some Kern.count }

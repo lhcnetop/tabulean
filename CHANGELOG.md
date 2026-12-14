@@ -13,37 +13,57 @@ First public version.
 - `concat` and `vstack` join dataframes of the same schema, and `writeParquet` and `toParquetBytes` write one. Different schemas, or repeated column names when writing, do not compile. ([#9](https://github.com/lhcnetop/tabulean/pull/9))
 - `dropNulls` removes rows with a null, `dropNullsIn` looks only at the chosen columns, and `withRowIndex` adds a row-number column (`int64`). A name that is already taken does not compile. ([#11](https://github.com/lhcnetop/tabulean/pull/11))
 - `Timestamp.datetime` takes only dates and times that exist: `Timestamp.datetime 2023 13 1` does not compile. For values known only at run time, test `Timestamp.ValidDatetime` first. ([#31](https://github.com/lhcnetop/tabulean/pull/31))
+- `(col "s").str.startsWith "x"`, `.str.endsWith "x"`, `.str.lenBytes` and `.str.slice offset length`. `slice` counts characters, and a negative offset counts from the end, as in Polars. ([#38](https://github.com/lhcnetop/tabulean/pull/38))
 - Text expressions: `(col "s").str.lenChars` and `(col "s").str.contains "x"`. `contains` is always literal; there are no regular expressions. `utf8`, `float32` and `timestamp` columns can now be ordered, compared and used with `lit`. ([#12](https://github.com/lhcnetop/tabulean/pull/12))
+- `(col "s").str.toLowercase` follows Unicode 17, one character to one character. It differs from Polars in two cases: a final `Σ` becomes `σ` instead of `ς`, and `İ` becomes `i`. ([#33](https://github.com/lhcnetop/tabulean/pull/33))
 - Date expressions on `timestamp` columns, without time zones: `(col "t").dt.year`, `.dt.hour` and `.dt.truncate (.h 1)`. `Timestamp.datetime 2023 1 31` builds a literal. ([#13](https://github.com/lhcnetop/tabulean/pull/13))
+- `(col "t").dt.month`, `.dt.day` and `.dt.weekday` (1 is Monday, 7 is Sunday). ([#35](https://github.com/lhcnetop/tabulean/pull/35))
 - Window expressions, with their own verb: `df.withWindows sel![prev := (col "x").shift 1, total := (col "x").sum.over ["g"]]`. There are `shift`, `cumSum`, any aggregation as a window, and `over`. Windows do not mix with arithmetic in the same expression. ([#14](https://github.com/lhcnetop/tabulean/pull/14))
+- `rank`, as a window: `(col "x").rank .min`, with `.min`, `.max`, `.dense` or `.ordinal`, gives `int64`. `rankAverage`, the default method in Polars, gives `float64`. Both take `(descending := true)` and work with `over`. ([#40](https://github.com/lhcnetop/tabulean/pull/40))
+- A lazy plan can start from a file: `(scanParquet σ "x.parquet" |>.filter …).collectIO`. It still reads the whole file before running the plan. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
+- **Renamed:** `Plan σ` is now `PlanOf DataFrame σ`, so `Plan.run p` no longer exists: write `PlanOf.run p`. The same goes for the other functions of `Plan`. `p.run`, `p.filter` and the theorems named `Plan.*` work as before. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - `parquet_schema%` reads a file's schema at compile time.
+- Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
 - `join`, `semiJoin` and `antiJoin` run on a hash table, with up to 16 tasks, instead of comparing every pair of rows. Signatures did not change. ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - `unique` and `valueCounts` also run by hash instead of comparing each row with every distinct value. Signatures did not change. ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `sum` of `int32` and `int64` inside `groupBy(...).agg(...)` runs in the parallel kernel, with its proof (`toRows_agg`), instead of single-threaded hash grouping. ([#29](https://github.com/lhcnetop/tabulean/pull/29))
-- `min` and `max` inside `groupBy(...).agg(...)` also run in the parallel kernel, with their proof. `NaN`, `-0.0` and nulls give the same result as before. ([#30](https://github.com/lhcnetop/tabulean/pull/30))
+- `groupBy(...).agg(...)` with several keys, or with a text key, also runs in the parallel kernel, 2 to 16 times faster on one million rows. Each row gets a group number, which is checked at run time, so the result is proved equal to the definition as before (`toRows_agg`). ([#46](https://github.com/lhcnetop/tabulean/pull/46))
+- `min` and `max` inside `groupBy(...).agg(...)` also run in the parallel kernel, with their proof. ([#30](https://github.com/lhcnetop/tabulean/pull/30))
 - `Examples/Taxi.lean`: a complete program on the NYC taxi data, from Parquet to Parquet, with a theorem that no trip is lost. ([#25](https://github.com/lhcnetop/tabulean/pull/25))
 
 ### Fixed
 
 - Reading Parquet could return wrong `bool` values, with no error, when a page or row group had a number of rows that is not a multiple of 8. Files written by Tabulean were not affected. ([#4](https://github.com/lhcnetop/tabulean/pull/4))
 - On 32-bit platforms, reading a Snappy block with an uncompressed stretch of more than 64 KiB would fail with an error. 64-bit platforms were not affected. ([#47](https://github.com/lhcnetop/tabulean/pull/47))
+- Parquet columns whose type the library cannot represent were read as raw numbers, with no error: the decimal `1.50` came back as `150` and the `uint32` 4000000000 as `-294967296`. They are now refused, with the column and its type in the message: decimals, `uint32`, `uint64`, dates, times, and timestamps not in microseconds. `parquet_schema%` leaves them out with a warning. ([#39](https://github.com/lhcnetop/tabulean/pull/39))
+- Float order now follows polars: NaN is equal to itself and above every other value in `<`, `<=`, `>`, `>=`, `isBetween` and `sort`, and `min` and `max` return NaN only when there is no other value. Before, `sort` gave a wrong order for a column with NaN, and `min` and `max` depended on the order of the rows. ([#36](https://github.com/lhcnetop/tabulean/pull/36))
+- Selective Parquet reading follows the same order. Filters with `>` and `>=` on float columns no longer skip row groups: NaN passes them, and Parquet statistics do not say whether a column has NaN. `<`, `<=` and `==`, and all filters on other types, still skip. ([#36](https://github.com/lhcnetop/tabulean/pull/36))
+- Reading Parquet could return empty or wrong strings, with no error, when a single page held 4 GiB of text or more. With a dictionary, a file of a few KB can do that. It is now an error, like any text column over 2 GiB. ([#53](https://github.com/lhcnetop/tabulean/pull/53))
 
 ### Proved
 
 - API verbs compute their row-level definition (`toRows_*`).
 - `groupBy(...).agg(...)` gives the rows of its definition on every execution path, for every key type and number of threads (`toRows_agg`).
 - The parallel group-by kernel computes its list-level specification, with bit-identical sums (`build_spec`). It assumes fewer than 2^31 rows.
+- `sort` gives the same rows, sorted, for any list of keys, NaN included (`sort_pairwise`, `sort_perm`). ([#36](https://github.com/lhcnetop/tabulean/pull/36))
+- `sort` now runs on a radix sort for every key type except text, 30 to 80 times faster on one million rows. The permutation is checked at run time, and the result is proved equal to the stable merge sort, for any number of threads (`checkPerm_spec`, `toRows_sort`). ([#45](https://github.com/lhcnetop/tabulean/pull/45))
 - `join`, `semiJoin` and `antiJoin` by hash give the rows of their definition, for every key type and number of threads (`toRows_join`, `toRows_semiJoin`, `toRows_antiJoin`). ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - `unique` and `valueCounts` by hash give the rows of their definition (`toRows_unique`, `toRows_valueCounts`). ([#22](https://github.com/lhcnetop/tabulean/pull/22))
 - `concat` gives the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`). Writing does not fail when column names are distinct (`writeBytes_eq`). ([#9](https://github.com/lhcnetop/tabulean/pull/9))
 - `dropNulls`, `dropNullsIn` and `withRowIndex` give the rows of their definition (`toRows_dropNulls`, `toRows_dropNullsIn`, `toRows_withRowIndex`). ([#11](https://github.com/lhcnetop/tabulean/pull/11))
 - `Timestamp.datetime` is exact: the result is the calendar day number (`daysOf`) plus the time of day, without overflow (`toInt_datetime`, `days_hour_datetime`). ([#31](https://github.com/lhcnetop/tabulean/pull/31))
+- `str.startsWith` and `str.endsWith` mean "is the beginning" and "is the end" of the text (`eval_startsWith`, `eval_endsWith`). `str.slice` gives the characters in its range (`eval_slice`, `getElem?_sliceList`). ([#38](https://github.com/lhcnetop/tabulean/pull/38))
 - `str.lenChars` counts characters, not bytes, and `str.contains` is true exactly when the pattern is a contiguous piece of the text (`eval_lenChars`, `eval_contains`). ([#12](https://github.com/lhcnetop/tabulean/pull/12))
+- `str.toLowercase` replaces each character by its entry in the Unicode table (`eval_toLowercase`), and the fast lookup agrees with the table (`lowerChar_eq`). ([#33](https://github.com/lhcnetop/tabulean/pull/33))
 - `dt.hour` and the day number split the instant exactly, with the hour from 0 to 23 (`hour_spec`). `dt.truncate`, for intervals from microseconds to weeks, gives the start of the interval that contains the instant (`truncate_fixed`). ([#13](https://github.com/lhcnetop/tabulean/pull/13))
+- The calendar: going from the day number to the date and back gives the same date, for every year, and the dates always exist (`civil_spec`, `civil_daysOf`). The year, month, day and hour of `Timestamp.datetime` are the given ones (`date_datetime`). ([#35](https://github.com/lhcnetop/tabulean/pull/35))
 - `withWindows` gives each row the value of its window, computed over the rows with the same key, in dataframe order (`toRows_withWindows`). `shift` and `cumSum` have their value at each position (`getElem?_shiftList`, `getElem?_cumGo`), and an aggregation with `over` gives the value of the aggregation on the group (`AggExpr.evalAt_over`). ([#14](https://github.com/lhcnetop/tabulean/pull/14))
+- `rank` and `rankAverage` give the rank defined by counting the smaller values in the group, including ties and `NaN` (`rank_f`, `rankAverage_f`). ([#40](https://github.com/lhcnetop/tabulean/pull/40))
+- Running a plan over a file gives the rows of its meaning, and fails only when reading the file does (`ScanPlan.toRows_runWith`). The optimizer does not change the meaning (`ScanPlan.denote_optimize`). The contents of the file are an input of the proof; the file system is not covered. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
+- A contract check accepts exactly the dataframes that follow the contract (`check_isOk`). With a required key that always has one match, an inner join keeps the number of rows (`nrows_join_inner`). ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parquet page headers and the file footer are read back as written by the Thrift decoder (`pageHeader_roundtrip`, `fileMeta_roundtrip`). This does not yet cover the column data or how the reader uses the fields. ([#6](https://github.com/lhcnetop/tabulean/pull/6))
 - Skipping row groups with a safe test, such as `mayLt` or `mayEq` for the matching filter, loses no row that the filter keeps (`readChunksWhere_filter`). This assumes that the statistics in the file are correct; it does not check them against the data. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - Parallel sums, counts and filters do not depend on the number of tasks. The lazy optimizer preserves the meaning of a plan.
@@ -62,10 +82,12 @@ First public version.
 ### Tested only
 
 - The rest of the Parquet reader and writer, and the codecs; radix sort, top-k, the `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`.
-- The calendar behind `dt.year` and `Timestamp.datetime`, checked day by day from year 1 to 4000, and `dt.truncate` by month, quarter and year. ([#13](https://github.com/lhcnetop/tabulean/pull/13))
+- `dt.truncate` by month, quarter and year. ([#13](https://github.com/lhcnetop/tabulean/pull/13))
+- The table of `str.toLowercase`, checked against Polars 2.2.0 for every Unicode character. ([#33](https://github.com/lhcnetop/tabulean/pull/33))
 
 ### Verification
 
+- `scripts/bench.py` times the public API against polars, with 1 and 16 threads, and checks that both give the same totals. Provisional results are in `docs/desempenho.md`.
 - CI compiles the library, runs the test suite, follows the README in an empty project and replays the proofs with `lake check`. Pull requests that only change documentation skip these jobs.
 - `scripts/Axiomas.lean` fails on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `sorry`, `native_decide`, `bv_decide`, `implemented_by`, `extern` and `unsafe`.
 - The test suite compares selective reading with pyarrow: rows, skipped row groups, and the same result when the unneeded bytes of the file are destroyed. ([#23](https://github.com/lhcnetop/tabulean/pull/23))

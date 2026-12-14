@@ -1,0 +1,81 @@
+import Tabulean
+open Tabulean DataFrame
+
+/-! Tempos da API pública, para `scripts/bench.py` comparar com o polars.
+
+`api-bench trips.parquet zones.parquet [reps]` imprime uma linha `consulta;ms;linhas;soma` por
+consulta: o melhor tempo de até `reps` repetições (para antes se passar de 4 s) e duas medidas do
+resultado, que o script confere com as do polars. `LEAN_NUM_THREADS` limita as tarefas.
+
+Só entra aqui o que um usuário chamaria; os kernels de `Tabulean/Compute` são medidos em
+`Tests/TaxiBench.lean`. -/
+
+abbrev Trips : Schema :=
+  [("VendorID", .int64), ("tpep_pickup_datetime", .timestamp), ("passenger_count", .float64),
+   ("trip_distance", .float64), ("store_and_fwd_flag", .utf8), ("PULocationID", .int64),
+   ("DOLocationID", .int64), ("fare_amount", .float64), ("tip_amount", .float64), ("total_amount", .float64)]
+
+abbrev Zones : Schema := [("PULocationID", .int64), ("borough", .int64)]
+
+/-- Mede `f`. O índice da repetição impede que o compilador tire o cálculo do laço. -/
+@[noinline, nospecialize] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α)
+    (resumo : α → Nat × Float) : IO Unit := do
+  let mut melhor := 0
+  let mut total := 0
+  let mut r : Nat × Float := (0, 0)
+  for k in [0:reps] do
+    if k > 0 && total > 4000000000 then break
+    let a ← IO.monoNanosNow
+    let x := f k
+    if (resumo x).1 == 123456789 then IO.println ""   -- força a avaliação
+    let b ← IO.monoNanosNow
+    melhor := if k == 0 then b - a else min melhor (b - a)
+    total := total + (b - a)
+    if (← IO.getEnv "API_BENCH_TODAS").isSome then IO.eprintln s!"{nome} #{k}: {(b - a).toFloat / 1e6} ms"
+    r := resumo x
+  IO.println s!"{nome};{melhor.toFloat / 1e6};{r.1};{r.2}"
+
+/-- Linhas e soma de uma coluna, pelo kernel paralelo: acrescenta pouco ao tempo. -/
+def somaF {σ : Schema} (nm : String) [HasCol σ nm .float64] (df : DataFrame σ) : Nat × Float :=
+  (df.nrows, (df.col nm).sumF64 16)
+
+def somaI {σ : Schema} (nm : String) [HasCol σ nm .int64] (df : DataFrame σ) : Nat × Float :=
+  (df.nrows, Float.ofInt ((df.col nm).sumI64 16).toInt)
+
+def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
+
+/-- Leitura que depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
+@[noinline] def le (k : Nat) (bs : ByteArray) : Except String (DataFrame Trips) :=
+  if k == 123456789 then .error "" else Parquet.readBytes Trips bs
+
+def main (args : List String) : IO UInt32 := do
+  let trips :: zonesPath :: resto := args | IO.eprintln "uso: api-bench trips.parquet zones.parquet [reps]"; return 2
+  let reps := (resto.head?.bind String.toNat?).getD 5
+  let bs ← IO.FS.readBinFile trips
+  let df ← ok (le 0 bs)
+  let zones ← Parquet.read Zones zonesPath
+  let nada : Nat × Float := (0, 0)
+  medir "read_parquet" reps (fun k => le k bs)
+    (fun r => match r with | .ok d => somaF "total_amount" d | .error _ => nada)
+  medir "write_parquet" reps (fun _ => df.toParquetBytes) (fun b => (if b.size > 0 then df.nrows else 0, 0))
+  medir "filter" reps (fun _ => df.filterE (col "trip_distance" >. 5.0 &&& col "fare_amount" >. 0.0)) (somaF "tip_amount")
+  medir "with_columns" reps (fun _ => df.withColumns sel![net := col "total_amount" - col "tip_amount" * 0.5]) (somaF "net")
+  medir "agg" reps (fun _ => df.agg aggs![s := (col "total_amount").sum, m := (col "trip_distance").mean]) (somaF "s")
+  medir "group_by_int" reps (fun _ => (df.groupBy ["PULocationID"]).agg
+    aggs![n := len, s := (col "total_amount").sum, m := (col "trip_distance").mean]) (somaF "m")
+  medir "group_by_min_max" reps (fun _ => (df.groupBy ["PULocationID"]).agg
+    aggs![mn := (col "fare_amount").min, mx := (col "fare_amount").max]) (somaF "mx")
+  medir "group_by_2_keys" reps (fun _ => (df.groupBy ["PULocationID", "DOLocationID"]).agg
+    aggs![n := len, s := (col "total_amount").sum]) (somaF "s")
+  medir "group_by_str" reps (fun _ => (df.groupBy ["store_and_fwd_flag"]).agg
+    aggs![n := len, s := (col "total_amount").sum]) (somaF "s")
+  medir "join_left" reps (fun _ => df.join zones "PULocationID" (how := .left)) (somaI "borough")
+  medir "unique" reps (fun _ => (df.selectCols ["PULocationID", "DOLocationID"]).unique) (somaI "DOLocationID")
+  medir "value_counts" reps (fun _ => df.valueCounts "PULocationID") (somaI "count")
+  medir "sort" reps (fun _ => df.sort [desc (col "total_amount")])
+    (fun d => (d.nrows, (somaF "total_amount" (d.head' 1000)).2))
+  medir "concat" reps (fun _ => concat [df, df]) (somaF "total_amount")
+  medir "str_len" reps (fun _ => df.select sel![k := (col "store_and_fwd_flag").str.lenChars]) (somaI "k")
+  medir "dt_hour" reps (fun _ => df.select sel![h := (col "tpep_pickup_datetime").dt.hour |>.cast .int64]) (somaI "h")
+  medir "cum_sum_over" reps (fun _ => df.withWindows sel![c := (col "total_amount").cumSum.over ["PULocationID"]]) (somaF "c")
+  return 0

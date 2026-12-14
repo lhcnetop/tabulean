@@ -38,22 +38,90 @@ def physName : Nat → String
   | 0 => "BOOLEAN" | 1 => "INT32" | 2 => "INT64" | 3 => "INT96" | 4 => "FLOAT" | 5 => "DOUBLE"
   | 6 => "BYTE_ARRAY" | 7 => "FIXED_LEN_BYTE_ARRAY" | _ => "?"
 
-/-- INT64 anotado como TIMESTAMP(MICROS) (lógico ou convertido)? -/
-def Leaf.isTsMicros (l : Leaf) : Bool :=
-  l.conv == some 10 ||
-  match l.logical.bind (·.field 8) with
-  | some ts => ((ts.field 2).bind (·.field 2)).isSome
-  | none => false
+/-- O que a anotação de uma coluna diz que os valores físicos são. -/
+inductive Annot where
+  | none
+  /-- Texto: STRING, ENUM ou JSON. -/
+  | text
+  | int (bits : Nat) (signed : Bool)
+  | tsMicros
+  /-- Coluna só de nulos, sem tipo. -/
+  | unknown
+  /-- Tipo que a biblioteca não representa, com o nome para a mensagem de erro. -/
+  | other (name : String)
+  deriving BEq, Repr
 
+/-- Anotação antiga (`ConvertedType`). -/
+def convAnnot : Nat → Annot
+  | 0 | 4 | 19 => .text
+  | 10 => .tsMicros
+  | 11 => .int 8 false | 12 => .int 16 false | 13 => .int 32 false | 14 => .int 64 false
+  | 15 => .int 8 true | 16 => .int 16 true | 17 => .int 32 true | 18 => .int 64 true
+  | 1 | 2 => .other "MAP" | 3 => .other "LIST" | 5 => .other "DECIMAL" | 6 => .other "DATE"
+  | 7 => .other "TIME em milissegundos" | 8 => .other "TIME em microssegundos"
+  | 9 => .other "TIMESTAMP em milissegundos"
+  | 20 => .other "BSON" | 21 => .other "INTERVAL"
+  | k => .other s!"anotação desconhecida ({k})"
+
+/-- Unidade de TIME e TIMESTAMP, como aparece na mensagem. -/
+def unitName (v : Val) : String :=
+  match v.field 2 with
+  | some u => if (u.field 1).isSome then "milissegundos" else if (u.field 2).isSome then "microssegundos"
+    else if (u.field 3).isSome then "nanossegundos" else "unidade desconhecida"
+  | none => "unidade desconhecida"
+
+/-- Anotação nova (`LogicalType`, uma união: só um campo presente). -/
+def logicalAnnot (v : Val) : Annot :=
+  let has (k : Nat) : Bool := (v.field k).isSome
+  if has 1 || has 4 || has 12 then .text
+  else if let some t := v.field 8 then
+    if ((t.field 2).bind (·.field 2)).isSome then .tsMicros else .other s!"TIMESTAMP em {unitName t}"
+  else if let some i := v.field 10 then
+    match i.getNat 1, (i.field 2).bind Val.bool? with
+    | some b, some s => .int b s
+    | _, _ => .other "INTEGER incompleto"
+  else if has 11 then .unknown
+  else if let some d := v.field 5 then .other s!"DECIMAL({(d.getNat 2).getD 0}, {(d.getNat 1).getD 0})"
+  else if has 6 then .other "DATE"
+  else if let some t := v.field 7 then .other s!"TIME em {unitName t}"
+  else if has 2 then .other "MAP" else if has 3 then .other "LIST" else if has 13 then .other "BSON"
+  else if has 14 then .other "UUID" else if has 15 then .other "FLOAT16"
+  else .other "anotação desconhecida"
+
+/-- A anotação que vale: a nova, se houver; senão a antiga. -/
+def Leaf.annot (l : Leaf) : Annot :=
+  match l.logical with
+  | some v => logicalAnnot v
+  | none => match l.conv with
+    | some c => convAnnot c
+    | none => .none
+
+/-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
+valor lido é o valor gravado. Inteiros sem sinal entram se todo valor cabe no tipo com sinal. O resto
+(DECIMAL, DATE, TIME, `uint32` em INT32, TIMESTAMP em outra unidade, …) é `none`, e o leitor recusa a
+coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
-  match l.phys with
-  | 0 => some .bool
-  | 1 => some .int32
-  | 2 => some (if l.isTsMicros then .timestamp else .int64)
-  | 4 => some .float32
-  | 5 => some .float64
-  | 6 => some .utf8
-  | _ => none
+  match l.phys, l.annot with
+  | 0, .none | 0, .unknown => some .bool
+  | 1, .none | 1, .unknown => some .int32
+  | 1, .int b s => if s || b < 32 then some .int32 else none
+  | 2, .none | 2, .unknown => some .int64
+  | 2, .int b s => if s || b < 64 then some .int64 else none
+  | 2, .tsMicros => some .timestamp
+  | 4, .none | 4, .unknown => some .float32
+  | 5, .none | 5, .unknown => some .float64
+  | 6, .none | 6, .text | 6, .unknown => some .utf8
+  | _, _ => none
+
+/-- Tipo da coluna no arquivo, para mensagens: `INT64 com DECIMAL(10, 2)`. -/
+def Leaf.typeName (l : Leaf) : String :=
+  physName l.phys ++ match l.annot with
+    | .none => ""
+    | .text => " com texto"
+    | .int b s => s!" com inteiro {if s then "com" else "sem"} sinal de {b} bits"
+    | .tsMicros => " com TIMESTAMP em microssegundos"
+    | .unknown => " com tipo nulo"
+    | .other n => s!" com {n}"
 
 /-- Estatísticas de um column chunk como estão no rodapé. Os campos antigos (`min`/`max`, 1 e 2)
 são ignorados de propósito: a ordem deles não era definida. Interpretação por tipo em
@@ -225,11 +293,16 @@ structure Dict where
 def checkUtf8 (data : ByteArray) (bad : Bool) : Except String Unit :=
   if bad || !data.validateUTF8 then .error "BYTE_ARRAY com UTF-8 inválido" else .ok ()
 
+/-- Offsets de texto têm 32 bits: com mais bytes que isso eles dariam a volta, e as linhas sairiam trocadas. -/
+def checkStrTotal (tot : Nat) : Except String Unit :=
+  if tot ≥ 2 ^ 31 then .error "coluna utf8 com mais de 2 GiB (offsets int32)" else .ok ()
+
 def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Except String Dict := do
   if dp.enc != 0 && dp.enc != 2 then throw s!"encoding de dicionário não suportada: {dp.enc}"
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
     let tot ← IO.K.plainStrTotal b e.toUInt64 s.toUInt64 0 dp.n
+    checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs b .empty true s.toUSize 0 dp.n.toUSize 0
       (ByteArray.replicate (4 * (dp.n + 1)) 0) (ByteArray.replicate (tot + 8) 0) false dp.n
     -- 8 bytes de folga (zeros, UTF-8 válido): `copyBytes` lê sempre uma palavra inteira do
@@ -338,6 +411,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
   match pg.enc with
   | 0 =>
     let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
+    checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
     checkUtf8 data bad
     pure { nv, vals := data, offs, valid, nulls }
@@ -345,6 +419,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     let some d := dict | throw "página de dicionário ausente"
     let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
     let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    checkStrTotal tot
     let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
     pure { nv, vals := data, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
@@ -409,7 +484,7 @@ def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf :
   if fm.leaves.countP (·.name == nm) > 1 then throw s!"coluna '{nm}' aparece mais de uma vez no arquivo"
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
-  let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo físico {physName leaf.phys} ainda não suportado"
+  let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo do arquivo ainda não suportado: {leaf.typeName}"
   if ft != t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
   pure leaf
 
@@ -518,7 +593,7 @@ def schemaOf (path : System.FilePath) : IO String := do
   | .ok fm => pure <| "[" ++ ", ".intercalate (fm.leaves.toList.map fun l =>
       match l.dtype? with
       | some t => s!"(\"{l.name}\", .{((reprStr t).splitOn ".").getLast!})" ++ (if l.rep == 1 then "" else " /- required -/")
-      | none => s!"/- {l.name}: {physName l.phys} (não suportado) -/") ++ "]"
+      | none => s!"/- {l.name}: {l.typeName} (não suportado) -/") ++ "]"
   | .error e => throw (IO.userError e)
 
 end Tabulean.Parquet
