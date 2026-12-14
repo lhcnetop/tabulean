@@ -110,6 +110,28 @@ def texto : IO Bool := do
   let mut ok := true
   ok := (← checkCol "str.lenChars" (ds.select sel![n := (col "s").str.lenChars])
     ["4", "8", "0", "null", "3", "3", "4"]) && ok
+  ok := (← checkCol "str.lenBytes" (ds.select sel![n := (col "s").str.lenBytes])
+    ["6", "13", "0", "null", "3", "3", "8"]) && ok
+  for (p, e) in [("a", ["false", "false", "false", "null", "true", "true", "false"]),
+      ("", ["true", "true", "true", "null", "true", "true", "true"]),
+      ("Éa", ["false", "false", "false", "null", "false", "false", "true"])] do
+    ok := (← checkCol s!"str.startsWith {p.quote}" (ds.select sel![b := (col "s").str.startsWith p]) e) && ok
+  for (p, e) in [("ão", ["true", "false", "false", "null", "false", "false", "false"]),
+      ("", ["true", "true", "true", "null", "true", "true", "true"]),
+      ("c", ["false", "false", "false", "null", "true", "true", "false"])] do
+    ok := (← checkCol s!"str.endsWith {p.quote}" (ds.select sel![b := (col "s").str.endsWith p]) e) && ok
+  let fatias : List (Int × Option Nat × List String) := [
+    (1, none, ["ção", " İ Σ ΑΣ", "", "null", ".c", "bc", "a😀b"]),
+    (1, some 2, ["çã", " İ", "", "null", ".c", "bc", "a😀"]),
+    (-2, none, ["ão", "ΑΣ", "", "null", ".c", "bc", "😀b"]),
+    (-2, some 1, ["ã", "Α", "", "null", ".", "b", "😀"]),
+    (-3, some 2, ["çã", " Α", "", "null", "a.", "ab", "a😀"]),
+    (0, some 0, ["", "", "", "null", "", "", ""]),
+    (9, none, ["", "", "", "null", "", "", ""]),
+    (-10, some 8, ["Aç", "ß İ Σ ", "", "null", "a", "a", "Éa"]),
+    (-4, some 2, ["Aç", "Σ ", "", "null", "a", "a", "Éa"])]
+  for (o, n, e) in fatias do
+    ok := (← checkCol s!"str.slice {o} {n}" (ds.select sel![f := (col "s").str.slice o n]) e) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
     ["false", "false", "false", "null", "true", "false", "false"]) && ok
   ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])
@@ -259,6 +281,7 @@ def janelas : IO Bool := do
 #print axioms DataFrame.toRows_withWindows
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
+#print axioms StrExpr.eval_slice
 #print axioms Timestamp.truncate_fixed
 #print axioms Timestamp.days_hour_datetime
 
