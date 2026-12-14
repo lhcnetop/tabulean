@@ -593,7 +593,50 @@ def testaNumExpr (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] [Ca
       ver "a - b * a" (a - b * a)
       ver "cast float64" (a.cast .float64); ver "cast int64" (a.cast .int64)
 
+/-- Trechos de coluna (`Column.slice`): todo começo múltiplo de 8 e todo tamanho. -/
+def testaTrecho (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let c := coluna t n 9 3 nulos h
+    for q in [0:n / 8 + 1] do
+      for len in [0:n - 8 * q + 1] do
+        if hl : 8 * q + len ≤ n then
+          let d := c.slice q len hl
+          confere p s!"trecho {nomeTipo t} {n} q={q} len={len}"
+            ((List.finRange len).all fun i => (d.get i).map (bits t) == (c.get ⟨8 * q + i.val, by omega⟩).map (bits t))
+
+/-- Expressões por blocos, em várias tarefas, contra a coluna calculada de uma vez. -/
+def testaBlocos (p : IO.Ref Placar) (t : DType) [OrdT t] (n : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n 9 na nb h
+    let a : Expr (Exp t) t := col "a"
+    let b : Expr (Exp t) t := col "b"
+    let x : Expr (Exp t) .bool := col "p"
+    let l : Expr (Exp t) t := .lit (some (valor t 2))
+    let ver {u : DType} (op : String) (e : Expr (Exp t) u) := do
+      let c := e.evalCol d
+      for T in [1, 3, 16] do
+        let f := e.evalColT d T
+        confere p s!"blocos {op} {nomeTipo t} {n} T={T} nulos={na},{nb}"
+          ((List.finRange d.nrows).all fun i => (f.get i).map (bits u) == (c.get i).map (bits u))
+    ver "coluna" a; ver "literal" l; ver "nulo" (Expr.lit (σ := Exp t) (t := t) none)
+    ver "<" (a.lt b); ver "== literal" (a.eq l); ver "&&" (a.lt b &&& x); ver "is_null" a.isNull
+    ver "fill_null" (a.fillNull b); ver "when" (.cond x a b); ver "when literal" (.cond (a.ne b) l a)
+    ver "map" (Expr.map "id" some a)
+    let s16 := d.select sel![u := Expr.cond x a b, v := a, w := a.lt b]
+    confere p s!"blocos select {nomeTipo t} {n}" (tudoIgual s16.toRows (d.select sel![u := Expr.cond x a b, v := a, w := a.lt b] 1).toRows)
+
 def testaExprs (p : IO.Ref Placar) : IO Unit := do
+  for nulos in [false, true] do
+    for n in [1, 8, 29] do
+      for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8] do testaTrecho p t n nulos
+  for (n, na, nb) in [(0, true, true), (65537, false, false), (65536 + 77, true, true)] do
+    testaBlocos p .bool n na nb
+    testaBlocos p .int32 n na nb
+    testaBlocos p .int64 n na nb
+    testaBlocos p .float64 n na nb
+    testaBlocos p .float32 n na nb
+    testaBlocos p .timestamp n na nb
+    testaBlocos p .utf8 n na nb
   for (n, m) in [(0, 1), (1, 1), (7, 9), (8, 9), (9, 9), (65, 3), (600, 40)] do
     for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
       testaExpr p .bool n m na nb
@@ -648,6 +691,12 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
     let y := coluna false 1
     let pares := [("ascii", coluna true 0, coluna true 1), ("válido", x, y), ("inválido", estraga x, estraga y), ("misto", x, estraga y),
       ("cortado", corta x, corta y), ("caixas", caixa x, y)]
+    for (nome, c, _) in pares do
+      for q in [0:n / 8 + 1] do
+        for len in [0, 1, 9, n - 8 * q] do
+          if hl : 8 * q + len ≤ n then
+            let d := c.slice q len hl
+            confere p s!"trecho texto {nome} {n} q={q} len={len}" ((List.finRange len).all fun i => d.get i == c.get ⟨8 * q + i.val, by omega⟩)
     for (nome, a, b) in pares do
       let d : DataFrame (Exp .utf8) := ⟨n, .cons "a" a (.cons "b" b
         (.cons "p" (Column.ofFn n (fun _ => none) h) (.cons "q" (Column.ofFn n (fun _ => none) h) .nil))), h⟩
