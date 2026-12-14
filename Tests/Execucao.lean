@@ -897,7 +897,9 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
       if h : n * 8 < USize.size then
         let d := frameExp .float64 n m na nb h
         let a : Expr (Exp .float64) .float64 := col "a"
-        for (op, e) in [("sqrt", a.sqrt), ("log", a.log), ("exp", a.exp), ("round", a.round), ("floor", a.floor), ("abs", a.abs),
+        for (op, e) in [("sqrt", a.sqrt), ("log", a.log), ("exp", a.exp), ("round", a.round),
+            ("round 2", a.round 2), ("round 400", a.round 400), ("round longe", a.round 0 .halfAwayFromZero), ("round 1 longe", a.round 1 .halfAwayFromZero),
+            ("floor", a.floor), ("abs", a.abs),
             ("ceil", a.ceil), ("truncate", a.truncate), ("cbrt", a.cbrt), ("sign", a.sign), ("fill_nan", a.fillNan 9.0)] do
           confere p s!"expressão {op} {n}" (colIgual d e)
         for (op, e) in [("is_nan", a.isNan), ("is_finite", a.isFinite), ("is_infinite", a.isInfinite), ("is_not_nan", a.isNotNan)] do

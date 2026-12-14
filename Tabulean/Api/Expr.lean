@@ -4,6 +4,7 @@ import Tabulean.Compute.TextCmp
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.IsIn
+import Tabulean.Compute.Round
 
 /-! # Expressões tipadas (modelo polars)
 
@@ -767,7 +768,14 @@ def isNanK : Kern1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x)) 
 def sqrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "sqrt" (fun x => some (Float.sqrt x)) (floatK Float.sqrt) a
 def log (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "log" (fun x => some (Float.log x)) (floatK Float.log) a
 def exp (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "exp" (fun x => some (Float.exp x)) (floatK Float.exp) a
-def round (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "round" (fun x => some (Float.round x)) (floatK Float.round) a
+/-- `round(decimals, mode)`: `decimals` casas decimais. No meio de dois valores, o par (0.5 ↦ 0, 2.5 ↦ 2), como no polars;
+`(mode := .halfAwayFromZero)` vai para longe do zero. -/
+def round (a : Expr σ .float64) (decimals : Nat := 0) (mode : RoundMode := .halfToEven) : Expr σ .float64 :=
+  .mapK (t := .float64) (u := .float64) "round" (fun x => some (mode.round decimals x)) (mode.roundK decimals) a
+/-- **Especificação de `round`**: cada valor é arredondado por `RoundMode.round`. -/
+theorem eval_round (a : Expr σ .float64) (decimals : Nat) (mode : RoundMode) (r : Row σ) :
+    (a.round decimals mode).eval r = (a.eval r).map (β := Float) (mode.round decimals) := by
+  simp only [round, eval]; cases a.eval r <;> rfl
 def floor (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "floor" (fun x => some (Float.floor x)) (floatK Float.floor) a
 def isNan (a : Expr σ .float64) : Expr σ .bool := .mapK (t := .float64) (u := .bool) "is_nan" (fun x => some (Float.isNaN x)) isNanK a
 

@@ -85,6 +85,7 @@ First public version.
 
 ### Fixed
 
+- `round` now gives the results of Polars: a value halfway between two goes to the even one, so `2.5` becomes `2` and `0.5` becomes `0`. **This changes results**: before, it went away from zero. `decimals` and `(mode := .halfAwayFromZero)` are new, and the second gives the old result (`eval_round`). ([#111](https://github.com/lhcnetop/tabulean/pull/111))
 - Reading Parquet could return wrong `bool` values, with no error, when a page or row group had a number of rows that is not a multiple of 8. Files written by Tabulean were not affected. ([#4](https://github.com/lhcnetop/tabulean/pull/4))
 - On 32-bit platforms, reading a Snappy block with an uncompressed stretch of more than 64 KiB would fail with an error. 64-bit platforms were not affected. ([#47](https://github.com/lhcnetop/tabulean/pull/47))
 - Reading a Parquet file whose footer declares more rows than its row groups hold returned zeros for the missing rows, with no error. It is now an error. ([#54](https://github.com/lhcnetop/tabulean/pull/54))
