@@ -426,8 +426,14 @@ def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf :
   if ft != t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
   pure leaf
 
+/-- O fragmento de uma página de texto, numa `Task` que começa quando o dicionário e a página descomprimida ficam prontos. -/
+def fragTask (par optional : Bool) (j : Task (Except String (Option Dict)) × Page × Task (Except String PageBuf)) : Task (Except String Frag) :=
+  let f (d : Except String (Option Dict)) (b : Except String PageBuf) : Except String Frag := do decodeStrPage optional (← d) j.2.1 (← b)
+  if par then j.1.bind (sync := true) fun d => j.2.2.map fun b => f d b else Task.pure (f j.1.get j.2.2.get)
+
 /-- Valida a coluna `nm : t` e dispara as `Task`s de descompressão de suas páginas (e dos
-dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. -/
+dicionários); devolve a `Task` que decodifica as páginas em ordem direto no buffer final. Com `par`, as páginas
+de texto são decodificadas cada uma na sua `Task`, e a última só junta os fragmentos. -/
 def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMeta)) (n : Nat) (par : Bool)
     (nm : String) (t : DType) : Except String (Task (Except String ColBufs)) := do
   let leaf ← checkColumn fm nm t
@@ -444,11 +450,12 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMe
     for pg in ch.pages do
       jobs := jobs.push (dictT, pg, spawnIf (par && ch.codec != 0) fun _ => pageBuf optional bs ch.codec pg)
     rowBase := rowBase + rows
+  let frTs := if t == .utf8 then jobs.map (fragTask par optional) else #[]
   let finish (_ : List Unit) : Except String ColBufs := do
     if t == .utf8 then
       let mut frags := #[]
-      for (dt, pg, pt) in jobs do
-        frags := frags.push (← decodeStrPage optional (← dt.get) pg (← pt.get))
+      for ft in frTs do
+        frags := frags.push (← ft.get)
       assembleStr n frags.toList
     else
       let w := width t
@@ -458,9 +465,10 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMe
       for (dt, pg, pt) in jobs do
         st ← decodeInto t optional (← dt.get) pg (← pt.get) (pg.row) st
       pure { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid }
-  let deps : List (Task Unit) := (jobs.toList.map fun (_, _, pt) => pt.map (fun _ => ())) ++
-    (jobs.toList.map fun (dt, _, _) => dt.map (fun _ => ()))
-  pure (if par then Task.mapList finish deps else Task.pure (finish []))
+  -- função, para não criar `Task`s à toa sem `par`
+  let deps (_ : Unit) : List (Task Unit) := if t == .utf8 then frTs.toList.map fun ft => ft.map (sync := true) fun _ => () else
+    (jobs.toList.map fun (_, _, pt) => pt.map (fun _ => ())) ++ (jobs.toList.map fun (dt, _, _) => dt.map (fun _ => ()))
+  pure (if par then Task.mapList finish (deps ()) else Task.pure (finish []))
 
 /-- Decodifica as colunas de `σ` nos row groups `rgs` (`n` linhas ao todo), num buffer só por
 coluna: todas as `Task`s são disparadas antes de esperar qualquer uma. Só as páginas das colunas
