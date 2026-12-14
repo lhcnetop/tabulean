@@ -63,6 +63,7 @@ First public version.
 - `min` and `max` of text, `float32` and `timestamp` columns no longer build one list per group or run the whole `agg` on one thread. On 3 million rows, 257 groups and 16 threads they are 15 to 140 times faster per group; on a whole dataframe, 10 times or more. Same theorems (`toRows_agg`, `toRows_agg'`). ([#90](https://github.com/lhcnetop/tabulean/pull/90))
 - `sort` with text keys also runs on the radix sort, 8 bytes of text at a time, about 6 times faster on one million rows. Same run-time check and same theorem (`toRows_sort`). ([#67](https://github.com/lhcnetop/tabulean/pull/67))
 - `sort` runs its radix sort in parallel, copies text columns at the same time as the others, and checks the order of text keys on their bytes. On 3 million rows with 16 threads it takes about half the time with a text key and 25% less with a `float64` key. Same run-time check and same theorem (`toRows_sort`). ([#89](https://github.com/lhcnetop/tabulean/pull/89))
+- The parallel radix of `sort` splits the keys into ranges without branches. With one thread it no longer costs more than the serial radix; with 16 the permutation is about 12% faster. ([#PR-NUM](https://github.com/lhcnetop/tabulean/pull/PR-NUM))
 - `Examples/Taxi.lean`: a complete program on the NYC taxi data, from Parquet to Parquet, with a theorem that no trip is lost. ([#25](https://github.com/lhcnetop/tabulean/pull/25))
 
 ### Fixed
