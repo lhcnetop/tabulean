@@ -307,6 +307,11 @@ def checkStrRange (b : ByteArray) (s e : Nat) : Except String Unit :=
 def checkStrCount (n : Nat) : Except String Unit :=
   if n ≥ 2 ^ 31 ∨ n * 8 ≥ USize.size then .error "página de texto com valores demais" else .ok ()
 
+/-- Offsets e bytes de uma página de texto montada sem outra garantia: as `n` linhas cobrem `data` e são UTF-8 válido. -/
+def checkTextRows (offs data : ByteArray) (n : Nat) : Except String Unit :=
+  if offs.size = 4 * (n + 1) ∧ data.size < USize.size ∧ rd32 offs 0 = 0 ∧ IO.K.textRows offs data data.size.toUInt32 1 0 n then checkUtf8 data false
+  else .error "BYTE_ARRAY com UTF-8 inválido"
+
 def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Except String Dict := do
   if dp.enc != 0 && dp.enc != 2 then throw s!"encoding de dicionário não suportada: {dp.enc}"
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
@@ -450,6 +455,12 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     let tot ← IO.K.dictTotF runs d.offs d.n.toUInt64 idx pres
     checkStrTotal tot
     let (offs, data) := IO.K.dictStrsF runs d.offs d.vals idx valid dense nv tot
+    pure { nv, vals := data, offs, valid, nulls }
+  | 6 | 7 =>
+    let (lens, data) ← IO.K.deltaText (pg.enc == 7) vb vs ve pres
+    checkStrTotal data.size
+    let offs := IO.K.lenOffs lens valid dense 0 0 0 empty nv
+    checkTextRows offs data nv
     pure { nv, vals := data, offs, valid, nulls }
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
 

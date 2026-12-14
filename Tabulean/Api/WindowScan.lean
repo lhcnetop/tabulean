@@ -236,7 +236,7 @@ def diff {t u : DType} {g : t.Val → t.Val → Option u.Val} (K : Kern2 (t := t
     have hlt := p.length_before_lt i
     rw [List.map_map, getElem?_shiftList _ _ _ (by simpa using hlt)] at s
     rw [K.ok, List.map_map, getElem?_diffList _ _ _ _ (by simpa using hlt), List.getElem?_map, p.getElem?_rows]
-    rw [show (Opd.col b).get i = _ from s, show (Opd.col (c ())).get i = (c ()).get i from rfl]
+    rw [(Opd.get_col b i).trans s, Opd.get_col (c ()) i]
     simp only [Option.map_some, Function.comp_apply, Option.join_some]
     split <;> split <;> simp_all
 
