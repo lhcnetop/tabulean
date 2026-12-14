@@ -144,6 +144,13 @@ def texto : IO Bool := do
   ok := (← checkCol "str.toLowercase" (ds.select sel![m := (col "s").str.toLowercase])
     ["ação", "ß i σ ασ", "", "null", "a.c", "abc", "éa😀b"]) && ok
   ok := (← check "toLowercase em todos os caracteres" (somaMinusculas == 12519783090209140203)) && ok
+  -- os mesmos caracteres numa coluna: 1087 linhas de 1025, pelos bytes
+  let todos : Column .utf8 1087 := Column.ofFnDense (t := .utf8) 1087 (fun i =>
+    String.ofList ((List.range 1025).map fun k => Char.ofNat (i.val * 1025 + k))) (by have := USize.le_size; omega)
+  let dt : DataFrame [("s", .utf8)] := { nrows := 1087, cols := .cons "s" todos .nil, small := by have := USize.le_size; omega }
+  ok := (← check "toLowercase em todos os caracteres, pelos bytes"
+    ((StrKern.lower? todos.data (by have := USize.le_size; omega)).isSome &&
+      (dt.select sel![m := (col "s").str.toLowercase]).toRows.map (·.1) == dt.toRows.map (·.1.map fun x : String => x.map lowerChar))) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
     ["false", "false", "false", "null", "true", "false", "false"]) && ok
   ok := (← checkCol "str.contains vazio" (ds.select sel![b := (col "s").str.contains ""])

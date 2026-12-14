@@ -844,7 +844,7 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
       confere p s!"str.len_chars {nome} n={n}" (colIgual d ea.str.lenChars)
       confere p s!"str.len_bytes {nome} n={n}" (colIgual d ea.str.lenBytes)
       confere p s!"str.to_lowercase {nome} n={n}" (colIgual d ea.str.toLowercase)
-      if nome == "ascii" then confere p "to_lowercase pelos bytes" (StrKern.lower? a.data h).isSome
+      if 9 < n then confere p s!"to_lowercase pelos bytes {nome}" ((StrKern.lower? a.data h).isSome == (modo.isSome && nome != "cortado"))
       for t in ["", "a", "aa", "é", "Z@", "aaaaaaaaa", "aaaaaaaaaaaaaaaaé", "\x00b", "😀", "\uFFFD"] do
         confere p s!"str.starts_with {nome} n={n}" (colIgual d (ea.str.startsWith t))
         confere p s!"str.ends_with {nome} n={n}" (colIgual d (ea.str.endsWith t))
