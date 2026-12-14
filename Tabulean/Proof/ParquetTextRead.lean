@@ -468,6 +468,32 @@ theorem decodeStrPage_utf8 {opt : Bool} {dict : Option Dict} {pg : Page} {pb : P
     rename_i hc2
     cases h
     exact dictCase (hd d rfl) (checkStrTotal_ok hc2) hT
+  · split at h
+    · cases h
+    rename_i t _
+    split at h
+    · cases h
+    rename_i hc2
+    split at h
+    · cases h
+    rename_i hc3
+    cases h
+    have ht := checkStrTotal_ok hc2
+    obtain ⟨o1, hH, hu⟩ := checkTextRows_ok c2 ht hc3
+    exact rows_of_heads o1 (Nat.le_refl _) (checkUtf8_ok hu).2 hH (.inl rfl)
+  · split at h
+    · cases h
+    rename_i t _
+    split at h
+    · cases h
+    rename_i hc2
+    split at h
+    · cases h
+    rename_i hc3
+    cases h
+    have ht := checkStrTotal_ok hc2
+    obtain ⟨o1, hH, hu⟩ := checkTextRows_ok c2 ht hc3
+    exact rows_of_heads o1 (Nat.le_refl _) (checkUtf8_ok hu).2 hH (.inl rfl)
   · cases h
 
 theorem fragPages_utf8 {opt : Bool} {d : Except String (Option Dict)} {buf : Page → Except String PageBuf} (hd : ∀ x, d = .ok (some x) → StrDict x ∧ DictU x) :
