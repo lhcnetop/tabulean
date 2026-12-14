@@ -19,7 +19,7 @@ First public version.
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - Reading dictionary-encoded Parquet columns decodes eight values at a time, with a proof that the result is the same as one by one (`bpRun_eq`). On one thread, reading a month of NYC taxi trips takes about 15% less time. ([#63](https://github.com/lhcnetop/tabulean/pull/63))
 - With parallel reading, the pages of a Parquet text column are decoded in parallel instead of one after the other. On 16 threads, reading ten columns of a month of NYC taxi trips takes about 20% less time. ([#65](https://github.com/lhcnetop/tabulean/pull/65))
-- Reading Parquet text columns with many repeated values, such as flags and codes, takes less than half the time on one thread, with a proof that the result is the same as one row at a time (`dictStrsF_eq`). ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- Reading Parquet text columns with many repeated values, such as flags and codes, takes less than half the time on one thread, with a proof that the result is the same as one row at a time (`dictStrsF_eq`). ([#70](https://github.com/lhcnetop/tabulean/pull/70))
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - `parquet_schema%` reads a file's schema at compile time.
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
