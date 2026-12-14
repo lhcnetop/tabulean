@@ -539,11 +539,6 @@ def variasChaves : IO Bool := do
   ok := (← check "semi a, f" (v (je.semiJoin jd ["a", "f"]) == [["10"], ["20"], ["30"], ["50"], ["60"]])) && ok
   return ok
 
-#print axioms DataFrame.toRows_joinOn
-#print axioms DataFrame.toRows_semiJoinOn
-#print axioms DataFrame.toRows_antiJoinOn
-#print axioms DataFrame.nrows_joinOn_left
-
 /-! ## Contratos -/
 
 abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
@@ -592,6 +587,80 @@ def contratos : IO Bool := do
   let j : { d : DataFrame _ // d.nrows = c.1.nrows } := ⟨c.1.join z.1 "id", h⟩
   ok := (← check "join seguro" (j.1.nrows == 3)) && ok
   return ok
+
+/-! ## `left_on`/`right_on`, `full` e `cross`, conferidos com o polars 2.2.0 -/
+
+abbrev FE : Schema := [("a", .int64), ("b", .utf8), ("v", .int64)]
+abbrev FD : Schema := [("a", .int64), ("b", .utf8), ("v", .int64), ("w", .int64)]
+abbrev FQ : Schema := [("k", .int64), ("c", .utf8), ("v", .int64), ("w", .int64)]
+
+def fe : DataFrame FE :=
+  { nrows := 5, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 1, some 1, some 2, none, some 3])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "x", none])
+      (.cons "v" (colOf .int64 [some 10, some 20, some 30, some 40, some 50]) .nil)) }
+def fd : DataFrame FD :=
+  { nrows := 4, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 2, some 1, none, some 4])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "z"])
+      (.cons "v" (colOf .int64 [some 7, some 8, some 9, some 11])
+      (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4]) .nil))) }
+def fq : DataFrame FQ := (fd.rename "a" "k").rename "b" "c"
+
+-- inner e left: sai a chave da direita. full: ficam as duas. cross: todas as colunas
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("c", .utf8), ("v_right", .int64), ("w", .int64)] :=
+  fe.join fq (leftRight (leftOn := "a") (rightOn := "k"))
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("v_right", .int64), ("w", .int64)] :=
+  fe.join fq (leftRight ["a", "b"] ["k", "c"]) (how := .left)
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("k", .int64), ("c", .utf8), ("v_right", .int64), ("w", .int64)] :=
+  fe.fullJoin fq (leftRight "a" "k")
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("a_right", .int64), ("b_right", .utf8), ("v_right", .int64),
+  ("w", .int64)] := fe.fullJoin fd "a"
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("a_right", .int64), ("b_right", .utf8), ("v_right", .int64),
+  ("w", .int64)] := fe.crossJoin fd
+
+-- listas de tamanhos diferentes, tipos trocados e nome que se repete mesmo com o sufixo não compilam
+#guard_msgs (drop error) in
+example := fe.join fq (leftRight ["a", "b"] ["k"])
+#guard_msgs (drop error) in
+example := fe.join fq (leftRight ["a", "b"] ["c", "k"])
+#guard_msgs (drop error) in
+example := (fe.rename "b" "a_right").fullJoin fd "a"
+#guard_msgs (drop error) in
+example := (fe.rename "b" "a_right").crossJoin fd
+
+def juncoesNovas : IO Bool := do
+  let mut ok := true
+  let n := "null"
+  ok := (← check "inner left_on/right_on" (rows (fe.join fq (leftRight "a" "k")) ==
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"]])) && ok
+  ok := (← check "left com duas chaves de nomes diferentes" (rows (fe.join fq (leftRight ["a", "b"] ["k", "c"]) (how := .left)) ==
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], [n, "x", "40", n, n], ["3", n, "50", n, n]])) && ok
+  ok := (← check "semi left_on/right_on" (rows (fe.semiJoin fq (leftRight "a" "k")) ==
+    [["1", "x", "10"], ["1", "y", "20"], ["2", "x", "30"]])) && ok
+  ok := (← check "anti left_on/right_on" (rows (fe.antiJoin fq (leftRight "a" "k")) == [[n, "x", "40"], ["3", n, "50"]])) && ok
+  let fim := [[n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"]]
+  let full := [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"],
+    [n, "x", "40", n, n, n, n], ["3", n, "50", n, n, n, n]] ++ fim
+  ok := (← check "full" (rows (fe.fullJoin fd "a") == full)) && ok
+  ok := (← check "full left_on/right_on" (rows (fe.fullJoin fq (leftRight "a" "k")) == full)) && ok
+  ok := (← check "full com duas chaves" (rows (fe.fullJoin fd ["a", "b"]) ==
+    [["1", "x", "10", n, n, n, n], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"],
+     [n, "x", "40", n, n, n, n], ["3", n, "50", n, n, n, n]] ++ fim)) && ok
+  ok := (← check "cross" (rows ((fe.head 2).crossJoin (fd.head 2)) ==
+    [["1", "x", "10", "2", "x", "7", "1"], ["1", "x", "10", "1", "y", "8", "2"],
+     ["1", "y", "20", "2", "x", "7", "1"], ["1", "y", "20", "1", "y", "8", "2"]])) && ok
+  ok := (← check "cross e full com vazio" ((fe.crossJoin (fd.head 0)).nrows == 0 && ((fe.head 0).crossJoin fd).nrows == 0 &&
+    (fe.fullJoin (fd.head 0) "a").nrows == 5 && ((fe.head 0).fullJoin fd "a").nrows == 4)) && ok
+  return ok
+
+#print axioms DataFrame.toRows_fullJoin
+#print axioms DataFrame.toRows_crossJoin
+#print axioms DataFrame.nrows_crossJoin
+#print axioms DataFrame.toRows_joinOn
+#print axioms DataFrame.toRows_semiJoinOn
+#print axioms DataFrame.toRows_antiJoinOn
+#print axioms DataFrame.nrows_joinOn_left
 
 /-! ## Pular row groups -/
 
@@ -686,6 +755,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← escolha) && ok
   ok := (← contratos) && ok
   ok := (← blocos) && ok
+  ok := (← juncoesNovas) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")

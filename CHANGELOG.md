@@ -10,6 +10,7 @@ First public version.
 
 - `DataFrame σ` with the schema in the type, over Arrow-layout columns: `bool`, `int32`, `int64`, `float32`, `float64`, `utf8` and `timestamp`, all nullable.
 - Polars-style API: expressions, `select`, `filterE`, `sort`, `groupBy`/`agg`, `join`, `semiJoin`, `antiJoin`, `unique`, `valueCounts`, `vstack`, `concat`, and a lazy plan with an optimizer.
+- Join keys can have different names on each side, the `left_on` and `right_on` of Polars: `df.join other (leftRight (leftOn := "a") (rightOn := "k"))`. There are two new joins, `fullJoin` and `crossJoin`, for `how="full"` and `how="cross"`, with `toRows_fullJoin` and `toRows_crossJoin`. As in Polars, `fullJoin` keeps the key columns of both sides. ([#75](https://github.com/lhcnetop/tabulean/pull/75))
 - `concat` and `vstack` join dataframes of the same schema, and `writeParquet` and `toParquetBytes` write one. Different schemas, or repeated column names when writing, do not compile. ([#9](https://github.com/lhcnetop/tabulean/pull/9))
 - `join`, `semiJoin` and `antiJoin` take several keys, as in Polars: `df.join other ["a", "b"]`. A row with a null in any key has no match. `toRows_joinOn` covers one key or many; code with one key works as before. ([#72](https://github.com/lhcnetop/tabulean/pull/72))
 - `dropNulls` removes rows with a null, `dropNullsIn` looks only at the chosen columns, and `withRowIndex` adds a row-number column (`int64`). A name that is already taken does not compile. ([#11](https://github.com/lhcnetop/tabulean/pull/11))
