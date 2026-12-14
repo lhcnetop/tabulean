@@ -1,12 +1,12 @@
 # Vale a pena usar a GPU?
 
-**Recomendação: não fazer agora.** A GPU ordena muito mais rápido que a CPU (10 milhões de chaves de 64 bits em 15 ms, com as cópias, contra 116 ms com 16 tarefas). Mas ela só pode substituir uma parte do `sort`, e a operação inteira ficaria 1,1 a 1,3 vez mais rápida. Antes disso há ganhos parecidos na CPU, sem C e sem placa de vídeo. Depois deles, só `sort` e `join` grandes, com chave numérica, justificam reabrir a questão, num pacote separado e opcional.
+**Recomendação: não fazer agora.** A GPU ordena muito mais rápido que a CPU (10 milhões de chaves de 64 bits em 15 ms, com as cópias, contra 116 ms com 16 tarefas). Mas ela só pode substituir uma parte do `sort`, e a operação inteira ficaria 1,1 a 1,3 vez mais rápida. Antes disso há ganhos parecidos na CPU, sem C e sem placa de vídeo. Depois deles, só `sort` e `join` grandes, com chave numérica, justificam reabrir a questão, num pacote separado e opcional. Nada deste estudo entra na biblioteca: o modelo de custo e os programas de medida ficam em `Tests/` e `scripts/gpu/`.
 
 Medidas de 14/12/2026: RTX 5080 em PCIe 5.0 x16 (driver 616.92), Ryzen 7 9700X (8 núcleos, 16 threads), DDR5-4800, Windows 11. **São provisórias**: outras compilações rodavam na mesma máquina. Com 1 tarefa, a mesma medida variou mais de cinco vezes entre execuções; com 16 tarefas, bem menos. As tabelas trazem o melhor tempo, em milissegundos.
 
 | | O que é |
 |---|---|
-| **Provado** | O modelo de custo (`Tabulean/Proof/GpuCusto.lean`): dadas as taxas, a partir de quantas linhas a GPU ganha, quando nenhuma GPU ganha e o teto do ganho. Já estava provado que uma permutação aceita por `checkPerm` dá o resultado certo, venha de onde vier. |
+| **Provado** | O modelo de custo (`Tests/GpuCusto.lean`, fora da biblioteca): dadas as taxas, a partir de quantas linhas a GPU ganha, quando nenhuma GPU ganha e o teto do ganho. Já estava provado que uma permutação aceita por `checkPerm` dá o resultado certo, venha de onde vier. |
 | **Medido** | As cópias, os kernels e as etapas da CPU. Permutações calculadas na GPU foram conferidas pelo Lean, com 3, 10 e 100 milhões de linhas: aceitas, iguais ao `sort` da biblioteca, e recusadas depois de trocar duas posições. |
 | **Suposto** | Que as taxas valem em outra máquina. Que as etapas, medidas em programas separados, se somam quando estiverem no mesmo programa. O trabalho estimado no fim. |
 
@@ -108,7 +108,7 @@ A GPU ordenaria a direita e acharia, para cada linha da esquerda, a primeira pos
 
 ## O que o modelo prova
 
-`Tabulean/Proof/GpuCusto.lean`, sem Mathlib. Tempo da GPU = lançamento + linhas × (cópia + kernel + conferência), com as taxas como hipótese.
+`Tests/GpuCusto.lean`, sem Mathlib e fora da biblioteca. `scripts/check.sh` o compila, e a compilação falha se uma prova usar um axioma além de `propext`, `Classical.choice` e `Quot.sound`. Tempo da GPU = lançamento + linhas × (cópia + kernel + conferência), com as taxas como hipótese.
 
 - `ganha_iff`: contra uma CPU que gasta `w` por linha, a GPU ganha **exatamente** quando o número de linhas passa de `lançamento / (w - custo por linha)`.
 - `ganha_de_cotas`: o mesmo com tempos que não são retas; bastam uma cota inferior para a CPU e uma superior para a GPU.
@@ -148,6 +148,7 @@ O pacote usaria `extern`. Um erro no C pode derrubar o programa ou corromper a m
 Só com o driver de vídeo, o Python com numpy e o Lean:
 
 ```bash
+lake build gpu-custo   # as provas do modelo de custo
 python -I scripts/gpu/medir.py --n 1e6,3e6,1e7,1e8
 lake build gpu-perfil
 .lake/build/bin/gpu-perfil sort 3000000

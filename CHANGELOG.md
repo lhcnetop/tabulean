@@ -140,7 +140,6 @@ First public version.
 - The dictionary the Parquet writer builds for a fixed-width column holds the value of every non-null row (`dictFixed_spec`), and a page written with it decodes to those rows (`decodeInto_dict`). ([#51](https://github.com/lhcnetop/tabulean/pull/51))
 - The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#52](https://github.com/lhcnetop/tabulean/pull/52))
 - Reading a whole Parquet file gives the rows of its row groups, in order (`readBytes_chunks`), and the same holds when row groups are skipped (`readWhereBytes_chunks`). This covers every column type and any file that `readBytes` accepts, whoever wrote it. ([#55](https://github.com/lhcnetop/tabulean/pull/55))
-- `Tabulean/Proof/GpuCusto.lean`: a cost model for a GPU path. With the rates as hypotheses, it gives the row count from which a GPU wins (`ganha_iff`, `ganha_de_cotas`), shows that no GPU wins when the copy and the check cost as much as the CPU (`nenhuma_gpu_ganha`), and bounds the gain when only part of an operation moves (`teto`).
 
 ### Tested only
 
@@ -155,4 +154,4 @@ First public version.
 - `scripts/Axiomas.lean` fails on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `sorry`, `native_decide`, `bv_decide`, `implemented_by`, `extern` and `unsafe`.
 - The test suite compares selective reading with pyarrow: rows, skipped row groups, and the same result when the unneeded bytes of the file are destroyed. ([#23](https://github.com/lhcnetop/tabulean/pull/23))
 - The quick test suite went from 6.5 minutes to about 30 seconds. The parallel top-k kernel is now tested with values spread over all blocks; before, a defect in merging blocks would have gone unnoticed.
-- `docs/gpu.md` measures whether a GPU would help (OpenCL from the driver, `scripts/gpu/medir.py`, and `gpu-perfil` for the CPU steps). The answer is not now. The library does not use the GPU.
+- `docs/gpu.md` studies whether a GPU would help, with measurements (`scripts/gpu/medir.py`, `gpu-perfil`) and a cost model proved in `Tests/GpuCusto.lean`. The answer is not now: the library does not use the GPU, and the study is not part of it.

@@ -44,7 +44,7 @@ passo "dados de teste" "$PY" -I scripts/gen_taxi.py
 passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
-  regressoes parquet-copy schema-test taxi-example api-bench $EXTRAS
+  regressoes parquet-copy schema-test taxi-example api-bench gpu-custo $EXTRAS
 
 passo "tabulean-tests" $B/tabulean-tests
 passo "mem-check" $B/mem-check

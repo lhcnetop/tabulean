@@ -72,5 +72,9 @@ lean_exe «taxi-example» where
 lean_exe «api-bench» where
   root := `Tests.ApiBench
 
+-- modelo de custo do estudo de GPU (`docs/gpu.md`): só provas, fora da biblioteca
+lean_lib «gpu-custo» where
+  roots := #[`Tests.GpuCusto]
+
 lean_exe «gpu-perfil» where
   root := `Tests.GpuPerfil

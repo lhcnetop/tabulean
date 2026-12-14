@@ -11,9 +11,12 @@ a GPU ganha (`ganha_iff`, `ganha_de_cotas`), quanto ela economiza (`economia`), 
 (`nenhuma_gpu_ganha`) e o teto do ganho quando só uma parte da operação vai para a GPU (`teto`).
 
 A conferência entra no custo porque a biblioteca não confia na GPU. Se a versão de CPU já confere o
-próprio resultado, como no `sort`, a conferência está dos dois lados e se cancela (`conferencia_cancela`). -/
+próprio resultado, como no `sort`, a conferência está dos dois lados e se cancela (`conferencia_cancela`).
 
-namespace Tabulean.GpuCusto
+Este arquivo acompanha o estudo e não faz parte da biblioteca. `scripts/check.sh` o compila (`lake build gpu-custo`),
+e a compilação falha se uma prova usar um axioma além dos listados no fim. -/
+
+namespace GpuCusto
 
 /-- Custos de uma operação na GPU: o lançamento uma vez, o resto por linha. -/
 structure Gpu where
@@ -90,4 +93,29 @@ GPU ganha com os dados na memória da CPU, nem sem conferência. -/
 theorem soma_nao_ganha (g : Gpu) (hg : 350 ≤ g.copia) (n w : Nat) (hw : w ≤ 329) : n * w ≤ g.tempo n :=
   nenhuma_gpu_ganha g w n (by omega)
 
-end Tabulean.GpuCusto
+/-! ## Axiomas
+
+`scripts/Axiomas.lean` só olha a biblioteca; aqui a conferência é esta. -/
+
+/-- info: 'GpuCusto.ganha_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ganha_iff
+/-- info: 'GpuCusto.ganha_de_cotas' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ganha_de_cotas
+/-- info: 'GpuCusto.economia' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms economia
+/-- info: 'GpuCusto.nenhuma_gpu_ganha' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nenhuma_gpu_ganha
+/-- info: 'GpuCusto.nenhuma_gpu_ganha_em' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nenhuma_gpu_ganha_em
+/-- info: 'GpuCusto.conferencia_cancela' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms conferencia_cancela
+/-- info: 'GpuCusto.teto' does not depend on any axioms -/
+#guard_msgs in #print axioms teto
+/-- info: 'GpuCusto.radix_ganha' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms radix_ganha
+/-- info: 'GpuCusto.sort_teto' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms sort_teto
+/-- info: 'GpuCusto.soma_nao_ganha' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms soma_nao_ganha
+
+end GpuCusto
