@@ -37,15 +37,15 @@ theorem Column.get_takeFn {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m 
       exact congrArg (fun x => if v.get (idx j) = true then some x else none) this
   | _ => exact get_gather c _ h j
 
-/-- Uma tarefa por coluna se `T > 1`; o texto é cortado em blocos. -/
+/-- Uma tarefa por coluna se `T > 1`; a do texto ainda corta a coluna em blocos. -/
 @[specialize] def Cols.takeFn : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Nat → Cols σ m
   | [], _, _, .nil, _, _, _ => .nil
-  | (_, t) :: _, _, _, .cons nm c rest, idx, h, T =>
-    if T ≤ 1 ∨ t = .utf8 then
+  | _ :: _, _, _, .cons nm c rest, idx, h, T =>
+    if T ≤ 1 then
       let c' := c.takeFn idx h T
       .cons nm c' (rest.takeFn idx h T)
     else
-      let tk := Task.spawn fun _ => c.takeFn idx h 1
+      let tk := Task.spawn fun _ => c.takeFn idx h T
       let rest' := rest.takeFn idx h T
       .cons nm tk.get rest'
 

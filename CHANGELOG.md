@@ -53,6 +53,7 @@ First public version.
 - `groupBy(...).agg(...)` with several keys, or with a text key, also runs in the parallel kernel, 2 to 16 times faster on one million rows. Each row gets a group number, which is checked at run time, so the result is proved equal to the definition as before (`toRows_agg`). ([#46](https://github.com/lhcnetop/tabulean/pull/46))
 - `min` and `max` inside `groupBy(...).agg(...)` also run in the parallel kernel, with their proof. ([#30](https://github.com/lhcnetop/tabulean/pull/30))
 - `sort` with text keys also runs on the radix sort, 8 bytes of text at a time, about 6 times faster on one million rows. Same run-time check and same theorem (`toRows_sort`). ([#67](https://github.com/lhcnetop/tabulean/pull/67))
+- `sort` runs its radix sort in parallel, copies text columns at the same time as the others, and checks the order of text keys on their bytes. On 3 million rows with 16 threads it takes about half the time with a text key and 25% less with a `float64` key. Same run-time check and same theorem (`toRows_sort`). ([#89](https://github.com/lhcnetop/tabulean/pull/89))
 - `Examples/Taxi.lean`: a complete program on the NYC taxi data, from Parquet to Parquet, with a theorem that no trip is lost. ([#25](https://github.com/lhcnetop/tabulean/pull/25))
 
 ### Fixed
