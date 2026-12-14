@@ -35,6 +35,12 @@ theorem holds_mid (A B : ByteArray) (l : List UInt8) : Holds (A ++ ByteArray.mk 
     ByteArray.getElem_append_right (by omega)]
   simp [ByteArray.getElem_eq_getElem_data]
 
+/-- PLAIN e dicionário passam por `asPlain` como vieram. -/
+theorem asPlain_0 (t : DType) (pres : Nat) (b : ByteArray) (s e : Nat) : asPlain t 0 pres b s e = .ok (0, b, s, e) := by cases t <;> rfl
+theorem asPlain_8 (t : DType) (pres : Nat) (b : ByteArray) (s e : Nat) : asPlain t 8 pres b s e = .ok (8, b, s, e) := by cases t <;> rfl
+theorem asPlain_bool (enc pres : Nat) (b : ByteArray) (s e : Nat) : asPlain .bool enc pres b s e = .ok (enc, b, s, e) := by
+  unfold asPlain; split <;> first | rfl | simp_all
+
 /-- Uma página PLAIN sem nulos, já localizada: níveis em `lb[ls, le)` e valores `V` em `vb[vs, ve)`. -/
 theorem decodeInto_dense {t : DType} {w : Nat} (ht : width t = w) (hw : 0 < w) (A V B : ByteArray) (pg : Page)
     (row : Nat) (st : ColState) (d : Option Dict) (he : pg.enc = 0) (hV : V.size = pg.nv * w) (hn : pg.nv * 2 < 128 ^ 10)
@@ -59,7 +65,7 @@ theorem decodeInto_dense {t : DType} {w : Nat} (ht : width t = w) (hw : 0 < w) (
     | (exfalso; omega)
     | (subst ht
        rw [← hls] at hd
-       simp only [↓reduceIte, hd, he]
+       simp only [↓reduceIte, hd, he, asPlain_0]
        simp only [bind, Except.bind, pure, Except.pure, hve, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
          Bool.false_eq_true, hc, Nat.sub_self, Nat.add_zero]
        rfl)
