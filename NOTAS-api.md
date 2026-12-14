@@ -36,6 +36,14 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
 | `Tabulean/Api/JoinFull.lean` | `fullJoin` e `crossJoin`. |
 | `Tabulean/Api/JoinWith.lean` | `joinWith`: `how` (inclusive `.right` e `.full`), `suffix`, `nullsEqual` e `coalesce`. `Api/JoinNulls.lean` tem os pares em que nulo casa com nulo. |
+| `Tabulean/Api/JoinSemi.lean` | `semiJoin` e `antiJoin` com `(nullsEqual := true)`. |
+| `Tabulean/Api/JoinOne.lean` | O caminho do `join` em que cada linha da esquerda tem no máximo um par: sem lista de pares, e a esquerda sai sem cópia (`toRows_joinOne`). |
+| `Tabulean/Api/TopK.lean` | `topK` e `bottomK`, com `key (col "x") (reverse := true)`. |
+| `Tabulean/Api/Unpivot.lean` | `unpivot`: colunas do mesmo tipo viram linhas. |
+| `Tabulean/Api/ExprNum.lean` | `ceil`, `truncate`, `sign`, `cbrt`, `isFinite`, `isInfinite`, `isNotNan`, `fillNan`. `round` e os seus modos estão em `Compute/Round.lean`. |
+| `Tabulean/Api/StrCut.lean`, `StrReplace.lean`, `Upper.lean` | O resto de `.str`: `stripChars` e afins, `head`, `tail`, `replace`, `replaceAll` e as tabelas de `toUppercase`. |
+| `Tabulean/Api/DtParts.lean` | `.dt.minute`, `second`, `millisecond`, `microsecond`, `quarter` e `ordinalDay`. |
+| `Tabulean/Api/WindowScan.lean`, `WindowRoll.lean` | As janelas `diff`, `pctChange`, `cumMax`, `cumMin`, `cumCount`, `forwardFill`, `backwardFill` e as rolantes. |
 | `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
 | `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
 | `Tests/Api.lean` | Exe `api-tests`: 20 consultas no formato canônico e `--bench`. |
@@ -82,6 +90,7 @@ Você quis dizer "fare"?
    - `count` conta não nulos, `len` conta todos, `n_unique` conta o nulo;
    - soma vazia dá 0, e mean/min/max vazios dão nulo;
    - `std` com ddof = 1;
+   - `round` arredonda o meio para o par (`2.5` dá `2`), e `abs` de `-0.0` dá `0.0`;
    - no join, chaves nulas não casam.
 
    Diferenças conscientes:
@@ -110,6 +119,8 @@ Você quis dizer "fare"?
 - `toRows_filterE_filterE`: fusão.
 - `toRows_slice`, `toRows_head'`, `toRows_tail`.
 - `toRows_sort`: é o `mergeSort` estável das linhas pela ordem lexicográfica das chaves.
+- `toRows_topK`, `toRows_bottomK`: as `k` primeiras linhas da ordenação completa.
+- `toRows_unpivot`.
 - `toRows_rename`, `toRows_drop`, `toRows_dropMany`, `toRows_selectCols`.
 
 **Agregação:**
@@ -127,6 +138,7 @@ Você quis dizer "fare"?
 - `toRows_joinOn` (qualquer `on`) e `toRows_join` (uma chave).
 - `toRows_fullJoin`, `toRows_crossJoin` e `nrows_crossJoin`.
 - `toRows_joinWith`, para qualquer combinação de opções.
+- `toRows_semiJoinNulls`, `toRows_antiJoinNulls`.
 - `keyUnique_iff_count` + `Decidable (KeyUnique …)`.
 
 **Lazy:**
@@ -191,8 +203,11 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 
 As interfaces das operações que faltam (assinatura, teorema e estado) estão em [docs/interfaces.md](docs/interfaces.md).
 
-- `how="right"`, `coalesce`, `suffix` e `nulls_equal` estão em `joinWith`, não em `join`. Faltam `validate`, `maintain_order` e o `nulls_equal` de `semiJoin` e `antiJoin`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o join não compila.
-- Faltam `pivot`/`unpivot`, janelas `rolling`, `cum_max`, `cum_min` e `cum_count`, `fill_null` por estratégia, `var`, `unique` por algumas colunas e parte de `.str` e `.dt` (`replace`, `to_uppercase`, `minute`, …). A lista com prioridades está em [docs/interfaces.md](docs/interfaces.md#o-que-falta-do-polars).
+- `how="right"`, `coalesce`, `suffix` e `nulls_equal` estão em `joinWith`, não em `join`. Faltam `validate` e `maintain_order`. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o join não compila.
+- Faltam `pivot`, `var`, `unique` por algumas colunas, CSV, expressões regulares e a conversão entre texto e data. `fill_null` por estratégia existe só como janela (`forwardFill`, `backwardFill`). A lista com prioridades está em [docs/interfaces.md](docs/interfaces.md#o-que-falta-do-polars).
+- Só aceitam valores fixos, não expressões: os argumentos de `.str`, `fillNan`, `clip` e `isIn`.
+- `topK` e `unpivot` não existem no plano lazy.
+- `withColumns` e `withWindows` com muitas colunas novas numa tabela larga não compilam: a busca da instância `Upsert` passa do limite do Lean (`synthInstance.maxSize`, 128). Com 19 colunas, 4 novas passam e 8 não. `set_option synthInstance.maxSize 1000` resolve; testado até 19 + 20.
 - Agregações valem em `agg` e, como janela, em `withWindows`, com ou sem `over`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`): é preciso um `withWindows` e depois um `withColumns`.
 - Lazy: o plano não tem `group_by` nem `join`, e o filtro não atravessa `sort`.
 - O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Tabulean.Mathlib`).

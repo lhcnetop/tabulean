@@ -1,6 +1,7 @@
 import Tabulean.Proof.FloatKey
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.BitLoop
+import Tabulean.Compute.BufIx
 
 /-! # Operações sobre colunas inteiras
 
@@ -178,27 +179,29 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
 
 /-- Função total: um laço sobre os valores e o mesmo bitmap de nulos. -/
 @[inline] def Kern1.total {t u : DType} (g : t.Val → u.Val) : Kern1 (t := t) (u := u) (fun x => some (g x)) where
-  run h c := { data := u.build _ (fun i => g (t.load c.data i)) h, valid := c.valid }
+  run h c := { data := u.buildIx _ (fun k hk => g (t.loadOff c.data 0 0 rfl k (by omega))) h, valid := c.valid }
   ok h c i := by
     rw [Column.get_eq_vget, Column.get_eq_vget]
-    simp only [DType.load_build, u.canon_id]
-    cases vget c.valid i <;> rfl
+    simp only
+    rw [DType.load_buildIx (g := fun i => g (t.load c.data i)), u.canon_id]
+    · cases vget c.valid i <;> rfl
+    · intro k hk; simp only [DType.loadOff_eq, Nat.zero_add]
 
 /-- Função total de dois operandos: um laço por forma (coluna com coluna, coluna com literal, …). -/
 @[inline] def Kern2.total {t u v : DType} (g : t.Val → u.Val → v.Val) :
     Kern2 (t := t) (u := u) (v := v) (fun x y => some (g x y)) where
   run {n} h a b := match a, b with
     | .win a qa ha, .win b qb hb =>
-      let oa := 8 * qa
-      let ob := 8 * qb
-      { data := v.build n (fun i => g (t.load a.data ⟨oa + i.val, by omega⟩) (u.load b.data ⟨ob + i.val, by omega⟩)) h
+      let oa := USize.ofNat (8 * qa)
+      let ob := USize.ofNat (8 * qb)
+      { data := v.buildIx n (fun k hk => g (t.loadOff a.data (8 * qa) oa rfl k (by omega)) (u.loadOff b.data (8 * qb) ob rfl k (by omega))) h
         valid := andValid h (winValid a.valid qa n ha) (winValid b.valid qb n hb) }
     | .win a qa ha, .lit (some y) =>
-      let oa := 8 * qa
-      { data := v.build n (fun i => g (t.load a.data ⟨oa + i.val, by omega⟩) y) h, valid := winValid a.valid qa n ha }
+      let oa := USize.ofNat (8 * qa)
+      { data := v.buildIx n (fun k hk => g (t.loadOff a.data (8 * qa) oa rfl k (by omega)) y) h, valid := winValid a.valid qa n ha }
     | .lit (some x), .win b qb hb =>
-      let ob := 8 * qb
-      { data := v.build n (fun i => g x (u.load b.data ⟨ob + i.val, by omega⟩)) h, valid := winValid b.valid qb n hb }
+      let ob := USize.ofNat (8 * qb)
+      { data := v.buildIx n (fun k hk => g x (u.loadOff b.data (8 * qb) ob rfl k (by omega))) h, valid := winValid b.valid qb n hb }
     | .lit (some x), .lit (some y) => Column.ofFnDense _ (fun _ => g x y) h
     | .lit none, _ => Opd.nulls v _ h
     | _, .lit none => Opd.nulls v _ h
@@ -206,16 +209,22 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
     match a, b with
     | .win a qa ha, .win b qb hb =>
       rw [Opd.get_win, Opd.get_win, Column.get_eq_vget]
-      simp only [vget_andValid, DType.load_build, v.canon_id]
-      cases vget (winValid a.valid qa n ha) i <;> cases vget (winValid b.valid qb n hb) i <;> rfl
+      simp only [vget_andValid]
+      rw [DType.load_buildIx (g := fun i => g (t.load a.data ⟨8 * qa + i.val, by omega⟩) (u.load b.data ⟨8 * qb + i.val, by omega⟩)), v.canon_id]
+      · cases vget (winValid a.valid qa n ha) i <;> cases vget (winValid b.valid qb n hb) i <;> rfl
+      · intro k hk; simp only [DType.loadOff_eq]
     | .win a qa ha, .lit (some y) =>
       rw [Opd.get_win, Column.get_eq_vget]
-      simp only [DType.load_build, v.canon_id, Opd.get]
-      cases vget (winValid a.valid qa n ha) i <;> rfl
+      simp only [Opd.get]
+      rw [DType.load_buildIx (g := fun i => g (t.load a.data ⟨8 * qa + i.val, by omega⟩) y), v.canon_id]
+      · cases vget (winValid a.valid qa n ha) i <;> rfl
+      · intro k hk; simp only [DType.loadOff_eq]
     | .lit (some x), .win b qb hb =>
       rw [Opd.get_win, Column.get_eq_vget]
-      simp only [DType.load_build, v.canon_id, Opd.get]
-      cases vget (winValid b.valid qb n hb) i <;> rfl
+      simp only [Opd.get]
+      rw [DType.load_buildIx (g := fun i => g x (u.load b.data ⟨8 * qb + i.val, by omega⟩)), v.canon_id]
+      · cases vget (winValid b.valid qb n hb) i <;> rfl
+      · intro k hk; simp only [DType.loadOff_eq]
     | .lit (some x), .lit (some y) => simp [Opd.get, v.canon_id]
     | .lit none, _ => simp only [Opd.get, Opd.get_nulls]
     | .win a qa ha, .lit none => simp only [Opd.get, Opd.get_nulls]; cases a.get _ <;> rfl
