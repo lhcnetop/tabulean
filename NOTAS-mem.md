@@ -346,7 +346,7 @@ os contadores de referência são atômicos e disputados.
 | `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
 | `int64` | 1181 | 38 | 23 | 26 | 6 |
 | `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
-| `utf8` (250 mil textos, com nulos) | 2596 | 457 | 367 | 161 | 19 |
+| `utf8` (250 mil textos, com nulos) | 2596 | 257 | 85 | 161 | 19 |
 
 Só a conferência e a cópia das colunas são paralelas; o radix é em série.
 
@@ -360,9 +360,10 @@ recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos,
 | permutação, em série | 29 a 34 |
 | conferência, 1 tarefa | 117 a 192 |
 | conferência, 16 tarefas | 16 a 23 |
-| cópia do frame (uma coluna de texto e uma `int64`), em série | 295 a 315 |
+| cópia do frame (uma coluna de texto e uma `int64`), uma `String` por linha | 295 a 315 |
 
-Falta a cópia de texto: `StrBuf.build` monta uma `String` por linha, duas vezes.
+A cópia agora é em bytes e em blocos (`Api/TakeFrame.lean`, sobre o `StrBuf.take` do `join`). O `sort` lê os
+índices direto da permutação: passar por um `Array (Fin n)` custava 15 ms por milhão de linhas.
 
 ## `group_by` com várias chaves e com texto
 
