@@ -3,7 +3,7 @@ open Tabulean DataFrame
 
 /-! Tempos da API pública, para `scripts/bench.py` comparar com o polars.
 
-`api-bench trips.parquet zones.parquet [reps]` imprime uma linha `consulta;ms;linhas;soma` por
+`api-bench trips.parquet zones.parquet f32.parquet [reps]` imprime uma linha `consulta;ms;linhas;soma` por
 consulta: o melhor tempo de até `reps` repetições (para antes se passar de 4 s) e duas medidas do
 resultado, que o script confere com as do polars. `LEAN_NUM_THREADS` limita as tarefas, e
 `API_BENCH_SO=rank,sort` mede só essas consultas.
@@ -54,6 +54,10 @@ def somaI {σ : Schema} (nm : String) [HasCol σ nm .int64] (df : DataFrame σ) 
 def contaMx {σ : Schema} (v : String) [HasIdx σ "mx" .utf8] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, (df.filterE (col "mx" ==. lit v)).nrows.toFloat)
 
+/-- Linhas, e em quantas das cem mil primeiras `k` é igual a `v`: barato, para o tempo ser só o da consulta. -/
+def contaK {σ : Schema} (v : String) [HasIdx σ "k" .utf8] (df : DataFrame σ) : Nat × Float :=
+  (df.nrows, ((df.head' 100000).filterE (col "k" ==. lit v)).nrows.toFloat)
+
 def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
 
 /-- Leitura que depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
@@ -61,7 +65,8 @@ def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
   if k == 123456789 then .error "" else Parquet.readBytes Trips bs
 
 def main (args : List String) : IO UInt32 := do
-  let trips :: zonesPath :: resto := args | IO.eprintln "uso: api-bench trips.parquet zones.parquet [reps]"; return 2
+  let trips :: zonesPath :: f32Path :: resto := args
+    | IO.eprintln "uso: api-bench trips.parquet zones.parquet f32.parquet [reps]"; return 2
   let reps := (resto.head?.bind String.toNat?).getD 5
   let bs ← IO.FS.readBinFile trips
   let df ← ok (le 0 bs)
@@ -73,6 +78,10 @@ def main (args : List String) : IO UInt32 := do
   let pares := (df.groupBy ["PULocationID", "DOLocationID"]).agg aggs![n := len]
   let regioes := (df.selectCols ["PULocationID"]).join (← Parquet.read Regioes zonesPath) "PULocationID"
   let tres := ofRows [("k", .int64)] [(some 1, ()), (some 2, ()), (some 3, ())]
+  let minusculas := regioes.select sel![regiao := (col "regiao").str.toLowercase]
+  let seis := ofRows [("PULocationID", .int64)] ([132, 138, 161, 162, 230, 237].map fun z => (some z, ()))
+  let marcas := ofRows [("store_and_fwd_flag", .utf8)] [(some "Y", ()), (none, ())]
+  let f32 ← Parquet.read [("x", .float32)] f32Path
   let nada : Nat × Float := (0, 0)
   medir "read_parquet" reps (fun k => le k bs)
     (fun r => match r with | .ok d => somaF "total_amount" d | .error _ => nada)
@@ -122,4 +131,30 @@ def main (args : List String) : IO UInt32 := do
   medir "median_over" reps (fun _ => df.withWindows sel![c := (col "fare_amount").median.over ["PULocationID"]]) (somaF "c")
   medir "rank" reps (fun _ => df.withWindows sel![c := (col "total_amount").rank .min]) (somaI "c")
   medir "rank_over" reps (fun _ => df.withWindows sel![c := (col "total_amount").rank .min |>.over ["PULocationID"]]) (somaI "c")
+  medir "round" reps (fun _ => df.select sel![k := (col "trip_distance").round (decimals := 1)]) (somaF "k")
+  medir "abs" reps (fun _ => df.select sel![k := (col "total_amount").abs]) (somaF "k")
+  medir "clip" reps (fun _ => df.select sel![k := (col "total_amount").clip 0.0 100.0]) (somaF "k")
+  medir "ceil" reps (fun _ => df.select sel![k := (col "trip_distance").ceil]) (somaF "k")
+  medir "filter_is_in" reps (fun _ => df.filterE ((col "PULocationID").isIn [132, 138, 161, 162, 230, 237])) (somaF "tip_amount")
+  medir "agg_min_max_f32" reps (fun _ => f32.agg aggs![mn := (col "x").min, mx := (col "x").max])
+    (fun d => (d.nrows, match d.toRows with | [(some a, some b, ())] => a.toFloat + b.toFloat | _ => 0))
+  medir "top_k" reps (fun _ => df.topK 1000 [key (col "total_amount")]) (somaF "total_amount")
+  medir "unpivot" reps (fun _ => df.unpivot ["fare_amount", "tip_amount", "total_amount"] (index := ["PULocationID"])) (somaF "value")
+  medir "semi_join" reps (fun _ => df.semiJoin seis "PULocationID") (somaF "tip_amount")
+  medir "semi_join_nulls" reps (fun _ => df.semiJoin marcas "store_and_fwd_flag" (nullsEqual := true)) (somaF "tip_amount")
+  medir "str_upper" reps (fun _ => porNome.select sel![k := (col "zone").str.toUppercase]) (contaK "ZONE 132")
+  medir "str_upper_acento" reps (fun _ => minusculas.select sel![k := (col "regiao").str.toUppercase]) (contaK "REGIÃO 132")
+  medir "str_replace_all" reps (fun _ => porNome.select sel![k := (col "zone").str.replaceAll "Zone" "Z"]) (contaK "Z 132")
+  medir "str_strip" reps (fun _ => porNome.select sel![k := (col "zone").str.stripChars "Z2"]) (contaK "one 13")
+  medir "str_head_acento" reps (fun _ => regioes.select sel![k := (col "regiao").str.head 5]) (contaK "REGIÃ")
+  medir "dt_second" reps (fun _ => df.select sel![h := (col "tpep_pickup_datetime").dt.second |>.cast .int64]) (somaI "h")
+  medir "dt_ordinal_day" reps (fun _ => df.select sel![h := (col "tpep_pickup_datetime").dt.ordinalDay |>.cast .int64]) (somaI "h")
+  medir "shift" reps (fun _ => df.withWindows sel![c := (col "total_amount").shift 1]) (somaF "c")
+  medir "diff" reps (fun _ => df.withWindows sel![c := (col "PULocationID").diff]) (somaI "c")
+  medir "cum_max" reps (fun _ => df.withWindows sel![c := (col "total_amount").cumMax]) (somaF "c")
+  medir "forward_fill" reps (fun _ => df.withWindows sel![c := (col "passenger_count").forwardFill]) (somaF "c")
+  medir "rolling_sum_7" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingSum 7]) (somaF "c")
+  medir "rolling_sum_100" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingSum 100]) (somaF "c")
+  medir "rolling_max_7" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingMax 7]) (somaF "c")
+  medir "rolling_max_100" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingMax 100]) (somaF "c")
   return 0

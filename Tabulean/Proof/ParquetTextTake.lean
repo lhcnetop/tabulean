@@ -1,4 +1,5 @@
 import Tabulean.Proof.ParquetTextWF
+import Tabulean.Proof.ParquetTextConcat
 import Tabulean.Api.TakeFrame
 
 /-! # Textos de `takeIx`, `takeOpt`, `takeFn` e `takeArr`
@@ -114,14 +115,49 @@ theorem colsWF_takeOpt {n m : Nat} (ix : Array Nat) (hm : ix.size = m) (h : m * 
     simp only
     split <;> exact ⟨colWF_takeOpt hc.1 ix hm h _, colsWF_takeOpt ix hm h T hc.2⟩
 
+/-- As linhas de uma coluna de texto bem formada, copiadas num laço só (`StrBuf.takeF`). -/
+theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+    (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) := by
+  obtain ⟨d, v⟩ := c
+  show TextWF (⟨StrBuf.takeF d (span d) idx h, v.map (·.gather idx h)⟩ : Column .utf8 m)
+  unfold StrBuf.takeF
+  simp only
+  split
+  · exact textWF_build _ h _
+  · rename_i hb
+    split
+    · rename_i r e
+      rw [StrBuf.slicesF?_eq] at e
+      refine slices_wf e _ fun j hj => ?_
+      rw [hs]
+      refine (hc.arrow hb).2.2.2.2 (idx j) ?_
+      cases v with
+      | none => rfl
+      | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
+    · exact textWF_build _ h _
+
+/-- Uma coluna feita em blocos bem formados é bem formada. -/
+theorem colWF_blocks {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len : Nat) → 8 * q + len ≤ n → Column t len} {T : Nat}
+    {seq : Unit → Column t n} (hf : ∀ q len hq, ColWF t len (f q len hq)) (hs : ColWF t n (seq ())) : ColWF t n (Column.blocks f T seq) := by
+  unfold Column.blocks
+  split
+  · exact hs
+  · rw [Column.catT?_eq, lanes_get]
+    cases hc : Column.cat? (List.ofFn (Column.piece f)) n with
+    | none => exact hs
+    | some c =>
+      refine colWF_cat? h (fun p hp => ?_) hc
+      obtain ⟨b, rfl⟩ := List.mem_ofFn.mp hp
+      exact hf ..
+
 theorem colWF_takeFn {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) :
     ColWF t m (c.takeFn idx h T) := by
   cases t <;> try exact trivial
-  refine take_wf hc idx _ h T _ fun d j hj => ?_
-  obtain ⟨cd, cv⟩ := c
-  cases cv with
-  | none => rfl
-  | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
+  show ColWF .utf8 m (c.takeText idx h T)
+  unfold Column.takeText
+  apply colWF_blocks h
+  · intro q len hq; exact lookBase_wf hc _ _ _ fun _ _ => rfl
+  · exact lookBase_wf hc _ _ _ fun _ _ => rfl
 
 theorem colsWF_takeFn {n m : Nat} (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : ∀ {σ : Schema} {cs : Cols σ n},
     EachCol ColWF cs → EachCol ColWF (cs.takeFn idx h T)

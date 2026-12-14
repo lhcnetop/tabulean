@@ -74,16 +74,6 @@ theorem colWF_slice {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (q
       rw [List.getElem_ofFn]
       exact (hw.arrow hb).2.2.2.2 i hi
 
-theorem colWF_blocks {t : DType} {n : Nat} (hn : n * 8 < USize.size) (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (T : Nat)
-    (seq : Unit → Column t n) (hf : ∀ q len h, ColWF t len (f q len h)) (hs : ColWF t n (seq ())) : ColWF t n (Column.blocks f T seq) := by
-  unfold Column.blocks
-  split
-  · exact hs
-  · rw [Column.catT?_eq, lanes_get]
-    cases hc : Column.cat? (List.ofFn (Column.piece f)) n with
-    | none => exact hs
-    | some c => exact colWF_cat? hn (fun p hp => by obtain ⟨b, rfl⟩ := List.mem_ofFn.1 hp; exact hf ..) hc
-
 /-- O trecho de um operando, como coluna. -/
 theorem colWF_winCol {t : DType} {n N : Nat} {c : Column t N} (hc : ColWF t N c) (q : Nat) (h : 8 * q + n ≤ N) : ColWF t n (Opd.winCol c q h) := by
   unfold Opd.winCol
@@ -141,7 +131,7 @@ theorem colsWF_takeLook {m : Nat} (b : Buf UInt32 m) (full : Bool) (h : m * 8 < 
     show ColWF _ _ (c.takeLook b full h T)
     unfold Column.takeLook
     split
-    · exact colWF_blocks h _ _ _ (fun _ _ _ => colWF_lookPiece hc.1 ..) (colWF_lookPiece hc.1 ..)
+    · exact colWF_blocks h (fun _ _ _ => colWF_lookPiece hc.1 ..) (colWF_lookPiece hc.1 ..)
     · exact colWF_ofFn _ h
 
 /-! ## Kernels -/
@@ -443,7 +433,7 @@ theorem colWF_evalColT {σ : Schema} {df : DataFrame σ} (hd : DfWF df) {t : DTy
   unfold Expr.evalColT
   split
   · exact colWF_getIdx _ hd
-  · exact colWF_blocks df.small _ _ _ (fun q len hq => colWF_toCol _ (opdWF_evalO (v := .block df q len hq)
+  · exact colWF_blocks df.small (fun q len hq => colWF_toCol _ (opdWF_evalO (v := .block df q len hq)
       (fun ix => colWF_getIdx ix hd) _ h)) (colWF_evalAll hd h)
 
 theorem colsWF_evalColsT {σ : Schema} {df : DataFrame σ} (hd : DfWF df) (T : Nat) : ∀ {τ : Schema} {es : Exprs σ τ}, ExprsWF es →

@@ -28,7 +28,7 @@ Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
 | `Tabulean/IO/Bytes.lean` | leituras e escritas LE com índice `Nat` e `USize`; lema `fits` (checagem de limites só em `USize`); `lzCopy`; CRC-32 (`crc32`, `crc32Pieces`) |
 | `Tabulean/IO/Inflate.lean` | DEFLATE, gzip (multi-membro, CRC e ISIZE conferidos) e zlib |
 | `Tabulean/IO/Zstd.lean` | ZSTD (RFC 8878): frames, blocos raw/RLE/compressed, FSE, Huffman de 1 e 4 streams, repeat offsets, XXH64 |
-| `Tabulean/IO/Snappy.lean` | descompressor (USize, cópias curtas em 2 palavras) e compressor (guloso, hash de 2¹⁴) |
+| `Tabulean/IO/Snappy.lean` | descompressor (USize, cópias curtas em 2 palavras; `loopF` trata num passo só um literal curto seguido de cópia, com a prova `loopF_eq` de que dá o mesmo que o laço simples) e compressor (guloso, hash de 2¹⁴) |
 | `Tabulean/IO/Kernels.lean` | kernels de leitura: híbrido RLE/bit-packed, gather de dicionário, níveis → bitmap, scatter de nulos, strings |
 | `Tabulean/IO/Encode.lean` | kernels de escrita: compactação de não nulos, dicionários com hash aberto (fixos e strings), híbrido, PLAIN de strings, estatísticas |
 | `Tabulean/IO/ParquetWrite.lean` | `Parquet.writeBytes`/`Parquet.write` com `WriteOpts` |
@@ -244,7 +244,8 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 ## Limitações
 
 - **Leitura:**
-  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY ou LZ4/LZ4_RAW/BROTLI.
+  - Colunas aninhadas e REPEATED não são suportadas, nem LZ4/LZ4_RAW/BROTLI.
+  - O leitor aceita PLAIN, dicionário, DELTA_BINARY_PACKED, BYTE_STREAM_SPLIT e, em texto, DELTA_LENGTH_BYTE_ARRAY e DELTA_BYTE_ARRAY (`Tabulean/IO/Delta.lean`). O escritor só grava PLAIN e dicionário. Nos dois encodings de texto, `checkTextRows_ok` prova que o que se lê é UTF-8 válido; que os valores são os do arquivo só foi testado, contra o pyarrow.
   - **Tipos** (`Leaf.dtype?`, lista de permissão). Uma coluna só é lida se o valor devolvido é o gravado. O resto é recusado com erro que diz a coluna e o tipo do arquivo, em todas as formas de leitura, e fica fora de `parquet_schema%`, com aviso. Vale a anotação nova (`LogicalType`); sem ela, a antiga (`ConvertedType`). Anotação desconhecida é recusada.
 
     | No arquivo | Lido como |
