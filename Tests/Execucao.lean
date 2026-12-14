@@ -762,10 +762,31 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
 def testaConferencia (p : IO.Ref Placar) : IO Unit := do
   let c : Column .int64 4 := Column.ofFn 4 (fun i => [some 2, some 1, some 1, none][i.val]?.join) (by have := USize.le_size; omega)
   let k : SortCol 4 := ⟨c, false, false⟩
+  let ct : Column .utf8 4 := Column.ofFn 4 (fun i => [some "ação", some "abc", some "abc", none][i.val]?.join) (by have := USize.le_size; omega)
+  let kt : SortCol 4 := ⟨ct, false, false⟩
   let perm (l : List UInt32) : ByteArray := (l.zipIdx).foldl (fun a x => Raw.wr32 a (USize.ofNat x.2) x.1) (Raw.zeros32 4)
   for (l, ok) in [([3, 1, 2, 0], true), ([3, 2, 1, 0], false), ([1, 2, 0, 3], false), ([3, 1, 1, 0], false),
       ([3, 1, 2, 2], false), ([3, 1, 9, 0], false), ([9, 1, 2, 0], false)] do
-    for T in [1, 3] do confere p s!"conferência {l} T={T}" (checkPerm [k] (perm l) T == ok)
+    for T in [1, 3] do
+      confere p s!"conferência {l} T={T}" (checkPerm [k] (perm l) T == ok)
+      confere p s!"conferência de texto {l} T={T}" (checkPerm [kt] (perm l) T == ok)
+
+/-- O radix em paralelo dá a mesma permutação que o radix em série, byte por byte, em colunas grandes:
+um valor só, poucos, quase todos iguais e todos diferentes. -/
+def testaRadixPar (p : IO.Ref Placar) (t : DType) (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let torta : Column t n := Column.ofFn n (fun i =>
+      some (valor t (if mistura i.val 10 4 == 0 then mistura i.val 5000 8 else 7))) h
+    for (nome, c) in [("m=1", coluna t n 1 5 false h), ("m=2", coluna t n 2 5 true h), ("m=300", coluna t n 300 5 true h),
+        ("m=n", coluna t n n 5 false h), ("torta", torta)] do
+      for (d, l) in [(false, true), (true, false)] do
+        let ks : List (SortCol n) := [⟨c, d, l⟩]
+        match sortPerm ks with
+        | none => confere p s!"radix em série {nomeTipo t} {nome}" false
+        | some a =>
+          confere p s!"radix em série {nomeTipo t} {nome} desc={d}" (checkPerm ks a 4)
+          for T in [2, 3, 16] do
+            confere p s!"radix paralelo {nomeTipo t} n={n} {nome} desc={d} T={T}" ((sortPerm ks T).any (· == a))
 
 /-- A conversão sem `Int` contra a da biblioteca padrão, em volta dos limites. -/
 def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
@@ -793,6 +814,14 @@ def testes : IO UInt32 := do
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
+  for n in [65535, 65536, 150001] do
+    testaRadixPar p .bool n
+    testaRadixPar p .int32 n
+    testaRadixPar p .int64 n
+    testaRadixPar p .float64 n
+    testaRadixPar p .float32 n
+    testaRadixPar p .timestamp n
+    testaRadixPar p .utf8 n
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do
