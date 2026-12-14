@@ -16,21 +16,18 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 
 `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em blocos paralelos (`get_evalColT`), que leem as colunas de entrada sem copiá-las. `isIn`, `abs`, `clip` e `round` também têm um laço por tipo. As funções de `.str` leem os bytes, e as de `.dt` usam inteiros de 64 bits.
 
-**O que falta**, do mais lento para o menos em relação ao polars. É a medição final da v0.1, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)). `rank` com `over`, filtro por igualdade de texto, contas de inteiros e `sort` melhoraram depois dela; falta medir tudo junto:
-- `shift` e `diff` sem `over`: 13 e 17 ms, contra 1 ms ou menos (46 e 17 vezes). O `diff` copia a coluna deslocada antes da conta (#99);
-- `rollingMax` com janelas grandes: 24 vezes com 100 linhas e seis com 7, porque cada linha percorre a janela dela (#102). `rollingSum` empata com 7 linhas e leva cinco vezes com 100. `rollingMin` não foi medido;
-- `min` e `max` de `float32` no frame todo: nove vezes (1,7 ms contra 0,2). O de texto, cinco vezes e meia (#104);
-- `semiJoin` por texto com `nullsEqual`: oito vezes (#103). `antiJoin` não foi medido;
-- `rank` com `over`, filtro por igualdade de texto e `unpivot`: de cinco a seis vezes;
-- `rank` sem `over`, `abs`, `ceil`, `forwardFill`, `cumMax`, `str.head` com acentos, `group_by` e `sort` por texto, `quantile` no `agg`, e as janelas `shift`, `nUnique` e `median` com `over`: de três a quatro vezes e meia;
-- `withColumns` com uma conta, `nUnique` no `agg`, `group_by` de duas chaves e `unique`: de duas a três vezes;
-- leitura de Parquet, `filterE` com números, `agg` no frame todo, `clip`, `sort` por número, `crossJoin` e `join` com a tabela de zonas: de 1,2 a duas vezes.
+**O que falta**, do mais lento para o menos em relação ao polars. É a medição da `main` em 14/12/2026, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
+- `shift` sem `over`: 13 vezes, mas são 2,9 ms contra 0,2;
+- `unpivot`, `min` e `max` de texto no frame todo, `abs` e `ceil`: de quatro vezes e meia a seis;
+- `group_by` por texto, `forwardFill`, `cumMax`, `diff`, `rank`, `quantile` no `agg`, `str.head` com acentos, e `shift`, `nUnique` e `median` com `over`: de três a quatro vezes;
+- `sort` e filtro por texto, `group_by` de duas chaves, `nUnique` no `agg`, `rollingMax` de 7 linhas e `withColumns` com uma conta: de duas a três vezes.
 
-**Com uma thread** a distância costuma ser maior: 191 vezes em `rollingMax` de 100 linhas, 38 em `rollingSum` de 100, 29 em `rollingMax` de 7, e de dez a dezessete em contas simples, `abs`, `ceil`, filtro por texto, `rank` com `over`, e `quantile` e `median` por grupo.
+**Com uma thread** a distância costuma ser maior: 26 vezes em `shift` sem `over`, e de dez a dezessete em contas simples, `ceil`, `rollingMax` de 7 linhas, e `quantile` e `median` por grupo.
 
 **O que piorou com uma thread** (`LEAN_NUM_THREADS=1` e `threads` no padrão):
-- Até o PR #90, a conta simples de `withColumns` ficou 25% mais lenta, pelo custo de cortar e juntar os blocos (#80). Depois, o #96 e o #101 reduziram as perdas. Pelos números deles, a conta ainda leva de 5% a 15% mais que numa passada só, e o `filterE` e a permutação do `sort` empatam. Não repetimos a comparação com o caminho em série.
-- Do PR #90 até a v0.1, em cinco rodadas intercaladas, só o `group_by` de uma chave `int64` piorou além da variação: de 25,7 para 28,0 ms (9%). A causa não foi investigada.
+- A conta simples de `withColumns` leva de 5% a 15% mais que numa passada só, pelo custo de cortar e juntar os blocos (#80, reduzido no #96 e no #101).
+- Desde a v0.1, `sort` por `float64` piorou de 7% a 13% e `filterE` com `isIn`, de 5% a 6%, porque as linhas de cada coluna são copiadas em blocos (#119). `rank` piorou de 3% a 6%, sem causa confirmada.
+- A piora de 9% do `group_by` de uma chave `int64`, medida na v0.1, vem do lugar do código no executável, e não da biblioteca: com os laços alinhados em 64 bytes, as versões empatam.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `sortHead` do `topK`, já provado (`toRows_sortHead`).
 
