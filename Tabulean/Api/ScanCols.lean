@@ -290,6 +290,11 @@ theorem readBytes_sub {τ σ : Schema} (s : Sub τ σ) (bs : ByteArray) (par : B
   | ok fm =>
     rw [hf] at h
     simp only [bind, Except.bind] at h ⊢
+    cases hk : checkRows fm with
+    | error e => rw [hk] at h; cases h
+    | ok u =>
+    rw [hk] at h
+    dsimp only at h ⊢
     by_cases hn : fm.numRows * 8 < USize.size
     · rw [dite_eq_left hn] at h ⊢
       unfold buildCols at h ⊢
@@ -323,6 +328,11 @@ theorem checkSchema_of_readBytes {σ : Schema} {bs : ByteArray} {par : Bool} {df
   | ok fm =>
     rw [hf] at h
     simp only [bind, Except.bind] at h ⊢
+    cases hk : checkRows fm with
+    | error e => rw [hk] at h; cases h
+    | ok u =>
+    rw [hk] at h
+    dsimp only at h ⊢
     by_cases hn : fm.numRows * 8 < USize.size
     · rw [dite_eq_left hn] at h
       unfold buildCols at h
@@ -333,7 +343,7 @@ theorem checkSchema_of_readBytes {σ : Schema} {bs : ByteArray} {par : Bool} {df
         split at hcs
         · cases hcs
         · rename_i ts hts
-          clear hcs h cs df hf
+          clear hcs h cs df hf hk
           induction σ generalizing ts with
           | nil => rfl
           | cons p σ ih =>
