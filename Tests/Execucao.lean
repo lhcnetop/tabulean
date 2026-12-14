@@ -777,6 +777,9 @@ def testaExpr (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (na nb : Bool
     let a : Expr (Exp t) t := col "a"
     let b : Expr (Exp t) t := col "b"
     ver "coluna" a; ver "literal" (Expr.lit (σ := Exp t) (some (valor t 3))); ver "nulo" (Expr.lit (σ := Exp t) (t := t) none)
+    for k in [0, 1, 2, 3, 4, 12, 13, 40] do
+      ver s!"is_in {k}" (a.isIn ((List.range k).map (valor t))); ver s!"is_in de 3 em 3, {k}" (a.isIn ((List.range k).map (valor t <| 3 * · + 1)))
+    for (lo, hi) in [(0, 5), (5, 0), (2, 3), (3, 2), (7, 8), (4, 9)] do ver s!"clip {lo} {hi}" (a.clip (valor t lo) (valor t hi))
     ver "is_null" a.isNull; ver "is_null literal" (Expr.lit (σ := Exp t) (t := t) none).isNull
     for (u, v) in [(x, y), (x, x), (x, .lit none), (.lit none, y), (x, .lit (some true)), (.lit (some false), y), (a.lt b, y), (.lit none, .lit none)] do
       ver "&&" (u &&& v); ver "||" (u ||| v); ver "not" (~~~u); ver "not &&" (~~~(u &&& ~~~v))
@@ -876,6 +879,8 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
         confere p s!"expressão sign int64 {n}" (colIgual (frameExp .int64 n m na nb h) (col "a" : Expr (Exp .int64) .int64).sign)
         confere p s!"expressão sign int32 {n}" (colIgual (frameExp .int32 n m na nb h) (col "a" : Expr (Exp .int32) .int32).sign)
         let e := frameExp .bool n m na nb h
+        confere p s!"expressão abs int64 {n}" (colIgual (frameExp .int64 n m na nb h) (col "a" : Expr (Exp .int64) .int64).abs)
+        confere p s!"expressão abs int32 {n}" (colIgual (frameExp .int32 n m na nb h) (col "a" : Expr (Exp .int32) .int32).abs)
         confere p s!"expressão cast bool {n}" (colIgual e ((col "a" : Expr (Exp .bool) .bool).cast .int64))
   if h : 70000 * 8 < USize.size then
     let d := frameExp .float64 70000 300 true true h
