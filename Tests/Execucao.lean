@@ -590,32 +590,6 @@ def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (d
     | none => confere p s!"{nome} T={T}: sem caminho rápido" (df.nrows == 0)
     confere p s!"{nome} T={T}, coluna" (igual (w.evalColT df T))
 
-/-- `nUnique` de inteiros de faixa pequena, por grupo e com `over`, contra a definição. Com poucos grupos a tabela de presença tem de servir. -/
-def testaPresenca (p : IO.Ref Placar) (n m v : Nat) (nulos : Bool) : IO Unit := do
-  if h : n * 8 < USize.size then
-    let nulo (i s : Nat) := nulos && mistura i 6 s == 0
-    let d : DataFrame [("k", .int64), ("s", .utf8), ("a", .int64), ("b", .int32), ("c", .bool), ("t", .timestamp)] :=
-      ⟨n, .cons "k" (Column.ofFn n (fun i => if nulo i 1 then none else some (Int64.ofNat (mistura i m 3) - 5)) h)
-        (.cons "s" (coluna .utf8 n m 4 nulos h)
-        (.cons "a" (Column.ofFn n (fun i => if nulo i 2 then none else some (Int64.minValue + Int64.ofNat (mistura i v 9))) h)
-        (.cons "b" (Column.ofFn n (fun i => if nulo i 5 then none else some (Int32.ofNat (mistura i v 11) - 3)) h)
-        (.cons "c" (coluna .bool n 2 6 nulos h)
-        (.cons "t" (Column.ofFn n (fun i => if nulo i 8 then none else some ⟨Int64.ofNat (mistura i v 12)⟩) h) .nil))))), h⟩
-    let as := Aggs.cons "a" (col "a" : Expr _ .int64).nUnique (.cons "b" (col "b" : Expr _ .int32).nUnique
-      (.cons "c" (col "c" : Expr _ .bool).nUnique (.cons "t" (col "t" : Expr _ .timestamp).nUnique (.cons "l" len .nil))))
-    let nome := s!"presença n={n} m={m} v={v} nulos={nulos}"
-    let r1 := ((d.groupBy ["k"]).aggHash as).1.toRows
-    let r2 := ((d.groupBy ["s"]).aggHash as).1.toRows
-    for T in [1, 3, 16, 40] do
-      confere p s!"{nome} por inteiro T={T}" (tudoIgual ((d.groupBy ["k"]).agg as T).toRows r1)
-      confere p s!"{nome} por texto T={T}" (tudoIgual ((d.groupBy ["s"]).agg as T).toRows r2)
-      if 16 * (m + 2) ≤ n && 16 * (v + 2) ≤ n && m * v ≤ n then
-        confere p s!"{nome} serve T={T}" <| match partsOfCol (d.col "k") h T, Parts.ofCol? (d.col "a") h T with
-          | some q, some w => (q.1.nUniq (d.col "a") w h T).isSome
-          | _, _ => false
-    testaJanela p s!"{nome} over k" d ((col "a" : Expr _ .int64).nUnique.over ["k"])
-    testaJanela p s!"{nome} over s" d ((col "b" : Expr _ .int32).nUnique.over ["s"])
-
 /-- `cum_max`, `cum_min` e `fill` sem partição, em blocos: nulos espalhados, no começo, num bloco inteiro, no fim, em tudo e em nada. -/
 def testaPassadas (p : IO.Ref Placar) (t : DType) [OrdT t] [CumPickT t] : IO Unit := do
   for n in [0, 1, 70, 65536, 65537, 210000] do
@@ -1586,6 +1560,32 @@ def testaConferencia (p : IO.Ref Placar) : IO Unit := do
       confere p s!"conferência {l} T={T}" (checkPerm [k] (perm l) T == ok)
       confere p s!"conferência de texto {l} T={T}" (checkPerm [kt] (perm l) T == ok)
 
+/-- `nUnique` de inteiros de faixa pequena, por grupo e com `over`, contra a definição. Com poucos grupos a tabela de presença tem de servir. -/
+def testaPresenca (p : IO.Ref Placar) (n m v : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let nulo (i s : Nat) := nulos && mistura i 6 s == 0
+    let d : DataFrame [("k", .int64), ("s", .utf8), ("a", .int64), ("b", .int32), ("c", .bool), ("t", .timestamp)] :=
+      ⟨n, .cons "k" (Column.ofFn n (fun i => if nulo i 1 then none else some (Int64.ofNat (mistura i m 3) - 5)) h)
+        (.cons "s" (coluna .utf8 n m 4 nulos h)
+        (.cons "a" (Column.ofFn n (fun i => if nulo i 2 then none else some (Int64.minValue + Int64.ofNat (mistura i v 9))) h)
+        (.cons "b" (Column.ofFn n (fun i => if nulo i 5 then none else some (Int32.ofNat (mistura i v 11) - 3)) h)
+        (.cons "c" (coluna .bool n 2 6 nulos h)
+        (.cons "t" (Column.ofFn n (fun i => if nulo i 8 then none else some ⟨Int64.ofNat (mistura i v 12)⟩) h) .nil))))), h⟩
+    let as := Aggs.cons "a" (col "a" : Expr _ .int64).nUnique (.cons "b" (col "b" : Expr _ .int32).nUnique
+      (.cons "c" (col "c" : Expr _ .bool).nUnique (.cons "t" (col "t" : Expr _ .timestamp).nUnique (.cons "l" len .nil))))
+    let nome := s!"presença n={n} m={m} v={v} nulos={nulos}"
+    let r1 := ((d.groupBy ["k"]).aggHash as).1.toRows
+    let r2 := ((d.groupBy ["s"]).aggHash as).1.toRows
+    for T in [1, 3, 16, 40] do
+      confere p s!"{nome} por inteiro T={T}" (tudoIgual ((d.groupBy ["k"]).agg as T).toRows r1)
+      confere p s!"{nome} por texto T={T}" (tudoIgual ((d.groupBy ["s"]).agg as T).toRows r2)
+      if 16 * (m + 2) ≤ n && 16 * (v + 2) ≤ n && m * v ≤ n then
+        confere p s!"{nome} serve T={T}" <| match partsOfCol (d.col "k") h T, Parts.ofCol? (d.col "a") h T with
+          | some q, some w => (q.1.nUniq (d.col "a") w h T).isSome
+          | _, _ => false
+    testaJanela p s!"{nome} over k" d ((col "a" : Expr _ .int64).nUnique.over ["k"])
+    testaJanela p s!"{nome} over s" d ((col "b" : Expr _ .int32).nUnique.over ["s"])
+
 /-- O radix em paralelo dá a mesma permutação que o radix em série, byte por byte, em colunas grandes:
 um valor só, poucos, quase todos iguais e todos diferentes. -/
 def testaRadixPar (p : IO.Ref Placar) (t : DType) (n : Nat) : IO Unit := do
@@ -1619,15 +1619,15 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
   testaDireta p
-  for (n, m, v) in [(0, 1, 1), (1, 1, 1), (40, 1, 1), (600, 5, 3), (600, 30, 30), (600, 600, 2), (5000, 3, 300), (70000, 20, 60), (70000, 3000, 9), (70000, 60000, 2)] do
-    testaPresenca p n m v true
-    testaPresenca p n m v false
   for (n, m) in [(1, 3), (50, 7), (3000, 5), (3000, 900), (70000, 3), (70000, 265), (70000, 20000)] do
     testaQuantisPartes p n m true
     testaQuantisPartes p n m false
   testaSemiTexto p
   testaAbsClip p
   testaNaN p
+  for (n, m, v) in [(0, 1, 1), (1, 1, 1), (40, 1, 1), (600, 5, 3), (600, 30, 30), (600, 600, 2), (5000, 3, 300), (70000, 20, 60), (70000, 3000, 9), (70000, 60000, 2)] do
+    testaPresenca p n m v true
+    testaPresenca p n m v false
   testaMelhor32 p
   testaExprs p
   for t in tipos do
