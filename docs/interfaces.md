@@ -118,7 +118,8 @@ Aprovadas pelo usuário em 13/dez/2026:
 8. **`Plan σ` é `PlanOf DataFrame σ`.** `Plan.run p` deixa de existir e vira `PlanOf.run p`; `p.run` continua igual. Vale para todas as funções de `Plan`.
 9. **`toLowercase` segue o Unicode simples**, com uma tabela em Lean: cada caractere vira um caractere. Ficam de fora os casos que dependem do contexto (`Σ` no fim da palavra) ou mudam o tamanho (`İ`); neles, o resultado difere do polars.
 10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
+11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
 
-## Pendências de decisão
+## Limites conhecidos
 
-1. **Data inválida em `Timestamp.datetime`.** Hoje `Timestamp.datetime 2023 13 40` é aceito e dá outro instante; o polars dá erro. Recomendação: exigir a prova de que a data existe, resolvida sozinha na compilação para literais (`datetime 2023 13 1` deixa de compilar), e acrescentar `datetime? : Option Timestamp` para valores que só se conhecem em execução.
+1. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.
