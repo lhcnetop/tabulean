@@ -278,11 +278,18 @@ theorem mkColumn_got {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 
 
 /-! ## O arquivo inteiro -/
 
+/-- A tarefa de cada coluna de largura fixa do arquivo `bs` devolve a validade, os valores das linhas válidas e a contagem
+de nulos da coluna gravada. -/
+def ColsRead (o : WriteOpts) (cols : Array RawCol) (n : Nat) (bs : ByteArray) (fm : FileMeta) (par : Bool) : Prop :=
+  ∀ {c : RawCol} {l1 l2 : List RawCol} {w : Nat} {src : ByteArray}, cols.toList = l1 ++ c :: l2 → (∀ x ∈ l1, x.name ≠ c.name) →
+    (∀ x ∈ l2, x.name ≠ c.name) → Fixed c n w src →
+    ∃ tk, columnTask bs fm (groupSpec cols o.codec (layoutOf cols n o) 4).toArray n par c.name c.t = .ok tk ∧
+      ∃ st, Got (vbit c.valid) src n w n st ∧
+        tk.get = .ok { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid }
+
 /-- As colunas do arquivo, lidas na ordem do schema, têm as mesmas linhas. `l1` são as já vistas. -/
-theorem buildCols_fixed {P : Nat → Nat → Prop} {o : WriteOpts} {cols : Array RawCol} {n : Nat} (hC : CodecOK o n P)
-    (hd : o.dictionary = false) (hnd : (cols.toList.map (·.name)).Nodup) (hn : n * 8 < USize.size)
-    (tail : ByteArray) {bs : ByteArray} (hbs : bs = magic ++ joined (allPieces (chunksOf cols n o)) ++ tail)
-    (hus : bs.size < USize.size) {fm : FileMeta} (hfm : fm.leaves = cols.map leafOf) (par : Bool) {σ : Schema} (cs : Cols σ n) :
+theorem buildCols_of {o : WriteOpts} {cols : Array RawCol} {n : Nat} {bs : ByteArray} {fm : FileMeta} {par : Bool}
+    (hR : ColsRead o cols n bs fm par) (hnd : (cols.toList.map (·.name)).Nodup) (hn : n * 8 < USize.size) {σ : Schema} (cs : Cols σ n) :
     ∀ l1, cols.toList = l1 ++ rawList cs → (∀ p ∈ σ, 0 < width p.2) →
       ∃ tks, (σ.mapM fun (nm, t) => columnTask bs fm (groupSpec cols o.codec (layoutOf cols n o) 4).toArray n par nm t) =
           .ok tks ∧ ∃ cs', buildCols.go n σ tks = .ok cs' ∧ ∀ i, cs'.row i = cs.row i := by
@@ -294,11 +301,10 @@ theorem buildCols_fixed {P : Nat → Nat → Prop} {o : WriteOpts} {cols : Array
     rw [hl] at hnd
     simp only [rawList, List.map_append, List.map_cons, List.nodup_append, List.nodup_cons, List.mem_map, List.mem_cons] at hnd
     obtain ⟨_, ⟨n2, _⟩, n3⟩ := hnd
-    obtain ⟨tk, k1, st, k2, k3⟩ := columnTask_fixed (l1 := l1) (l2 := rawList rest) hC hd hl
+    obtain ⟨tk, k1, st, k2, k3⟩ := hR (l1 := l1) (l2 := rawList rest) hl
       (fun x hx he => n3 _ ⟨x, hx, rfl⟩ _ (Or.inl rfl) he) (fun x hx he => n2 ⟨x, hx, he⟩) (fixed_rawOf nm c d1 hn)
-      tail hbs hus hfm par
     obtain ⟨c', c1, c2⟩ := mkColumn_got nm c d1 hn k2
-    obtain ⟨tks, t1, cs', t2, t3⟩ := ih hC hn hbs (l1 ++ [rawOf nm c]) (by rw [hl]; simp [rawList])
+    obtain ⟨tks, t1, cs', t2, t3⟩ := ih hR hn (l1 ++ [rawOf nm c]) (by rw [hl]; simp [rawList])
       fun p hp => hD p (List.mem_cons_of_mem _ hp)
     refine ⟨tk :: tks, ?_, .cons nm c' cs', ?_, fun i => ?_⟩
     · rw [List.mapM_cons]
@@ -333,23 +339,22 @@ structure WritableFixed {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop
   footer : footerSize df o < 2 ^ 32
   file : fileSize df o < USize.size
 
-/-- A ida e volta para qualquer codec que cumpra `CodecOK`, sem dicionário. -/
-theorem read_write_of {P : Nat → Nat → Prop} {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (hd : o.dictionary = false)
-    (hC : CodecOK o df.nrows P) (hF : FooterFits (rawCols df.cols #[]) df.nrows o) (hnm : σ.Distinct)
-    (hcols : ∀ p ∈ σ, 0 < width p.2) (parallel : Bool := true) :
+/-- A ida e volta, se a tarefa de cada coluna devolve a coluna gravada. -/
+theorem read_write_cols {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (parallel : Bool)
+    (hR : ∀ (tail bs : ByteArray) (fm : FileMeta), bs = magic ++ joined (allPieces (chunksOf (rawCols df.cols #[]) df.nrows o)) ++ tail →
+      bs.size = fileSize df o → fm.leaves = (rawCols df.cols #[]).map leafOf → ColsRead o (rawCols df.cols #[]) df.nrows bs fm parallel)
+    (hF : FooterFits (rawCols df.cols #[]) df.nrows o) (hnm : σ.Distinct) (hcols : ∀ p ∈ σ, 0 < width p.2) :
     ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows := by
   have hl : (rawCols df.cols #[]).toList = [] ++ rawList df.cols := by rw [rawCols_eq]
   have hw := writeRaw_eq _ _ _ hF.file
-  have hz : (writeRaw (rawCols df.cols #[]) df.nrows o).size < USize.size := by
-    have := hF.file
+  have hz : (writeRaw (rawCols df.cols #[]) df.nrows o).size = fileSize df o := by
     rw [hw]
-    simp only [ByteArray.size_append, size_magic, size_le32, size_body]; omega
-  obtain ⟨tks, t1, cs', t2, t3⟩ := buildCols_fixed (cols := rawCols df.cols #[]) hC hd
-    (by rw [hl, List.nil_append, rawList_names]; exact hnm) df.small _
-    (by dsimp only at hw; rw [hw, ByteArray.append_assoc, ByteArray.append_assoc]) hz
-    (fm := { numRows := df.nrows, leaves := (rawCols df.cols #[]).map leafOf
-             rowGroups := (groupSpec (rawCols df.cols #[]) o.codec (layoutOf (rawCols df.cols #[]) df.nrows o) 4).toArray })
-    rfl parallel df.cols [] hl hcols
+    simp only [ByteArray.size_append, size_magic, size_le32, size_body, fileSize, footerSize]
+  obtain ⟨tks, t1, cs', t2, t3⟩ := buildCols_of (cols := rawCols df.cols #[]) (hR _ _
+      { numRows := df.nrows, leaves := (rawCols df.cols #[]).map leafOf
+        rowGroups := (groupSpec (rawCols df.cols #[]) o.codec (layoutOf (rawCols df.cols #[]) df.nrows o) 4).toArray }
+      (by dsimp only at hw; rw [hw, ByteArray.append_assoc, ByteArray.append_assoc]) hz rfl)
+    (by rw [hl, List.nil_append, rawList_names]; exact hnm) df.small df.cols [] hl hcols
   refine ⟨writeRaw (rawCols df.cols #[]) df.nrows o, ⟨df.nrows, cs', df.small⟩, ?_, ?_, ?_⟩
   · unfold writeBytes; simp [hnm]
   · unfold readBytes
@@ -359,6 +364,14 @@ theorem read_write_of {P : Nat → Nat → Prop} {σ : Schema} (df : DataFrame �
     simp only [t1, bind, Except.bind, t2]
     rfl
   · exact congrArg List.ofFn (funext t3)
+
+/-- A ida e volta para qualquer codec que cumpra `CodecOK`, sem dicionário. -/
+theorem read_write_of {P : Nat → Nat → Prop} {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (hd : o.dictionary = false)
+    (hC : CodecOK o df.nrows P) (hF : FooterFits (rawCols df.cols #[]) df.nrows o) (hnm : σ.Distinct)
+    (hcols : ∀ p ∈ σ, 0 < width p.2) (parallel : Bool := true) :
+    ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows :=
+  read_write_cols df o parallel (fun tail _ _ hbs hz hfm _ _ _ _ _ hl h1 h2 hx =>
+    columnTask_fixed hC hd hl h1 h2 hx tail hbs (by rw [hz]; exact hF.file) hfm parallel) hF hnm hcols
 
 /-- **Ida e volta com nulos:** gravar um dataframe de colunas de largura fixa, com ou sem nulos, e ler o resultado, com
 ou sem paralelismo, devolve as mesmas linhas, na mesma ordem. -/

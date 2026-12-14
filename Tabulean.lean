@@ -42,6 +42,13 @@ import Tabulean.Proof.ParquetNullsRoundtrip
 import Tabulean.Proof.ParquetSnappyDecode
 import Tabulean.Proof.ParquetSnappy
 import Tabulean.Proof.ParquetSnappyRoundtrip
+import Tabulean.Proof.ParquetHybrid
+import Tabulean.Proof.ParquetHybridWrite
+import Tabulean.Proof.ParquetDict
+import Tabulean.Proof.ParquetDictPage
+import Tabulean.Proof.ParquetDictChunk
+import Tabulean.Proof.ParquetDictRead
+import Tabulean.Proof.ParquetDictRoundtrip
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
