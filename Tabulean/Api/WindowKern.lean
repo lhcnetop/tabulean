@@ -1,4 +1,5 @@
 import Tabulean.Api.Partition
+import Tabulean.Api.Take
 
 /-! # Janelas em buffers
 

@@ -556,6 +556,76 @@ def Direct.std : (t : DType) → [NumT t] → Option (Direct (t := t) (u := .flo
   | .int32, _ => some Direct.stdI32
   | _, _ => none
 
+/-- Distintos (com nulo como um valor), na ordem da 1ª ocorrência. -/
+def distinct {α : Type} [BEq α] (xs : List α) : List α :=
+  xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+
+/-! ### Agregações com cálculo próprio por grupo
+
+Não são do kernel, mas também não precisam da lista de valores de cada grupo. `PerGroup f` diz qual é o
+cálculo; ele está em `Api/AggGroup.lean`. -/
+
+/-- A conversão `tf` para `float64`, coluna a coluna. -/
+structure ToF (t : DType) (tf : t.Val → Float) where
+  run : {n : Nat} → n * 8 < USize.size → Column t n → Column .float64 n
+  ok : ∀ {n : Nat} (h : n * 8 < USize.size) (c : Column t n) (i : Fin n), (run h c).get i = (c.get i).map tf
+
+/-- Média em sequência. -/
+def meanL (ys : List Float) : Option Float :=
+  if ys.length = 0 then none else some (ys.foldl (· + ·) 0 / ys.length.toFloat)
+
+/-- Desvio padrão amostral, em duas passadas em sequência. -/
+def stdL (ys : List Float) : Option Float :=
+  if ys.length < 2 then none else
+    let m := ys.foldl (· + ·) 0 / ys.length.toFloat
+    some (Float.sqrt (ys.foldl (fun a x => a + (x - m) * (x - m)) 0 / (ys.length - 1).toFloat))
+
+theorem meanVals_eq {t : DType} [NumT t] (vs : List (Option t.Val)) : meanVals vs = meanL ((nonNull vs).map NumT.toFloat) := by
+  unfold meanVals meanL
+  simp only [List.foldl_map, List.length_map]
+  generalize nonNull vs = xs
+  cases xs <;> simp
+
+theorem stdVals_eq {t : DType} [NumT t] (vs : List (Option t.Val)) : stdVals vs = stdL ((nonNull vs).map NumT.toFloat) := rfl
+
+inductive PerGroup {t : DType} : {u : DType} → (List (Option t.Val × Nat) → Option u.Val) → Type where
+  | first : PerGroup (u := t) (fun vs => vs.head?.bind (·.1))
+  | last : PerGroup (u := t) (fun vs => vs.getLast?.bind (·.1))
+  | nUnique : PerGroup (u := .int64) (fun vs => some (Int64.ofNat (distinct (vs.map (·.1))).length))
+  /-- `mean` (`sd = false`) ou `std`, com a soma em sequência. -/
+  | moments (sd : Bool) {tf : t.Val → Float} (conv : ToF t tf) {f : List (Option t.Val × Nat) → Option (DType.Val .float64)}
+      (h : ∀ vs, f vs = (cond sd stdL meanL) ((nonNull (vs.map (·.1))).map tf)) : PerGroup (u := .float64) f
+
+def ToF.f64 : ToF .float64 (NumT.toFloat (t := .float64)) := ⟨fun _ c => c, fun _ c i => (Option.map_id' (x := c.get i)).symm⟩
+def ToF.ofKern {t : DType} {tf : t.Val → Float} (k : Kern1 (t := t) (u := .float64) (fun x => some (tf x))) : ToF t tf :=
+  ⟨k.run, fun h c i => by rw [k.ok]; cases c.get i <;> rfl⟩
+def ToF.i64 : ToF .int64 (NumT.toFloat (t := .int64)) :=
+  .ofKern ((Kern1.total (t := .int64) (u := .float64) (fun x => f64OfI64 x)).congr (fun x => by rw [f64OfI64_eq]; rfl))
+def ToF.i32 : ToF .int32 (NumT.toFloat (t := .int32)) :=
+  .ofKern ((Kern1.total (t := .int32) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI32_eq]; rfl))
+
+def PerGroup.meanI64 : PerGroup (t := .int64) (u := .float64) (fun vs => Tabulean.meanI64 (vs.map (·.1))) :=
+  .moments false .i64 (by intro vs; exact meanVals_eq (t := .int64) (vs.map Prod.fst))
+def PerGroup.meanI32 : PerGroup (t := .int32) (u := .float64) (fun vs => Tabulean.meanI32 (vs.map (·.1))) :=
+  .moments false .i32 (by intro vs; exact meanVals_eq (t := .int32) (vs.map Prod.fst))
+def PerGroup.stdF64 : PerGroup (t := .float64) (u := .float64) (fun vs => Tabulean.stdF64 (vs.map (·.1))) :=
+  .moments true .f64 (by intro vs; exact stdVals_eq (t := .float64) (vs.map Prod.fst))
+def PerGroup.stdI64 : PerGroup (t := .int64) (u := .float64) (fun vs => Tabulean.stdI64 (vs.map (·.1))) :=
+  .moments true .i64 (by intro vs; exact stdVals_eq (t := .int64) (vs.map Prod.fst))
+def PerGroup.stdI32 : PerGroup (t := .int32) (u := .float64) (fun vs => Tabulean.stdI32 (vs.map (·.1))) :=
+  .moments true .i32 (by intro vs; exact stdVals_eq (t := .int32) (vs.map Prod.fst))
+
+def PerGroup.mean : (t : DType) → [NumT t] → Option (PerGroup (t := t) (u := .float64) (meanPos t))
+  | .int64, _ => some .meanI64
+  | .int32, _ => some .meanI32
+  | _, _ => none
+
+def PerGroup.std : (t : DType) → [NumT t] → Option (PerGroup (t := t) (u := .float64) (fun vs => stdPos t (vs.map (·.1))))
+  | .float64, _ => some .stdF64
+  | .int64, _ => some .stdI64
+  | .int32, _ => some .stdI32
+  | _, _ => none
+
 /-- Agregação: reduz os valores de `e` num grupo. -/
 structure AggExpr (σ : Schema) (u : DType) where
   name : String
@@ -566,6 +636,8 @@ structure AggExpr (σ : Schema) (u : DType) where
   kern : Option (Kern f) := none
   /-- Como calculá-la direto de uma coluna inteira, se não for do kernel. -/
   direct : Option (Direct f) := none
+  /-- Como calculá-la por grupo, se não for do kernel (`none`: pela lista de valores do grupo). -/
+  group : Option (PerGroup f) := none
 
 namespace AggExpr
 variable {σ : Schema} {u : DType}
@@ -578,16 +650,16 @@ instance : ToString (AggExpr σ u) := ⟨fun a => s!"{a.e}.{a.name}()"⟩
 
 end AggExpr
 
-/-- Distintos (com nulo como um valor), na ordem da 1ª ocorrência. -/
-def distinct {α : Type} [BEq α] (xs : List α) : List α :=
-  xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
-
 namespace Expr
 variable {σ : Schema} {t : DType}
 
 def sum [NumT t] (e : Expr σ t) : AggExpr σ t := { name := "sum", e, f := fun vs => some (sumPos t vs), kern := Kern.sum t }
-def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "mean", e, f := meanPos t, kern := Kern.mean t, direct := Direct.mean t }
-def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { name := "std", e, f := fun vs => stdPos t (vs.map (·.1)), direct := Direct.std t }
+def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 :=
+  { name := "mean", e, f := meanPos t, kern := Kern.mean t, direct := Direct.mean t,
+    group := PerGroup.mean t }
+def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 :=
+  { name := "std", e, f := fun vs => stdPos t (vs.map (·.1)), direct := Direct.std t,
+    group := PerGroup.std t }
 def min [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t }
 def max [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "max", e, f := fun vs => maxVals (vs.map (·.1)), kern := Kern.max t }
 /-- Número de valores não nulos. -/
@@ -598,9 +670,9 @@ def nullCount (e : Expr σ t) : AggExpr σ .int64 :=
     kern := some Kern.nullCount }
 /-- Número de valores distintos (nulo conta como um valor, como no polars). -/
 def nUnique (e : Expr σ t) : AggExpr σ .int64 :=
-  { name := "n_unique", e, f := fun vs => some (Int64.ofNat (distinct (vs.map (·.1))).length) }
-def first (e : Expr σ t) : AggExpr σ t := { name := "first", e, f := fun vs => vs.head?.bind (·.1) }
-def last (e : Expr σ t) : AggExpr σ t := { name := "last", e, f := fun vs => vs.getLast?.bind (·.1) }
+  { name := "n_unique", e, f := fun vs => some (Int64.ofNat (distinct (vs.map (·.1))).length), group := some .nUnique }
+def first (e : Expr σ t) : AggExpr σ t := { name := "first", e, f := fun vs => vs.head?.bind (·.1), group := some .first }
+def last (e : Expr σ t) : AggExpr σ t := { name := "last", e, f := fun vs => vs.getLast?.bind (·.1), group := some .last }
 
 end Expr
 

@@ -190,6 +190,40 @@ def testaAgg (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO U
     um "count, sum, nulos" (.cons "a" i.count (.cons "b" i.sum (.cons "c" i.nullCount (.cons "d" j.sum
       (.cons "e" j.count (.cons "g" f.count (.cons "h" f.sum (.cons "l" len .nil))))))))
 
+    um "first e last" (.cons "a" i.first (.cons "b" f.last (.cons "c" j.last (.cons "d" (col "k" : Expr (Agr t) t).first .nil))))
+    um "nUnique" (.cons "a" i.nUnique (.cons "b" j.nUnique (.cons "c" f.nUnique (.cons "d" (i ==. 0).nUnique .nil))))
+    um "mean de inteiros" (.cons "a" i.mean (.cons "b" j.mean .nil))
+    um "std" (.cons "a" f.std (.cons "b" i.std (.cons "c" j.std (.cons "d" (f + f).std .nil))))
+    um "todas" (.cons "a" f.sum (.cons "b" f.std (.cons "c" i.first (.cons "d" len (.cons "e" j.nUnique (.cons "g" f.mean (.cons "h" i.last .nil)))))))
+    todo "distintos" (.cons "a" i.nUnique (.cons "b" f.nUnique (.cons "c" j.last (.cons "d" j.first .nil))))
+    -- a definição é quadrática no número de distintos
+    if m ≤ 1000 then todo "distintos da chave" (.cons "a" (col "k" : Expr (Agr t) t).nUnique .nil)
+    -- nenhuma destas pode cair nas listas
+    let pg {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (o : Option (PerGroup f)) := o.isSome
+    confere p "agg com cálculo por grupo" (pg i.mean.group && pg j.mean.group && pg f.std.group && pg i.std.group && pg j.std.group &&
+      pg f.first.group && pg f.last.group && pg f.nUnique.group)
+
+/-- `first`, `last` e `nUnique` de valores de qualquer tipo, por uma e por duas chaves, contra a definição. -/
+def testaPorGrupo (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("g", .int64), ("s", .utf8), ("v", t), ("f", .float64)] :=
+      ⟨n, .cons "g" (coluna .int64 n m 11 nulos h) (.cons "s" (coluna .utf8 n 3 2 nulos h) (.cons "v" (coluna t n v 5 nulos h)
+        (.cons "f" (coluna .float64 n v 6 nulos h) .nil))), h⟩
+    let x : Expr [("g", .int64), ("s", .utf8), ("v", t), ("f", .float64)] t := col "v"
+    let f : Expr [("g", .int64), ("s", .utf8), ("v", t), ("f", .float64)] .float64 := col "f"
+    let as := Aggs.cons "a" x.first (.cons "b" x.last (.cons "c" x.nUnique (.cons "d" f.std (.cons "e" f.sum .nil))))
+    let nome := s!"por grupo {nomeTipo t} {n} m={m} v={v} nulos={nulos}"
+    let ref1 := (d.groupBy ["g"]).aggHash as
+    let ref2 := (d.groupBy ["g", "s"]).aggHash as
+    let ref3 := (d.groupBy ["s"]).aggHash as
+    if n ≤ 10000 then confere p s!"{nome} hash" (tudoIgual ref1.1.toRows ((d.groupBy ["g"]).aggRows as))
+    for T in [1, 3, 16] do
+      confere p s!"{nome} g T={T}" (tudoIgual ((d.groupBy ["g"]).agg as T).toRows ref1.1.toRows)
+      confere p s!"{nome} g,s T={T}" (tudoIgual ((d.groupBy ["g", "s"]).agg as T).toRows ref2.1.toRows)
+      confere p s!"{nome} s T={T}" (tudoIgual ((d.groupBy ["s"]).agg as T).toRows ref3.1.toRows)
+    if 512 ≤ n then
+      confere p s!"{nome}: caminho rápido" ((d.groupBy ["g", "s"]).aggCoded as 4).isSome
+
 /-! ## Janelas -/
 
 abbrev Jan (t : DType) : Schema := [("k", t), ("s", .utf8), ("i", .int64), ("j", .int32), ("f", .float64), ("b", .bool)]
@@ -547,6 +581,12 @@ def testes : IO UInt32 := do
       for v in [5, 300] do
         testaAgg p t n m v true
         testaAgg p t n m v false
+    for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 20), (600, 900)] do
+      for v in [3, 200] do
+        testaPorGrupo p t n m v true
+        testaPorGrupo p t n m v false
+    testaPorGrupo p t 70000 300 40 true
+    testaPorGrupo p t 140000 40000 5 false
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaJanelas p t n m true
       testaJanelas p t n m false
@@ -634,6 +674,34 @@ def benchExpr (n : Nat) : IO Unit := do
       let e2 : DataFrame [("f", .float64), ("i", .int64)] := d.selectCols ["f", "i"]
       let e3 : Expr [("f", .float64), ("i", .int64)] .bool := (col "f" : Expr _ .float64).lt (.lit (some 100000.0)) &&& (col "i" : Expr _ .int64).gt (.lit (some 1000))
       mede s!"filter f < 100000 && i > 1000 {nome}" (some fun _ => e2.filterIdx (fun i => e3.evalFn e2 i == some true)) (fun T _ => e2.filterE e3 T)
+
+/-- A mesma agregação sem o cálculo por grupo: pelas listas de valores, como antes. -/
+def pelasListas {σ : Schema} {u : DType} (a : AggExpr σ u) : AggExpr σ u := { a with group := none, direct := none }
+
+/-- `first`, `last`, `nUnique`, `mean` de inteiros e `std`, por grupo e no frame todo. `antes`: pelas listas. -/
+def benchPorGrupo (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    for m in [265, n / 8] do
+      let d : DataFrame [("k", .int64), ("i", .int64), ("f", .float64), ("s", .utf8)] :=
+        ⟨n, .cons "k" (coluna .int64 n m 11 false h) (.cons "i" (coluna .int64 n 1000 3 false h)
+          (.cons "f" (coluna .float64 n 1000 5 true h) (.cons "s" (coluna .utf8 n 265 5 true h) .nil))), h⟩
+      let i : Expr [("k", .int64), ("i", .int64), ("f", .float64), ("s", .utf8)] .int64 := col "i"
+      let f : Expr [("k", .int64), ("i", .int64), ("f", .float64), ("s", .utf8)] .float64 := col "f"
+      let s : Expr [("k", .int64), ("i", .int64), ("f", .float64), ("s", .utf8)] .utf8 := col "s"
+      let um {u : DType} (rot : String) (a : AggExpr _ u) (todo : Bool := true) : IO Unit := do
+        mede s!"{rot} {n} linhas, {m} grupos" (some fun _ => (d.groupBy ["k"]).agg (.cons "x" (pelasListas a) .nil)) (fun T _ => (d.groupBy ["k"]).agg (.cons "x" a .nil) T)
+        if todo && m == 265 then
+          mede s!"{rot} {n} linhas, tudo" (some fun _ => d.agg (.cons "x" (pelasListas a) .nil)) (fun T _ => d.agg (.cons "x" a .nil) T)
+      um "first" f.first
+      um "last" f.last
+      um "nUnique int64" i.nUnique
+      um "nUnique float64" f.nUnique
+      um "nUnique utf8" s.nUnique
+      um "mean int64" i.mean
+      um "std float64" f.std
+      um "std int64" i.std
+      mede s!"std, first e sum {n} linhas, {m} grupos" (some fun _ => (d.groupBy ["k"]).agg (.cons "x" (pelasListas f.std) (.cons "y" i.first (.cons "z" f.sum .nil))))
+        (fun T _ => (d.groupBy ["k"]).agg (.cons "x" f.std (.cons "y" i.first (.cons "z" f.sum .nil))) T)
 
 /-- `group_by(k)` com uma agregação por vez. -/
 def benchAgg (n m : Nat) : IO Unit := do
@@ -725,6 +793,7 @@ def main (args : List String) : IO UInt32 := do
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
     for m in [265, 20000, n / 8, n / 2] do benchAgg n m
     return 0
+  | "--bench-grupo" :: rest => benchPorGrupo ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench-chaves" :: rest => benchChaves ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench-todo" :: rest => benchTodo ((rest.head?.bind (·.toNat?)).getD 3000000); return 0
   | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
