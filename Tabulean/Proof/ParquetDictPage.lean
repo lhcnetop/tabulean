@@ -166,7 +166,7 @@ theorem decodeInto_dict {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc, hc]
+             simp only [↓reduceIte, hnv, hl, henc, hc, asPlain_8]
              simp only [bind, Except.bind, pure, Except.pure, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
                Bool.false_eq_true, hse', hbt, q1]
              rfl)
@@ -206,7 +206,7 @@ theorem decodeInto_dict {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc]
+             simp only [↓reduceIte, hnv, hl, henc, asPlain_8]
              simp only [bind, Except.bind, pure, Except.pure, ↓reduceIte, width, hcb, Bool.not_true, Bool.false_eq_true, hbt, i1, x0']
              rfl)
       · intro i; rw [o2, z3, b2]

@@ -1,0 +1,136 @@
+"""Encodings que outros escritores usam: grava com o pyarrow, copia com parquet-copy e compara; depois
+corta e altera páginas. O leitor tem de dar os mesmos valores ou um erro, e nunca travar ou cair.
+
+uso: python -I Tests/parquet_encodings.py parquet-copy PASTA [N]     (N arquivos alterados; padrão 400)
+"""
+import pathlib, random, struct, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+import pyarrow as pa, pyarrow.parquet as pq
+
+exe, d = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
+N = int(sys.argv[3]) if len(sys.argv) > 3 else 400
+d.mkdir(parents=True, exist_ok=True)
+rng = random.Random(7)
+
+
+def ints(bits, n):
+    """Colunas inteiras que exercitam cada largura de diferença, com extremos que dão a volta."""
+    lo, hi = -2 ** (bits - 1), 2 ** (bits - 1) - 1
+    walk = [0]
+    for _ in range(n):
+        walk.append(max(lo, min(hi, walk[-1] + rng.randrange(-5, 60))))
+    cols = {"zero": [0] * n, "seq": list(range(n)), "desc": [hi - 3 * i for i in range(n)], "walk": walk[:n],
+            "ext": [rng.choice([lo, hi, 0, -1, 1]) for _ in range(n)], "full": [rng.randrange(lo, hi + 1) for _ in range(n)]}
+    for w in range(1, bits, 7):
+        cols[f"w{w}"] = [rng.randrange(0, 2 ** w) for _ in range(n)]
+    return cols
+
+
+def with_nulls(xs, p):
+    return [None if rng.random() < p else x for x in xs]
+
+
+def case_delta(n, p):
+    cols = {}
+    for bits, t in ((32, pa.int32()), (64, pa.int64())):
+        for k, xs in ints(bits, n).items():
+            cols[f"{k}_{bits}"] = pa.array(with_nulls(xs, p), t)
+    cols["ts"] = pa.array(with_nulls([1_700_000_000_000_000 + 1_000_003 * i for i in range(n)], p), pa.timestamp("us"))
+    return pa.table(cols), "DELTA_BINARY_PACKED"
+
+
+def case_split(n, p):
+    cols = {"f32": pa.array(with_nulls([struct.unpack("f", struct.pack("f", rng.uniform(-1e6, 1e6)))[0] for _ in range(n)], p), pa.float32()),
+            "f64": pa.array(with_nulls([rng.choice([rng.uniform(-1, 1), float("inf"), -0.0, 5e-324]) for _ in range(n)], p), pa.float64()),
+            "i32": pa.array(with_nulls(ints(32, n)["full"], p), pa.int32()), "i64": pa.array(with_nulls(ints(64, n)["full"], p), pa.int64()),
+            "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us"))}
+    return pa.table(cols), "BYTE_STREAM_SPLIT"
+
+
+CASES = {"delta": case_delta, "bytes": case_split}
+
+
+def copy(src, out):
+    return subprocess.run([exe, src, out], capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+
+def main():
+    files, bad = [], 0
+    for name, make in CASES.items():
+        for n in (0, 1, 2, 31, 32, 33, 128, 129, 1000, 5000):
+            for p in (0.0, 0.3, 1.0):
+                table, enc = make(n, p)
+                for v in ("1.0", "2.0"):
+                    for codec in ("none", "snappy"):
+                        f = d / f"{name}_{n}_{p}_{v}_{codec}.parquet"
+                        pq.write_table(table, f, use_dictionary=False, column_encoding={c: enc for c in table.column_names},
+                                       data_page_version=v, compression=codec, data_page_size=rng.choice([200, 4096, 1 << 20]), write_batch_size=64)
+                        if n:
+                            encs = pq.ParquetFile(f).metadata.row_group(0).column(0).encodings
+                            assert enc in encs, (f, encs)
+                        files.append((f, table))
+
+    def one(job):
+        f, table = job
+        out = f.with_suffix(".out")
+        r = copy(f, out)
+        if r.returncode != 0:
+            return f"{f.name}: {r.stdout}{r.stderr}"
+        got = pq.read_table(out)
+        for c in table.column_names:
+            if got[c].to_pylist() != table[c].to_pylist():
+                return f"{f.name}: coluna {c} difere"
+        return None
+
+    with ThreadPoolExecutor(8) as ex:
+        for r in ex.map(one, files):
+            if r:
+                bad += 1
+                print(r[:500])
+    print(f"arquivos={len(files)} falhas={bad}")
+
+    # dados estragados: bytes trocados, trechos zerados e trechos tirados do meio (o rodapé continua no lugar)
+    plain = [f for f, t in files if "none" in f.name and t.num_rows >= 31]
+    stats = {"ok": 0, "erro": 0, "queda": 0}
+
+    def fuzz(k):
+        r = random.Random(k)
+        b = bytearray(r.choice(plain).read_bytes())
+        foot = len(b) - 8 - int.from_bytes(b[-8:-4], "little")
+        for _ in range(r.choice([1, 1, 2, 8])):
+            i = r.randrange(4, foot)
+            m = r.random()
+            if m < 0.5:
+                b[i] = r.randrange(256)
+            elif m < 0.7:
+                b[i] ^= 1 << r.randrange(8)
+            elif m < 0.85:
+                j = min(foot, i + r.randrange(1, 40)); b[i:j] = bytes(j - i)
+            else:
+                j = min(foot, i + r.randrange(1, 40)); b[i:j] = b"\xff" * (j - i)
+        f = d / f"fuzz{k}.parquet"
+        f.write_bytes(b)
+        try:
+            p = copy(f, f.with_suffix(".out"))
+        except subprocess.TimeoutExpired:
+            return "queda", f"{f.name}: travou"
+        if p.returncode == 0:
+            res = "ok", None
+        elif p.returncode == 1 and "PANIC" not in p.stderr and "INTERNAL" not in p.stderr:
+            res = "erro", None
+        else:
+            return "queda", f"{f.name}: {p.returncode} {p.stderr[-300:]}"
+        f.unlink()
+        return res
+
+    with ThreadPoolExecutor(8) as ex:
+        for kind, msg in ex.map(fuzz, range(N)):
+            stats[kind] += 1
+            if msg:
+                print(msg)
+    print("alterados:", stats)
+    return 1 if bad or stats["queda"] or not files else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
