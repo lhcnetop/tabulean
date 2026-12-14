@@ -536,6 +536,50 @@ def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (d
     | none => confere p s!"{nome} T={T}: sem caminho rápido" (df.nrows == 0)
     confere p s!"{nome} T={T}, coluna" (igual (w.evalColT df T))
 
+/-- `cum_max`, `cum_min` e `fill` sem partição, em blocos: nulos espalhados, no começo, num bloco inteiro, no fim, em tudo e em nada. -/
+def testaPassadas (p : IO.Ref Placar) (t : DType) [OrdT t] [CumPickT t] : IO Unit := do
+  for n in [0, 1, 70, 65536, 65537, 210000] do
+    if h : n * 8 < USize.size then
+      let nulos : List (String × (Nat → Bool)) := [("espalhados", fun i => mistura i 5 3 == 0), ("no começo", fun i => i < 70000),
+        ("num bloco", fun i => 65530 ≤ i && i < 131080), ("no fim", fun i => i ≥ 9), ("em tudo", fun _ => true), ("em nada", fun _ => false)]
+      for (rot, nulo) in nulos do
+        let d : DataFrame [("k", t)] := ⟨n, .cons "k" (Column.ofFn n (fun i => if nulo i.val then none else some (valor t (mistura i.val 90 7))) h) .nil, h⟩
+        let k : Expr [("k", t)] t := col "k"
+        for (nm, w) in [("cumMax", k.cumMax), ("cumMin", k.cumMin), ("cumMax reverse", k.cumMax true), ("cumMin reverse", k.cumMin true),
+            ("forwardFill", k.forwardFill), ("backwardFill", k.backwardFill)] do
+          let ref := w.evalArr d
+          for T in [1, 3, 16] do
+            let c := w.evalColT d T
+            confere p s!"{nm} {nomeTipo t} n={n} nulos {rot} T={T}" ((List.finRange d.nrows).all fun i => (c.get i).map (bits t) == ((ref[i.val]?).join).map (bits t))
+      let d : DataFrame [("k", t)] := ⟨n, .cons "k" (coluna t n 90 7 false h) .nil, h⟩
+      let w := (col "k" : Expr [("k", t)] t).cumMax
+      let ref := w.evalArr d
+      for T in [1, 16] do
+        let c := w.evalColT d T
+        confere p s!"cumMax {nomeTipo t} n={n} sem validade T={T}" ((List.finRange d.nrows).all fun i => (c.get i).map (bits t) == ((ref[i.val]?).join).map (bits t))
+
+/-- A passada em blocos com palpites errados: a conferência pega, e o resultado é o da passada em série. -/
+def testaPalpites (p : IO.Ref Placar) : IO Unit := do
+  for n in [1, 65536, 65537, 200000] do
+    if h : n * 8 < USize.size then
+      let v (i : Fin n) : UInt64 := (mistura i.val 1000 3).toUInt64
+      let step (s : UInt64) (i : Fin n) : UInt64 := s * 3 + v i
+      let h4 : n * Word.width UInt64 < USize.size := h
+      let certo := Buf.scanT step (fun s i => s ^^^ v i) 5 (fun _ => 0) (fun s _ => s) h4 1
+      let mut s : UInt64 := 5
+      let mut ok := true
+      for i in List.finRange n do
+        s := step s i
+        ok := ok && certo.get i == s ^^^ v i
+      confere p s!"passada em série n={n}" ok
+      for (rot, r, j) in [("zero", (fun _ => 0 : Fin (nBlocks n) → UInt64), (fun _ r => r : UInt64 → UInt64 → UInt64)),
+          ("o começo", fun _ => 0, fun s _ => s), ("só o primeiro certo", fun b => if b.val == 0 then foldR step 0 blockSize 5 else 1, fun _ r => r),
+          ("todos certos", fun b => foldR step 0 ((b.val + 1) * blockSize) 5, fun _ r => r),
+          ("o último errado", fun b => if b.val + 1 == nBlocks n then 1 else foldR step 0 ((b.val + 1) * blockSize) 5, fun _ r => r)] do
+        for T in [2, 16] do
+          let b := Buf.scanT step (fun s i => s ^^^ v i) 5 r j h4 T
+          confere p s!"palpite {rot} n={n} T={T}" ((List.finRange n).all fun i => b.get i == certo.get i)
+
 /-- `min` e `max` de uma coluna de cada tipo, por grupo, no frame todo e como janela, contra a definição.
 `sujo` põe bytes fora de UTF-8 nos textos: ali vale a ordem do texto decodificado. -/
 def testaMinMax (p : IO.Ref Placar) (t : DType) [OrdT t] (n m v : Nat) (nulos : Bool) (sujo : Bool := false) : IO Unit := do
@@ -905,50 +949,6 @@ def testaCurtos (p : IO.Ref Placar) : IO Unit := do
           ((⟨longo.data, some (Bitmap.ofFn n (fun i => i.val % 3 != 0) h)⟩ : Column .utf8 n).shortKey? h T).isSome
         let bytes := sb.data.set! (sb.data.size - 1) 0xC3
         if n > 5 then confere p s!"UTF-8 inválido {n} T={T}" ((⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩ : Column .utf8 n).shortKey? h T).isNone
-
-/-- `cum_max`, `cum_min` e `fill` sem partição, em blocos: nulos espalhados, no começo, num bloco inteiro, no fim, em tudo e em nada. -/
-def testaPassadas (p : IO.Ref Placar) (t : DType) [OrdT t] [CumPickT t] : IO Unit := do
-  for n in [0, 1, 70, 65536, 65537, 210000] do
-    if h : n * 8 < USize.size then
-      let nulos : List (String × (Nat → Bool)) := [("espalhados", fun i => mistura i 5 3 == 0), ("no começo", fun i => i < 70000),
-        ("num bloco", fun i => 65530 ≤ i && i < 131080), ("no fim", fun i => i ≥ 9), ("em tudo", fun _ => true), ("em nada", fun _ => false)]
-      for (rot, nulo) in nulos do
-        let d : DataFrame [("k", t)] := ⟨n, .cons "k" (Column.ofFn n (fun i => if nulo i.val then none else some (valor t (mistura i.val 90 7))) h) .nil, h⟩
-        let k : Expr [("k", t)] t := col "k"
-        for (nm, w) in [("cumMax", k.cumMax), ("cumMin", k.cumMin), ("cumMax reverse", k.cumMax true), ("cumMin reverse", k.cumMin true),
-            ("forwardFill", k.forwardFill), ("backwardFill", k.backwardFill)] do
-          let ref := w.evalArr d
-          for T in [1, 3, 16] do
-            let c := w.evalColT d T
-            confere p s!"{nm} {nomeTipo t} n={n} nulos {rot} T={T}" ((List.finRange d.nrows).all fun i => (c.get i).map (bits t) == ((ref[i.val]?).join).map (bits t))
-      let d : DataFrame [("k", t)] := ⟨n, .cons "k" (coluna t n 90 7 false h) .nil, h⟩
-      let w := (col "k" : Expr [("k", t)] t).cumMax
-      let ref := w.evalArr d
-      for T in [1, 16] do
-        let c := w.evalColT d T
-        confere p s!"cumMax {nomeTipo t} n={n} sem validade T={T}" ((List.finRange d.nrows).all fun i => (c.get i).map (bits t) == ((ref[i.val]?).join).map (bits t))
-
-/-- A passada em blocos com palpites errados: a conferência pega, e o resultado é o da passada em série. -/
-def testaPalpites (p : IO.Ref Placar) : IO Unit := do
-  for n in [1, 65536, 65537, 200000] do
-    if h : n * 8 < USize.size then
-      let v (i : Fin n) : UInt64 := (mistura i.val 1000 3).toUInt64
-      let step (s : UInt64) (i : Fin n) : UInt64 := s * 3 + v i
-      let h4 : n * Word.width UInt64 < USize.size := h
-      let certo := Buf.scanT step (fun s i => s ^^^ v i) 5 (fun _ => 0) (fun s _ => s) h4 1
-      let mut s : UInt64 := 5
-      let mut ok := true
-      for i in List.finRange n do
-        s := step s i
-        ok := ok && certo.get i == s ^^^ v i
-      confere p s!"passada em série n={n}" ok
-      for (rot, r, j) in [("zero", (fun _ => 0 : Fin (nBlocks n) → UInt64), (fun _ r => r : UInt64 → UInt64 → UInt64)),
-          ("o começo", fun _ => 0, fun s _ => s), ("só o primeiro certo", fun b => if b.val == 0 then foldR step 0 blockSize 5 else 1, fun _ r => r),
-          ("todos certos", fun b => foldR step 0 ((b.val + 1) * blockSize) 5, fun _ r => r),
-          ("o último errado", fun b => if b.val + 1 == nBlocks n then 1 else foldR step 0 ((b.val + 1) * blockSize) 5, fun _ r => r)] do
-        for T in [2, 16] do
-          let b := Buf.scanT step (fun s i => s ^^^ v i) 5 r j h4 T
-          confere p s!"palpite {rot} n={n} T={T}" ((List.finRange n).all fun i => b.get i == certo.get i)
 
 /-- As conferências recusam números de grupo errados. -/
 def testaNumeros (p : IO.Ref Placar) : IO Unit := do
@@ -1526,6 +1526,9 @@ def testes : IO UInt32 := do
       | _ => testaRankPedacos p .timestamp 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
   testaNumeros p
   testaCurtos p
+  testaChave32 p
+  testaInteiroFloat p
+  testaDatas p
   testaPalpites p
   testaPassadas p .bool
   testaPassadas p .int32
@@ -1534,9 +1537,6 @@ def testes : IO UInt32 := do
   testaPassadas p .float32
   testaPassadas p .timestamp
   testaPassadas p .utf8
-  testaChave32 p
-  testaInteiroFloat p
-  testaDatas p
   testaEscolha p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
