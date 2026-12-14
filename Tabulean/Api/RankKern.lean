@@ -347,11 +347,11 @@ theorem vcmp_trans [O : OrdT t] (p : Parts n) (c : Column t n) (d : Bool) (h : n
 def perm (c : Column t n) (d : Bool) (p : Parts n) (T : Nat) :
     Option { perm : ByteArray // ∀ j (hj : j + 1 < n), before (vcmp p (vkey c d).cmp) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true } :=
   if h1 : p.ng = 1 then
-    match sortPerm [vkey c d] with
+    match sortPerm [vkey c d] T with
     | none => none
     | some a => if h : checkPerm [vkey c d] a T = true then some ⟨a, fun j hj => by rw [← lex_single p c d h1]; exact checkPerm_before _ _ _ h j hj⟩ else none
   else
-    match sortPerm [gkey p, vkey c d] with
+    match sortPerm [gkey p, vkey c d] T with
     | none => none
     | some a => if h : checkPerm [gkey p, vkey c d] a T = true then some ⟨a, fun j hj => by rw [← lex_pair p c d]; exact checkPerm_before _ _ _ h j hj⟩ else none
 
