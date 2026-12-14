@@ -988,9 +988,46 @@ def juncoesOpcoes : IO Bool := do
 #print axioms DataFrame.nrows_crossJoin
 #print axioms Expr.eval_isBetween
 #print axioms DataFrame.toRows_joinOn
+#print axioms isInK
+#print axioms clipK
 #print axioms DataFrame.toRows_semiJoinOn
 #print axioms DataFrame.toRows_antiJoinOn
 #print axioms DataFrame.nrows_joinOn_left
+
+/-! ## `isIn`, `abs` e `clip`, conferidos com o polars 2.2.0 -/
+
+def fin : DataFrame [("x", .float64)] :=
+  { nrows := 9, small := by frame_small, cols :=
+      .cons "x" (colOf .float64 [some 1.0, some 2.0, some (0.0 / 0.0), some (-0.0), some 0.0, none, some (-5.0), some (-1.0 / 0.0), some 7.0]) .nil }
+def tin : DataFrame [("s", .utf8)] :=
+  { nrows := 7, small := by frame_small, cols :=
+      .cons "s" (colOf .utf8 [some "ação", some "a", some "", none, some "abcdefghij", some "A", some "acao"]) .nil }
+def iin : DataFrame [("i", .int64)] :=
+  { nrows := 6, small := by frame_small, cols := .cons "i" (colOf .int64 [some Int64.minValue, some (-1), some 5, some 0, none, some 40]) .nil }
+
+def pertinencia : IO Bool := do
+  let mut ok := true
+  let cf (x : Float) : String := toString x
+  ok := (← checkCol "isIn com NaN" (fin.select sel![m := (col "x").isIn [0.0 / 0.0, 0.0]]) ["false", "false", "true", "true", "true", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn -0.0" (fin.select sel![m := (col "x").isIn [-0.0, 2.0]]) ["false", "true", "false", "true", "true", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn []" (fin.select sel![m := (col "x").isIn []]) ["false", "false", "false", "false", "false", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn longo" (fin.select sel![m := (col "x").isIn [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]]) ["true", "true", "false", "false", "false", "null", "false", "false", "true"]) && ok
+  ok := (← checkCol "isIn texto" (tin.select sel![m := (col "s").isIn ["ação", "", "abcdefghij"]]) ["true", "false", "true", "null", "true", "false", "false"]) && ok
+  ok := (← checkCol "isIn um texto" (tin.select sel![m := (col "s").isIn ["a"]]) ["false", "true", "false", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn texto vazio" (tin.select sel![m := (col "s").isIn []]) ["false", "false", "false", "null", "false", "false", "false"]) && ok
+  ok := (← checkCol "isIn texto longo" (tin.select sel![m := (col "s").isIn ["ação", "A", "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19"]]) ["true", "false", "false", "null", "false", "true", "false"]) && ok
+  ok := (← checkCol "isIn inteiro" (iin.select sel![m := (col "i").isIn [5, -1]]) ["false", "true", "true", "false", "null", "false"]) && ok
+  ok := (← checkCol "isIn inteiro longo" (iin.select sel![m := (col "i").isIn [0, -1, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]]) ["false", "true", "false", "true", "null", "true"]) && ok
+  ok := (← checkCol "abs inteiro" (iin.select sel![m := (col "i").abs]) ["-9223372036854775808", "1", "5", "0", "null", "40"]) && ok
+  ok := (← checkCol "abs" (fin.select sel![m := (col "x").abs]) [cf (1.0), cf (2.0), cf (0.0 / 0.0), cf (0.0), cf (0.0), "null", cf (5.0), cf (1.0 / 0.0), cf (7.0)]) && ok
+  ok := (← checkCol "clip inteiro" (iin.select sel![m := (col "i").clip (-1) 5]) ["-1", "-1", "5", "0", "null", "5"]) && ok
+  ok := (← checkCol "clip 0.0 1.0" (fin.select sel![m := (col "x").clip 0.0 1.0]) [cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (0.0), cf (0.0), cf (1.0)]) && ok
+  ok := (← checkCol "clip -0.0 1.0" (fin.select sel![m := (col "x").clip (-0.0) 1.0]) [cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (-0.0), cf (-0.0), cf (1.0)]) && ok
+  ok := (← checkCol "clip nan nan" (fin.select sel![m := (col "x").clip (0.0 / 0.0) (0.0 / 0.0)]) [cf (1.0), cf (2.0), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (-5.0), cf (-1.0 / 0.0), cf (7.0)]) && ok
+  ok := (← checkCol "clip 3.0 1.0" (fin.select sel![m := (col "x").clip 3.0 1.0]) [cf (3.0), cf (3.0), cf (0.0 / 0.0), cf (3.0), cf (3.0), "null", cf (3.0), cf (3.0), cf (1.0)]) && ok
+  ok := (← checkCol "clip -inf 1.5" (fin.select sel![m := (col "x").clip (-1.0 / 0.0) 1.5]) [cf (1.0), cf (1.5), cf (0.0 / 0.0), cf (-0.0), cf (0.0), "null", cf (-5.0), cf (-1.0 / 0.0), cf (1.5)]) && ok
+  ok := (← checkCol "clip 1.5 inf" (fin.select sel![m := (col "x").clip 1.5 (1.0 / 0.0)]) [cf (1.5), cf (2.0), cf (0.0 / 0.0), cf (1.5), cf (1.5), "null", cf (1.5), cf (1.5), cf (7.0)]) && ok
+  return ok
 
 /-! ## Pular row groups -/
 
@@ -1099,5 +1136,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← numericas) && ok
   ok := (← postos) && ok
+  ok := (← pertinencia) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

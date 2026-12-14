@@ -3,6 +3,7 @@ import Tabulean.Proof.FloatOrder
 import Tabulean.Compute.TextCmp
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Blocks
+import Tabulean.Compute.IsIn
 
 /-! # Expressões tipadas (modelo polars)
 
@@ -283,6 +284,48 @@ instance : LitT Float .float64 := ⟨id⟩
 instance : LitT String .utf8 := ⟨id⟩
 instance : LitT Float32 .float32 := ⟨id⟩
 instance : LitT Timestamp .timestamp := ⟨id⟩
+
+/-- Tipos com valor absoluto. -/
+class AbsT (t : DType) where
+  abs : t.Val → t.Val
+  /-- A mesma função por coluna. -/
+  absK : Kern1 (t := t) (u := t) (fun x => some (abs x)) := .total abs
+
+instance : AbsT .int32 where
+  abs (x : Int32) := if x < 0 then -x else x
+  absK := .total (t := .int32) (u := .int32) (fun x => if x < 0 then -x else x)
+instance : AbsT .int64 where
+  abs (x : Int64) := if x < 0 then -x else x
+  absK := .total (t := .int64) (u := .int64) (fun x => if x < 0 then -x else x)
+instance : AbsT .float64 where
+  abs (x : Float) := x.abs
+  absK := .total (t := .float64) (u := .float64) (fun x => Float.abs x)
+/-- Para um tipo genérico, com as classes que `abs` pedia antes. -/
+instance (priority := low) {t : DType} [NumT t] [OrdT t] : AbsT t where
+  abs x := if OrdT.lt x NumT.zero then NumT.neg x else x
+
+/-- `x` entre `lo` e `hi`, na ordem do tipo. -/
+@[inline] def DType.clip (t : DType) (lo hi x : t.Val) : t.Val :=
+  if t.ordLt x lo && !t.ordNaN lo then lo else if t.ordLt hi x && !t.ordNaN x then hi else x
+
+/-- `clip` por coluna, com um laço por tipo numérico. -/
+def clipK : (t : DType) → (lo hi : t.Val) → Kern1 (t := t) (u := t) (fun x => some (t.clip lo hi x))
+  | .int32, lo, hi => (Kern1.total (t := .int32) (u := .int32) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .int64, lo, hi => (Kern1.total (t := .int64) (u := .int64) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .float64, lo, hi =>
+    let nan := Float.isNaN lo
+    .total (t := .float64) (u := .float64) fun x =>
+      if DType.floatLt x lo && !nan then lo else if DType.floatLt hi x && !Float.isNaN x then hi else x
+  | .float32, lo, hi =>
+    let nan := Float32.isNaN lo
+    .total (t := .float32) (u := .float32) fun x =>
+      if DType.float32Lt x lo && !nan then lo else if DType.float32Lt hi x && !Float32.isNaN x then hi else x
+  | .timestamp, lo, hi => (Kern1.total (t := .timestamp) (u := .timestamp) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .bool, lo, hi => .total (DType.clip .bool lo hi)
+  | .utf8, lo, hi => .total (DType.clip .utf8 lo hi)
 
 /-! ## A árvore -/
 
@@ -702,18 +745,20 @@ theorem eval_isBetween [OrdT t] (a lo hi : Expr σ t) (closed : ClosedInterval) 
   cases closed <;> simp only [isBetween, ge, gt, le, lt, eval, ea, el, eh, OrdT.lt_eq, OrdT.le_eq] <;> exact key _ _
 
 /-- Pertinência a uma lista de valores (`is_in`). -/
-def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .map "is_in" (fun x => some (vs.contains x)) a
+def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .mapK "is_in" (fun x => some (vs.contains x)) (isInK t vs) a
 
 /-- Divisão verdadeira (sempre `float64`, como `/` no polars). -/
 def truediv [NumT t] (a b : Expr σ t) : Expr σ .float64 :=
   .zipK "/" (fun x y => some (NumT.toFloat x / NumT.toFloat y)) NumT.divK a b
 /-- Divisão inteira (`//`); divisor zero ↦ nulo. -/
 def floordiv [IntT t] (a b : Expr σ t) : Expr σ t := .zip "//" IntT.div a b
-def abs [NumT t] [OrdT t] (a : Expr σ t) : Expr σ t :=
-  .map "abs" (fun x => some (if OrdT.lt x NumT.zero then NumT.neg x else x)) a
-/-- `clip(lo, hi)`. Como no polars, um valor `NaN` fica como está e um limite `NaN` não limita. -/
+/-- `abs()`: valor absoluto. Em floats, `-0.0` vira `0.0`. -/
+def abs [AbsT t] (a : Expr σ t) : Expr σ t := .mapK "abs" (fun x => some (AbsT.abs x)) AbsT.absK a
+/-- `clip(lo, hi)`. Como no polars, um valor `NaN` fica como está e um limite `NaN` não limita. Se `hi < lo`, um valor menor que
+`lo` vira `lo`. -/
 def clip [OrdT t] (a : Expr σ t) (lo hi : t.Val) : Expr σ t :=
-  .map "clip" (fun x => some (if OrdT.lt x lo && !OrdT.isNaN lo then lo else if OrdT.lt hi x && !OrdT.isNaN x then hi else x)) a
+  .mapK "clip" (fun x => some (if OrdT.lt x lo && !OrdT.isNaN lo then lo else if OrdT.lt hi x && !OrdT.isNaN x then hi else x))
+    ((clipK t lo hi).congr fun x => by simp only [DType.clip, OrdT.lt_eq, OrdT.isNaN_eq]) a
 /-- Função de `Float` por coluna. -/
 @[inline] def floatK (f : Float → Float) : Kern1 (t := .float64) (u := .float64) (fun x => some (f x)) :=
   .total (t := .float64) (u := .float64) f
