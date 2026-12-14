@@ -16,9 +16,9 @@ O resto do `agg` (várias chaves, chave `utf8`, `std`, `nUnique`, …) agrupa po
 - `concat`, copiado elemento a elemento, e `withColumns`/`select`: centenas de vezes;
 - `sort`, um merge sort em série, e `group_by` com chave `utf8`: centenas de vezes;
 - `join`: cerca de cem vezes, e quase não ganha com mais threads;
-- `group_by` com várias chaves, janelas e `filterE`: dezenas de vezes;
-- `filter(p).agg(sum/count/mean)` vai para `cntSumWhere`;
-- `sort(e).head(k)` vai para `topK`.
+- `group_by` com várias chaves, janelas e `filterE`: dezenas de vezes.
+
+Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 
 **Questão de semântica a decidir.** Para trocar a referência pelo kernel com `@[csimp]`, é preciso uma prova `rápido = referência`. Em `Int64` e nas contagens isso é viável. Já a soma de `Float` do kernel é feita **em blocos** (como no polars, que também não soma em ordem sequencial), enquanto a especificação da API soma sequencialmente. Há três caminhos:
 1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Adotado em 10/dez** (`blockSumF` em `Tabulean/Api/Agg.lean`; `mem-check` confere API = `groupAgg`/`sumF64` bit a bit). `groupAgg = spec` está provado (`build_spec`) e a troca foi feita sem `@[csimp]`: `agg` escolhe o caminho e `toRows_agg` garante as mesmas linhas.
