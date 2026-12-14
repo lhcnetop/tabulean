@@ -155,6 +155,59 @@ def texto : IO Bool := do
     "FILTER col(\"s\").str.contains[\"a\"]()")) && ok
   return ok
 
+def dtr : DataFrame S :=
+  { nrows := 8, small := by frame_small,
+    cols := .cons "s" (colOf .utf8 [some "aaa", some "abcabc", some "ÉaÉ", some "ação, ação", some "", none, some "é€é€é", some "xaax"]) .nil }
+
+/-- `.str.replace` e `.str.replace_all` com `literal=True`, contra o polars. -/
+def trocas : IO Bool := do
+  let mut ok := true
+  let c := (col "s" : Expr S .utf8).str
+  let casos : List (String × Expr S .utf8 × List String) := [
+    ("replaceAll 'a' '-'", c.replaceAll "a" "-", ["---", "-bc-bc", "É-É", "-ção, -ção", "", "null", "é€é€é", "x--x"]),
+    ("replace 'a' '-'", c.replace "a" "-", ["-aa", "-bcabc", "É-É", "-ção, ação", "", "null", "é€é€é", "x-ax"]),
+    ("replace 'a' '-' 2", c.replace "a" "-" (2), ["--a", "-bc-bc", "É-É", "-ção, -ção", "", "null", "é€é€é", "x--x"]),
+    ("replace 'a' '-' 0", c.replace "a" "-" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'a' '-' -1", c.replace "a" "-" (-1), ["---", "-bc-bc", "É-É", "-ção, -ção", "", "null", "é€é€é", "x--x"]),
+    ("replaceAll 'aa' 'b'", c.replaceAll "aa" "b", ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replace 'aa' 'b'", c.replace "aa" "b", ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replace 'aa' 'b' 2", c.replace "aa" "b" (2), ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replace 'aa' 'b' 0", c.replace "aa" "b" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'aa' 'b' -1", c.replace "aa" "b" (-1), ["ba", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xbx"]),
+    ("replaceAll 'ação' 'x'", c.replaceAll "ação" "x", ["aaa", "abcabc", "ÉaÉ", "x, x", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x'", c.replace "ação" "x", ["aaa", "abcabc", "ÉaÉ", "x, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x' 2", c.replace "ação" "x" (2), ["aaa", "abcabc", "ÉaÉ", "x, x", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x' 0", c.replace "ação" "x" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'ação' 'x' -1", c.replace "ação" "x" (-1), ["aaa", "abcabc", "ÉaÉ", "x, x", "", "null", "é€é€é", "xaax"]),
+    ("replaceAll 'é' 'éé'", c.replaceAll "é" "éé", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€éé€éé", "xaax"]),
+    ("replace 'é' 'éé'", c.replace "é" "éé", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€é€é", "xaax"]),
+    ("replace 'é' 'éé' 2", c.replace "é" "éé" (2), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€éé€é", "xaax"]),
+    ("replace 'é' 'éé' 0", c.replace "é" "éé" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'é' 'éé' -1", c.replace "é" "éé" (-1), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "éé€éé€éé", "xaax"]),
+    ("replaceAll 'a' ''", c.replaceAll "a" "", ["", "bcbc", "ÉÉ", "ção, ção", "", "null", "é€é€é", "xx"]),
+    ("replace 'a' ''", c.replace "a" "", ["aa", "bcabc", "ÉÉ", "ção, ação", "", "null", "é€é€é", "xax"]),
+    ("replace 'a' '' 2", c.replace "a" "" (2), ["a", "bcbc", "ÉÉ", "ção, ção", "", "null", "é€é€é", "xx"]),
+    ("replace 'a' '' 0", c.replace "a" "" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'a' '' -1", c.replace "a" "" (-1), ["", "bcbc", "ÉÉ", "ção, ção", "", "null", "é€é€é", "xx"]),
+    ("replaceAll '' '-'", c.replaceAll "" "-", ["-a-a-a-", "-a-b-c-a-b-c-", "-É-a-É-", "-a-ç-ã-o-,- -a-ç-ã-o-", "-", "null", "-é-€-é-€-é-", "-x-a-a-x-"]),
+    ("replace '' '-'", c.replace "" "-", ["-aaa", "-abcabc", "-ÉaÉ", "-ação, ação", "-", "null", "-é€é€é", "-xaax"]),
+    ("replace '' '-' 2", c.replace "" "-" (2), ["-a-aa", "-a-bcabc", "-É-aÉ", "-a-ção, ação", "-", "null", "-é-€é€é", "-x-aax"]),
+    ("replace '' '-' 0", c.replace "" "-" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace '' '-' -1", c.replace "" "-" (-1), ["-a-a-a-", "-a-b-c-a-b-c-", "-É-a-É-", "-a-ç-ã-o-,- -a-ç-ã-o-", "-", "null", "-é-€-é-€-é-", "-x-a-a-x-"]),
+    ("replaceAll 'É' '$0'", c.replaceAll "É" "$0", ["aaa", "abcabc", "$0a$0", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0'", c.replace "É" "$0", ["aaa", "abcabc", "$0aÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0' 2", c.replace "É" "$0" (2), ["aaa", "abcabc", "$0a$0", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0' 0", c.replace "É" "$0" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'É' '$0' -1", c.replace "É" "$0" (-1), ["aaa", "abcabc", "$0a$0", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replaceAll 'zz' 'q'", c.replaceAll "zz" "q", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q'", c.replace "zz" "q", ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q' 2", c.replace "zz" "q" (2), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q' 0", c.replace "zz" "q" (0), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"]),
+    ("replace 'zz' 'q' -1", c.replace "zz" "q" (-1), ["aaa", "abcabc", "ÉaÉ", "ação, ação", "", "null", "é€é€é", "xaax"])]
+  for (nome, e, esperado) in casos do
+    ok := (← checkCol s!"str.{nome}" (dtr.select sel![x := e]) esperado) && ok
+  return ok
+
 /-! ## Data -/
 
 abbrev T : Schema := [("t", .timestamp)]
@@ -915,10 +968,13 @@ def blocos : IO Bool := do
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
 #print axioms Timestamp.days_hour_datetime
+#print axioms StrExpr.eval_replace
+#print axioms replaceList_first
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
+  ok := (← trocas) && ok
   ok := (← datas) && ok
   ok := (← variasChaves) && ok
   ok := (← janelas) && ok
