@@ -1,0 +1,441 @@
+import Tabulean.Compute.VecOps
+
+/-! # Comparação de textos pelos bytes
+
+A ordem de `String` é a dos bytes UTF-8 (`String.compare_toByteArray_toByteArray`), então duas linhas de uma
+coluna se comparam direto no buffer, sem criar as `String`. Isso só vale para UTF-8 válido: o buffer é
+validado uma vez (`StrBuf.clean`) e cada linha confere que começa e termina entre caracteres (`rowOk`). Com
+isso o trecho é UTF-8 válido e seu valor são os próprios bytes (`toByteArray_load`). A linha que falhar é
+comparada como antes. -/
+
+namespace Tabulean
+
+/-! ## Dois trechos de bytes -/
+
+namespace Utf8
+
+/-- Compara `a[p, pe)` com `b[q, qe)`. -/
+def cmpGo (a b : ByteArray) (p pe q qe : Nat) (ha : pe ≤ a.size) (hb : qe ≤ b.size) : Ordering :=
+  if h : p < pe then
+    if h' : q < qe then
+      if a[p]'(by omega) < b[q]'(by omega) then .lt
+      else if b[q]'(by omega) < a[p]'(by omega) then .gt
+      else cmpGo a b (p + 1) pe (q + 1) qe ha hb
+    else .gt
+  else if q < qe then .lt else .eq
+termination_by pe - p
+
+theorem cmpGo_eq (a b : ByteArray) (p pe q qe : Nat) (ha : pe ≤ a.size) (hb : qe ≤ b.size) :
+    cmpGo a b p pe q qe ha hb = compare (a.extract p pe) (b.extract q qe) := by
+  have sz : ∀ (c : ByteArray) (i j : Nat), j ≤ c.size → (c.extract i j).size = j - i := by
+    intro c i j h; rw [ByteArray.size_extract]; omega
+  have nil : ∀ c : ByteArray, c.extract 0 0 = .empty := by
+    intro c; apply ByteArray.ext_getElem <;> simp
+  have ends : ∀ x y : ByteArray, min x.size y.size = 0 → compare x y = compare x.size y.size := by
+    intro x y h
+    rw [ByteArray.compare_eq_compare_extract_min_then, h, nil, nil, Std.compare_self]; rfl
+  induction p, q using cmpGo.induct (a := a) (b := b) (pe := pe) (qe := qe) (ha := ha) (hb := hb) with
+  | case1 p q h h' hlt =>
+    rw [cmpGo, dite_eq_left h, dite_eq_left h', ite_eq_left hlt, ByteArray.compare_extract_extract_of_lt h ha h' hb,
+      Std.compare_eq_lt.mpr hlt]; rfl
+  | case2 p q h h' hlt hgt =>
+    rw [cmpGo, dite_eq_left h, dite_eq_left h', ite_eq_right hlt, ite_eq_left hgt, ByteArray.compare_extract_extract_of_lt h ha h' hb,
+      Std.compare_eq_gt.mpr hgt]; rfl
+  | case3 p q h h' hlt hgt ih =>
+    rw [cmpGo, dite_eq_left h, dite_eq_left h', ite_eq_right hlt, ite_eq_right hgt, ih, ByteArray.compare_extract_extract_of_lt h ha h' hb]
+    have : a[p]'(by omega) = b[q]'(by omega) := UInt8.le_antisymm (UInt8.not_lt.mp hgt) (UInt8.not_lt.mp hlt)
+    rw [this, Std.compare_self]; rfl
+  | case4 p q h h' =>
+    rw [cmpGo, dite_eq_left h, dite_eq_right h', ends _ _ (by rw [sz _ _ _ ha, sz _ _ _ hb]; omega), sz _ _ _ ha, sz _ _ _ hb]
+    exact (Nat.compare_eq_gt.mpr (by omega)).symm
+  | case5 p q h h' =>
+    rw [cmpGo, dite_eq_right h, ite_eq_left h', ends _ _ (by rw [sz _ _ _ ha, sz _ _ _ hb]; omega), sz _ _ _ ha, sz _ _ _ hb]
+    exact (Nat.compare_eq_lt.mpr (by omega)).symm
+  | case6 p q h h' =>
+    rw [cmpGo, dite_eq_right h, ite_eq_right h', ends _ _ (by rw [sz _ _ _ ha, sz _ _ _ hb]; omega), sz _ _ _ ha, sz _ _ _ hb]
+    exact (Nat.compare_eq_eq.mpr (by omega)).symm
+
+/-! ### O mesmo laço, 8 bytes por vez enquanto são iguais -/
+
+theorem cmpGo_skip (a b : ByteArray) (p pe q qe : Nat) (ha hb) (k : Nat) (h1 : p + k ≤ pe) (h2 : q + k ≤ qe)
+    (h : ∀ j (hj : j < k), a[p + j]'(by omega) = b[q + j]'(by omega)) :
+    cmpGo a b p pe q qe ha hb = cmpGo a b (p + k) pe (q + k) qe ha hb := by
+  induction k generalizing p q with
+  | zero => rfl
+  | succ k ih =>
+    have e : a[p]'(by omega) = b[q]'(by omega) := h 0 (by omega)
+    have := ih (p + 1) (q + 1) (by omega) (by omega) (fun j hj => by
+      have := h (j + 1) (by omega)
+      simpa only [Nat.add_assoc, Nat.add_comm 1 j] using this)
+    rw [cmpGo, dite_eq_left (by omega), dite_eq_left (by omega), e, ite_eq_right (UInt8.lt_irrefl _), ite_eq_right (UInt8.lt_irrefl _), this]
+    simp only [Nat.add_assoc, Nat.add_comm 1 k]
+
+/-- Byte `k` de 8 bytes juntados. -/
+theorem byte_of_join (x : Fin 8 → UInt8) (k : Fin 8) :
+    (((x 0).toUInt64 ||| (x 1).toUInt64 <<< 8 ||| (x 2).toUInt64 <<< 16 ||| (x 3).toUInt64 <<< 24 ||| (x 4).toUInt64 <<< 32 |||
+      (x 5).toUInt64 <<< 40 ||| (x 6).toUInt64 <<< 48 ||| (x 7).toUInt64 <<< 56) >>> (8 * UInt64.ofNat k.val)).toUInt8 = x k := by
+  apply UInt8.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have big : ∀ (y : UInt8) (m : Nat), 8 ≤ m → y.toBitVec.getLsbD m = false := fun y m h => BitVec.getLsbD_of_ge _ _ h
+  obtain ⟨k, hk⟩ := k
+  have key : ∀ m, m = 8 * k + i → (((x 0).toUInt64 ||| (x 1).toUInt64 <<< 8 ||| (x 2).toUInt64 <<< 16 ||| (x 3).toUInt64 <<< 24 |||
+      (x 4).toUInt64 <<< 32 ||| (x 5).toUInt64 <<< 40 ||| (x 6).toUInt64 <<< 48 ||| (x 7).toUInt64 <<< 56).toBitVec.getLsbD m) =
+      (x ⟨k, hk⟩).toBitVec.getLsbD i := by
+    intro m hm
+    simp only [UInt64.toBitVec_or, UInt64.toBitVec_shiftLeft, UInt8.toBitVec_toUInt64, BitVec.getLsbD_or, BitVec.shiftLeft_eq']
+    match k, hk with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ =>
+      subst hm
+      match i, hi with
+      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => simp [big]
+  have hs : ((8 * UInt64.ofNat k).toBitVec % 64#64).toNat = 8 * k := by
+    match k, hk with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  rw [UInt64.toBitVec_toUInt8, BitVec.getLsbD_setWidth, UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight]
+  simp only [hi, decide_true, Bool.true_and]
+  exact key _ (by rw [← hs]; rfl)
+
+/-- Palavras iguais, bytes iguais. -/
+theorem bytes_of_word {a b : ByteArray} {p q : USize} (ha : p.toNat + 8 ≤ a.size) (hb : q.toNat + 8 ≤ b.size)
+    (h : a.ugetUInt64LE p ha = b.ugetUInt64LE q hb) (j : Nat) (hj : j < 8) : a[p.toNat + j]'(by omega) = b[q.toNat + j]'(by omega) := by
+  have e1 := byte_of_join (fun k => a[p.toNat + k.val]'(by omega)) ⟨j, hj⟩
+  have e2 := byte_of_join (fun k => b[q.toNat + k.val]'(by omega)) ⟨j, hj⟩
+  rw [← e1, ← e2]
+  exact congrArg (fun w : UInt64 => (w >>> (8 * UInt64.ofNat j)).toUInt8) h
+
+/-- `cmpGo` com índices `USize`. -/
+def cmpU (a b : ByteArray) (p pe q qe : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) : Ordering :=
+  if h : p < pe then
+    if h' : q < qe then
+      have hp := USize.lt_iff_toNat_lt.mp h
+      have hq := USize.lt_iff_toNat_lt.mp h'
+      let x := a.uget p (by omega)
+      let y := b.uget q (by omega)
+      if x < y then .lt else if y < x then .gt else cmpU a b (p + 1) pe (q + 1) qe ha hb
+    else .gt
+  else if q < qe then .lt else .eq
+termination_by pe.toNat - p.toNat
+decreasing_by rw [usize_toNat_succ p pe h]; omega
+
+theorem cmpU_eq (a b : ByteArray) (p pe q qe : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) :
+    cmpU a b p pe q qe ha hb = cmpGo a b p.toNat pe.toNat q.toNat qe.toNat ha hb := by
+  induction p, q using cmpU.induct (a := a) (b := b) (pe := pe) (qe := qe) (ha := ha) (hb := hb) with
+  | case1 p q h h' hp hq x y hlt =>
+    rw [cmpU, cmpGo, dite_eq_left h, dite_eq_left h', dite_eq_left hp, dite_eq_left hq]
+    exact (ite_eq_left hlt).trans (ite_eq_left hlt).symm
+  | case2 p q h h' hp hq x y hlt hgt =>
+    rw [cmpU, cmpGo, dite_eq_left h, dite_eq_left h', dite_eq_left hp, dite_eq_left hq]
+    exact ((ite_eq_right hlt).trans (ite_eq_left hgt)).trans ((ite_eq_right hlt).trans (ite_eq_left hgt)).symm
+  | case3 p q h h' hp hq x y hlt hgt ih =>
+    rw [cmpU, cmpGo, dite_eq_left h, dite_eq_left h', dite_eq_left hp, dite_eq_left hq]
+    refine ((ite_eq_right hlt).trans (ite_eq_right hgt)).trans (Eq.trans ?_ ((ite_eq_right hlt).trans (ite_eq_right hgt)).symm)
+    rw [ih]; simp only [usize_toNat_succ p pe h, usize_toNat_succ q qe h']
+  | case4 p q h h' =>
+    rw [cmpU, cmpGo, dite_eq_left h, dite_eq_right h', dite_eq_left (USize.lt_iff_toNat_lt.mp h), dite_eq_right (fun k => h' (USize.lt_iff_toNat_lt.mpr k))]
+  | case5 p q h h' =>
+    rw [cmpU, cmpGo, dite_eq_right h, ite_eq_left h', dite_eq_right (fun k => h (USize.lt_iff_toNat_lt.mpr k)), ite_eq_left (USize.lt_iff_toNat_lt.mp h')]
+  | case6 p q h h' =>
+    rw [cmpU, cmpGo, dite_eq_right h, ite_eq_right h', dite_eq_right (fun k => h (USize.lt_iff_toNat_lt.mpr k)),
+      ite_eq_right (fun k => h' (USize.lt_iff_toNat_lt.mpr k))]
+
+/-- Pula 8 bytes por vez enquanto forem iguais; depois, byte a byte. -/
+def cmpW (a b : ByteArray) (p pe q qe : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) : Nat → Ordering
+  | 0 => cmpU a b p pe q qe ha hb
+  | k + 1 =>
+    if h : p.toNat + 8 ≤ pe.toNat ∧ q.toNat + 8 ≤ qe.toNat then
+      if a.ugetUInt64LE p (by omega) == b.ugetUInt64LE q (by omega) then cmpW a b (p + 8) pe (q + 8) qe ha hb k
+      else cmpU a b p pe q qe ha hb
+    else cmpU a b p pe q qe ha hb
+
+theorem cmpW_eq (a b : ByteArray) (p pe q qe : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) (k : Nat) :
+    cmpW a b p pe q qe ha hb k = cmpGo a b p.toNat pe.toNat q.toNat qe.toNat ha hb := by
+  induction k generalizing p q with
+  | zero => exact cmpU_eq ..
+  | succ k ih =>
+    unfold cmpW
+    split
+    · rename_i h
+      split
+      · rename_i hw
+        have e8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+        have hp : (p + 8).toNat = p.toNat + 8 := by
+          have := pe.toNat_lt_size; rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+        have hq : (q + 8).toNat = q.toNat + 8 := by
+          have := qe.toNat_lt_size; rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+        rw [ih, cmpGo_skip a b p.toNat pe.toNat q.toNat qe.toNat ha hb 8 h.1 h.2 (bytes_of_word (by omega) (by omega) (beq_iff_eq.mp hw))]
+        simp only [hp, hq]
+      · exact cmpU_eq ..
+    · exact cmpU_eq ..
+
+/-- **`a[p, pe)` contra `b[q, qe)`**, com posições menores que `2^32`. -/
+@[inline] def cmpFast (a b : ByteArray) (p pe q qe : Nat) (ha : pe ≤ a.size) (hb : qe ≤ b.size) (h1 : p < 2 ^ 32) (h2 : pe < 2 ^ 32)
+    (h3 : q < 2 ^ 32) (h4 : qe < 2 ^ 32) : Ordering :=
+  have big := USize.le_size
+  cmpW a b (USize.ofNat p) (USize.ofNat pe) (USize.ofNat q) (USize.ofNat qe) (by rw [toNat_ofNat_lt (by omega)]; exact ha)
+    (by rw [toNat_ofNat_lt (by omega)]; exact hb) (pe - p)
+
+theorem cmpFast_eq (a b : ByteArray) (p pe q qe : Nat) (ha hb h1 h2 h3 h4) :
+    cmpFast a b p pe q qe ha hb h1 h2 h3 h4 = compare (a.extract p pe) (b.extract q qe) := by
+  have big := USize.le_size
+  unfold cmpFast
+  rw [cmpW_eq, ← cmpGo_eq a b p pe q qe ha hb]
+  simp only [toNat_ofNat_lt (show p < USize.size by omega), toNat_ofNat_lt (show pe < USize.size by omega),
+    toNat_ofNat_lt (show q < USize.size by omega), toNat_ofNat_lt (show qe < USize.size by omega)]
+
+/-! ### Buffer todo em ASCII: é UTF-8 válido -/
+
+theorem ascii_valid (l : List UInt8) (h : ∀ x ∈ l, x < 0x80) : l.toByteArray.IsValidUTF8 := by
+  induction l with
+  | nil => exact ByteArray.isValidUTF8_empty
+  | cons x l ih =>
+    have hx : ∀ k : Fin 128, String.utf8EncodeChar (Char.ofNat k.val) = [UInt8.ofNat k.val] := by decide +kernel
+    have hx := hx ⟨x.toNat, by have := UInt8.lt_iff_toNat_lt.mp (h x (by simp)); simpa using this⟩
+    have h1 : [x].toByteArray.IsValidUTF8 := by
+      have := Char.isValidUTF8_toByteArray_utf8EncodeChar (c := Char.ofNat x.toNat)
+      rwa [hx, show UInt8.ofNat x.toNat = x from UInt8.ofNat_toNat] at this
+    have := h1.append (ih fun y hy => h y (by simp [hy]))
+    rwa [← List.toByteArray_append] at this
+
+/-- Os bits altos dos 8 bytes são zero: cada byte é menor que 128. -/
+theorem byte_lt_of_mask (w : UInt64) (h : w &&& 0x8080808080808080 = 0) (i : Nat) (hi : i < 8) :
+    (w >>> (8 * UInt64.ofNat i)).toUInt8 < 0x80 := by
+  have top : ∀ k : Fin 256, (UInt8.ofNat k.val).toBitVec.getLsbD 7 = false → UInt8.ofNat k.val < 0x80 := by decide +kernel
+  have top := top ⟨_, (w >>> (8 * UInt64.ofNat i)).toUInt8.toNat_lt⟩
+  rw [UInt8.ofNat_toNat] at top
+  apply top
+  have hs : ((8 * UInt64.ofNat i).toBitVec % 64#64).toNat = 8 * i := by
+    match i, hi with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  rw [UInt64.toBitVec_toUInt8, BitVec.getLsbD_setWidth, UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight]
+  have hb := congrArg (fun v : UInt64 => v.toBitVec.getLsbD (8 * i + 7)) h
+  simp only [UInt64.toBitVec_and, BitVec.getLsbD_and] at hb
+  have hm : (0x8080808080808080 : UInt64).toBitVec.getLsbD (8 * i + 7) = true := by
+    match i, hi with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  rw [hm, Bool.and_true] at hb
+  have e : ((8 * UInt64.ofNat i).toBitVec % 64).toNat = 8 * i := hs
+  rw [e, hb]
+  simp
+
+/-- Todos os bytes a partir de `p` são menores que 128? De 8 em 8, e o resto um a um. -/
+def asciiGo (b : ByteArray) (p e : USize) (h : e.toNat ≤ b.size) : Nat → Bool
+  | 0 => p == e
+  | k + 1 =>
+    if h1 : p.toNat + 8 ≤ e.toNat then
+      if b.ugetUInt64LE p (by omega) &&& 0x8080808080808080 == 0 then asciiGo b (p + 8) e h k else false
+    else if h2 : p < e then
+      if b.uget p (by have := USize.lt_iff_toNat_lt.mp h2; omega) < 0x80 then asciiGo b (p + 1) e h k else false
+    else true
+
+theorem asciiGo_spec (b : ByteArray) (p e : USize) (h : e.toNat ≤ b.size) (k : Nat) (hk : asciiGo b p e h k = true) (j : Nat)
+    (h1 : p.toNat ≤ j) (h2 : j < e.toNat) : b[j]'(by omega) < 0x80 := by
+  induction k generalizing p with
+  | zero => have : p = e := beq_iff_eq.mp hk; subst this; omega
+  | succ k ih =>
+    unfold asciiGo at hk
+    split at hk
+    · rename_i h8
+      split at hk
+      · rename_i hw
+        have e8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+        have hp : (p + 8).toNat = p.toNat + 8 := by
+          have := e.toNat_lt_size; rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+        by_cases hj : p.toNat + 8 ≤ j
+        · exact ih (p + 8) hk (by omega)
+        · obtain ⟨i, rfl⟩ : ∃ i, j = p.toNat + i := ⟨j - p.toNat, by omega⟩
+          have hi : i < 8 := by omega
+          have e1 := byte_of_join (fun k => b[p.toNat + k.val]'(by omega)) ⟨i, hi⟩
+          have hw := beq_iff_eq.mp hw
+          rw [← e1]
+          exact byte_lt_of_mask _ hw i hi
+      · cases hk
+    · split at hk
+      · rename_i h8 hlt
+        split at hk
+        · rename_i hb
+          by_cases hj : p.toNat = j
+          · subst hj; exact hb
+          · exact ih (p + 1) hk (by rw [usize_toNat_succ p e hlt]; omega)
+        · cases hk
+      · rename_i h8 hlt; exact absurd (USize.lt_iff_toNat_lt.mpr (by omega)) hlt
+
+/-- UTF-8 válido? Quase sempre o texto é ASCII, e isso se decide 8 bytes por vez. -/
+def valid (b : ByteArray) : Bool :=
+  if h : b.size < 4294967296 then
+    have big := USize.le_size
+    asciiGo b 0 (USize.ofNat b.size) (by rw [toNat_ofNat_lt (by omega)]; exact Nat.le_refl _) (b.size / 8 + 9) || b.validateUTF8
+  else b.validateUTF8
+
+theorem valid_iff (b : ByteArray) (h : valid b = true) : b.IsValidUTF8 := by
+  unfold valid at h
+  split at h
+  · rename_i hs
+    have big := USize.le_size
+    rcases Bool.or_eq_true_iff.mp h with h | h
+    · have := asciiGo_spec _ _ _ _ _ h
+      have e := toNat_ofNat_lt (n := b.size) (by omega)
+      have hl := ascii_valid b.data.toList (fun x hx => by
+        obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
+        exact this j (by simp) (by rw [e]; simpa using hj))
+      have e2 : b.data.toList.toByteArray = b := by apply ByteArray.ext; simp
+      rwa [e2] at hl
+    · exact ByteArray.validateUTF8_eq_true_iff.mp h
+  · exact ByteArray.validateUTF8_eq_true_iff.mp h
+
+/-- A posição `p` está entre dois caracteres (ou no fim)? -/
+@[inline] def edge (b : ByteArray) (p : Nat) : Bool :=
+  if h : p < b.size then decide (b[p].IsUTF8FirstByte) else true
+
+/-- Num buffer válido, o trecho entre duas bordas é válido. -/
+theorem extract_valid {b : ByteArray} (hv : b.IsValidUTF8) {p q : Nat} (h : p ≤ q) (hq : q ≤ b.size)
+    (e1 : edge b p = true) (e2 : edge b q = true) : (b.extract p q).IsValidUTF8 := by
+  let s : String := ⟨b, hv⟩
+  have key : ∀ r, r ≤ b.size → edge b r = true → String.Pos.Raw.IsValid s ⟨r⟩ := by
+    intro r hr he
+    rw [String.Pos.Raw.isValid_iff_isUTF8FirstByte]
+    unfold edge at he
+    split at he
+    · rename_i hlt
+      exact .inr ⟨hlt, of_decide_eq_true he⟩
+    · exact .inl (String.Pos.Raw.ext (show r = b.size by omega))
+  exact (String.Pos.Raw.isValidUTF8_extract_iff (s := s) ⟨p⟩ ⟨q⟩ h hq).mpr (.inr ⟨key p (by omega) e1, key q hq e2⟩)
+
+end Utf8
+
+/-! ## Linhas de uma coluna de texto -/
+
+namespace StrBuf
+variable {n m : Nat}
+
+/-- Layout Arrow com bytes UTF-8 válidos: as linhas podem ser comparadas pelos bytes. -/
+def clean (s : StrBuf n) : Bool := s.boxed.isNone && Utf8.valid s.data
+
+/-- O trecho da linha `i` existe e começa e termina entre caracteres. -/
+@[inline] def rowOk (s : StrBuf n) (i : Fin n) : Bool :=
+  decide (s.start i ≤ s.stop i) && decide (s.stop i ≤ s.data.size) && Utf8.edge s.data (s.start i) && Utf8.edge s.data (s.stop i)
+
+theorem rowOk_iff {s : StrBuf n} {i : Fin n} (h : s.rowOk i = true) :
+    s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size ∧ Utf8.edge s.data (s.start i) = true ∧ Utf8.edge s.data (s.stop i) = true := by
+  simpa [rowOk, and_assoc] using h
+
+/-- **O valor de uma linha boa são os bytes dela.** -/
+theorem toByteArray_load {s : StrBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
+    (s.load i).toByteArray = s.data.extract (s.start i) (s.stop i) := by
+  obtain ⟨h1, h2, h3, h4⟩ := rowOk_iff h
+  simp only [clean, Bool.and_eq_true, Option.isNone_iff_eq_none] at hc
+  have hv := Utf8.extract_valid (Utf8.valid_iff _ hc.2) h1 h2 h3 h4
+  unfold load
+  rw [hc.1]
+  show (Utf8.decode _ _ _).toByteArray = _
+  unfold Utf8.decode String.fromUTF8?
+  rw [dite_eq_left hv]
+  rfl
+
+theorem start_lt (s : StrBuf n) (i : Fin n) : s.start i < 2 ^ 32 := UInt32.toNat_lt _
+theorem stop_lt (s : StrBuf n) (i : Fin n) : s.stop i < 2 ^ 32 := UInt32.toNat_lt _
+
+/-- Compara a linha `i` de `a` com a `j` de `b`. -/
+@[inline] def cmpRow (a : StrBuf n) (b : StrBuf m) (i : Fin n) (j : Fin m) : Ordering :=
+  if h : a.rowOk i = true ∧ b.rowOk j = true then
+    Utf8.cmpFast a.data b.data (a.start i) (a.stop i) (b.start j) (b.stop j) (rowOk_iff h.1).2.1 (rowOk_iff h.2).2.1
+      (a.start_lt i) (a.stop_lt i) (b.start_lt j) (b.stop_lt j)
+  else compare (a.load i) (b.load j)
+
+theorem cmpRow_eq {a : StrBuf n} {b : StrBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m) :
+    a.cmpRow b i j = compare (a.load i) (b.load j) := by
+  unfold cmpRow
+  split
+  · rename_i h
+    rw [Utf8.cmpFast_eq, ← toByteArray_load ha h.1, ← toByteArray_load hb h.2]; rfl
+  · rfl
+
+/-- Compara a linha `i` com o texto `y`, dado em bytes. -/
+@[inline] def cmpLit (a : StrBuf n) (y : String) (yb : ByteArray) (i : Fin n) : Ordering :=
+  if h : a.rowOk i = true ∧ yb.size < 4294967296 then
+    Utf8.cmpFast a.data yb (a.start i) (a.stop i) 0 yb.size (rowOk_iff h.1).2.1 (Nat.le_refl _) (a.start_lt i) (a.stop_lt i)
+      (by decide) h.2
+  else compare (a.load i) y
+
+theorem cmpLit_eq {a : StrBuf n} (ha : a.clean = true) (y : String) (i : Fin n) :
+    a.cmpLit y y.toByteArray i = compare (a.load i) y := by
+  unfold cmpLit
+  split
+  · rename_i h
+    rw [Utf8.cmpFast_eq, ← toByteArray_load ha h.1, ByteArray.extract_zero_size]; rfl
+  · rfl
+
+end StrBuf
+
+/-! ## O núcleo -/
+
+/-- Comparação de textos por coluna: `g x y = f (compare x y)`. -/
+@[inline] def textKern (f : Ordering → Bool) (g : String → String → Bool) (hg : ∀ x y, g x y = f (compare x y)) :
+    Kern2 (t := .utf8) (u := .utf8) (v := .bool) (fun x y => some (g x y)) where
+  run {n} h a b :=
+    let aVoltas := fun (_ : Unit) => (Kern2.total (t := .utf8) (u := .utf8) (v := .bool) g).run h a b
+    match a, b with
+    | .col a, .col b =>
+      let sa : StrBuf n := a.data
+      let sb : StrBuf n := b.data
+      if sa.clean && sb.clean then
+        { data := Bitmap.ofFn n (fun i => f (sa.cmpRow sb i i)) h, valid := andValid h a.valid b.valid }
+      else aVoltas ()
+    | .col a, .lit (some y) =>
+      let sa : StrBuf n := a.data
+      if sa.clean then
+        let yb := String.toByteArray y
+        { data := Bitmap.ofFn n (fun i => f (sa.cmpLit y yb i)) h, valid := a.valid }
+      else aVoltas ()
+    | .lit (some x), .col b =>
+      let sb : StrBuf n := b.data
+      if sb.clean then
+        let xb := String.toByteArray x
+        { data := Bitmap.ofFn n (fun i => f (sb.cmpLit x xb i).swap) h, valid := b.valid }
+      else aVoltas ()
+    | _, _ => aVoltas ()
+  ok {n} h a b i := by
+    simp only
+    have key : ∀ (v : Option (Bitmap n)) (p : Fin n → Bool), (⟨Bitmap.ofFn n p h, v⟩ : Column .bool n).get i =
+        if vget v i then some (p i) else none := by
+      intro v p
+      rw [get_bool]; simp only [Bitmap.get_ofFn]
+    split
+    · rename_i a b
+      split
+      · rename_i hc
+        have hc := Bool.and_eq_true_iff.mp hc
+        rw [key, StrBuf.cmpRow_eq hc.1 hc.2, ← hg, vget_andValid]
+        simp only [Opd.get]
+        rw [Column.get_eq_vget a, Column.get_eq_vget b]
+        cases vget a.valid i <;> cases vget b.valid i <;> rfl
+      · exact Kern2.ok _ h _ _ i
+    · rename_i a y
+      split
+      · rename_i hc
+        rw [key, StrBuf.cmpLit_eq hc, ← hg]
+        simp only [Opd.get]
+        rw [Column.get_eq_vget a]
+        cases vget a.valid i <;> rfl
+      · exact Kern2.ok _ h _ _ i
+    · rename_i x b
+      split
+      · rename_i hc
+        rw [key, StrBuf.cmpLit_eq hc, ← Std.OrientedOrd.eq_swap, ← hg]
+        simp only [Opd.get]
+        rw [Column.get_eq_vget b]
+        cases vget b.valid i <;> rfl
+      · exact Kern2.ok _ h _ _ i
+    · exact Kern2.ok _ h _ _ i
+
+/-- `<` de textos. -/
+def textLtK : Kern2 (t := .utf8) (u := .utf8) (v := .bool) (fun x y => some (decide ((x : String) < y))) :=
+  textKern (· == .lt) (fun x y => decide (x < y)) (fun x y => by
+    rw [Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq, Std.compare_eq_lt])
+
+/-- `==` de textos. -/
+def textEqK : Kern2 (t := .utf8) (u := .utf8) (v := .bool) (fun x y => some ((x : String) == y)) :=
+  textKern (· == .eq) (fun x y => x == y) (fun x y => by
+    rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq, Std.compare_eq_iff_eq])
+
+end Tabulean

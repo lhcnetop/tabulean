@@ -210,7 +210,7 @@ theorem groupAggBool_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Co
 theorem groupAggF64_spec (c : Column t n) (hn : KernelFits n) (mx : Bool) (v : Column .float64 n) (T : Nat)
     (g : GroupAgg n) (h : c.groupAggF64 (.extF mx) v T = some g) :
     GroupOf c (.extF mx) (fun i => (v.get i).map Float.toBits) g := by
-  -- o kernel lê os bits do buffer; `min` e `max` guardam o `NaN` canônico
+  -- o kernel lê os bits do buffer; um `NaN`, de qualquer carga, nunca é escolhido
   refine (groupAggWith_of c hn _ _ _ (fun i => if v.validAt i then some (Buf.get v.data i) else none)
     (fun i => rfl) T g h).congr fun i p j => ?_
   rw [Column.get_eq_validAt]
@@ -392,28 +392,6 @@ def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr �
           have h := tabOf_spec c hn _ _ T g hg
           some (⟨g, none, ⟨_, _, h⟩, fun s hs => by cases hs⟩ :: tabs,
             readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [evalCol_get] using h⟩)
-
-/-- Colunas de saída de `m` grupos: dadas as tabelas, a linha `j` são os agregados do grupo `j`. -/
-def ColsReader {α : Schema} (as : Aggs σ α) : Type :=
-  { r : Tab df c → (m : Nat) → m * 8 < USize.size → Cols α m //
-    ∀ b m hm (j : Fin m) (h : j.val < (grp c).length), (r b m hm).row j = as.eval (grpRows df c j h) }
-
-/-- Todas as agregações pelo kernel; `none` se alguma não for dele. -/
-def Aggs.fast (hn : KernelFits df.nrows) (T : Nat) : {α : Schema} → (as : Aggs σ α) → List (Tab df c) →
-    Option (List (Tab df c) × ColsReader df c as)
-  | [], .nil, tabs => some (tabs, ⟨fun _ _ _ => .nil, fun _ _ _ _ _ => rfl⟩)
-  | (_, u) :: _, .cons nm a rest, tabs =>
-    match a.fast df c hn T tabs with
-    | none => none
-    | some (tabs, r) =>
-      match rest.fast hn T tabs with
-      | none => none
-      | some (tabs, rs) =>
-        some (tabs, ⟨fun b m hm => .cons nm (Column.ofFn m (fun j => r.1 b j) hm) (rs.1 b m hm),
-          fun b m hm j h => by
-            show (((Column.ofFn m (fun j => r.1 b j) hm).get j), (rs.1 b m hm).row j) = _
-            rw [Column.get_ofFn, r.2 b j h, rs.2 b m hm j h, show u.canon = id from funext u.canon_id, Option.map_id]
-            rfl⟩)
 
 end
 

@@ -1,4 +1,4 @@
-import Tabulean.Api.Agg
+import Tabulean.Api.WindowKern
 
 /-! # Janelas: `shift`, `cum_sum`, `over`
 
@@ -22,8 +22,10 @@ posição dentro dela. Chaves nulas formam uma partição, como no polars.
 **Padrão para acrescentar uma operação**: a função sobre listas, que devolve uma lista do mesmo
 tamanho; um teorema `getElem?_…` que diz o valor na posição `i`; e a versão em `Expr`.
 
-**Ponto de ligação**: a versão daqui agrupa por hash e trabalha com listas, em série. O contrato
-é `toRows_withWindows`. -/
+**Execução**: as partições são numeradas em buffers, com conferência (`Api/Partition.lean`). `shift`,
+`cumSum` e as agregações com kernel (`WinExpr.kern`) não montam listas; as outras montam uma por
+partição (`Api/WindowKern.lean`). Se a conferência ou o kernel recusar, vale a versão daqui, com uma
+tabela hash de listas (`evalArr`). O contrato é um só, `toRows_withWindows`. -/
 
 namespace Tabulean
 
@@ -39,6 +41,8 @@ structure WinExpr (σ : Schema) (u : DType) where
   {κ : Schema}
   /-- Colunas que definem a partição (nenhuma: o frame todo). -/
   P : Project σ ks κ
+  /-- Como calculá-la sem montar listas (`none`: `WinKern.lists`, uma lista por partição). -/
+  kern : Option (WinKern f) := none
 
 namespace WinExpr
 variable {σ : Schema} {u : DType}
@@ -46,7 +50,7 @@ variable {σ : Schema} {u : DType}
 /-- `.over(ks)`: aplica a janela dentro de cada grupo de linhas com as mesmas chaves. Substitui
 uma partição anterior. -/
 def over (w : WinExpr σ u) (ks : List String) {κ : Schema} [P : Project σ ks κ] : WinExpr σ u :=
-  { name := w.name, e := w.e, f := w.f, P }
+  { name := w.name, e := w.e, f := w.f, P, kern := w.kern }
 
 /-- Linhas da partição de `r`, na ordem do frame. -/
 def partOf (w : WinExpr σ u) (rows : List (Row σ × Nat)) (r : Row σ) : List (Row σ × Nat) :=
@@ -164,6 +168,48 @@ theorem toList_evalArr (w : WinExpr σ u) (df : DataFrame σ) :
 
 end WinExpr
 
+/-! ## Execução em buffers -/
+
+namespace WinExpr
+variable {σ : Schema} {u : DType}
+
+/-- A janela pelo kernel, com até `T` tarefas. `none` se a numeração das partições ou o kernel recusar. -/
+def fast (w : WinExpr σ u) (df : DataFrame σ) (T : Nat) : Option (Column u df.nrows) :=
+  match partsOf (w.P.cols df.cols) df.small T with
+  | none => none
+  | some p => (w.kern.getD (.lists w.f)).run (fun _ => w.e.evalCol df) p df.small T
+
+/-- **O kernel dá a denotação.** -/
+theorem get_fast {w : WinExpr σ u} {df : DataFrame σ} {T : Nat} {c : Column u df.nrows} (e : w.fast df T = some c) (i : Fin df.nrows) :
+    c.get i = w.evalAt df.rowsIdx (df.row i) i.val := by
+  unfold fast at e
+  split at e
+  · cases e
+  rename_i p hp
+  have H : ∀ i j, (p.g i == p.g j) = (w.P.row (df.row i) == w.P.row (df.row j)) := fun i j => by
+    rw [partsOf_spec hp i j, w.P.row_cols, w.P.row_cols]; rfl
+  rw [(w.kern.getD (.lists w.f)).ok _ _ _ _ _ e i]
+  simp only [evalAt, partOf, DataFrame.rowsIdx_eq, ← List.map_take, List.filter_map, List.map_map, List.length_map,
+    Parts.rows, Parts.before, evalCol_get, Function.comp_def, H]
+
+/-- A coluna da janela: pelo kernel, se der, ou pelas listas. -/
+def evalColT (w : WinExpr σ u) (df : DataFrame σ) (T : Nat) : Column u df.nrows :=
+  match w.fast df T with
+  | some c => c
+  | none => let a := w.evalArr df; Column.ofFn df.nrows (fun i => (a[i.val]?).join) df.small
+
+theorem get_evalColT (w : WinExpr σ u) (df : DataFrame σ) (T : Nat) (i : Fin df.nrows) :
+    (w.evalColT df T).get i = w.evalAt df.rowsIdx (df.row i) i.val := by
+  unfold evalColT
+  split
+  · rename_i c e; exact get_fast e i
+  · rw [Column.get_ofFn, show u.canon = id from funext u.canon_id, Option.map_id]
+    have : (w.evalArr df)[i.val]? = some (w.evalAt df.rowsIdx (df.row i) i.val) := by
+      rw [← Array.getElem?_toList, w.toList_evalArr]; simp
+    rw [this]; rfl
+
+end WinExpr
+
 /-! ## O verbo -/
 
 /-- Janelas nomeadas (construa com `sel![…]`). -/
@@ -182,19 +228,15 @@ def evalAt : {τ : Schema} → Wins σ τ → List (Row σ × Nat) → Row σ �
 def evalCols : {τ : Schema} → Wins σ τ → (df : DataFrame σ) → Cols τ df.nrows
   | [], .nil, _ => .nil
   | _ :: _, .cons nm w rest, df =>
-    let a := w.evalArr df
-    .cons nm (Column.ofFn df.nrows (fun i => (a[i.val]?).join) df.small) (rest.evalCols df)
+    .cons nm (w.evalColT df 16) (rest.evalCols df)
 
 theorem row_evalCols {τ : Schema} (ws : Wins σ τ) (df : DataFrame σ) (i : Fin df.nrows) :
     (ws.evalCols df).row i = ws.evalAt df.rowsIdx (df.row i) i.val := by
   induction ws with
   | nil => rfl
   | @cons nm u τ w rest ih =>
-    show ((Column.ofFn df.nrows (fun i => ((w.evalArr df)[i.val]?).join) df.small).get i, (rest.evalCols df).row i) = _
-    rw [Column.get_ofFn, ih, show u.canon = id from funext u.canon_id, Option.map_id]
-    have : (w.evalArr df)[i.val]? = some (w.evalAt df.rowsIdx (df.row i) i.val) := by
-      rw [← Array.getElem?_toList, w.toList_evalArr]; simp
-    rw [this]; rfl
+    show ((w.evalColT df 16).get i, (rest.evalCols df).row i) = _
+    rw [w.get_evalColT, ih]; rfl
 
 end Wins
 
@@ -221,69 +263,17 @@ end DataFrame
 
 /-! ## Operações -/
 
-section Ops
-variable {α : Type}
-
-/-- Desloca `n` posições (negativo: para trás), completando com `none`. -/
-def shiftList (n : Int) (xs : List (Option α)) : List (Option α) :=
-  if 0 ≤ n then (List.replicate n.toNat none ++ xs).take xs.length
-  else xs.drop (-n).toNat ++ List.replicate (min (-n).toNat xs.length) none
-
-/-- **Especificação de `shift`**: a posição `i` recebe o valor da posição `i - n`, se existir. -/
-theorem getElem?_shiftList (n : Int) (xs : List (Option α)) (i : Nat) (hi : i < xs.length) :
-    (shiftList n xs)[i]? = some (if 0 ≤ (i : Int) - n then xs[((i : Int) - n).toNat]?.join else none) := by
-  unfold shiftList
-  split
-  · rename_i hn
-    rw [List.getElem?_take_of_lt hi, List.getElem?_append]
-    simp only [List.length_replicate]
-    by_cases h : i < n.toNat
-    · rw [ite_eq_left h, ite_eq_right (by omega)]; simp [h]
-    · rw [ite_eq_right h, ite_eq_left (by omega), show ((i : Int) - n).toNat = i - n.toNat by omega,
-        List.getElem?_eq_getElem (by omega)]; rfl
-  · rename_i hn
-    rw [ite_eq_left (by omega), List.getElem?_append, show ((i : Int) - n).toNat = (-n).toNat + i by omega]
-    simp only [List.length_drop, List.getElem?_drop]
-    split
-    · rw [List.getElem?_eq_getElem (by omega)]; rfl
-    · rw [List.getElem?_eq_none (l := xs) (by omega), List.getElem?_replicate, ite_eq_left (by omega)]; rfl
-
-/-- Soma acumulada a partir de `acc`; nulo fica nulo e não interrompe a soma. -/
-def cumGo (add : α → α → α) : α → List (Option α) → Array (Option α) → Array (Option α)
-  | _, [], out => out
-  | acc, none :: xs, out => cumGo add acc xs (out.push none)
-  | acc, some x :: xs, out => let a := add acc x; cumGo add a xs (out.push (some a))
-
-theorem toList_cumGo (add : α → α → α) (acc : α) (xs : List (Option α)) (out : Array (Option α)) :
-    (cumGo add acc xs out).toList = out.toList ++ (cumGo add acc xs #[]).toList := by
-  induction xs generalizing acc out with
-  | nil => simp [cumGo]
-  | cons o xs ih =>
-    cases o <;> (simp only [cumGo]; rw [ih, ih _ (#[].push _)]; simp)
-
-/-- **Especificação de `cumSum`**: nulo onde a entrada é nula; nas outras posições, a soma, da
-esquerda para a direita, dos valores não nulos até ali. -/
-theorem getElem?_cumGo (add : α → α → α) (acc : α) (xs : List (Option α)) (i : Nat) :
-    (cumGo add acc xs #[]).toList[i]? =
-      xs[i]?.map (fun o => o.map fun _ => ((xs.take (i + 1)).filterMap id).foldl add acc) := by
-  induction xs generalizing acc i with
-  | nil => simp [cumGo]
-  | cons o xs ih =>
-    cases o <;> (simp only [cumGo]; rw [toList_cumGo]; cases i <;> simp [ih])
-
-end Ops
-
 namespace Expr
 variable {σ : Schema} {t : DType}
 
 /-- `.shift(n)`: a linha `i` recebe o valor da linha `i - n` (`n` negativo olha para a frente);
 fora do frame (ou da partição), nulo. -/
 def shift (e : Expr σ t) (n : Int := 1) : WinExpr σ t :=
-  { name := s!"shift[{n}]", e, f := fun vs => shiftList n (vs.map (·.1)), P := .nil }
+  { name := s!"shift[{n}]", e, f := fun vs => shiftList n (vs.map (·.1)), P := .nil, kern := some (.shift n) }
 
 /-- `.cum_sum()`: soma acumulada, sequencial. Inteiros dão a volta no tipo, como no polars. -/
-def cumSum [NumT t] (e : Expr σ t) : WinExpr σ t :=
-  { name := "cum_sum", e, f := fun vs => (cumGo NumT.add NumT.zero (vs.map (·.1)) #[]).toList, P := .nil }
+def cumSum [NumT t] [C : CumT t] (e : Expr σ t) : WinExpr σ t :=
+  { name := "cum_sum", e, f := fun vs => (cumGo NumT.add NumT.zero (vs.map (·.1)) #[]).toList, P := .nil, kern := C.kern }
 
 end Expr
 
@@ -291,7 +281,7 @@ end Expr
 `.over []` agrega o frame todo. -/
 def AggExpr.over {σ : Schema} {u : DType} (a : AggExpr σ u) (ks : List String) {κ : Schema} [P : Project σ ks κ] :
     WinExpr σ u :=
-  { name := a.name, e := a.e, f := fun vs => let v := a.f vs; List.replicate vs.length v, P }
+  { name := a.name, e := a.e, f := fun vs => let v := a.f vs; List.replicate vs.length v, P, kern := a.kern.map .over }
 
 /-- A igualdade de linhas é reflexiva (nulo = nulo, `NaN` = `NaN`). -/
 theorem Row.beq_self {σ : Schema} (r : Row σ) : (r == r) = true := by
