@@ -1,6 +1,7 @@
 import Tabulean.Api.Lower
 import Tabulean.Api.Take
 import Tabulean.Compute.TextFn
+import Tabulean.Compute.TextLower
 
 /-! # `.str` por coluna
 
@@ -336,18 +337,29 @@ theorem enc_lower (l : List Char) (h : ∀ x ∈ enc l, x < 0x80) : enc (l.map l
     obtain ⟨k, rfl⟩ := char_of_byte fun x hx => h x (List.mem_append_left _ hx)
     rw [List.map_cons, enc_cons, enc_cons, List.map_append, key, ih fun x hx => h x (List.mem_append_right _ hx)]
 
-/-- `toLowercase` de uma coluna toda em ASCII: as posições não mudam. -/
-def lower? (s : StrBuf n) (_ : n * 8 < USize.size) : Option (StrBuf n) :=
-  if s.mode = some true then
+/-- `toLowercase` por coluna. Toda em ASCII, as posições não mudam; em UTF-8, cada linha é reescrita. -/
+def lower? (s : StrBuf n) (hn : n * 8 < USize.size) : Option (StrBuf n) :=
+  match s.mode with
+  | none => none
+  | some true =>
     if h : s.data.size < 2 ^ 32 then
       if allOk s then some { offsets := s.offsets, data := lowerBytes s.data h } else none
     else none
-  else none
+  | some false =>
+    if hk : allOk s = true then
+      StrBuf.put? (fun i a =>
+        lowGo s.data (USize.ofNat (s.stop i)) (by
+          have big := USize.le_size
+          have h2 := (StrBuf.rowOk_iff (allOk_spec hk i)).2.1
+          have h3 := s.stop_lt i
+          rw [toNat_ofNat_lt (by omega)]; exact h2) (USize.ofNat (s.start i)) a) hn
+    else none
 
 theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : lower? s h = some r) :
     r.load i = (s.load i).map lowerChar := by
   unfold lower? at e
   split at e
+  · cases e
   · rename_i m
     obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
     split at e
@@ -363,7 +375,17 @@ theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : l
           exact asciiAll_spec (ha rfl) j hj
       · cases e
     · cases e
-  · cases e
+  · rename_i m
+    have hc := (StrBuf.mode_spec m).1
+    split at e
+    · rename_i hk
+      rw [StrBuf.load_put?_enc (fun i => (s.load i).toList.map lowerChar) (fun j a => ?_) e i, ← String.toList_map, String.ofList_toList]
+      have hj := allOk_spec hk j
+      obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hj
+      have h3 := s.stop_lt j
+      have big := USize.le_size
+      rw [toList_lowGo, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load hc hj, lowL_enc]
+    · cases e
 
 def toLowercase : Kern1 (t := .utf8) (u := .utf8) (fun x => some ((x : String).map lowerChar)) :=
   .textCol _ lower? load_lower?
