@@ -24,6 +24,7 @@ First public version.
 - `rank`, as a window: `(col "x").rank .min`, with `.min`, `.max`, `.dense` or `.ordinal`, gives `int64`. `rankAverage`, the default method in Polars, gives `float64`. Both take `(descending := true)` and work with `over`. ([#40](https://github.com/lhcnetop/tabulean/pull/40))
 - **Renamed:** `Plan σ` is now `PlanOf DataFrame σ`, so `Plan.run p` no longer exists: write `PlanOf.run p`. The same goes for the other functions of `Plan`. `p.run`, `p.filter` and the theorems named `Plan.*` work as before. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
+- Reading dictionary-encoded Parquet columns decodes eight values at a time, with a proof that the result is the same as one by one (`bpRun_eq`). On one thread, reading a month of NYC taxi trips takes about 15% less time. ([#63](https://github.com/lhcnetop/tabulean/pull/63))
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - `parquet_schema%` reads a file's schema at compile time.
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
