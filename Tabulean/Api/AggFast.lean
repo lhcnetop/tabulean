@@ -210,7 +210,7 @@ theorem groupAggBool_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Co
 theorem groupAggF64_spec (c : Column t n) (hn : KernelFits n) (mx : Bool) (v : Column .float64 n) (T : Nat)
     (g : GroupAgg n) (h : c.groupAggF64 (.extF mx) v T = some g) :
     GroupOf c (.extF mx) (fun i => (v.get i).map Float.toBits) g := by
-  -- o kernel lê os bits do buffer; `min` e `max` guardam o `NaN` canônico
+  -- o kernel lê os bits do buffer; um `NaN`, de qualquer carga, nunca é escolhido
   refine (groupAggWith_of c hn _ _ _ (fun i => if v.validAt i then some (Buf.get v.data i) else none)
     (fun i => rfl) T g h).congr fun i p j => ?_
   rw [Column.get_eq_validAt]

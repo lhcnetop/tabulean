@@ -1,11 +1,16 @@
-import Tabulean.Proof.LocalAgg
+import Tabulean.Proof.PartMerge
+import Tabulean.Compute.Fused
 
 /-! # A fusão dos blocos e o resultado inteiro do `groupAgg`
 
 `GTab T g`: o estado global `g` do kernel representa a lista de grupos `T`. `merge_spec`:
 fundir a tabela de um bloco é `GroupMerge.mergeAbs` sobre as listas. Com `merge_tbl`, a
 indução sobre os blocos dá `build_spec`: o resultado de `GroupAgg.build` representa a
-especificação `tbl kk (gacc …)` de todas as linhas, para qualquer número de tarefas. -/
+especificação `tbl kk (gacc …)` de todas as linhas, para qualquer número de tarefas.
+
+A fusão pode levar só as chaves que passam em `keep`; o resultado é então a tabela inteira
+filtrada (`mergeAbs_filter`). Com `keep` constante é a fusão em série, e com uma parte das chaves
+é a tarefa de `partTabs`, que `mergeParts_spec` reúne. -/
 
 namespace Tabulean.GAggRep
 open Raw GAgg GAggSpec HashInv GroupMerge
@@ -146,13 +151,43 @@ theorem length_mergeOne_le (k : Option UInt64) (a : Agg) (T : List Ent) :
   | nil => simp [mergeOne]
   | cons e T ih => unfold mergeOne; split <;> simp <;> omega
 
+/-- `keep` como filtro de grupos. -/
+def keepE (keep : UInt64 → Bool) (e : Ent) : Bool := keep (e.1.getD 0)
+
+theorem mergeOne_filter (keep : UInt64 → Bool) (k : Option UInt64) (a : Agg) (T : List Ent) :
+    (mergeOne (comb op) (lift op) k a T).filter (keepE keep) =
+      if keep (k.getD 0) then mergeOne (comb op) (lift op) k a (T.filter (keepE keep)) else T.filter (keepE keep) := by
+  induction T with
+  | nil => cases h : keep (k.getD 0) <;> simp [mergeOne, keepE, h]
+  | cons e T ih =>
+    obtain ⟨k', b⟩ := e
+    by_cases e0 : k' = k
+    · subst e0
+      cases h : keep (k'.getD 0) <;> simp [mergeOne, keepE, h]
+    · have e1 : (k' == k) = false := by simpa using e0
+      simp only [mergeOne, e1, Bool.false_eq_true, ite_false, List.filter_cons, ih]
+      cases h : keep (k.getD 0) <;> cases h' : keep (k'.getD 0) <;> simp [keepE, h', mergeOne, e1]
+
+/-- Filtrar as duas tabelas pela chave e fundir é fundir e filtrar. -/
+theorem mergeAbs_filter (keep : UInt64 → Bool) (B : List Ent) : ∀ T : List Ent,
+    mergeAbs (comb op) (lift op) (T.filter (keepE keep)) (B.filter (keepE keep)) =
+      (mergeAbs (comb op) (lift op) T B).filter (keepE keep) := by
+  induction B with
+  | nil => intro T; rfl
+  | cons e B ih =>
+    intro T
+    have h1 := ih (mergeOne (comb op) (lift op) e.1 e.2 T)
+    rw [mergeOne_filter] at h1
+    rw [show mergeAbs (comb op) (lift op) T (e :: B) = mergeAbs (comb op) (lift op) (mergeOne (comb op) (lift op) e.1 e.2 T) B from rfl, ← h1]
+    cases h : keep (e.1.getD 0) <;> simp [keepE, h] <;> rfl
+
 /-- `mergeGo` funde os grupos `[j, ng)` do bloco, em ordem. -/
-theorem mergeGo_spec (L : Tbl) (LB : LTab B L.acc L.ng L.nullG L.hasNull) (hsb : L.acc.size < USize.size) (N : Nat)
+theorem mergeGo_spec (keep : UInt64 → Bool) (L : Tbl) (LB : LTab B L.acc L.ng L.nullG L.hasNull) (hsb : L.acc.size < USize.size) (N : Nat)
     (hN : 128 * N + 16384 < USize.size) (hN32 : N < 2 ^ 31) :
     ∀ (r : Nat) (j : USize) (T : List Ent) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool) (slots : ByteArray) (mask : USize),
       B.length - j.toNat = r → j.toNat ≤ B.length → T.length + (B.length - j.toNat) ≤ N →
       LTab T acc ng nullG hasNull → HIdx slots mask (T.map (·.1)) hasNull →
-      GTab (mergeAbs (comb op) (lift op) T (B.drop j.toNat)) (mergeGo op L j acc ng nullG hasNull slots mask) := by
+      GTab (mergeAbs (comb op) (lift op) T ((B.drop j.toNat).filter (keepE keep))) (mergeGo op keep L j acc ng nullG hasNull slots mask) := by
   have hBn : L.ng.toNat = B.length := by simpa using LB.met.ngEq
   intro r
   induction r with
@@ -166,16 +201,27 @@ theorem mergeGo_spec (L : Tbl) (LB : LTab B L.acc L.ng L.nullG L.hasNull) (hsb :
     have hlt : j < L.ng := by rw [USize.lt_iff_toNat_lt]; omega
     have hj : j.toNat < B.length := by omega
     have hs := usize_toNat_succ j L.ng hlt
-    have hstep : mergeAbs (comb op) (lift op) T (B.drop j.toNat) =
-        mergeAbs (comb op) (lift op) (mergeOne (comb op) (lift op) B[j.toNat].1 B[j.toNat].2 T) (B.drop (j + 1).toNat) := by
-      rw [hs, List.drop_eq_getElem_cons hj]; rfl
+    have hkey0 : rd64 L.acc (j * 5) = B[j.toNat].1.getD 0 := by
+      have hcb := LB.rep.cap
+      rw [rd64_eq _ _ hsb, idx0 L.acc j (by omega) hsb, LB.rep.key _ hj]
+    by_cases hkeep : keep (B[j.toNat].1.getD 0) = true
+    case neg =>
+      have hstep : (B.drop j.toNat).filter (keepE keep) = (B.drop (j + 1).toNat).filter (keepE keep) := by
+        rw [hs, List.drop_eq_getElem_cons hj, List.filter_cons, ite_eq_right (by simpa [keepE] using hkeep)]
+      rw [hstep]
+      unfold mergeGo
+      rw [ite_eq_left hlt, hkey0, ite_eq_left (by simpa using hkeep)]
+      exact ih _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) A H
+    have hstep : mergeAbs (comb op) (lift op) T ((B.drop j.toNat).filter (keepE keep)) =
+        mergeAbs (comb op) (lift op) (mergeOne (comb op) (lift op) B[j.toNat].1 B[j.toNat].2 T) ((B.drop (j + 1).toNat).filter (keepE keep)) := by
+      rw [hs, List.drop_eq_getElem_cons hj, List.filter_cons, ite_eq_left (by simpa [keepE] using hkeep)]; rfl
     have hT1 := length_mergeOne_le op B[j.toNat].1 B[j.toNat].2 T
     have hkB : keyAt (B.map (·.1)) j.toNat = B[j.toNat].1 := by rw [keyAt_lt (by simpa using hj)]; simp
     have KI := A.rep.keysIn (A.lt (by omega))
     have hcb := LB.rep.cap
     rw [hstep]
     unfold mergeGo
-    rw [ite_eq_left hlt]
+    rw [ite_eq_left hlt, ite_eq_right (by rw [hkey0]; simpa using hkeep)]
     -- o teste do kernel reconhece o grupo nulo do bloco
     have hnulB : (L.hasNull && j == L.nullG) = true ↔ B[j.toNat].1 = none := by
       have hsk := LB.met.skip j.toNat (by simpa using hj)
@@ -266,10 +312,10 @@ theorem mergeGo_spec (L : Tbl) (LB : LTab B L.acc L.ng L.nullG L.hasNull) (hsb :
           exact ⟨C', by omega, fun _ => by omega, hbg, by omega⟩
 
 /-- **Fundir um bloco** na tabela global é `mergeAbs`. -/
-theorem merge_spec (g : G) (L : Tbl) (T B : List Ent) (N : Nat) (GT : GTab T g) (LB : LTab B L.acc L.ng L.nullG L.hasNull)
+theorem merge_spec (keep : UInt64 → Bool) (g : G) (L : Tbl) (T B : List Ent) (N : Nat) (GT : GTab T g) (LB : LTab B L.acc L.ng L.nullG L.hasNull)
     (hN : 128 * N + 16384 < USize.size) (hN32 : N < 2 ^ 31) (hl : T.length + B.length ≤ N) :
-    GTab (mergeAbs (comb op) (lift op) T B) (merge op g L) := by
-  have := mergeGo_spec op L LB (LB.lt (by omega)) N hN hN32 _ 0 T _ _ _ _ _ _ rfl (by simp) (by simpa using hl) GT.tab GT.idx
+    GTab (mergeAbs (comb op) (lift op) T (B.filter (keepE keep))) (merge op keep g L) := by
+  have := mergeGo_spec op keep L LB (LB.lt (by omega)) N hN hN32 _ 0 T _ _ _ _ _ _ rfl (by simp) (by simpa using hl) GT.tab GT.idx
   simpa [merge] using this
 
 section
@@ -297,17 +343,17 @@ def blkOf (b : Fin (nBlocks n)) : Tbl :=
   let hi := USize.ofNat (min ((b.val + 1) * blockSize) n)
   if hhi : hi.toNat ≤ n then aggBlock op key valid vv vx lo hi hhi else default
 
-theorem foldBlocks_spec (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) :
+theorem foldBlocks_spec (keep : UInt64 → Bool) (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) :
     ∀ b, b ≤ nBlocks n →
-      GTab (specTbl op key valid vv vx (min (b * blockSize) n))
-        (foldR (fun g i => merge op g (blkOf op key valid vv vx i)) 0 b G.empty) := by
+      GTab ((specTbl op key valid vv vx (min (b * blockSize) n)).filter (keepE keep))
+        (foldR (fun g i => merge op keep g (blkOf op key valid vv vx i)) 0 b G.empty) := by
   intro b
   induction b with
   | zero =>
     intro _
     rw [foldR_stop_of_ge _ _ _ _ (by omega)]
     have : specTbl op key valid vv vx (min (0 * blockSize) n) = [] := by simp [tbl, distinct, rowsTo]
-    rw [this]; exact gtab_empty (by omega)
+    rw [this, List.filter_nil]; exact gtab_empty (by omega)
   | succ b ih =>
     intro hb
     rw [foldR_split _ 0 b (b + 1) _ (by omega) (by omega), foldR_step _ b (b + 1) _ (by omega) (by omega),
@@ -336,7 +382,8 @@ theorem foldBlocks_spec (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) 
         min ((b + 1) * blockSize) n - b * blockSize := by
       rw [ltbl_len]; have := lks_len_le (kkN key valid) (rowsTo (b * blockSize) (min ((b + 1) * blockSize) n)); simpa using this
     have hTl := specTbl_len_le op key valid vv vx (b * blockSize)
-    have M := merge_spec op _ _ _ _ n I LB hn hn32 (by omega)
+    have hFl := List.length_filter_le (keepE keep) (specTbl op key valid vv vx (b * blockSize))
+    have M := merge_spec op keep _ _ _ _ n I LB hn hn32 (by omega)
     have hrows : rowsTo 0 (min ((b + 1) * blockSize) n) =
         rowsTo 0 (b * blockSize) ++ rowsTo (b * blockSize) (min ((b + 1) * blockSize) n) := by
       unfold rowsTo
@@ -345,7 +392,7 @@ theorem foldBlocks_spec (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) 
       rw [Nat.sub_zero, Nat.sub_zero, this]; congr 1; omega
     unfold specTbl
     rw [hrows, ← merge_tbl op (kkN key valid) (vvN vv) (vxN vx) _ _ b ?_ ?_]
-    · exact M
+    · rw [← mergeAbs_filter]; exact M
     · intro i hi
       simp [rowsTo, List.mem_range'_1] at hi
       intro e
@@ -355,30 +402,72 @@ theorem foldBlocks_spec (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) 
       simp only [rowsTo, List.mem_range'_1] at hi
       exact Nat.div_eq_of_lt_le (by omega) (by omega)
 
+/-- Fundir as tabelas dos blocos, guardadas num array: a especificação, filtrada por `keep`. -/
+theorem foldTabs_spec (keep : UInt64 → Bool) (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) (T : Nat) :
+    GTab ((specTbl op key valid vv vx n).filter (keepE keep))
+      ((parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T).foldl (merge op keep) G.empty) := by
+  have hF := foldBlocks_spec op key valid vv vx keep hn hn32 (nBlocks n) (Nat.le_refl _)
+  rw [Nat.min_eq_right (nBlocks_cover n)] at hF
+  rw [parCombine_eq, foldR_proj (fun (a : Array Tbl) i => a.push (blkOf op key valid vv vx i)) (fun g i => merge op keep g (blkOf op key valid vv vx i)) (fun a => a.foldl (merge op keep) G.empty)
+    (fun a i => by simp)]
+  exact hF
+
+theorem filter_true (S : List Ent) : S.filter (keepE fun _ => true) = S :=
+  List.filter_eq_self.mpr fun _ _ => rfl
+
 /-- **O kernel `groupAgg` calcula a especificação**, para qualquer número de tarefas `T`: mesmos
 grupos, na mesma ordem, com a mesma 1ª linha, contagem e par acumulado (bit a bit). -/
 theorem build_spec (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) (T : Nat) :
     (GroupAgg.build op key valid vv vx T).ng = (specTbl op key valid vv vx n).length ∧
       Rep (GroupAgg.build op key valid vv vx T).acc (specTbl op key valid vv vx n) := by
-  have hF := foldBlocks_spec op key valid vv vx hn hn32 (nBlocks n) (Nat.le_refl _)
-  rw [Nat.min_eq_right (nBlocks_cover n)] at hF
   have hlen := specTbl_len_le op key valid vv vx n
-  have hg : parCombine (nBlocks n) (blkOf op key valid vv vx) (merge op) G.empty T =
-      foldR (fun g i => merge op g (blkOf op key valid vv vx i)) 0 (nBlocks n) G.empty := parCombine_eq ..
-  rw [← hg] at hF
-  have hng : (parCombine (nBlocks n) (blkOf op key valid vv vx) (merge op) G.empty T).t.ng.toNat =
-      (specTbl op key valid vv vx n).length := by simpa using hF.tab.met.ngEq
+  have hser : (mergeAll op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T)).1 =
+      (specTbl op key valid vv vx n).length ∧
+      Rep (mergeAll op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T)).2
+        (specTbl op key valid vv vx n) := by
+    have h := foldTabs_spec op key valid vv vx (fun _ => true) hn hn32 T
+    rw [filter_true] at h
+    have h1 := h.tab.met.ngEq
+    rw [List.length_map] at h1
+    exact ⟨h1, h.tab.rep⟩
+  have hR : (fuse op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) T n).1 =
+      (specTbl op key valid vv vx n).length ∧
+      Rep (fuse op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) T n).2
+        (specTbl op key valid vv vx n) := by
+    unfold fuse
+    split
+    · exact hser
+    · rename_i hT
+      have hT : 2 ≤ T := by simp at hT; omega
+      cases h' : mergeParts op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) (min T 256) n with
+      | none => exact hser
+      | some r =>
+        have hord := tbl_firsts (kkN key valid) (gacc op (vvN vv) (vxN vx)) n
+        refine mergeParts_spec op _ (min T 256) n _ (by omega) (by omega)
+          (by show 80 * (specTbl op key valid vv vx n).length + 2640 < _; omega) hord.1
+          (fun e he => Nat.lt_trans (hord.2 e he) hn32) ?_ r h'
+        have hG := fun t : Nat => foldTabs_spec op key valid vv vx
+          (fun k => part (UInt64.ofNat (min T 256)) k == UInt64.ofNat t) hn hn32 T
+        refine ⟨by simp [partTabs], fun t ht => ?_, fun t ht => ?_⟩
+        · have := (hG t).tab.rep
+          simp only [partTabs, Array.getElem_map, Array.getElem_ofFn]
+          exact this
+        · have := (hG t).tab.met.ngEq
+          rw [List.length_map] at this
+          simp only [partTabs, Array.getElem_map, Array.getElem_ofFn]
+          exact this
   have hb : GroupAgg.build op key valid vv vx T =
-      { ng := (parCombine (nBlocks n) (blkOf op key valid vv vx) (merge op) G.empty T).t.ng.toNat
-        acc := (parCombine (nBlocks n) (blkOf op key valid vv vx) (merge op) G.empty T).t.acc
-        small := by rw [hng]; omega
-        ng_le := by rw [hng]; omega } := by
-    have hc : (parCombine (nBlocks n) (blkOf op key valid vv vx) (merge op) G.empty T).t.ng.toNat * 8 < USize.size ∧
-        (parCombine (nBlocks n) (blkOf op key valid vv vx) (merge op) G.empty T).t.ng.toNat ≤ n := by rw [hng]; omega
+      { ng := (fuse op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) T n).1
+        acc := (fuse op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) T n).2
+        small := by rw [hR.1]; omega
+        ng_le := by rw [hR.1]; omega } := by
+    have hc : (fuse op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) T n).1 * 8 < USize.size ∧
+        (fuse op (parCombine (nBlocks n) (blkOf op key valid vv vx) (fun (a : Array Tbl) L => a.push L) #[] T) T n).1 ≤ n := by
+      rw [hR.1]; omega
     unfold GroupAgg.build
     exact dite_eq_left_of_eq_true (eq_true hc)
   rw [hb]
-  exact ⟨hng, hF.tab.rep⟩
+  exact hR
 
 end
 end Tabulean.GAggRep
