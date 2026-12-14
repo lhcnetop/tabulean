@@ -16,7 +16,7 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 
 `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em blocos paralelos (`get_evalColT`), que leem as colunas de entrada sem copiá-las. `isIn`, `abs`, `clip` e `round` também têm um laço por tipo. As funções de `.str` leem os bytes, e as de `.dt` usam inteiros de 64 bits.
 
-**O que falta**, do mais lento para o menos em relação ao polars. É a medição final da v0.1, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
+**O que falta**, do mais lento para o menos em relação ao polars. É a medição final da v0.1, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)). `rank` com `over`, filtro por igualdade de texto, contas de inteiros e `sort` melhoraram depois dela; falta medir tudo junto:
 - `shift` e `diff` sem `over`: 13 e 17 ms, contra 1 ms ou menos (46 e 17 vezes). O `diff` copia a coluna deslocada antes da conta (#99);
 - `rollingMax` com janelas grandes: 24 vezes com 100 linhas e seis com 7, porque cada linha percorre a janela dela (#102). `rollingSum` empata com 7 linhas e leva cinco vezes com 100. `rollingMin` não foi medido;
 - `min` e `max` de `float32` no frame todo: nove vezes (1,7 ms contra 0,2). O de texto, cinco vezes e meia (#104);
