@@ -113,8 +113,8 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Window expressions are single-threaded and not optimized.
 - Reading Parquet is still slower than polars.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
-- **Some Parquet types are read as plain integers, with no error.** A decimal stored as an integer loses its scale (`1.50` becomes `150`), large `uint32` and `uint64` values become negative, and timestamps in milliseconds or nanoseconds lose their unit.
-- The time zone of a Parquet timestamp is dropped. The values stay in UTC.
+- **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
+- The time zone of a Parquet timestamp is dropped, without a warning. The values stay in UTC, and so do `.dt.hour` and the other date expressions.
 - **Sorting a float column that contains NaN gives a wrong order**, and `min` and `max` then depend on the order of the rows. NaN follows polars in equality (`NaN == NaN`), but not yet in `<` and `>`.
 - Error messages are in Portuguese.
 

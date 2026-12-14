@@ -6,6 +6,7 @@ contra a leitura completa, em arquivos dados e regravados em row groups pequenos
 de consultas, comparação com o pyarrow (feita por `Tests/parquet_seletivo.py`).
 
 uso: parquet-seletivo [arquivo.parquet]...           casos internos e leitura seletiva = completa
+     parquet-seletivo --tipos arquivo.parquet        por coluna: tipo e checksum, ou o erro da recusa
      parquet-seletivo --consultas consultas.txt      uma consulta por linha, campos separados por TAB:
                                                      arquivo, colunas (vírgula), coluna do filtro, operador, valor
 Para cada linha de consultas sai `blocos lidos/total`, o número de linhas e os checksums por coluna das linhas
@@ -183,11 +184,77 @@ def unit : List (String × Bool) :=
       let r := rawStats (.struct #[(12, .struct #[(1, .bin (b64 9)), (2, .bin (b64 1)), (3, .int 4)])])
       r.min.isNone && r.max.isNone && r.nullCount == some 4) ]
 
+/-! ## Tipos aceitos e recusados -/
+
+/-- Anotações, antigas e novas, com o tipo esperado (`none` = recusa). -/
+def tipos : List (String × Bool) :=
+  let ty (phys : Nat) (conv : Option Nat) (logical : Option Thrift.Val := none) : Option DType :=
+    ({ name := "x", phys, rep := 1, conv, logical, nested := false } : Leaf).dtype?
+  let st (fs : Array (Nat × Thrift.Val)) : Thrift.Val := .struct fs
+  let un (k : Nat) (fs : Array (Nat × Thrift.Val) := #[]) : Option Thrift.Val := some (st #[(k, st fs)])
+  let unit (u : Nat) : Array (Nat × Thrift.Val) := #[(1, .bool true), (2, st #[(u, st #[])])]
+  let int (b : Int) (s : Bool) : Array (Nat × Thrift.Val) := #[(1, .int b), (2, .bool s)]
+  -- sem anotação
+  let fisicos : List (Nat × Option DType) := [(0, some .bool), (1, some .int32), (2, some .int64), (3, none),
+    (4, some .float32), (5, some .float64), (6, some .utf8), (7, none)]
+  let r (b : Bool) (t : DType) : Option DType := if b then some t else none
+  fisicos.map (fun (p, t) => (s!"físico {p}", ty p none == t)) ++
+  -- antigas em INT32, INT64 e BYTE_ARRAY: tudo o que não está na lista é recusado
+  (List.range 30).flatMap (fun c =>
+    [(s!"INT32 convertido {c}", ty 1 (some c) == r ([11, 12, 15, 16, 17, 18].contains c) .int32),
+     (s!"INT64 convertido {c}", ty 2 (some c) ==
+       if c == 10 then some .timestamp else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
+     (s!"BYTE_ARRAY convertido {c}", ty 6 (some c) == r ([0, 4, 19].contains c) .utf8),
+     (s!"DOUBLE convertido {c}", ty 5 (some c) == none)]) ++
+  -- novas
+  ((List.range 30).filter fun k => k != 8 && k != 10).flatMap (fun k =>
+    [(s!"INT32 lógico {k}", ty 1 none (un k) == r (k == 11) .int32),
+     (s!"INT64 lógico {k}", ty 2 none (un k) == r (k == 11) .int64),
+     (s!"BYTE_ARRAY lógico {k}", ty 6 none (un k) == r ([1, 4, 11, 12].contains k) .utf8)]) ++
+  [ ("timestamp ms", ty 2 none (un 8 (unit 1)) == none),
+    ("timestamp us", ty 2 none (un 8 (unit 2)) == some .timestamp),
+    ("timestamp ns", ty 2 none (un 8 (unit 3)) == none),
+    ("timestamp sem unidade", ty 2 none (un 8) == none),
+    ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == none),
+    ("lógico vazio", ty 2 none (some (st #[])) == none),
+    ("uint32 em INT32", ty 1 none (un 10 (int 32 false)) == none),
+    ("uint16 em INT32", ty 1 none (un 10 (int 16 false)) == some .int32),
+    ("int8 em INT32", ty 1 none (un 10 (int 8 true)) == some .int32),
+    ("uint64 em INT64", ty 2 none (un 10 (int 64 false)) == none),
+    ("int64 em INT64", ty 2 none (un 10 (int 64 true)) == some .int64),
+    ("inteiro sem sinal declarado", ty 1 none (un 10 #[(1, .int 32)]) == none) ]
+
+/-- Lê cada coluna com o tipo que o leitor diz. Se ele a recusa, a recusa vale para qualquer tipo pedido, em toda
+forma de leitura, com a mesma mensagem, e `parquet_schema%` a deixa de fora com aviso. -/
+def runTipos (bs : ByteArray) : Except String (List String) := do
+  let fm ← readFooter bs
+  let (sch, _) := schemaOfMeta fm
+  fm.leaves.toList.mapM fun l => do
+    let avisada := (skippedColumns fm).any (·.startsWith s!"{l.name} (")
+    match l.dtype? with
+    | some t =>
+      if avisada || !sch.contains (l.name, t) then throw s!"{l.name}: parquet_schema% não confere"
+      let df ← readBytes [(l.name, t)] bs
+      pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
+    | none =>
+      if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
+      let errs := [DType.bool, .int32, .int64, .float64, .utf8, .float32, .timestamp].flatMap fun t =>
+        let σ : Schema := [(l.name, t)]
+        let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
+        [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),
+          e (readChunksWhereBytes σ bs fun _ => true), e (readChunksWhereBytes σ bs fun _ => false)]
+      pure s!"{l.name}\tRECUSA\t{" / ".intercalate errs.eraseDups}"
+
 def main (args : List String) : IO UInt32 := do
   let mut bad := 0
-  for (nm, ok) in unit do
+  for (nm, ok) in unit ++ tipos do
     if !ok then IO.println s!"FALHOU {nm}"; bad := bad + 1
-  IO.println s!"casos internos: {unit.length}, falhas: {bad}"
+  IO.println s!"casos internos: {unit.length + tipos.length}, falhas: {bad}"
+  if let ["--tipos", path] := args then
+    match runTipos (← IO.FS.readBinFile path) with
+    | .ok ls => for l in ls do IO.println l
+    | .error e => IO.println s!"FALHOU {e}"
+    return if bad == 0 then 0 else 1
   if let ["--consultas", qs] := args then
     for line in (← IO.FS.lines qs) do
       let [path, cols, fcol, op, v] := line.splitOn "\t" | IO.eprintln s!"linha inválida: {line}"; return 2
