@@ -663,6 +663,28 @@ def testaDesloca (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO U
             let quer := if hj : up ≤ 8 * q + i.val + down ∧ j < n then c.get ⟨j, hj.2⟩ else none
             (r.get i).map (bits t) == quer.map (bits t))
 
+/-- `min` e `max` de `float32` no frame todo, bit a bit, contra a definição. As linhas escolhidas ficam nas bordas dos blocos, com `NaN`,
+zeros dos dois sinais, infinitos e nulos; as outras são todas nulas, todas `NaN` ou todas `fundo`. -/
+def testaMelhor32 (p : IO.Ref Placar) : IO Unit := do
+  let difs : List (Option Float32) := [none, some (0.0 / 0.0), some 0.0, some (-0.0), some 1.0, some (-1.0), some (1.0 / 0.0), some (-1.0 / 0.0)]
+  for (n, i, j) in [(0, 0, 0), (1, 0, 0), (2, 0, 1), (9, 3, 8), (65536, 0, 65535), (65537, 65535, 65536), (140000, 70000, 139999)] do
+    if h : n * 8 < USize.size then
+      for fundo in [none, some (0.0 / 0.0), some 0.0, some (-0.0)] do
+        for a in difs do
+          for b in difs do
+            let f : Fin n → Option Float32 := fun k => if k.val == i then a else if k.val == j then b else fundo
+            let c : Column .float32 n := Column.ofFn n f h
+            -- as linhas do fundo são iguais entre si: basta a primeira de cada trecho
+            let vs : List (Option Float32) := ((List.finRange n).filter fun k => k.val ≤ 1 || k.val == i || k.val == i + 1 || k.val == j || k.val == j + 1).map f
+            let bits : Option Float32 → Option UInt32 := Option.map Float32.toBits
+            let d : DataFrame [("x", .float32)] := ⟨n, .cons "x" c .nil, h⟩
+            let x : Expr [("x", .float32)] .float32 := col "x"
+            let as : Aggs [("x", .float32)] [("a", .float32), ("b", .float32)] := .cons "a" x.min (.cons "b" x.max .nil)
+            for T in [1, 4] do
+              let r := (d.agg as T).toRows
+              confere p s!"min e max de float32 no frame n={n} T={T} {fundo} {a} {b}" (r.length == 1 && r.all fun l =>
+                bits l.1 == bits (minVals (t := .float32) vs) && bits l.2.1 == bits (maxVals (t := .float32) vs))
+
 /-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
 `NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
 def testaNaN (p : IO.Ref Placar) : IO Unit := do
@@ -1325,6 +1347,7 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
   testaNaN p
+  testaMelhor32 p
   testaExprs p
   for t in tipos do
     for n in [0, 1, 7, 8, 9, 17, 64, 100, 1003] do

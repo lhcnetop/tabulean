@@ -2,13 +2,17 @@ import Tabulean.Api.AggCore
 import Tabulean.Api.PartFold
 import Tabulean.Compute.TextCmp
 import Tabulean.Compute.WholeAgg
+import Tabulean.Compute.KeyMax
+import Tabulean.Compute.BufIx
 import Tabulean.Proof.Float32Key
 
 /-! # `min` e `max` de texto e de `float32`, com prova
 
 O kernel `groupAgg` guarda o melhor valor numa palavra de 64 bits. Um texto não cabe nela, e dois
 `float32` iguais (`0.0` e `-0.0`) têm bits diferentes: vale o primeiro. Aqui o estado de cada grupo é a
-**linha** do melhor valor até agora, e o valor só é lido no fim. O texto é comparado pelos bytes. -/
+**linha** do melhor valor até agora, e o valor só é lido no fim. O texto é comparado pelos bytes.
+
+No frame todo, `float32` guarda só a melhor chave, e a linha dela se acha depois (`Compute/KeyMax.lean`). -/
 
 namespace Tabulean
 
@@ -288,19 +292,147 @@ theorem bestMerge_foldl (hn : n < 2 ^ 31) (valid : Fin n → Bool) (bet : Fin n 
 @[specialize] def foldBestT (v : Column t n) (mx : Bool) (T : Nat) (valid : Fin n → Bool) (bet : Fin n → Fin n → Bool) : UInt32 :=
   parCombine (nBlocks n) (fun b => bestRange valid bet (b.val * blockSize) ((b.val + 1) * blockSize)) (fun a b => v.mergeBest mx a b) 0 T
 
+/-- Se `r` é válida, nenhuma é melhor que ela e ela é melhor que as anteriores, é ela que fica. -/
+theorem foldl_first (hn : n < 2 ^ 31) (valid : Fin n → Bool) (bet : Fin n → Fin n → Bool) (r : Fin n) (hv : valid r = true)
+    (h1 : ∀ j, valid j = true → bet r j = false) (h2 : ∀ j : Fin n, j.val < r.val → valid j = true → bet j r = true) :
+    (List.finRange n).foldl (bestStep valid bet) 0 = r.val.toUInt32 + 1 := by
+  have st : ∀ (l : List (Fin n)), (∀ j ∈ l, valid j = true → bet r j = false) → l.foldl (bestStep valid bet) (r.val.toUInt32 + 1) = r.val.toUInt32 + 1 := by
+    intro l
+    induction l with
+    | nil => intro _; rfl
+    | cons j l ih =>
+      intro h
+      rw [List.foldl_cons]
+      have e : bestStep valid bet (r.val.toUInt32 + 1) j = r.val.toUInt32 + 1 := by
+        cases hj : valid j with
+        | false => simp [bestStep, hj]
+        | true => rw [bestStep_row hn _ _ _ _ hj, h j (List.mem_cons_self ..) hj]; rfl
+      rw [e]; exact ih fun j hj => h j (List.mem_cons_of_mem _ hj)
+  have pre : ∀ (l : List (Fin n)) (a : UInt32), (∀ j ∈ l, j.val < r.val) → (a = 0 ∨ ∃ j : Fin n, a = j.val.toUInt32 + 1 ∧ j.val < r.val ∧ valid j = true) →
+      (l.foldl (bestStep valid bet) a = 0 ∨ ∃ j : Fin n, l.foldl (bestStep valid bet) a = j.val.toUInt32 + 1 ∧ j.val < r.val ∧ valid j = true) := by
+    intro l
+    induction l with
+    | nil => intro a _ h; exact h
+    | cons x l ih =>
+      intro a hl ha
+      rw [List.foldl_cons]
+      refine ih _ (fun j hj => hl j (List.mem_cons_of_mem _ hj)) ?_
+      cases hx : valid x with
+      | false => simp only [bestStep, hx]; exact ha
+      | true =>
+        have new : ∃ j : Fin n, x.val.toUInt32 + 1 = j.val.toUInt32 + 1 ∧ j.val < r.val ∧ valid j = true := ⟨x, rfl, hl x (List.mem_cons_self ..), hx⟩
+        rcases ha with rfl | ⟨j, rfl, h3, h4⟩
+        · rw [show bestStep valid bet 0 x = x.val.toUInt32 + 1 by simp [bestStep, hx]]; exact .inr new
+        · rw [bestStep_row hn _ _ _ _ hx]
+          split
+          · exact .inr new
+          · exact .inr ⟨j, rfl, h3, h4⟩
+  have e : List.finRange n = (List.finRange n).take r.val ++ r :: (List.finRange n).drop (r.val + 1) := by
+    have := List.take_append_drop r.val (List.finRange n)
+    rw [List.drop_eq_getElem_cons (by simp)] at this
+    simpa using this.symm
+  rw [e, List.foldl_append, List.foldl_cons]
+  have hp := pre ((List.finRange n).take r.val) 0 (fun j hj => by
+    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hj
+    simp at hk ⊢; omega) (.inl rfl)
+  have e1 : bestStep valid bet (((List.finRange n).take r.val).foldl (bestStep valid bet) 0) r = r.val.toUInt32 + 1 := by
+    rcases hp with h | ⟨j, h, h3, h4⟩
+    · rw [h]; simp [bestStep, hv]
+    · rw [h, bestStep_row hn _ _ _ _ hv, h2 j h3 h4]; rfl
+  rw [e1]; exact st _ fun j _ => h1 j
+
+/-- A chave de `float32` que cresce para o melhor: a maior no `max`, o complemento da menor no `min`; `NaN` é `0` nos dois. -/
+@[inline] def keyF32 (mx : Bool) (b : UInt32) : UInt32 := if mx then Float32Key.okey 0 b else 0xFFFFFFFF - Float32Key.okey 0xFFFFFFFF b
+
+theorem compl_lt (m a b : UInt32) (hm : m.toNat = 2 ^ 32 - 1) : m - a < m - b ↔ b < a := by
+  have ha := a.toNat_lt
+  have hb := b.toNat_lt
+  rw [UInt32.lt_iff_toNat_lt, UInt32.lt_iff_toNat_lt, UInt32.toNat_sub_of_le _ _ (UInt32.le_iff_toNat_le.mpr (by omega)),
+    UInt32.toNat_sub_of_le _ _ (UInt32.le_iff_toNat_le.mpr (by omega)), hm]
+  omega
+
+theorem keyF32_lt (s : Buf UInt32 n) (mx : Bool) (i j : Fin n) : decide (keyF32 mx (Buf.get s i) < keyF32 mx (Buf.get s j)) = betF32 s mx i j := by
+  cases mx with
+  | true => unfold keyF32 betF32; simp only [ite_true]
+  | false =>
+    unfold keyF32 betF32
+    simp only [Bool.false_eq_true, ite_false]
+    exact decide_eq_decide.mpr (compl_lt _ _ _ (by decide))
+
+/-- A linha do melhor `float32`, pela maior chave; `0` se não há valor ou só há `NaN`. Um laço para cada caso. -/
+@[inline] def rowF32 (s : Buf UInt32 n) (b : Option (Bitmap n)) (mx : Bool) (hn : n < 2 ^ 31) (T : Nat) : UInt32 :=
+  match b, mx with
+  | none, true => KeyMax.keyRow (fun k h => keyF32 true (s.getOff 0 (USize.ofNat 0) rfl k (by omega))) hn T
+  | none, false => KeyMax.keyRow (fun k h => keyF32 false (s.getOff 0 (USize.ofNat 0) rfl k (by omega))) hn T
+  | some v, true => KeyMax.keyRow (fun k h => if v.get ⟨k.toNat, h⟩ then keyF32 true (s.getOff 0 (USize.ofNat 0) rfl k (by omega)) else 0) hn T
+  | some v, false => KeyMax.keyRow (fun k h => if v.get ⟨k.toNat, h⟩ then keyF32 false (s.getOff 0 (USize.ofNat 0) rfl k (by omega)) else 0) hn T
+
+theorem rowF32_eq (s : Buf UInt32 n) (b : Option (Bitmap n)) (mx : Bool) (hn : n < 2 ^ 31) (T : Nat) :
+    rowF32 s b mx hn T = 0 ∨ rowF32 s b mx hn T = (List.finRange n).foldl (bestStep (vget b) (betAt .float32 s mx)) 0 := by
+  have key : ∀ f : (k : USize) → k.toNat < n → UInt32, (∀ k h, f k h = if vget b ⟨k.toNat, h⟩ then keyF32 mx (Buf.get s ⟨k.toNat, h⟩) else 0) →
+      KeyMax.keyRow f hn T = 0 ∨ KeyMax.keyRow f hn T = (List.finRange n).foldl (bestStep (vget b) (betAt .float32 s mx)) 0 := by
+    intro f hf
+    rcases KeyMax.keyRow_spec f (fun i => if vget b i then keyF32 mx (Buf.get s i) else 0) hf hn T with h | ⟨r, h, h0, h1, h2⟩
+    · exact .inl h
+    · right
+      have hv : vget b r = true := by
+        cases e : vget b r with
+        | true => rfl
+        | false => simp [e] at h0
+      rw [h, foldl_first hn _ _ r hv]
+      · intro j hj
+        have := h1 j
+        simp only [hj, hv, ite_true] at this
+        rw [← betF32_eq, ← keyF32_lt]
+        exact decide_eq_false (UInt32.not_lt.mpr this)
+      · intro j hj hj'
+        have := h2 j hj
+        simp only [hj', hv, ite_true] at this
+        rw [← betF32_eq, ← keyF32_lt]
+        exact decide_eq_true this
+  have hg : ∀ (k : USize) (h : k.toNat < n) h', s.getOff 0 (USize.ofNat 0) rfl k h' = Buf.get s ⟨k.toNat, h⟩ := fun k h h' => by
+    rw [Buf.getOff_eq]; congr 1; exact Fin.ext (Nat.zero_add _)
+  unfold rowF32
+  have hv : ∀ (v : Bitmap n) i, vget (some v) i = v.get i := fun _ _ => rfl
+  have h1 : ∀ i : Fin n, vget none i = true := fun _ => rfl
+  cases b with
+  | none => cases mx <;> exact key _ fun k h => by rw [hg k h, ite_eq_left (h1 _)]
+  | some v => cases mx <;> exact key _ fun k h => by rw [hg k h]; simp only [hv]
+
 /-- Linha do melhor valor da coluna. -/
 def Column.bestRow (v : Column t n) (mx : Bool) (T : Nat) : UInt32 :=
-  v.withBest mx fun valid bet => foldBestT v mx T valid bet
+  let geral := fun (_ : Unit) => v.withBest mx fun valid bet => foldBestT v mx T valid bet
+  match t, v with
+  | .float32, ⟨s, b⟩ =>
+    if hn : n < 2 ^ 31 then
+      let a := rowF32 s b mx hn T
+      if a = 0 then geral () else a
+    else geral ()
+  | _, _ => geral ()
 
 theorem Column.bestRow_eq (v : Column t n) (hn : n < 2 ^ 31) (mx : Bool) (T : Nat) :
     bestVal v (v.bestRow mx T) = GAgg.best (betterOf t mx) none ((List.finRange n).filterMap v.get) := by
-  rw [Column.bestRow, Column.withBest_eq, foldBestT, parCombine_eq]
-  simp only [bestRange, Column.mergeBest]
-  rw [
-    foldR_blocks _ 0 blockSize (nBlocks n) (nBlocks_cover n) _ (fun acc lo hi => by
-      rw [foldR_seg, foldR_seg]
-      exact bestMerge_foldl hn v.validAt (betAt t v.data mx) (fun _ _ => betterOf_asymm t mx) (fun _ _ _ => betterOf_trans_false t mx) acc _),
-    foldR_full, bestVal_foldl v hn]
+  have geral : (v.withBest mx fun valid bet => foldBestT v mx T valid bet) = (List.finRange n).foldl (bestStep v.validAt (betAt t v.data mx)) 0 := by
+    rw [Column.withBest_eq, foldBestT, parCombine_eq]
+    simp only [bestRange, Column.mergeBest]
+    rw [
+      foldR_blocks _ 0 blockSize (nBlocks n) (nBlocks_cover n) _ (fun acc lo hi => by
+        rw [foldR_seg, foldR_seg]
+        exact bestMerge_foldl hn v.validAt (betAt t v.data mx) (fun _ _ => betterOf_asymm t mx) (fun _ _ _ => betterOf_trans_false t mx) acc _),
+      foldR_full]
+  have e : v.bestRow mx T = (List.finRange n).foldl (bestStep v.validAt (betAt t v.data mx)) 0 := by
+    obtain ⟨s, b⟩ := v
+    cases t with
+    | float32 =>
+      simp only [Column.bestRow, dite_eq_left hn]
+      split
+      · exact geral
+      · rename_i h
+        rcases rowF32_eq s b mx hn T with h' | h'
+        · exact absurd h' h
+        · rw [h']; cases b <;> rfl
+    | _ => exact geral
+  rw [e, bestVal_foldl v hn]
 
 end
 end Tabulean
