@@ -65,6 +65,7 @@ First public version.
 - The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#52](https://github.com/lhcnetop/tabulean/pull/52))
 - `bool` columns are now covered by the Parquet round trip too, with every write option (`read_write_notext`). Only strings are left. ([#56](https://github.com/lhcnetop/tabulean/pull/56))
 - String columns complete the Parquet round trip: for every column type and every write option, writing a dataframe and reading it back gives the same rows (`read_write_all`). Strings must be valid UTF-8, with less than 2 GiB per column and at most 512 MiB per page of rows. ([#60](https://github.com/lhcnetop/tabulean/pull/60))
+- String columns created by the API (`withArray`, `filter`, `sortBy`, `head` and others) always have valid offsets and valid UTF-8, so their Parquet round trip needs only a size limit: up to 512 MiB of text per column (`read_write_wf`). ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
 - Reading a whole Parquet file gives the rows of its row groups, in order (`readBytes_chunks`), and the same holds when row groups are skipped (`readWhereBytes_chunks`). This covers every column type and any file that `readBytes` accepts, whoever wrote it. ([#55](https://github.com/lhcnetop/tabulean/pull/55))
 
 ### Tested only
