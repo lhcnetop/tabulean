@@ -94,27 +94,27 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
 - The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
 - `unique` and `valueCounts` also run on hash tables and return exactly the rows of their definition (`toRows_unique`, `toRows_valueCounts`). `concat` returns the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`).
-- `sort` gives the same rows, sorted: each row is at or before all the later ones, for any list of keys. Floats are ordered as in polars, with NaN above every other value (`sort_pairwise`, `sort_perm`).
+- `sort` gives the same rows, sorted: each row is at or before all the later ones, for any list of keys. Floats are ordered as in polars, with NaN above every other value (`sort_pairwise`, `sort_perm`). It runs on a radix sort whose result is checked at run time, and it is exactly the stable merge sort of the rows, for any number of threads (`toRows_sort`).
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
-- Parquet round trip, in a limited case: writing a dataframe and reading it back returns the same dataframe, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns without nulls, written with no dictionary and no compression, within size limits. The default write options use both a dictionary and Snappy, so they are not covered. See `read_write` in [`Tabulean/Proof/ParquetRoundtrip.lean`](Tabulean/Proof/ParquetRoundtrip.lean).
+- Parquet round trip, in a limited case: writing a dataframe and reading it back returns the same rows, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns, with or without nulls, written with no dictionary and no compression, within size limits. The default write options use both a dictionary and Snappy, so they are not covered. See `read_write_fixed` in [`Tabulean/Proof/ParquetNullsRoundtrip.lean`](Tabulean/Proof/ParquetNullsRoundtrip.lean).
 
 **Tested only**
-- The rest of the Parquet reader and writer (the default write options, nulls, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
+- The rest of the Parquet reader and writer (the default write options, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
 - The calendar behind `dt.year` and `Timestamp.datetime`, day by day from year 1 to 4000, and `dt.truncate` by month, quarter and year.
-- Radix sort, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
+- The low-level radix sort `sortByFast`, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
 
 - **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
 - `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, much slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
-- `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
+- `sort` with a text key is a single-threaded merge sort, many times slower than with the other types. With the other types, only the check and the copy of the columns run in parallel.
 - Window expressions are single-threaded and not optimized.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
-- **Some Parquet types are read as plain integers, with no error.** A decimal stored as an integer loses its scale (`1.50` becomes `150`), large `uint32` and `uint64` values become negative, and timestamps in milliseconds or nanoseconds lose their unit.
-- The time zone of a Parquet timestamp is dropped. The values stay in UTC.
+- **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
+- The time zone of a Parquet timestamp is dropped, without a warning. The values stay in UTC, and so do `.dt.hour` and the other date expressions.
 - Error messages are in Portuguese.
 
 ## Build and test

@@ -12,20 +12,29 @@ como lista de linhas e `Plan.collect` o executa com os verbos eager. Teoremas:
 * `denote_optimize`: o otimizador inteiro preserva a semântica, e portanto
   `collect_optimize : (p.optimize.collect).toRows = p.collect.toRows`.
 
-**Pontos de ligação**: `scan` lê um `DataFrame` já materializado; um `scanParquet` (frente
-"disco") entra como outro construtor com denotação = linhas do arquivo, e o pushdown por
-estatísticas de row group vira mais uma regra com o mesmo formato de teorema. -/
+O plano é `PlanOf S σ`, em que `S` é o tipo da origem dos dados: `Plan σ` é o caso
+`S = DataFrame` (dados na memória), e `Api/Scan.lean` usa um arquivo Parquet ainda não lido.
+As reescritas (`pushFilter`, `optimize`) não olham a origem e valem para qualquer `S`. -/
 
 namespace Tabulean
 
-/-- Plano lógico. -/
-inductive Plan : Schema → Type where
-  | scan {σ : Schema} (df : DataFrame σ) : Plan σ
-  | filter {σ : Schema} (p : Plan σ) (e : Expr σ .bool) : Plan σ
-  | select {σ τ : Schema} (p : Plan σ) (es : Exprs σ τ) : Plan τ
-  | withCols {σ τ ρ : Schema} (p : Plan σ) (es : Exprs σ τ) (U : Upsert σ τ ρ) : Plan ρ
-  | sort {σ : Schema} (p : Plan σ) (ks : List (DataFrame.SortKey σ)) : Plan σ
-  | slice {σ : Schema} (p : Plan σ) (offset len : Nat) : Plan σ
+/-- Plano lógico sobre uma origem de dados `S`. -/
+inductive PlanOf (S : Schema → Type) : Schema → Type where
+  | scan {σ : Schema} (src : S σ) : PlanOf S σ
+  | filter {σ : Schema} (p : PlanOf S σ) (e : Expr σ .bool) : PlanOf S σ
+  | select {σ τ : Schema} (p : PlanOf S σ) (es : Exprs σ τ) : PlanOf S τ
+  | withCols {σ τ ρ : Schema} (p : PlanOf S σ) (es : Exprs σ τ) (U : Upsert σ τ ρ) : PlanOf S ρ
+  | sort {σ : Schema} (p : PlanOf S σ) (ks : List (DataFrame.SortKey σ)) : PlanOf S σ
+  | slice {σ : Schema} (p : PlanOf S σ) (offset len : Nat) : PlanOf S σ
+
+/-- Como mostrar a origem no `explain`. -/
+class ExplainSrc (S : Schema → Type) where
+  show' : {σ : Schema} → S σ → String
+
+instance : ExplainSrc DataFrame := ⟨fun df => s!"DF {df.columnNames}; {df.nrows} linhas"⟩
+
+/-- Plano lógico sobre dados na memória. -/
+abbrev Plan : Schema → Type := PlanOf DataFrame
 
 namespace Exprs
 variable {σ : Schema}
@@ -56,8 +65,8 @@ theorem Expr.holds_and {σ : Schema} (a b : Expr σ .bool) (r : Row σ) :
   generalize a.eval r = x; generalize b.eval r = y
   rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
 
-namespace Plan
-variable {σ : Schema}
+namespace PlanOf
+variable {S : Schema → Type} {σ : Schema}
 
 /-- **Denotação** do plano. -/
 def denote : {σ : Schema} → Plan σ → List (Row σ)
@@ -96,7 +105,7 @@ theorem denote_fuse (p : Plan σ) (a b : Expr σ .bool) :
   congr 1; funext r; rw [Expr.holds_and, Bool.and_comm]
 
 /-- Empurra um filtro para o mais fundo possível (funde filtros no caminho). -/
-def pushFilter : {σ : Schema} → Plan σ → Expr σ .bool → Plan σ
+def pushFilter : {σ : Schema} → PlanOf S σ → Expr σ .bool → PlanOf S σ
   | _, .filter p a, b => pushFilter p (a &&& b)
   | _, .withCols p es U, e => match e.lower U.back with
     | some e' => .withCols (pushFilter p e') es U
@@ -139,7 +148,7 @@ theorem denote_pushFilter (p : Plan σ) (e : Expr σ .bool) :
   | slice p o n _ => rfl
 
 /-- Otimizador: aplica `pushFilter` em todo filtro, de baixo para cima. -/
-def optimize : {σ : Schema} → Plan σ → Plan σ
+def optimize : {σ : Schema} → PlanOf S σ → PlanOf S σ
   | _, .scan df => .scan df
   | _, .filter p e => pushFilter (optimize p) e
   | _, .select p es => .select (optimize p) es
@@ -166,8 +175,8 @@ theorem collect_optimize (p : Plan σ) : (collect (optimize p)).toRows = (collec
 /-- `df.lazy()`. -/
 def _root_.Tabulean.DataFrame.lazy (df : DataFrame σ) : Plan σ := .scan df
 
-def withColumns {τ ρ : Schema} (p : Plan σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] : Plan ρ := .withCols p es U
-def head (p : Plan σ) (k : Nat := 5) : Plan σ := .slice p 0 k
+def withColumns {τ ρ : Schema} (p : PlanOf S σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] : PlanOf S ρ := .withCols p es U
+def head (p : PlanOf S σ) (k : Nat := 5) : PlanOf S σ := .slice p 0 k
 
 /-- `collect()`; otimiza por padrão (`optimize := false` executa o plano como escrito). -/
 def run (p : Plan σ) (opt : Bool := true) : DataFrame σ := collect (if opt then optimize p else p)
@@ -178,8 +187,8 @@ theorem toRows_run (p : Plan σ) (opt : Bool) : (p.run opt).toRows = denote p :=
   · rw [toRows_collect]
 
 /-- Plano como texto, com recuo. -/
-def explainAux : {σ : Schema} → Plan σ → String → String
-  | _, .scan df, ind => s!"{ind}DF {df.columnNames}; {df.nrows} linhas"
+def explainAux [ExplainSrc S] : {σ : Schema} → PlanOf S σ → String → String
+  | _, .scan src, ind => ind ++ ExplainSrc.show' src
   | _, .filter p e, ind => s!"{ind}FILTER {e}
 " ++ explainAux p (ind ++ "  ")
   | _, .select p es, ind => s!"{ind}SELECT {es.names}
@@ -192,7 +201,14 @@ def explainAux : {σ : Schema} → Plan σ → String → String
 " ++ explainAux p (ind ++ "  ")
 
 /-- `explain()`: o plano como texto (de cima para baixo, como no polars). -/
-def explain (p : Plan σ) : String := explainAux p ""
+def explain [ExplainSrc S] (p : PlanOf S σ) : String := explainAux p ""
 
+end PlanOf
+
+/-! Os nomes `Plan.…` dos teoremas continuam valendo. As funções ficam só em `PlanOf`: com um
+apelido em `Plan`, a notação `p.filter` deixaria de achar o argumento `p : Plan σ`. -/
+namespace Plan
+export PlanOf (toRows_collect denote_fuse filter_map_lower denote_pushFilter denote_optimize
+  collect_optimize toRows_run)
 end Plan
 end Tabulean
