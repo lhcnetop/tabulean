@@ -26,22 +26,24 @@ namespace CmpOp
 
 /-- A mesma comparação com os lados trocados. -/
 def flip : CmpOp → CmpOp
-  | eq => eq | lt => gt | le => ge | gt => lt | ge => le
+  | eq => eq | ne => ne | lt => gt | le => ge | gt => lt | ge => le
 
-/-- Algum valor do bloco pode cumprir `valor op x`? -/
+/-- Algum valor do bloco pode cumprir `valor op x`? `!=` nunca descarta: só o faria um bloco em que todo valor é `x`. -/
 def may (op : CmpOp) {t : DType} (s : Parquet.ColStats t) (x : t.Val) : Bool :=
   match op with
-  | eq => s.mayEq x | lt => s.mayLt x | le => s.mayLe x | gt => s.mayGt x | ge => s.mayGe x
+  | eq => s.mayEq x | ne => true | lt => s.mayLt x | le => s.mayLe x | gt => s.mayGt x | ge => s.mayGe x
 
 theorem run_flip (op : CmpOp) (t : DType) (a b : t.Val) : op.flip.run t a b = op.run t b a := by
   cases op with
   | eq => simp only [flip, run, t.beq_eq_ordLt]; exact Bool.and_comm _ _
+  | ne => simp only [flip, run, t.beq_eq_ordLt]; exact congrArg _ (Bool.and_comm _ _)
   | _ => rfl
 
 theorem safe_may {σ : Schema} {t : DType} (op : CmpOp) (ix : Idx σ t) (x : t.Val) :
     Safe (fun g => op.may (g.cols.getIdx ix) x) (fun r => (r.getIdx ix).any fun v => op.run t v x) := by
   cases op
   · exact safe_eq ix x
+  · exact Safe.all _
   · exact safe_lt ix x
   · exact safe_le ix x
   · exact safe_gt ix x
