@@ -719,6 +719,28 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-- `min` e `max` de `float32` no frame todo, bit a bit, contra a definição. As linhas escolhidas ficam nas bordas dos blocos, com `NaN`,
+zeros dos dois sinais, infinitos e nulos; as outras são todas nulas, todas `NaN` ou todas `fundo`. -/
+def testaMelhor32 (p : IO.Ref Placar) : IO Unit := do
+  let difs : List (Option Float32) := [none, some (0.0 / 0.0), some 0.0, some (-0.0), some 1.0, some (-1.0), some (1.0 / 0.0), some (-1.0 / 0.0)]
+  for (n, i, j) in [(0, 0, 0), (1, 0, 0), (2, 0, 1), (9, 3, 8), (65536, 0, 65535), (65537, 65535, 65536), (140000, 70000, 139999)] do
+    if h : n * 8 < USize.size then
+      for fundo in [none, some (0.0 / 0.0), some 0.0, some (-0.0)] do
+        for a in difs do
+          for b in difs do
+            let f : Fin n → Option Float32 := fun k => if k.val == i then a else if k.val == j then b else fundo
+            let c : Column .float32 n := Column.ofFn n f h
+            -- as linhas do fundo são iguais entre si: basta a primeira de cada trecho
+            let vs : List (Option Float32) := ((List.finRange n).filter fun k => k.val ≤ 1 || k.val == i || k.val == i + 1 || k.val == j || k.val == j + 1).map f
+            let bits : Option Float32 → Option UInt32 := Option.map Float32.toBits
+            let d : DataFrame [("x", .float32)] := ⟨n, .cons "x" c .nil, h⟩
+            let x : Expr [("x", .float32)] .float32 := col "x"
+            let as : Aggs [("x", .float32)] [("a", .float32), ("b", .float32)] := .cons "a" x.min (.cons "b" x.max .nil)
+            for T in [1, 4] do
+              let r := (d.agg as T).toRows
+              confere p s!"min e max de float32 no frame n={n} T={T} {fundo} {a} {b}" (r.length == 1 && r.all fun l =>
+                bits l.1 == bits (minVals (t := .float32) vs) && bits l.2.1 == bits (maxVals (t := .float32) vs))
+
 /-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
 passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
 def testaPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
@@ -1325,6 +1347,7 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
   testaNaN p
+  testaMelhor32 p
   testaExprs p
   for nulos in [true, false] do
     for n in [0, 1, 2, 9, 64, 301] do testaRola p n nulos [0, 1, 2, 3, 7, 8, 63, 100, n, n + 5]
