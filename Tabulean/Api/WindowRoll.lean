@@ -1,11 +1,13 @@
 import Tabulean.Api.WindowScan
 import Tabulean.Compute.RollBest
+import Tabulean.Compute.RollSum
 
 /-! # Janelas rolantes: `rolling_sum`, `rolling_mean`, `rolling_min`, `rolling_max`
 
 Cada linha recebe a conta sobre os valores não nulos das últimas `w` linhas da sua partição (`rollList`). O kernel liga cada
 linha à anterior da mesma partição (`prevs`) e anda `w` passos para trás; as linhas são independentes, e rodam em blocos.
-Sem `over`, o maior e o menor saem em tempo linear, seja qual for a janela (`bestOne`, com `Compute/RollBest.lean`). -/
+Sem `over`, o maior, o menor e a soma de inteiros saem em tempo linear, seja qual for a janela (`Compute/RollBest.lean`); a soma e a
+média de `Float` continuam a somar a janela toda, oito janelas por vez (`Compute/RollSum.lean`). -/
 
 namespace Tabulean
 
@@ -432,7 +434,7 @@ structure RollRep (t : DType) (α : Type) [Word α] where
   let dU := oU - w1
   { data := R.ofBuf (Roll.bestWin len (fun k => Roll.rowAt nU hn (R.val c.data) ok e (k + dU)) (fun k => Roll.rowAt nU hn (R.val c.data) ok e (k + oU)) g g' e w1
       (Nat.lt_of_le_of_lt (Nat.mul_le_mul (show len ≤ n by omega) R.width) h))
-    valid := Roll.valid c.valid w1 m q len nU hn h hq hw }
+    valid := Roll.valid c.valid false w1 m q len nU hn h hq hw }
 
 theorem get_bestBlk {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : α) {better : t.Val → t.Val → Bool} (L : RollLaw better (R.dec e))
     (hg : ∀ a b, R.dec (g a b) = RollLaw.best better (R.dec a) (R.dec b))
@@ -447,7 +449,7 @@ theorem get_bestBlk {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : 
   have hc : ∀ i, c.get i = if ok i then some (R.dec (R.val c.data i)) else none := fun i => by rw [hok, R.dec_val, Column.get_eq_validAt]
   rw [rollList_item _ c.get w m (8 * q) j.val ⟨8 * q + j.val, by omega⟩ rfl, ← hwe]
   have hv : vget (bestBlk R g g' e c ok m nU w1 hn hw h q len hq).valid j = _ :=
-    Roll.vget_valid c.get c.valid (fun i => by rw [Column.get_eq_vget]; cases vget c.valid i <;> rfl) w1 m q len nU hn h hq hw h32 j
+    Roll.vget_valid c.get c.valid false (fun i => by rw [Column.get_eq_vget]; cases vget c.valid i <;> rfl) w1 m q len nU hn h hq hw h32 j
   have hd : t.load (bestBlk R g g' e c ok m nU w1 hn hw h q len hq).data j = _ := (R.load_mk _ j).trans
     (Roll.get_bestWin R.dec _ _ g g' e L hg hg' w1 _ (by omega) (fun p => (Roll.item c.get (8 * q) (w1.toNat + 1) p).getD (R.dec e)) ?hb ?hf j)
   case hb =>
@@ -470,42 +472,314 @@ theorem get_bestBlk {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : 
     · simp [h0, h1, Nat.not_lt.mpr h1]
     · simp [h0, h1, Nat.lt_of_not_le h1]
 
+/-- Uma janela rolante do frame todo, em blocos. O bloco recebe a validade de cada linha, `n`, `min w n - 1` e o trecho. É um macro, e não
+uma função, para o compilador gerar um laço para cada conta: passado como argumento, o bloco seria chamado pela closure a cada linha. -/
+local macro "janelaInteira% " n:term:max c:term:max w:term:max T:term:max blk:term:max : term => `(
+  if hw : 0 < $w ∧ 0 < $n ∧ $n + 1 < 2 ^ 32 ∧ $n * 16 < USize.size then
+    have hn : (USize.ofNat $n).toNat = $n := toNat_ofNat_lt (by omega)
+    have hw1 : (USize.ofNat (min $w $n - 1)).toNat + 1 ≤ $n := by rw [toNat_ofNat_lt (by omega)]; omega
+    let nU := USize.ofNat $n
+    let w1 := USize.ofNat (min $w $n - 1)
+    match Column.valid $c with
+    | none => some (Column.blocks (fun q len hq => $blk (fun _ => true) nU w1 hn hw1 q len hq) $T fun _ => $blk (fun _ => true) nU w1 hn hw1 0 $n (by omega))
+    | some v => some (Column.blocks (fun q len hq => $blk (Bitmap.get v) nU w1 hn hw1 q len hq) $T fun _ => $blk (Bitmap.get v) nU w1 hn hw1 0 $n (by omega))
+  else none)
+
+/-- A mesma conta, como função, para o enunciado. -/
+def oneOf {u : DType} {n : Nat} (c : Column t n) (w : Nat) (blk : (Fin n → Bool) → (nU w1 : USize) → nU.toNat = n → w1.toNat + 1 ≤ n →
+    (q len : Nat) → 8 * q + len ≤ n → Column u len) (T : Nat) : Option (Column u n) := janelaInteira% n c w T blk
+
+theorem get_oneOf {u : DType} {n : Nat} (c : Column t n) (w : Nat) (blk) (T : Nat) (h : n * 8 < USize.size) (F : Nat → Option u.Val)
+    (hb : ∀ ok : Fin n → Bool, (∀ i, ok i = c.validAt i) → 0 < w → 0 < n → n + 1 < 2 ^ 32 → n * 16 < USize.size → ∀ nU w1 hn hw1, w1.toNat = min w n - 1 →
+      ∀ q len hq j, (blk ok nU w1 hn hw1 q len hq).get j = F (8 * q + j.val)) (out : Column u n) (ho : oneOf c w blk T = some out) (i : Fin n) :
+    out.get i = F i.val := by
+  unfold oneOf at ho
+  split at ho
+  case isFalse => cases ho
+  rename_i hw
+  have key : ∀ ok : Fin n → Bool, (∀ i, ok i = c.validAt i) → ∀ hn' hw1' h0,
+      (Column.blocks (blk ok (USize.ofNat n) (USize.ofNat (min w n - 1)) hn' hw1') T
+        fun _ => blk ok (USize.ofNat n) (USize.ofNat (min w n - 1)) hn' hw1' 0 n h0).get i = F i.val := by
+    intro ok hok hn' hw1' h0
+    have B := hb ok hok hw.1 hw.2.1 hw.2.2.1 hw.2.2.2 _ _ hn' hw1' (toNat_ofNat_lt (by omega))
+    rw [Column.get_blocks h _ T _ (fun q len hq j => by rw [B q len hq j, B 0 n h0]; simp), B 0 n h0]
+    simp
+  simp only at ho
+  split at ho <;> cases ho <;> rename_i hc
+  · exact key _ (fun i => by unfold Column.validAt; rw [hc]) _ _ _
+  · exact key _ (fun i => by unfold Column.validAt; rw [hc]) _ _ _
+
+/-- Um bloco de resultados: o valor é `some?` da contagem, e as janelas são as da especificação. -/
+theorem get_rollBlk {u : DType} {n : Nat} (agg : List t.Val → Option u.Val) (c : Column t n) (z : Bool) (w m : Nat) (hn0 : 0 < n) (hw0 : 0 < w)
+    (h32 : n + 1 < 2 ^ 32) (nU w1 : USize) (hn : nU.toNat = n) (hw1 : w1.toNat = min w n - 1) (hw : w1.toNat + 1 ≤ n) (h : n * 8 < USize.size)
+    (q len : Nat) (hq : 8 * q + len ≤ n) (j : Fin len) (d : u.Store len)
+    (hd : ∀ vs, vs = ((List.range' (j.val + 1) (w1.toNat + 1)).map (Roll.item c.get (8 * q) (w1.toNat + 1))).filterMap id →
+      agg vs.reverse = if z || vs.length != 0 then some (u.load d j) else none) :
+    ({ data := d, valid := Roll.valid c.valid z w1 m q len nU hn h hq hw } : Column u len).get j =
+      ((rollList agg w m ((List.finRange n).map c.get))[8 * q + j.val]?).join := by
+  have hj := j.isLt
+  have hwe : w1.toNat + 1 = min w n := by omega
+  rw [rollList_item _ c.get w m (8 * q) j.val ⟨8 * q + j.val, by omega⟩ rfl, ← hwe]
+  have hv := Roll.vget_valid c.get c.valid z (fun i => by rw [Column.get_eq_vget]; cases vget c.valid i <;> rfl) w1 m q len nU hn h hq hw h32 j
+  rw [Column.get_eq_vget, hv]
+  simp only
+  rw [hd _ rfl]
+  generalize (((List.range' (j.val + 1) (w1.toNat + 1)).map (Roll.item c.get (8 * q) (w1.toNat + 1))).filterMap id).length = l
+  by_cases h1 : m ≤ l
+  · cases z || l != 0 <;> simp [h1, Nat.not_lt.mpr h1]
+  · simp [h1, Nat.lt_of_not_le h1]
+
 /-- O maior ou o menor de cada janela do frame todo. Com janela maior que um bloco, uma tarefa só: cada bloco relê a janela que o antecede. -/
 @[inline] def bestOne {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : α) (w m : Nat) (c : Column t n) (h : n * 8 < USize.size) (T : Nat) : Option (Column t n) :=
-  if hw : 0 < w ∧ 0 < n ∧ n + 1 < 2 ^ 32 then
-    have hn : (USize.ofNat n).toNat = n := toNat_ofNat_lt (by omega)
-    have hw1 : (USize.ofNat (min w n - 1)).toNat + 1 ≤ n := by rw [toNat_ofNat_lt (by omega)]; omega
-    let nU := USize.ofNat n
-    let w1 := USize.ofNat (min w n - 1)
-    let T := if blockSize < w then 1 else tasks n T
-    match c.valid with
-    | none => some (Column.blocks (bestBlk R g g' e c (fun _ => true) m nU w1 hn hw1 h) T fun _ => bestBlk R g g' e c (fun _ => true) m nU w1 hn hw1 h 0 n (by omega))
-    | some v => some (Column.blocks (bestBlk R g g' e c v.get m nU w1 hn hw1 h) T fun _ => bestBlk R g g' e c v.get m nU w1 hn hw1 h 0 n (by omega))
-  else none
+  janelaInteira% n c w (if blockSize < w then 1 else tasks n T) (fun ok nU w1 hn hw q len hq => bestBlk R g g' e c ok m nU w1 hn hw h q len hq)
 
 theorem get_bestOne {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : α) {better : t.Val → t.Val → Bool} (L : RollLaw better (R.dec e))
     (hg : ∀ a b, R.dec (g a b) = RollLaw.best better (R.dec a) (R.dec b))
     (hg' : ∀ a b, R.dec (g' a b) = RollLaw.best better (R.dec a) (R.dec b)) (w m : Nat) (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (out : Column t n)
     (ho : bestOne R g g' e w m c h T = some out) (i : Fin n) :
-    out.get i = ((rollList (rollBest better) w m ((List.finRange n).map c.get))[i.val]?).join := by
-  unfold bestOne at ho
-  split at ho
-  case isFalse => cases ho
-  rename_i hw
-  have hn : (USize.ofNat n).toNat = n := toNat_ofNat_lt (by omega)
-  have hw1 : (USize.ofNat (min w n - 1)).toNat = min w n - 1 := toNat_ofNat_lt (by omega)
-  have key : ∀ ok : Fin n → Bool, (∀ i, ok i = c.validAt i) → ∀ T hn' hw1' h0,
-      (Column.blocks (bestBlk R g g' e c ok m (USize.ofNat n) (USize.ofNat (min w n - 1)) hn' hw1' h) T
-        fun _ => bestBlk R g g' e c ok m (USize.ofNat n) (USize.ofNat (min w n - 1)) hn' hw1' h 0 n h0).get i =
-      ((rollList (rollBest better) w m ((List.finRange n).map c.get))[i.val]?).join := by
-    intro ok hok T hn' hw1' h0
-    have B := get_bestBlk R g g' e L hg hg' c ok hok w m hw.1 hw.2.1 hw.2.2 (USize.ofNat n) _ hn' hw1 hw1' h
-    rw [Column.get_blocks h _ T _ (fun q len hq j => by rw [B q len hq j, B 0 n h0]; simp), B 0 n h0]
-    simp
-  simp only at ho
-  split at ho <;> cases ho <;> rename_i hc
-  · exact key _ (fun i => by unfold Column.validAt; rw [hc]) _ _ _ _
-  · exact key _ (fun i => by unfold Column.validAt; rw [hc]) _ _ _ _
+    out.get i = ((rollList (rollBest better) w m ((List.finRange n).map c.get))[i.val]?).join :=
+  get_oneOf c w _ _ h (fun i => ((rollList (rollBest better) w m ((List.finRange n).map c.get))[i]?).join)
+    (fun ok hok h1 h2 h3 _ nU w1 hn hw hw1 q len hq j => get_bestBlk R g g' e L hg hg' c ok hok w m h1 h2 h3 nU w1 hn hw1 hw h q len hq j) out ho i
+
+/-! ### Somas de inteiros, por somas acumuladas -/
+
+@[inline] def RollRep.int64 : RollRep .int64 UInt64 := ⟨UInt64.toInt64, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl 8⟩
+@[inline] def RollRep.int32 : RollRep .int32 UInt32 := ⟨UInt32.toInt32, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 4 ≤ 8)⟩
+@[inline] def RollRep.float64 : RollRep .float64 UInt64 := ⟨Float.ofBits, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl 8⟩
+@[inline] def RollRep.float32 : RollRep .float32 UInt32 := ⟨Float32.ofBits, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 4 ≤ 8)⟩
+
+/-- A soma em palavras faz a soma do tipo, e dá para desfazer. -/
+structure SumLaw [NumT t] (R : RollRep t α) (add sub : α → α → α) (z : α) : Prop where
+  assoc : ∀ a b c, add (add a b) c = add a (add b c)
+  comm : ∀ a b, add a b = add b a
+  zero : ∀ a, add a z = a
+  sub : ∀ a b, sub (add a b) a = b
+  dec_add : ∀ a b, R.dec (add a b) = NumT.add (R.dec a) (R.dec b)
+  dec_zero : R.dec z = NumT.zero
+
+@[inline] def sumBlk {n : Nat} (R : RollRep t α) (add sub : α → α → α) (z : α) (c : Column t n) (ok : Fin n → Bool) (m : Nat) (h16 : n * 16 < USize.size)
+    (nU w1 : USize) (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) : Column t len :=
+  let dU := USize.ofNat (8 * q) - w1
+  let cs := Roll.sums (len + (w1.toNat + 1)) add z (fun k => Roll.rowAt nU hn (R.val c.data) ok z (k + dU))
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ R.width) (by omega))
+  { data := R.ofBuf (Buf.ofFnIx len (fun k hk => sub (cs.getOff (w1.toNat + 1) (USize.ofNat (w1.toNat + 1)) rfl k (by omega)) (cs.getOff 0 (USize.ofNat 0) rfl k (by omega)))
+      (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ R.width) (by omega)))
+    valid := Roll.valid c.valid true w1 m q len nU hn (by omega) hq hw }
+
+theorem rollSum_dec [NumT t] (R : RollRep t α) {add sub : α → α → α} {z : α} (L : SumLaw R add sub z) (l : List (Option α)) :
+    some (R.dec ((l.map (·.getD z)).foldl add z)) = rollSum (((l.map (·.map R.dec)).filterMap id).reverse) := by
+  have e1 : ∀ (l : List (Option α)) (s : α), (l.map (·.getD z)).foldl add s = (l.filterMap id).foldl add s := by
+    intro l
+    induction l with
+    | nil => intro s; rfl
+    | cons o l ih =>
+      intro s
+      cases o with
+      | none => rw [List.map_cons, List.foldl_cons, Option.getD_none, L.zero, ih]; rfl
+      | some x => rw [List.map_cons, List.foldl_cons, Option.getD_some, ih]; rfl
+  have e2 : ∀ (l : List α) (s : α), R.dec (l.foldl add s) = (l.map R.dec).foldl NumT.add (R.dec s) := by
+    intro l
+    induction l with
+    | nil => intro s; rfl
+    | cons x l ih => intro s; rw [List.foldl_cons, ih, L.dec_add]; rfl
+  have e3 : ((l.map (·.map R.dec)).filterMap id) = (l.filterMap id).map R.dec := by
+    induction l with
+    | nil => rfl
+    | cons o l ih => cases o <;> simp_all
+  have e4 : ∀ l : List α, l.reverse.foldl add z = l.foldl add z := fun l =>
+    (List.reverse_perm l).foldl_eq' (fun x _ y _ s => by rw [L.assoc, L.comm x y, ← L.assoc]) z
+  unfold rollSum
+  rw [e3, ← List.map_reverse, ← L.dec_zero, ← e2, e4, e1]
+
+theorem get_sumBlk [NumT t] {n : Nat} (R : RollRep t α) {add sub : α → α → α} {z : α} (L : SumLaw R add sub z) (c : Column t n) (ok : Fin n → Bool)
+    (hok : ∀ i, ok i = c.validAt i) (w m : Nat) (hw0 : 0 < w) (hn0 : 0 < n) (h32 : n + 1 < 2 ^ 32) (h16 : n * 16 < USize.size) (nU w1 : USize)
+    (hn : nU.toNat = n) (hw1 : w1.toNat = min w n - 1) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) (j : Fin len) :
+    (sumBlk R add sub z c ok m h16 nU w1 hn hw q len hq).get j = ((rollList rollSum w m ((List.finRange n).map c.get))[8 * q + j.val]?).join := by
+  have hj := j.isLt
+  have hlo : (USize.ofNat (8 * q)).toNat = 8 * q := toNat_ofNat_lt (by omega)
+  refine get_rollBlk _ c true w m hn0 hw0 h32 nU w1 hn hw1 hw (by omega) q len hq j _ fun vs hvs => ?_
+  subst hvs
+  let c' : Fin n → Option α := fun i => if ok i then some (R.val c.data i) else none
+  have hc : ∀ i, c.get i = (c' i).map R.dec := fun i => by
+    show _ = (if ok i then some (R.val c.data i) else none).map R.dec
+    rw [hok, Column.get_eq_validAt]; cases c.validAt i <;> simp [R.dec_val]
+  have hit : Roll.item c.get (8 * q) (w1.toNat + 1) = (·.map R.dec) ∘ Roll.item c' (8 * q) (w1.toNat + 1) := by
+    funext p; unfold Roll.item; simp only [Function.comp]; split
+    · exact hc _
+    · rfl
+  rw [hit, ← List.map_map, ← rollSum_dec R L]
+  simp only [Bool.true_or, ite_true]
+  rw [R.load_mk, Buf.ofFnIx_eq _ _ (fun k : Fin len => sub ((Roll.sums (len + (w1.toNat + 1)) add z (fun k => Roll.rowAt nU hn (R.val c.data) ok z (k + (USize.ofNat (8 * q) - w1)))
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ R.width) (by omega))).get ⟨k.val + (w1.toNat + 1), by omega⟩) ((Roll.sums (len + (w1.toNat + 1)) add z (fun k => Roll.rowAt nU hn (R.val c.data) ok z (k + (USize.ofNat (8 * q) - w1)))
+    (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ R.width) (by omega))).get ⟨k.val, by omega⟩))
+    (fun k hk => by rw [Buf.getOff_eq, Buf.getOff_eq]; simp only [Nat.add_comm (w1.toNat + 1), Nat.zero_add]), Buf.get_ofFn]
+  have hY : ∀ k : USize, k.toNat < len + (w1.toNat + 1) → Roll.rowAt nU hn (R.val c.data) ok z (k + (USize.ofNat (8 * q) - w1)) =
+      (fun p => (Roll.item c' (8 * q) (w1.toNat + 1) p).getD z) (k.toNat + 1) := by
+    intro k hk
+    obtain ⟨b1, b2⟩ := Roll.back_toNat (n := n) k (USize.ofNat (8 * q)) w1 (by rw [hlo]; omega) (by omega) (by omega)
+    rw [hlo] at b1 b2
+    exact Roll.rowAt_eq nU hn _ ok z id _ c' (fun _ => rfl) (8 * q) (w1.toNat + 1) (k.toNat + 1) b1 b2
+  simp only [Roll.get_sums add z _ _ (fun p => (Roll.item c' (8 * q) (w1.toNat + 1) p).getD z) hY]
+  rw [Roll.sums_sub add sub z L.assoc L.zero (fun a => by rw [L.comm, L.zero]) L.sub, List.map_map]; rfl
+
+theorem RollRep.sumI64 : SumLaw RollRep.int64 (· + ·) (· - ·) 0 :=
+  ⟨UInt64.add_assoc, UInt64.add_comm, UInt64.add_zero, fun a b => by rw [UInt64.add_comm, UInt64.add_sub_cancel], fun _ _ => rfl, rfl⟩
+theorem RollRep.sumI32 : SumLaw RollRep.int32 (· + ·) (· - ·) 0 :=
+  ⟨UInt32.add_assoc, UInt32.add_comm, UInt32.add_zero, fun a b => by rw [UInt32.add_comm, UInt32.add_sub_cancel], fun _ _ => rfl, rfl⟩
+
+/-- O kernel da soma de inteiros. -/
+@[inline] def rollSumK [NumT t] (R : RollRep t α) (add sub : α → α → α) (z : α) (L : SumLaw R add sub z) {A : Type} (K : RollAgg (rollSum (t := t)) A) (w m : Nat) :
+    WinKern (t := t) (u := t) (fun vs => rollList rollSum w m (vs.map (·.1))) where
+  run c p h T := rollRun K w m (c ()) p h T
+  ok c p h T out e i := rollRun_ok K w m (c ()) p h T out e i
+  one {n} c h T := if h16 : n * 16 < USize.size then
+      let c := c ()
+      janelaInteira% n c w (if blockSize < w then 1 else tasks n T) (fun ok nU w1 hn hw q len hq => sumBlk R add sub z c ok m h16 nU w1 hn hw q len hq) else none
+  oneOk {n} c h T out ho i := by
+    split at ho
+    case isFalse => cases ho
+    rename_i h16
+    rw [get_oneOf (c ()) w _ _ h (fun i => ((rollList rollSum w m ((List.finRange n).map (c ()).get))[i]?).join)
+      (fun ok hok h1 h2 h3 _ nU w1 hn hw hw1 q len hq j => get_sumBlk R L (c ()) ok hok w m h1 h2 h3 h16 nU w1 hn hw1 hw q len hq j) out ho i, List.map_map]; rfl
+
+/-! ### Soma e média de `Float`, oito janelas por vez -/
+
+/-- A soma da janela de cada linha. -/
+@[inline] def fsums {n : Nat} (c : Column .float64 n) (ok : Fin n → Bool)
+    (h16 : n * 16 < USize.size) (nU w1 : USize) (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) : Buf UInt64 len :=
+  let dU := USize.ofNat (8 * q) - w1
+  Roll.winSums len (w1.toNat + 1) (fun k => Float.ofBits (Roll.rowAt nU hn (RollRep.float64.val c.data) ok 0x8000000000000000 (k + dU))) (w1 + 1)
+    (by rw [usize_toNat_add_lt _ _ (by rw [Roll.one_toNat]; omega), Roll.one_toNat]) (by omega)
+
+theorem get_fsums {n : Nat} (c : Column .float64 n) (ok : Fin n → Bool) (hok : ∀ i, ok i = c.validAt i) (h16 : n * 16 < USize.size) (nU w1 : USize)
+    (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) (j : Fin len) :
+    Float.ofBits ((fsums c ok h16 nU w1 hn hw q len hq).get j) =
+      (((List.range' (j.val + 1) (w1.toNat + 1)).map (Roll.item c.get (8 * q) (w1.toNat + 1))).filterMap id).reverse.foldl (fun a x : Float => a + x) (0 : Float) := by
+  have hj := j.isLt
+  have hlo : (USize.ofNat (8 * q)).toNat = 8 * q := toNat_ofNat_lt (by omega)
+  have hc : ∀ i, c.get i = if ok i then some (RollRep.float64.dec (RollRep.float64.val c.data i)) else none := fun i => by
+    rw [hok, RollRep.float64.dec_val, Column.get_eq_validAt]
+  unfold fsums
+  simp only
+  rw [Roll.get_winSums _ _ _ _ (fun p => (Roll.item c.get (8 * q) (w1.toNat + 1) p).getD (Float.ofBits 0x8000000000000000)) (fun k hk => by
+    obtain ⟨b1, b2⟩ := Roll.back_toNat (n := n) k (USize.ofNat (8 * q)) w1 (by rw [hlo]; omega) (by omega) (by omega)
+    rw [hlo] at b1 b2
+    exact Roll.rowAt_eq nU hn _ ok _ Float.ofBits _ c.get hc (8 * q) (w1.toNat + 1) (k.toNat + 1) b1 b2) j, Float.ofBits_toBits]
+  unfold Roll.back
+  rw [show (fun p => (Roll.item c.get (8 * q) (w1.toNat + 1) p).getD (Float.ofBits 0x8000000000000000)) = (·.getD (Float.ofBits 0x8000000000000000)) ∘ Roll.item c.get (8 * q) (w1.toNat + 1) from rfl,
+    ← List.map_map]
+  exact (Roll.foldl_getD_negZero _ _).trans (by rw [List.map_reverse, List.filterMap_reverse])
+
+@[inline] def fsumBlk {n : Nat} (c : Column .float64 n) (ok : Fin n → Bool) (m : Nat)
+    (h16 : n * 16 < USize.size) (nU w1 : USize) (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) : Column .float64 len :=
+  { data := fsums c ok h16 nU w1 hn hw q len hq
+    valid := Roll.valid c.valid true w1 m q len nU hn (by omega) hq hw }
+
+theorem get_fsumBlk {n : Nat} (c : Column .float64 n) (ok : Fin n → Bool)
+    (hok : ∀ i, ok i = c.validAt i) (w m : Nat) (hw0 : 0 < w) (hn0 : 0 < n) (h32 : n + 1 < 2 ^ 32) (h16 : n * 16 < USize.size) (nU w1 : USize)
+    (hn : nU.toNat = n) (hw1 : w1.toNat = min w n - 1) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) (j : Fin len) :
+    (fsumBlk c ok m h16 nU w1 hn hw q len hq).get j = ((rollList (rollSum (t := .float64)) w m ((List.finRange n).map c.get))[8 * q + j.val]?).join := by
+  refine get_rollBlk (t := .float64) (u := .float64) _ c true w m hn0 hw0 h32 nU w1 hn hw1 hw (by omega) q len hq j _ fun vs hvs => ?_
+  subst hvs
+  exact congrArg some (get_fsums c ok hok h16 nU w1 hn hw q len hq j).symm
+
+/-- A soma dividida pela contagem, que quase sempre é `w`. -/
+@[inline] def divCount {len : Nat} (w : Nat) (s : Buf UInt64 len) (x : (k : USize) → k.toNat < len → Nat) : Buf UInt64 len :=
+  let wF := w.toFloat
+  let wU := USize.ofNat 0
+  Buf.ofFnIx len (fun k hk =>
+    let x := x k hk
+    (Float.ofBits (s.getOff 0 wU rfl k (by omega)) / (if x = w then wF else x.toFloat)).toBits) (s.size_eq ▸ s.lt_usize)
+
+theorem get_divCount {len : Nat} (w : Nat) (s : Buf UInt64 len) (x : (k : USize) → k.toNat < len → Nat) (X : Nat → Nat) (hx : ∀ k hk, x k hk = X k.toNat) (j : Fin len) :
+    Float.ofBits ((divCount w s x).get j) = Float.ofBits (s.get j) / (X j.val).toFloat := by
+  unfold divCount
+  simp only
+  rw [Buf.ofFnIx_eq _ _ (fun j : Fin len => (Float.ofBits (s.get j) / (X j.val).toFloat).toBits) (fun k hk => by
+    rw [Buf.getOff_eq, hx]; simp only [Nat.zero_add]; split <;> simp_all), Buf.get_ofFn, Float.ofBits_toBits]
+
+/-- As médias: a contagem só depende da posição sem nulos, e vem das contagens acumuladas com eles. -/
+@[inline] def meanData {n : Nat} (v : Option (Bitmap n)) (nU w1 : USize) (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (h : n * 8 < USize.size) (q len : Nat)
+    (hq : 8 * q + len ≤ n) (s : Buf UInt64 len) : Buf UInt64 len :=
+  match v with
+  | none => divCount (w1.toNat + 1) s (fun k _ => min (w1.toNat + 1) (8 * q + k.toNat + 1))
+  | some v =>
+    let cs := Roll.counts v w1 q len nU hn h hq hw
+    divCount (w1.toNat + 1) s (fun k hk => (cs.get ⟨k.toNat + (w1.toNat + 1), by omega⟩ - cs.get ⟨k.toNat, by omega⟩).toNat)
+
+theorem get_meanData {n : Nat} (c : Column .float64 n) (nU w1 : USize) (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (h : n * 8 < USize.size) (h32 : n + 1 < 2 ^ 32) (q len : Nat)
+    (hq : 8 * q + len ≤ n) (s : Buf UInt64 len) (j : Fin len) :
+    Float.ofBits ((meanData c.valid nU w1 hn hw h q len hq s).get j) = Float.ofBits (s.get j) /
+      (((List.range' (j.val + 1) (w1.toNat + 1)).map (Roll.item c.get (8 * q) (w1.toNat + 1))).filterMap id).length.toFloat := by
+  have hc : ∀ i, (c.get i).isSome = vget c.valid i := fun i => by rw [Column.get_eq_vget]; cases vget c.valid i <;> rfl
+  unfold meanData
+  revert hc
+  generalize c.valid = v
+  intro hc
+  cases v with
+  | none =>
+    simp only
+    rw [get_divCount _ _ _ (fun k => min (w1.toNat + 1) (8 * q + k + 1)) (fun _ _ => rfl), ← Roll.count_dense c.get (fun i => by rw [hc]; rfl) _ q len hq j]
+  | some v =>
+    simp only
+    rw [get_divCount _ _ _ (fun k => (((List.range' (k + 1) (w1.toNat + 1)).map (Roll.item c.get (8 * q) (w1.toNat + 1))).filterMap id).length)
+      (fun k hk => Roll.counts_sub c.get v hc w1 q len nU hn h hq hw h32 ⟨k.toNat, hk⟩ _ _)]
+
+@[inline] def meanBlk {n : Nat} (c : Column .float64 n) (ok : Fin n → Bool) (m : Nat)
+    (h16 : n * 16 < USize.size) (nU w1 : USize) (hn : nU.toNat = n) (hw : w1.toNat + 1 ≤ n) (q len : Nat) (hq : 8 * q + len ≤ n) : Column .float64 len :=
+  { data := meanData c.valid nU w1 hn hw (by omega) q len hq (fsums c ok h16 nU w1 hn hw q len hq)
+    valid := Roll.valid c.valid false w1 m q len nU hn (by omega) hq hw }
+
+theorem get_meanBlk {n : Nat} (c : Column .float64 n) (ok : Fin n → Bool) (hok : ∀ i, ok i = c.validAt i) (w m : Nat) (hw0 : 0 < w) (hn0 : 0 < n)
+    (h32 : n + 1 < 2 ^ 32) (h16 : n * 16 < USize.size) (nU w1 : USize) (hn : nU.toNat = n) (hw1 : w1.toNat = min w n - 1) (hw : w1.toNat + 1 ≤ n)
+    (q len : Nat) (hq : 8 * q + len ≤ n) (j : Fin len) :
+    (meanBlk c ok m h16 nU w1 hn hw q len hq).get j =
+      ((rollList (α := Float) (β := Float) rollMean w m ((List.finRange n).map c.get))[8 * q + j.val]?).join := by
+  refine get_rollBlk (t := .float64) (u := .float64) _ c false w m hn0 hw0 h32 nU w1 hn hw1 hw (by omega) q len hq j _ fun vs hvs => ?_
+  have e := (get_meanData c nU w1 hn hw (by omega) h32 q len hq (fsums c ok h16 nU w1 hn hw q len hq) j).trans
+    (by rw [get_fsums c ok hok h16 nU w1 hn hw q len hq j])
+  rw [← hvs] at e
+  show _ = if (false || vs.length != 0) = true then some (Float.ofBits (Buf.get _ j)) else none
+  rw [e]
+  unfold rollMean
+  rw [List.length_reverse]
+  cases vs <;> simp
+
+@[inline] def rollFSum (w m : Nat) {A : Type} (K : RollAgg (rollSum (t := .float64)) A) : WinKern (t := .float64) (u := .float64) (fun vs => rollList rollSum w m (vs.map (·.1))) where
+  run c p h T := rollRun K w m (c ()) p h T
+  ok c p h T out e i := rollRun_ok K w m (c ()) p h T out e i
+  one {n} c h T := if h16 : n * 16 < USize.size then
+      let c := c ()
+      janelaInteira% n c w (tasks n T) (fun ok nU w1 hn hw q len hq => fsumBlk c ok m h16 nU w1 hn hw q len hq) else none
+  oneOk {n} c h T out ho i := by
+    split at ho
+    case isFalse => cases ho
+    rename_i h16
+    rw [get_oneOf (c ()) w _ _ h (fun i => ((rollList rollSum w m ((List.finRange n).map (c ()).get))[i]?).join)
+      (fun ok hok h1 h2 h3 _ nU w1 hn hw hw1 q len hq j => get_fsumBlk (c ()) ok hok w m h1 h2 h3 h16 nU w1 hn hw1 hw q len hq j) out ho i, List.map_map]; rfl
+
+@[inline] def meanOne {n : Nat} (c : Column .float64 n) (w m : Nat) (h : n * 8 < USize.size) (h16 : n * 16 < USize.size) (T : Nat) : Option (Column .float64 n) :=
+  janelaInteira% n c w (tasks n T) (fun ok nU w1 hn hw q len hq => meanBlk c ok m h16 nU w1 hn hw q len hq)
+
+theorem get_meanOne {n : Nat} (c : Column .float64 n) (w m : Nat) (h : n * 8 < USize.size) (h16 : n * 16 < USize.size) (T : Nat) (out : Column .float64 n)
+    (ho : meanOne c w m h h16 T = some out) (i : Fin n) :
+    out.get i = ((rollList (α := Float) (β := Float) rollMean w m ((List.finRange n).map c.get))[i.val]?).join := by
+  have ho' : oneOf c w (fun ok nU w1 hn hw q len hq => meanBlk c ok m h16 nU w1 hn hw q len hq) (tasks n T) = some out := by
+    rw [← ho]; unfold oneOf meanOne; rfl
+  exact get_oneOf c w _ _ h (fun i => ((rollList (α := Float) (β := Float) rollMean w m ((List.finRange n).map c.get))[i]?).join)
+    (fun ok hok h1 h2 h3 _ nU w1 hn hw hw1 q len hq j => get_meanBlk c ok hok w m h1 h2 h3 h16 nU w1 hn hw1 hw q len hq j) out ho' i
+
+@[inline] def rollFMean (w m : Nat) {A : Type} (K : RollAgg (α := DType.Val .float64) (β := DType.Val .float64) rollMean A) : WinKern (t := .float64) (u := .float64) (fun vs => rollList (α := Float) (β := Float) rollMean w m (vs.map (·.1))) where
+  run c p h T := rollRun (t := .float64) (u := .float64) K w m (c ()) p h T
+  ok c p h T out e i := rollRun_ok (t := .float64) (u := .float64) K w m (c ()) p h T out e i
+  one {n} c h T := if h16 : n * 16 < USize.size then meanOne (c ()) w m h h16 T else none
+  oneOk {n} c h T out ho i := by
+    split at ho
+    case isFalse => cases ho
+    rename_i h16
+    have e : (((List.finRange n).map fun r => ((c ()).get r, r.val)).map (·.1)) = (List.finRange n).map (c ()).get := by rw [List.map_map]; rfl
+    show _ = ((rollList (α := Float) (β := Float) rollMean w m (((List.finRange n).map fun r => ((c ()).get r, r.val)).map (·.1)))[i.val]?).join
+    rw [get_meanOne (c ()) w m h h16 T out ho i, ← e]
 
 /-- O kernel do maior ou do menor: com partições, anda para trás; no frame todo, `bestOne`. -/
 @[inline] def rollBestK (R : RollRep t α) (g g' : α → α → α) (e : α) (ini : t.Val) {better : t.Val → t.Val → Bool} (L : RollLaw better (R.dec e))
@@ -517,11 +791,6 @@ theorem get_bestOne {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : 
   one c h T := bestOne R g g' e w m (c ()) h T
   oneOk {n} c h T out ho i := by
     rw [get_bestOne R g g' e L hg hg' w m (c ()) h T out ho i, List.map_map]; rfl
-
-@[inline] def RollRep.int64 : RollRep .int64 UInt64 := ⟨UInt64.toInt64, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl 8⟩
-@[inline] def RollRep.int32 : RollRep .int32 UInt32 := ⟨UInt32.toInt32, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 4 ≤ 8)⟩
-@[inline] def RollRep.float64 : RollRep .float64 UInt64 := ⟨Float.ofBits, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl 8⟩
-@[inline] def RollRep.float32 : RollRep .float32 UInt32 := ⟨Float32.ofBits, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 4 ≤ 8)⟩
 
 /-- O melhor de duas palavras. -/
 @[inline] def bestW {V : Type} (dec : α → V) (better : V → V → Bool) (a b : α) : α := if better (dec b) (dec a) then a else b
@@ -600,17 +869,20 @@ theorem RollLaw.minI32 : RollLaw (OrdT.rollMin (t := .int32)) (UInt32.toInt32 0x
 /-! Um laço por tipo. Ficam fora das instâncias porque o compilador não especializa o código delas. -/
 
 def RollK.mean (w m : Nat) : WinKern (t := .float64) (u := .float64) (fun vs => rollList (α := Float) (β := Float) rollMean w m (vs.map (·.1))) :=
-  .roll (t := .float64) (u := .float64) .mean w m
+  .rollFMean w m .mean
 
 /-- Os kernels de cada tipo. -/
 class RollSumT (t : DType) [NumT t] where
   sumK (w m : Nat) : WinKern (t := t) (u := t) (fun vs => rollList rollSum w m (vs.map (·.1)))
 
-def RollK.sumKInt64 (w m : Nat) : WinKern (t := .int64) (u := .int64) (fun vs => rollList rollSum w m (vs.map (·.1))) := .roll (.sum (t := .int64) Int64 (fun a x => a + x) 0 id rfl fun _ _ => rfl) w m
+def RollK.sumKInt64 (w m : Nat) : WinKern (t := .int64) (u := .int64) (fun vs => rollList rollSum w m (vs.map (·.1))) :=
+  .rollSumK .int64 (· + ·) (· - ·) 0 WinKern.RollRep.sumI64 (.sum (t := .int64) Int64 (fun a x => a + x) 0 id rfl fun _ _ => rfl) w m
 instance : RollSumT .int64 := ⟨RollK.sumKInt64⟩
-def RollK.sumKInt32 (w m : Nat) : WinKern (t := .int32) (u := .int32) (fun vs => rollList rollSum w m (vs.map (·.1))) := .roll (.sum (t := .int32) Int32 (fun a x => a + x) 0 id rfl fun _ _ => rfl) w m
+def RollK.sumKInt32 (w m : Nat) : WinKern (t := .int32) (u := .int32) (fun vs => rollList rollSum w m (vs.map (·.1))) :=
+  .rollSumK .int32 (· + ·) (· - ·) 0 WinKern.RollRep.sumI32 (.sum (t := .int32) Int32 (fun a x => a + x) 0 id rfl fun _ _ => rfl) w m
 instance : RollSumT .int32 := ⟨RollK.sumKInt32⟩
-def RollK.sumKFloat64 (w m : Nat) : WinKern (t := .float64) (u := .float64) (fun vs => rollList rollSum w m (vs.map (·.1))) := .roll (.sum (t := .float64) Float (fun a x => a + x) 0 id rfl fun _ _ => rfl) w m
+def RollK.sumKFloat64 (w m : Nat) : WinKern (t := .float64) (u := .float64) (fun vs => rollList rollSum w m (vs.map (·.1))) :=
+  .rollFSum w m (.sum (t := .float64) Float (fun a x => a + x) 0 id rfl fun _ _ => rfl)
 instance : RollSumT .float64 := ⟨RollK.sumKFloat64⟩
 
 class RollBestT (t : DType) [OrdT t] where
