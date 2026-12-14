@@ -143,7 +143,7 @@ def leRows (ks : List (SortKey σ)) (r s : Row σ) : Bool := cmpRows ks r s != .
 
 /-! ### A ordem das linhas é total
 
-`cmpVals` é uma comparação orientada e transitiva para toda chave, por causa das leis de `OrdT`;
+`cmpVals` é uma comparação orientada e transitiva para toda chave, por causa das leis de `DType.ordLt`;
 a ordem lexicográfica herda as duas propriedades. -/
 
 instance (k : SortKey σ) : Std.OrientedCmp k.cmpVals where
