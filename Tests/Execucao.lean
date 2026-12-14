@@ -121,6 +121,37 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
     confere p s!"pares T=1 e T=5 {nome}" (a.1 == b.1 && a.2 == b.2)
 
+/-- `semiJoin` e `antiJoin` de texto, que comparam bytes, contra a definição: tamanhos 0 a 40, iguais ou com um byte trocado, e buffers em que
+o trecho de uma linha corta um caractere ao meio (`corte`) ou não é UTF-8 (`sujo`). -/
+def testaSemiTexto (p : IO.Ref Placar) : IO Unit := do
+  let base := fun len => (List.range len).map fun i => Char.ofNat (97 + i % 23)
+  let textos := ((List.range 41).flatMap fun len =>
+    String.ofList (base len) :: [0, 3, 7, 8, 15, 16, 31, len - 1].map fun k => String.ofList ((base len).set k 'Z')).toArray
+  let monta := fun (n : Nat) (passo : Nat) (corte sujo nulos : Bool) (h : n * 8 < USize.size) =>
+    let s : StrBuf n := StrBuf.build n (fun i => textos[(i.val * passo) % textos.size]?.getD "") h
+    let par := (String.ofList (List.replicate (s.data.size / 2 + 1) 'é')).toByteArray
+    let dados := if corte then par else if sujo then (List.range s.data.size).foldl (fun (b : ByteArray) i => if i % 50 == 0 then b.set! i 0xF0 else b) s.data
+      else s.data
+    let c : Column .utf8 n := ⟨(⟨s.offsets, dados, none⟩ : StrBuf n), if nulos then some (Bitmap.ofFn n (fun i => i.val % 7 != 2) h) else none⟩
+    (⟨n, .cons "s" c (.cons "v" (coluna .int64 n n 1 false h) .nil), h⟩ : DataFrame [("s", .utf8), ("v", .int64)])
+  for (nl, nr) in [(textos.size, 150), (1500, 40), (300, 0), (0, 3), (66000, 5)] do
+    if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+      for (ce, se) in [(false, false), (true, false), (false, true)] do
+        for (cd, sd) in [(false, false), (true, false), (false, true)] do
+          for nulos in [false, true] do
+            let l := monta nl 1 ce se nulos h.1
+            let r := monta nr 5 cd sd nulos h.2
+            let ls := l.toRows
+            let rs := r.toRows
+            let nome := s!"texto {nl}x{nr} corte={ce},{cd} sujo={se},{sd} nulos={nulos}"
+            let com := ls.map fun x => rs.any (JoinCols.rel "s" true x)
+            let sem := ls.map fun x => rs.any (JoinCols.rel "s" false x)
+            let so := fun (m : List Bool) (b : Bool) => ((ls.zip m).filter (·.2 == b)).map (·.1)
+            confere p s!"semiJoin nullsEqual {nome}" (tudoIgual (l.semiJoin r "s" (nullsEqual := true)).toRows (so com true))
+            confere p s!"antiJoin nullsEqual {nome}" (tudoIgual (l.antiJoin r "s" (nullsEqual := true)).toRows (so com false))
+            confere p s!"semiJoin {nome}" (tudoIgual (l.semiJoin r "s").toRows (so sem true))
+            confere p s!"antiJoin {nome}" (tudoIgual (l.antiJoin r "s").toRows (so sem false))
+
 abbrev Esq2 (t : DType) : Schema := [("k", t), ("i", .int64), ("s", .utf8), ("j", .int32), ("v", .int64)]
 abbrev Dir2 (t : DType) : Schema := [("w", .float64), ("s", .utf8), ("k", t), ("i", .int64), ("j", .int32)]
 
@@ -1346,6 +1377,7 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m true
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
+  testaSemiTexto p
   testaNaN p
   testaMelhor32 p
   testaExprs p
