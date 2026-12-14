@@ -1,5 +1,6 @@
 import Tabulean.Api.Expr
 import Tabulean.Compute.Par
+import Tabulean.Compute.SortText
 
 /-! # `sort` por radix, com o resultado conferido
 
@@ -361,9 +362,10 @@ decreasing_by
     have h : i < nU := by assumption
     rw [usize_toNat_succ i nU h]; have := USize.lt_iff_toNat_lt.mp h; omega
 
-/-- Um passo do sort por várias chaves: ordena `prev` (ou a ordem original) por uma chave, estável. -/
+/-- Um passo do sort por várias chaves: ordena `prev` (ou a ordem original) por uma chave, estável.
+`post nv idx` ainda pode reordenar as `nv` linhas não nulas (chaves de texto). -/
 @[specialize] def stepKey {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (descending nullsLast : Bool)
-    (prev : Option ByteArray) : ByteArray :=
+    (prev : Option ByteArray) (post : Nat → ByteArray → ByteArray := fun _ idx => idx) : ByteArray :=
   let nU := USize.ofNat n
   let flip : UInt64 := if descending then 0xFFFFFFFFFFFFFFFF else 0
   let (keys, idx, nulls, nv, nn) := match prev with
@@ -371,13 +373,14 @@ decreasing_by
     | some p => buildVia key valid (fun i => rd32 p i) flip 0 nU (zeros64 n) (zeros32 n) (zeros32 n) 0 0
   let (mn, mx) := minMax keys 0 nv 0xFFFFFFFFFFFFFFFF 0
   let sorted := if nv ≤ 1 || mn == mx then idx else passes 6 keys idx (zeros64 n) (zeros32 n) nv mn (mx - mn) 0
+  let sorted := post nv.toNat sorted
   if nn == 0 then sorted
   else if nullsLast then argsort.appendNulls sorted nulls 0 nn nv
   else argsort.appendNulls nulls sorted 0 nv nn
 
 end Radix
 
-/-- Ordena por uma chave a partir da ordem `prev`. `none` nos textos, que não têm chave de 64 bits. -/
+/-- Ordena por uma chave a partir da ordem `prev`. `none` num texto fora do layout Arrow (`StrBuf.boxed`). -/
 def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) : Option ByteArray :=
   let d := k.descending
   let l := k.nullsLast
@@ -393,7 +396,13 @@ def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) : Option By
   | .float64, s, some v => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun i => v.get i) d l prev)
   | .float32, s, none => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun _ => true) d l prev)
   | .float32, s, some v => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun i => v.get i) d l prev)
-  | .utf8, _, _ => none
+  | .utf8, s, v =>
+    if s.boxed.isSome then none else
+      let offs := s.offsets.bytes
+      let post := fun nv idx => Radix.textOrder offs s.data d nv idx
+      match v with
+      | none => some (Radix.stepKey (n := n) (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun _ => true) d l prev post)
+      | some v => some (Radix.stepKey (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun i => v.get i) d l prev post)
 
 /-- Permutação que ordena pelas chaves, da última para a primeira; `none` se não houver caminho rápido. -/
 def sortPerm {n : Nat} (ks : List (SortCol n)) : Option ByteArray :=

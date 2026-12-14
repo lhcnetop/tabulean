@@ -244,9 +244,9 @@ theorem toRows_sortMerge (df : DataFrame σ) (ks : List (SortKey σ)) :
   intro i _ j _
   simp only [SortKey.leRows, SortKey.lexCmp_cols]
 
-/-- `sort`: ordenação estável por várias chaves. Chaves de largura fixa vão por radix sort, com a
-permutação conferida (`Api/SortFast.lean`); com uma chave de texto, por merge sort. `threads` é o número
-de tarefas; o resultado não depende dele (`toRows_sort`). -/
+/-- `sort`: ordenação estável por várias chaves, com radix sort e a permutação conferida
+(`Api/SortFast.lean`). Se a conferência falhar, por exemplo em texto com bytes fora de UTF-8, usa o merge
+sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
   let cs := ks.map fun k => k.col df
   let T := if df.nrows < 65536 then 1 else threads

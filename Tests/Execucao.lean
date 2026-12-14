@@ -300,7 +300,30 @@ def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
           let rapido := match sortPerm cs with
             | some perm => checkPerm cs perm 4
             | none => false
-          confere p s!"sort pelo radix {nome}" (rapido == (t != .utf8))
+          confere p s!"sort pelo radix {nome}" rapido
+
+/-- Textos que diferem só no comprimento, em zeros no fim ou depois do 8º byte, e bytes fora de UTF-8.
+Nesses últimos a ordem é a do texto decodificado, e o `sort` pode recorrer ao merge sort. -/
+def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let letras := #['a', '\x00', 'b', 'é', '😀', '\x7f']
+    let texto (i : Nat) : String :=
+      String.ofList ((List.range (mistura i 27 3)).map fun k => if k < mistura i 20 5 then 'a' else letras[mistura (i * 31 + k) 6 9]!)
+    let c : Column .utf8 n := Column.ofFn n (fun i => if mistura i.val 7 1 == 0 then none else some (texto i.val)) h
+    let sb : StrBuf n := c.data
+    let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
+    let ruim : Column .utf8 n := ⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩
+    for (nome, c, exige) in [("válido", c, true), ("inválido", ruim, false)] do
+      let d : DataFrame [("k", .utf8), ("v", .int64)] := ⟨n, .cons "k" c (.cons "v" (coluna .int64 n 3 1 false h) .nil), h⟩
+      let ls := d.toRows
+      let k : Expr [("k", .utf8), ("v", .int64)] .utf8 := col "k"
+      let v : Expr [("k", .utf8), ("v", .int64)] .int64 := col "v"
+      for ks in [[DataFrame.asc k], [DataFrame.desc k true], [DataFrame.asc v, DataFrame.desc k], [DataFrame.asc k true, DataFrame.desc v]] do
+        let ref := ls.mergeSort (DataFrame.SortKey.leRows ks)
+        for T in [1, 4] do confere p s!"sort texto {nome} n={n} T={T}" (tudoIgual (d.sort ks T).toRows ref)
+        if exige then
+          let cs := ks.map fun k => k.col d
+          confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
 
 /-- A conferência recusa permutações erradas: fora de ordem, instável, com repetição e fora de faixa. -/
 def testaConferencia (p : IO.Ref Placar) : IO Unit := do
@@ -318,6 +341,7 @@ def testes : IO UInt32 := do
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
+  for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do
       testaSort p .bool n m nulos
@@ -326,7 +350,7 @@ def testes : IO UInt32 := do
       testaSort p .float64 n m nulos
       testaSort p .float32 n m nulos
       testaSort p .timestamp n m nulos
-      if n < 70000 then testaSort p .utf8 n m nulos
+      testaSort p .utf8 n m nulos
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaChaves p t n m true
@@ -438,9 +462,9 @@ def benchOrdem (n : Nat) : IO Unit := do
     let e : DataFrame [("f", .float64), ("i", .int64), ("g", .int64)] :=
       ⟨n, .cons "f" (coluna .float64 n n 5 true h) (.cons "i" (coluna .int64 n n 3 false h) (.cons "g" (coluna .int64 n 265 9 false h) .nil)), h⟩
     mede s!"sort g, f desc {nome}" none (fun T _ => e.sort [DataFrame.asc (col "g" : Expr _ .int64), DataFrame.desc (col "f" : Expr _ .float64)] T)
-    if n ≤ 1000000 then
-      let u : DataFrame [("s", .utf8), ("i", .int64)] := ⟨n, .cons "s" (coluna .utf8 n (n / 4) 5 true h) (.cons "i" (coluna .int64 n n 3 false h) .nil), h⟩
-      mede s!"sort s {nome}" none (fun T _ => u.sort [DataFrame.asc (col "s" : Expr _ .utf8)] T)
+    for m in [265, n / 4] do
+      let u : DataFrame [("s", .utf8), ("i", .int64)] := ⟨n, .cons "s" (coluna .utf8 n m 5 true h) (.cons "i" (coluna .int64 n n 3 false h) .nil), h⟩
+      mede s!"sort s ({m} textos) {nome}" none (fun T _ => u.sort [DataFrame.asc (col "s" : Expr _ .utf8)] T)
 
 def bench (n : Nat) : IO Unit := do
   for t in [DType.int64, .utf8] do

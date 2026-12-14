@@ -111,7 +111,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - `groupBy` uses the parallel kernel only with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other aggregations use single-threaded hash grouping, several times slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
-- `sort` with a text key is a single-threaded merge sort, many times slower than with the other types. With the other types, only the check and the copy of the columns run in parallel.
+- In `sort`, only the check and the copy of the columns run in parallel. Copying a text column takes most of the time.
 - Window expressions are single-threaded and not optimized.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.

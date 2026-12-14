@@ -321,9 +321,23 @@ os contadores de referência são atômicos e disputados.
 | `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
 | `int64` | 1181 | 38 | 23 | 26 | 6 |
 | `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
-| `utf8` (ainda merge sort) | 2554 | 2532 | 2562 | 161 | 19 |
+| `utf8` (250 mil textos, com nulos) | 2596 | 457 | 367 | 161 | 19 |
 
 Só a conferência e a cópia das colunas são paralelas; o radix é em série.
+
+**Texto** (`Compute/SortText.lean`). A ordem de `String` é a dos bytes UTF-8, então cada 8 bytes viram uma
+chave de 64 bits. As linhas são postas em ordem de comprimento e o radix vai do último pedaço para o
+primeiro, só com as linhas que chegam a ele. Com bytes fora de UTF-8 a ordem pode ser outra: a conferência
+recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos, em ms:
+
+| parte | tempo |
+|---|---:|
+| permutação, em série | 29 a 34 |
+| conferência, 1 tarefa | 117 a 192 |
+| conferência, 16 tarefas | 16 a 23 |
+| cópia do frame (uma coluna de texto e uma `int64`), em série | 295 a 315 |
+
+Falta a cópia de texto: `StrBuf.build` monta uma `String` por linha, duas vezes.
 
 ## `group_by` com várias chaves e com texto
 
