@@ -32,6 +32,7 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | `Tabulean/Api/Schema.lean` | Schemas de saída calculados por instâncias: `Upsert1`/`Upsert` (with_columns), `Rename`, `DropCol(s)`, `Project` (select por nomes, chaves), `SAppend`. |
 | `Tabulean/Api/Verbs.lean` | `select`, `withColumns`, `filterE`, `slice`/`head'`/`tail`, `sort` multi-chave, `rename`, `drop(Many)`, `selectCols`, `shape`, `eval`. |
 | `Tabulean/Api/Agg.lean` | `AggExpr` (sum, mean, std, min, max, count, null_count, n_unique, first, last, `len`), `Aggs`, `groupList`, `GroupBy.agg`, `DataFrame.agg`, `unique`, `valueCounts`, `nullCounts`, `describe`/`describeStats`. |
+| `Tabulean/Api/JoinKeys.lean` | `JoinOn` e `DropOn`: as chaves de um join, `"id"` ou `["a", "b"]`, com a execução de cada caso e sua prova. |
 | `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
 | `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
 | `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |
@@ -121,7 +122,7 @@ Você quis dizer "fare"?
 - `length_joinRows_left` e, no frame, `nrows_join_left`: left join com chave única à direita preserva o número de linhas.
 - `length_joinRows_inner_le`.
 - `mem_joinRows_inner`: toda linha vem de um par com chaves iguais e não nulas.
-- `toRows_join`.
+- `toRows_joinOn` (qualquer `on`) e `toRows_join` (uma chave).
 - `keyUnique_iff_count` + `Decidable (KeyUnique …)`.
 
 **Lazy:**
@@ -159,7 +160,7 @@ Cada contrato é um teorema `toRows_*` ou `get_*`. Um kernel rápido entra subst
 | `DataFrame.filterE` | `filterE_eq_filter` → `toRows_filter` | mesmo kernel de `filterIdx`/`filterMask` deles |
 | `DataFrame.sort` | `toRows_sort` | radix/argsort estável multi-chave |
 | `GroupBy.agg` | `toRows_agg` | group-by por hash (grupos na ordem da 1ª ocorrência, ou provar que a ordem não importa para a propriedade em questão) |
-| `DataFrame.join` | `toRows_join` | hash join |
+| `DataFrame.join` | `toRows_joinOn`, `toRows_join` | hash join |
 | `DataFrame.unique`, `valueCounts` | `toRows_unique` | hash |
 | `DataFrame.ofRows` | `toRows_ofRows` | (só para referência; kernels devem construir colunas direto) |
 
@@ -186,7 +187,7 @@ Tempos das versões de referência em 1M linhas (`api-tests --bench`, nesta máq
 
 As interfaces das operações que faltam (assinatura, teorema e estado) estão em [docs/interfaces.md](docs/interfaces.md).
 
-- `join` só com uma chave; não há right/outer/cross. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
+- No `join`, as chaves têm o mesmo nome nos dois lados; não há right/full/cross. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
 - Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
 - Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
 - Lazy: faltam filtro através de `sort`/`group_by`/`join` e paralelismo.

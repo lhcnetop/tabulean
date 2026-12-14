@@ -120,7 +120,6 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 
 | polars | O que faz | Como fazer hoje, ou o que pesa na decisão |
 |---|---|---|
-| `df.join(on=[a, b])` | junção por várias chaves | só uma chave; o `group_by` já aceita várias |
 | `df.join(how="full")`, `how="cross"` | junção externa completa e produto | só `inner`, `left`, `semi` e `anti` |
 | `.median()`, `.quantile(q)` | mediana e quantil, no `agg` | o padrão da interpolação é `"nearest"` em `quantile`, mas `median` usa a média dos dois do meio |
 | `.var()` | variância | `std` no `agg`, e o quadrado depois |

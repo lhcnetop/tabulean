@@ -107,6 +107,47 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
     confere p s!"pares T=1 e T=5 {nome}" (a.1 == b.1 && a.2 == b.2)
 
+abbrev Esq2 (t : DType) : Schema := [("k", t), ("i", .int64), ("s", .utf8), ("j", .int32), ("v", .int64)]
+abbrev Dir2 (t : DType) : Schema := [("w", .float64), ("s", .utf8), ("k", t), ("i", .int64), ("j", .int32)]
+
+/-- Join por várias chaves contra a definição: duas e três sem texto (laços próprios), e com texto. -/
+def testaJoinVarias (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l : DataFrame (Esq2 t) := ⟨nl, .cons "k" (coluna t nl m 11 nulosL h.1) (.cons "i" (coluna .int64 nl 6 3 nulosL h.1)
+      (.cons "s" (coluna .utf8 nl 6 2 nulosL h.1) (.cons "j" (coluna .int32 nl 3 4 false h.1)
+      (.cons "v" (coluna .int64 nl nl 1 false h.1) .nil)))), h.1⟩
+    let r : DataFrame (Dir2 t) := ⟨nr, .cons "w" (coluna .float64 nr 20 5 true h.2) (.cons "s" (coluna .utf8 nr 6 8 nulosR h.2)
+      (.cons "k" (coluna t nr m 5 nulosR h.2) (.cons "i" (coluna .int64 nr 6 9 false h.2)
+      (.cons "j" (coluna .int32 nr 3 1 nulosR h.2) .nil)))), h.2⟩
+    let ls := l.toRows
+    let rs := r.toRows
+    let um {K : Type} (nm : String) (on : K) [J : JoinOn (Esq2 t) (Dir2 t) on] : IO Unit := do
+      let nome := s!"{nm} {nomeTipo t} {nl}x{nr} m={m} nulos={nulosL},{nulosR}"
+      let ms := ls.map fun x => rs.filter (J.rel x)
+      let idx := ((List.range nl).zip ms)
+      for T in [1, 5] do
+        let a := J.inner l.cols r.cols h.1 h.2 T
+        let b := J.left l.cols r.cols h.1 h.2 T
+        -- a linha da esquerda em cada par, e o valor da linha da direita
+        confere p s!"inner {nome} T={T}" (a.1.toList.map (·.val) == idx.flatMap (fun (i, m) => m.map fun _ => i) &&
+          tudoIgual (a.2.toList.map r.row) ms.flatten)
+        confere p s!"left {nome} T={T}" (b.1.toList.map (·.val) == idx.flatMap (fun (i, m) => if m.isEmpty then [i] else m.map fun _ => i) &&
+          tudoIgual (b.2.toList.map fun q => if hq : q < nr then r.row ⟨q, hq⟩ else Row.nulls _) (ms.flatMap fun m => if m.isEmpty then [Row.nulls _] else m))
+        let com := (idx.filter fun x => !x.2.isEmpty).map (·.1)
+        let sem := (idx.filter fun x => x.2.isEmpty).map (·.1)
+        confere p s!"semi {nome} T={T}" ((J.idx l.cols r.cols true h.1 h.2 T).toList.map (·.val) == com)
+        confere p s!"anti {nome} T={T}" ((J.idx l.cols r.cols false h.1 h.2 T).toList.map (·.val) == sem)
+    um "k,i" ["k", "i"]
+    um "j,i,k" ["j", "i", "k"]
+    um "k,s" ["k", "s"]
+    um "s,j,k,i" ["s", "j", "k", "i"]
+    um "[k]" ["k"]
+    for how in [JoinHow.inner, .left] do
+      confere p s!"join k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinT r ["k", "i"] how 5).toRows (l.joinListOn r ["k", "i"] how))
+      confere p s!"join k,s {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinT r ["k", "s"] how 5).toRows (l.joinListOn r ["k", "s"] how))
+    confere p s!"semiJoin k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.semiJoin r ["k", "i"]).toRows
+      (ls.filter fun x => rs.any (JoinOn.rel ["k", "i"] x)))
+
 /-! ## unique e value_counts -/
 
 /-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
@@ -556,8 +597,12 @@ def testes : IO UInt32 := do
     for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
       testaJoin p t nl nr m true true
       testaJoin p t nl nr m false false
+      testaJoinVarias p t nl nr m true true
+      testaJoinVarias p t nl nr m false false
+      testaJoinVarias p t nl nr m false true
     -- acima do limite de paralelismo e com vários blocos
     testaJoin p t 70000 12 40 true false
+    testaJoinVarias p t 70000 12 4 true false
   let s ← p.get
   IO.println s!"casos={s.casos} falhas={s.falhas}"
   return if s.falhas == 0 then 0 else 1
