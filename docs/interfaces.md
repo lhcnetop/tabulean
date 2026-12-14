@@ -124,5 +124,10 @@ Aprovadas pelo usuário em 13/dez/2026:
 11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
 
 ## Limites conhecidos
+Escolhida sem consulta, em 14/dez/2026:
+
+11. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
+
+## Pendências de decisão
 
 1. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.

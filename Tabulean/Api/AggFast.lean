@@ -194,13 +194,29 @@ theorem groupAggVal_spec (c : Column t n) (hn : KernelFits n) (v : Column .float
   · rename_i b hv
     exact groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.validAt, hv]) T g h
 
-theorem groupAggI64_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Column .int64 n) (T : Nat) (g : GroupAgg n)
-    (h : c.groupAggI64 op v T = some g) : GroupOf c op (fun i => (v.get i).map Int64.toUInt64) g :=
+theorem groupAggI64_spec (c : Column t n) (hn : KernelFits n) (op : Op) (m : UInt64) (v : Column .int64 n) (T : Nat)
+    (g : GroupAgg n) (h : c.groupAggI64 op m v T = some g) : GroupOf c op (fun i => (v.get i).map fun x => x.toUInt64 + m) g :=
   groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
 
-theorem groupAggI32_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Column .int32 n) (T : Nat) (g : GroupAgg n)
-    (h : c.groupAggI32 op v T = some g) : GroupOf c op (fun i => (v.get i).map fun x => x.toInt64.toUInt64) g :=
+theorem groupAggI32_spec (c : Column t n) (hn : KernelFits n) (op : Op) (m : UInt64) (v : Column .int32 n) (T : Nat)
+    (g : GroupAgg n) (h : c.groupAggI32 op m v T = some g) :
+    GroupOf c op (fun i => (v.get i).map fun x => x.toInt64.toUInt64 + m) g :=
   groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
+
+theorem groupAggBool_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Column .bool n) (T : Nat)
+    (g : GroupAgg n) (h : c.groupAggBool op v T = some g) : GroupOf c op (fun i => (v.get i).map Bool.toUInt64) g :=
+  groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
+
+theorem groupAggF64_spec (c : Column t n) (hn : KernelFits n) (mx : Bool) (v : Column .float64 n) (T : Nat)
+    (g : GroupAgg n) (h : c.groupAggF64 (.extF mx) v T = some g) :
+    GroupOf c (.extF mx) (fun i => (v.get i).map Float.toBits) g := by
+  -- o kernel lê os bits do buffer; um `NaN`, de qualquer carga, nunca é escolhido
+  refine (groupAggWith_of c hn _ _ _ (fun i => if v.validAt i then some (Buf.get v.data i) else none)
+    (fun i => rfl) T g h).congr fun i p j => ?_
+  rw [Column.get_eq_validAt]
+  cases v.validAt i with
+  | false => rfl
+  | true => exact extF_add_bits mx p _
 
 theorem groupAggValid_spec {u : DType} (c : Column t n) (hn : KernelFits n) (v : Column u n) (T : Nat) (g : GroupAgg n)
     (h : c.groupAggValid v.valid T = some g) : GroupOf c .count (fun i => (v.get i).map fun _ => 0) g := by
@@ -240,16 +256,30 @@ variable {σ : Schema} {k : DType}
 /-- Tabela do kernel para a coluna de valores `v`. -/
 def tabOf {n : Nat} (c : Column k n) : {t : DType} → KernIn t → Column t n → Nat → Option (GroupAgg n)
   | _, .sumF, v, T => c.groupAggVal v T
-  | _, .sum64, v, T => c.groupAggI64 .sumI v T
-  | _, .sum32, v, T => c.groupAggI32 .sumI v T
+  | _, .sum64, v, T => c.groupAggI64 .sumI 0 v T
+  | _, .sum32, v, T => c.groupAggI32 .sumI 0 v T
+  | _, .extB mx, v, T => c.groupAggBool (.extU mx) v T
+  | _, .ext32 mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 v T
+  | _, .ext64 mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 v T
+  | _, .extF mx, v, T => c.groupAggF64 (.extF mx) v T
   | _, .valid, v, T | _, .none, v, T => c.groupAggValid v.valid T
 
 theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (kd : KernIn t) (v : Column t n) (T : Nat)
     (g : GroupAgg n) (h : tabOf c kd v T = some g) : GroupOf c kd.op (fun i => (v.get i).map kd.enc) g := by
   cases kd with
   | sumF => exact groupAggVal_spec c hn v T g h
-  | sum64 => exact groupAggI64_spec c hn _ v T g h
-  | sum32 => exact groupAggI32_spec c hn _ v T g h
+  | sum64 =>
+    have h := groupAggI64_spec c hn _ 0 v T g h
+    simp only [UInt64.add_zero] at h
+    exact h
+  | sum32 =>
+    have h := groupAggI32_spec c hn _ 0 v T g h
+    simp only [UInt64.add_zero] at h
+    exact h
+  | extB mx => exact groupAggBool_spec c hn _ v T g h
+  | ext32 mx => exact groupAggI32_spec c hn _ _ v T g h
+  | ext64 mx => exact groupAggI64_spec c hn _ _ v T g h
+  | extF mx => exact groupAggF64_spec c hn mx v T g h
   | valid => exact groupAggValid_spec c hn v T g h
   | none => exact groupAggValid_spec c hn v T g h
 
