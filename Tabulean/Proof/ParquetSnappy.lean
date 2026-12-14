@@ -1,4 +1,4 @@
-import Tabulean.Proof.ParquetSnappyDecode
+import Tabulean.Proof.ParquetSnappyFast
 
 /-! # Snappy: o que o compressor grava
 
@@ -691,8 +691,10 @@ theorem decompress_compress {s src : ByteArray} {a : Nat} (h31 : s.size ≤ 2 ^ 
   generalize (venc 10 s.size).length = v at *
   have hm : min (a + e) src.size = a + e := by omega
   have hbig : ¬ s.size > 8 * (a + e - a) * 32 + 64 := by omega
+  have ha' : a + e ≤ src.size := by omega
   have hloop := loop_enc hs ha (by omega) (by omega) (e4.shift (g' := gb src) fun j _ h2 => hb j h2) (a + e - (a + v) + 1)
     (ByteArray.replicate s.size 0) (by omega) (Buf.size_replicate _ _) (fun i hi => by omega)
+  have hloop := (run_eq (n := s.size) (p := a + v) ha' (by omega)).trans hloop
   unfold decompress
   simp only [hm, hu, hbig, ↓reduceIte]
   cases x with

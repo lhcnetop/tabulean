@@ -23,34 +23,71 @@ where
   if len ≤ 16 && o + 16 ≤ osz then wru64 (wru64 out o (rdu64 src q)) (o + 8) (rdu64 src (q + 8))
   else src.copySlice q.toNat out o.toNat len.toNat false
 
+/-- Um passo do descompressor: lê um elemento em `p`, escreve a partir de `o` e continua com `k`. -/
+@[inline] def step (src : ByteArray) (stop osz : USize) (k : USize → USize → ByteArray → Except String ByteArray)
+    (p o : USize) (out : ByteArray) : Except String ByteArray :=
+  if p ≥ stop then (if o == osz then .ok out else .error "snappy: saída incompleta") else
+  let tag := gbu src p
+  let kind := tag &&& 3
+  if kind == 0 then
+    let l := (tag >>> 2).toUSize
+    let (len, q) := if l < 60 then (l + 1, p + 1)
+      else
+        -- a máscara é em 32 bits: com `nb = 4`, `1 <<< 32` em `USize` de 32 bits zeraria o tamanho
+        let nb := l - 59; let v := rdu32 src (p + 1)
+        ((if nb == 4 then v else v &&& ((1 <<< (8 * nb.toUInt32)) - 1)).toUSize + 1, p + 1 + nb)
+    if q > stop || len > stop - q || len > osz - o then .error "snappy: literal além do fim" else
+    k (q + len) (o + len) (lit src q out o len osz)
+  else
+    let len := if kind == 1 then ((tag >>> 2) &&& 7).toUSize + 4 else (tag >>> 2).toUSize + 1
+    let off := if kind == 1 then ((tag >>> 5).toUSize <<< 8) ||| (gbu src (p + 1)).toUSize
+               else if kind == 2 then (gbu src (p + 1)).toUSize ||| ((gbu src (p + 2)).toUSize <<< 8)
+               else (rdu32 src (p + 1)).toUSize
+    let q := if kind == 1 then p + 2 else if kind == 2 then p + 3 else p + 5
+    if q > stop then .error "snappy: cópia truncada"
+    else if off == 0 || off > o || len > osz - o then .error "snappy: cópia inválida" else
+    let out := if off ≥ 8 && len ≤ 16 && o + 16 ≤ osz then
+        let out := wru64 out o (rdu64 out (o - off))
+        wru64 out (o + 8) (rdu64 out (o + 8 - off))
+      else lzCopyU out o off len
+    k q (o + len) out
+
 def loop (src : ByteArray) (stop osz : USize) : Nat → USize → USize → ByteArray → Except String ByteArray
   | 0, _, _, _ => .error "snappy: combustível esgotado"
+  | fuel + 1, p, o, out => step src stop osz (fun p o out => loop src stop osz fuel p o out) p o out
+
+/-- O mesmo que `loop` (`loopF_eq`), com um caminho que trata de uma vez um literal curto e a cópia que vem depois, o
+caso comum em colunas de números. Se não há literal, ele vale zero bytes, e a cópia cobre as duas palavras escritas em
+`o`. As máscaras `m` e `m1` (tudo um ou zero) evitam desvios que o processador não consegue prever. -/
+def loopF (src : ByteArray) (stop osz : USize) : Nat → USize → USize → ByteArray → Except String ByteArray
+  | 0, _, _, _ => .error "snappy: combustível esgotado"
   | fuel + 1, p, o, out =>
-    if p ≥ stop then (if o == osz then .ok out else .error "snappy: saída incompleta") else
-    let tag := gbu src p
-    let kind := tag &&& 3
-    if kind == 0 then
-      let l := (tag >>> 2).toUSize
-      let (len, q) := if l < 60 then (l + 1, p + 1)
-        else
-          -- a máscara é em 32 bits: com `nb = 4`, `1 <<< 32` em `USize` de 32 bits zeraria o tamanho
-          let nb := l - 59; let v := rdu32 src (p + 1)
-          ((if nb == 4 then v else v &&& ((1 <<< (8 * nb.toUInt32)) - 1)).toUSize + 1, p + 1 + nb)
-      if q > stop || len > stop - q || len > osz - o then .error "snappy: literal além do fim" else
-      loop src stop osz fuel (q + len) (o + len) (lit src q out o len osz)
-    else
-      let len := if kind == 1 then ((tag >>> 2) &&& 7).toUSize + 4 else (tag >>> 2).toUSize + 1
-      let off := if kind == 1 then ((tag >>> 5).toUSize <<< 8) ||| (gbu src (p + 1)).toUSize
-                 else if kind == 2 then (gbu src (p + 1)).toUSize ||| ((gbu src (p + 2)).toUSize <<< 8)
-                 else (rdu32 src (p + 1)).toUSize
-      let q := if kind == 1 then p + 2 else if kind == 2 then p + 3 else p + 5
-      if q > stop then .error "snappy: cópia truncada"
-      else if off == 0 || off > o || len > osz - o then .error "snappy: cópia inválida" else
-      let out := if off ≥ 8 && len ≤ 16 && o + 16 ≤ osz then
-          let out := wru64 out o (rdu64 out (o - off))
-          wru64 out (o + 8) (rdu64 out (o + 8 - off))
-        else lzCopyU out o off len
-      loop src stop osz fuel q (o + len) out
+    let t := (gbu src p).toUSize
+    let m := (((t &&& 3) + 3) >>> 2) - 1                        -- `t` é literal?
+    let ln := ((t >>> 2) + 1) &&& m
+    let p1 := p + (((t >>> 2) + 2) &&& m)
+    let c := (gbu src p1).toUSize
+    let kd := c &&& 3
+    let m1 := kd - 2                                            -- cópia com deslocamento de 11 bits?
+    let a1 : USize := 63 ^^^ (m1 &&& 56)
+    let len : USize := ((c >>> 2) &&& a1) + 1 + (m1 &&& 3)
+    let a2 : USize := 255 ^^^ (m1 &&& 255)
+    let hi : USize := ((gbu src (p1 + 2)).toUSize &&& a2) ||| ((c >>> 5) &&& m1)
+    let off : USize := (hi <<< 8) ||| (gbu src (p1 + 1)).toUSize
+    let o1 := o + ln
+    if p < stop && stop - p ≥ 24 && o < osz && osz - o ≥ 48 && ln ≤ 16 && kd - 1 < 2 && len ≤ 16 && off ≥ 8 && off ≤ o1 then
+      let out := wru64 (wru64 out o (rdu64 src (p + 1))) (o + 8) (rdu64 src (p + 9))
+      let out := wru64 out o1 (rdu64 out (o1 - off))
+      let out := wru64 out (o1 + 8) (rdu64 out (o1 + 8 - off))
+      loopF src stop osz fuel (p1 + 1 + kd) (o1 + len) out
+    else step src stop osz (fun p o out => loopF src stop osz fuel p o out) p o out
+
+/-- `loopF`, se os tamanhos cabem com folga em `USize`; sempre cabem num arquivo de verdade. Dá o mesmo que `loop`
+(`run_eq`). -/
+def run (src : ByteArray) (stop n p : Nat) : Except String ByteArray :=
+  if src.size + 64 < USize.size ∧ n + 64 < USize.size then
+    loopF src stop.toUSize n.toUSize (stop - p + 1) p.toUSize 0 (ByteArray.replicate n 0)
+  else loop src stop.toUSize n.toUSize (stop - p + 1) p.toUSize 0 (ByteArray.replicate n 0)
 
 /-- Descomprime `src[start, stop)`; `expected` (se dado) deve bater com o preâmbulo. -/
 def decompress (src : ByteArray) (start stop : Nat) (expected : Option Nat := none) : Except String ByteArray := do
@@ -59,7 +96,7 @@ def decompress (src : ByteArray) (start stop : Nat) (expected : Option Nat := no
   if let some e := expected then
     if e != n then throw s!"snappy: tamanho declarado {n} ≠ esperado {e}"
   if n > 8 * (stop - start) * 32 + 64 then throw "snappy: tamanho declarado implausível"
-  loop src stop.toUSize n.toUSize (stop - p + 1) p.toUSize 0 (ByteArray.replicate n 0)
+  run src stop n p
 
 /-! ## Compressor (guloso, tabela de hash de 2^14 posições, offsets < 64 KiB)
 

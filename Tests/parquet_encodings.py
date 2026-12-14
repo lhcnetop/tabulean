@@ -47,7 +47,20 @@ def case_split(n, p):
     return pa.table(cols), "BYTE_STREAM_SPLIT"
 
 
-CASES = {"delta": case_delta, "bytes": case_split}
+def texts(n):
+    """Textos que repetem ou não o começo do anterior, vazios, longos e com caracteres de vários bytes."""
+    abc = "aé漢😀 z"
+    return {"vazio": [""] * n, "curto": [rng.choice(["a", "bc", "", "Olá"]) for _ in range(n)], "ordenado": [f"cliente/{i:09}" for i in range(n)],
+            "acento": ["é" * (i % 5) + "è" * (i % 3) for i in range(n)], "igual": ["o mesmo texto de sempre"] * n,
+            "longo": ["x" * rng.randrange(0, 300) + str(i) for i in range(n)],
+            "solto": ["".join(rng.choice(abc) for _ in range(rng.randrange(0, 20))) for _ in range(n)]}
+
+
+def case_text(enc):
+    return lambda n, p: (pa.table({k: pa.array(with_nulls(xs, p), pa.string()) for k, xs in texts(n).items()}), enc)
+
+
+CASES = {"delta": case_delta, "bytes": case_split, "tamanhos": case_text("DELTA_LENGTH_BYTE_ARRAY"), "prefixos": case_text("DELTA_BYTE_ARRAY")}
 
 
 def copy(src, out):
