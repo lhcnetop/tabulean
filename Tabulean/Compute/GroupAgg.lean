@@ -1,10 +1,11 @@
 import Tabulean.Compute.GroupBy
+import Tabulean.Compute.GroupOp
 
 /-! Group-by com agregação parcial (ideia do duckdb): agrupar e agregar numa passada, sem
 id de grupo por linha.
 
 Cada bloco de `blockSize` linhas monta uma tabela local pequena (chave → contagem, soma e
-contagem de não nulos de uma coluna `Float`). O endereçamento é direto se a faixa de chaves
+contagem de não nulos de uma coluna). O endereçamento é direto se a faixa de chaves
 do bloco for pequena (< 65536); senão é feito por hash. As tabelas locais são fundidas em
 ordem de bloco por `parCombine`. Consequências:
 
@@ -14,7 +15,8 @@ ordem de bloco por `parCombine`. Consequências:
 * nenhum passe serial sobre as `n` linhas: a faixa de chaves é calculada por bloco, e não há
   vetor de ids de grupo para concatenar. Era isso que impedia `groupIdx` de escalar.
 
-Layout de um grupo: 5 palavras de 64 bits `[chave, 1ª linha, linhas, Σ, não nulos]`.
+Layout de um grupo: 5 palavras de 64 bits `[chave, 1ª linha, linhas, s, c]`, com `(s, c)`
+o par de `Op` (`GroupOp.lean`): nas somas, a soma e os não nulos.
 O grupo da chave nula nunca entra na tabela hash: uma chave válida com os mesmos bits
 (`0`) forma outro grupo.
 
@@ -47,15 +49,15 @@ structure Tbl where
   wr64 (wr64 acc (ng * 5) k) (ng * 5 + 1) row
 
 /-- Acumula uma linha no grupo `g`. -/
-@[inline] def upd (acc : ByteArray) (g : USize) (hasV : Bool) (x : Float) : ByteArray :=
+@[inline] def upd (op : Op) (acc : ByteArray) (g : USize) (hasV : Bool) (x : UInt64) : ByteArray :=
   let b := g * 5
   let acc := wr64 acc (b + 2) (rd64 acc (b + 2) + 1)
   if hasV then
     -- ler tudo antes de escrever: um `rd64 acc` depois de um `wr64 acc` torna o buffer
     -- compartilhado e força uma cópia por linha (era 30× mais lento)
-    let s := Float.ofBits (rd64 acc (b + 3))
+    let s := rd64 acc (b + 3)
     let c := rd64 acc (b + 4)
-    wr64 (wr64 acc (b + 3) (s + x).toBits) (b + 4) (c + 1)
+    wr64 (wr64 acc (b + 3) (op.addS s c x)) (b + 4) (op.addC s c x)
   else acc
 
 /-- Slot da chave `k` ou o primeiro vazio (slots guardam `gid + 1`). -/
@@ -82,8 +84,8 @@ decreasing_by
              rw [usize_toNat_succ g ng h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
 /-- Linhas `[i, hi)` por hash. -/
-@[specialize] def aggHash {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
-    (vx : Fin n → Float) (i hi : USize) (hhi : hi.toNat ≤ n)
+@[specialize] def aggHash (op : Op) {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
+    (vx : Fin n → UInt64) (i hi : USize) (hhi : hi.toNat ≤ n)
     (slots : ByteArray) (mask : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool) : Tbl :=
   if h : i < hi then
     have hi' : i.toNat < n := Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi
@@ -93,29 +95,29 @@ decreasing_by
       let p := probe slots acc k ((mix k).toUSize &&& mask) mask (mask.toNat + 1)
       let s := rd32 slots p
       if s == 0 then
-        let acc := upd (newGroup acc ng k i.toUInt64) ng (vv fi) (vx fi)
+        let acc := upd op (newGroup acc ng k i.toUInt64) ng (vv fi) (vx fi)
         let slots := wr32 slots p (ng + 1).toUInt32
         let ng' := ng + 1
         if ng' * 2 > mask + 1 then
           let mask' := mask * 2 + 1
           let slots := rehash acc 0 ng' (if hasNull then nullG else ng') mask' (zeros32 (mask'.toNat + 1))
-          aggHash key valid vv vx (i + 1) hi hhi slots mask' acc ng' nullG hasNull
+          aggHash op key valid vv vx (i + 1) hi hhi slots mask' acc ng' nullG hasNull
         else
-          aggHash key valid vv vx (i + 1) hi hhi slots mask acc ng' nullG hasNull
+          aggHash op key valid vv vx (i + 1) hi hhi slots mask acc ng' nullG hasNull
       else
-        aggHash key valid vv vx (i + 1) hi hhi slots mask (upd acc (s.toUSize - 1) (vv fi) (vx fi)) ng nullG hasNull
+        aggHash op key valid vv vx (i + 1) hi hhi slots mask (upd op acc (s.toUSize - 1) (vv fi) (vx fi)) ng nullG hasNull
     else if hasNull then
-      aggHash key valid vv vx (i + 1) hi hhi slots mask (upd acc nullG (vv fi) (vx fi)) ng nullG hasNull
+      aggHash op key valid vv vx (i + 1) hi hhi slots mask (upd op acc nullG (vv fi) (vx fi)) ng nullG hasNull
     else
-      let acc := upd (newGroup acc ng 0 i.toUInt64) ng (vv fi) (vx fi)
-      aggHash key valid vv vx (i + 1) hi hhi slots mask acc (ng + 1) ng true
+      let acc := upd op (newGroup acc ng 0 i.toUInt64) ng (vv fi) (vx fi)
+      aggHash op key valid vv vx (i + 1) hi hhi slots mask acc (ng + 1) ng true
   else { acc, ng, nullG, hasNull }
 termination_by n - i.toNat
 decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
 /-- Linhas `[i, hi)` por endereçamento direto (`slot = k - mn`). -/
-@[specialize] def aggDirect {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
-    (vx : Fin n → Float) (mn : UInt64) (i hi : USize) (hhi : hi.toNat ≤ n)
+@[specialize] def aggDirect (op : Op) {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
+    (vx : Fin n → UInt64) (mn : UInt64) (i hi : USize) (hhi : hi.toNat ≤ n)
     (slots : ByteArray) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool) : Tbl :=
   if h : i < hi then
     have hi' : i.toNat < n := Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi
@@ -125,27 +127,27 @@ decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNa
       let p := (k - mn).toUSize
       let s := rd32 slots p
       if s == 0 then
-        let acc := upd (newGroup acc ng k i.toUInt64) ng (vv fi) (vx fi)
-        aggDirect key valid vv vx mn (i + 1) hi hhi (wr32 slots p (ng + 1).toUInt32) acc (ng + 1) nullG hasNull
+        let acc := upd op (newGroup acc ng k i.toUInt64) ng (vv fi) (vx fi)
+        aggDirect op key valid vv vx mn (i + 1) hi hhi (wr32 slots p (ng + 1).toUInt32) acc (ng + 1) nullG hasNull
       else
-        aggDirect key valid vv vx mn (i + 1) hi hhi slots (upd acc (s.toUSize - 1) (vv fi) (vx fi)) ng nullG hasNull
+        aggDirect op key valid vv vx mn (i + 1) hi hhi slots (upd op acc (s.toUSize - 1) (vv fi) (vx fi)) ng nullG hasNull
     else if hasNull then
-      aggDirect key valid vv vx mn (i + 1) hi hhi slots (upd acc nullG (vv fi) (vx fi)) ng nullG hasNull
+      aggDirect op key valid vv vx mn (i + 1) hi hhi slots (upd op acc nullG (vv fi) (vx fi)) ng nullG hasNull
     else
-      let acc := upd (newGroup acc ng 0 i.toUInt64) ng (vv fi) (vx fi)
-      aggDirect key valid vv vx mn (i + 1) hi hhi slots acc (ng + 1) ng true
+      let acc := upd op (newGroup acc ng 0 i.toUInt64) ng (vv fi) (vx fi)
+      aggDirect op key valid vv vx mn (i + 1) hi hhi slots acc (ng + 1) ng true
   else { acc, ng, nullG, hasNull }
 termination_by n - i.toNat
 decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
 /-- Um bloco: escolhe direto ou hash pela faixa de chaves do próprio bloco. -/
-@[specialize] def aggBlock {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
-    (vx : Fin n → Float) (lo hi : USize) (hhi : hi.toNat ≤ n) : Tbl :=
+@[specialize] def aggBlock (op : Op) {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
+    (vx : Fin n → UInt64) (lo hi : USize) (hhi : hi.toNat ≤ n) : Tbl :=
   let (mn, mx) := Hash.keyRange key valid lo hi hhi 0xFFFFFFFFFFFFFFFF 0
   if mn ≤ mx && mx - mn < 65536 then
-    aggDirect key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false
+    aggDirect op key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false
   else
-    aggHash key valid vv vx lo hi hhi (zeros32 1024) 1023 (zeros64 320) 0 0 false
+    aggHash op key valid vv vx lo hi hhi (zeros32 1024) 1023 (zeros64 320) 0 0 false
 
 /-- Estado global da fusão: tabela + índice hash. -/
 structure G where
@@ -156,35 +158,38 @@ structure G where
 def G.empty : G := { t := { acc := zeros64 320, ng := 0, nullG := 0, hasNull := false }, slots := zeros32 1024, mask := 1023 }
 
 /-- Soma os campos de agregação do grupo `src` de `L` no grupo `dst` de `acc`. -/
-@[inline] def addInto (acc L : ByteArray) (dst src : USize) : ByteArray :=
+@[inline] def addInto (op : Op) (acc L : ByteArray) (dst src : USize) : ByteArray :=
   let d := dst * 5
   let s := src * 5
   let acc := wr64 acc (d + 2) (rd64 acc (d + 2) + rd64 L (s + 2))
-  let acc := wr64 acc (d + 3) (Float.ofBits (rd64 acc (d + 3)) + Float.ofBits (rd64 L (s + 3))).toBits
-  wr64 acc (d + 4) (rd64 acc (d + 4) + rd64 L (s + 4))
+  let s1 := rd64 acc (d + 3)
+  let c1 := rd64 acc (d + 4)
+  let s2 := rd64 L (s + 3)
+  let c2 := rd64 L (s + 4)
+  wr64 (wr64 acc (d + 3) (op.mrgS s1 c1 s2 c2)) (d + 4) (op.mrgC s1 c1 s2 c2)
 
 /-- Grupos `[j, L.ng)` da tabela local `L` somados na global. -/
-def mergeGo (L : Tbl) (j : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool)
+def mergeGo (op : Op) (L : Tbl) (j : USize) (acc : ByteArray) (ng nullG : USize) (hasNull : Bool)
     (slots : ByteArray) (mask : USize) : G :=
   if j < L.ng then
     if L.hasNull && j == L.nullG then
-      if hasNull then mergeGo L (j + 1) (addInto acc L.acc nullG j) ng nullG hasNull slots mask
+      if hasNull then mergeGo op L (j + 1) (addInto op acc L.acc nullG j) ng nullG hasNull slots mask
       else
-        mergeGo L (j + 1) (addInto (newGroup acc ng 0 (rd64 L.acc (j * 5 + 1))) L.acc ng j) (ng + 1) ng true slots mask
+        mergeGo op L (j + 1) (addInto op (newGroup acc ng 0 (rd64 L.acc (j * 5 + 1))) L.acc ng j) (ng + 1) ng true slots mask
     else
       let k := rd64 L.acc (j * 5)
       let p := probe slots acc k ((mix k).toUSize &&& mask) mask (mask.toNat + 1)
       let s := rd32 slots p
       if s == 0 then
-        let acc := addInto (newGroup acc ng k (rd64 L.acc (j * 5 + 1))) L.acc ng j
+        let acc := addInto op (newGroup acc ng k (rd64 L.acc (j * 5 + 1))) L.acc ng j
         let slots := wr32 slots p (ng + 1).toUInt32
         let ng' := ng + 1
         if ng' * 2 > mask + 1 then
           let mask' := mask * 2 + 1
           let slots := rehash acc 0 ng' (if hasNull then nullG else ng') mask' (zeros32 (mask'.toNat + 1))
-          mergeGo L (j + 1) acc ng' nullG hasNull slots mask'
-        else mergeGo L (j + 1) acc ng' nullG hasNull slots mask
-      else mergeGo L (j + 1) (addInto acc L.acc (s.toUSize - 1) j) ng nullG hasNull slots mask
+          mergeGo op L (j + 1) acc ng' nullG hasNull slots mask'
+        else mergeGo op L (j + 1) acc ng' nullG hasNull slots mask
+      else mergeGo op L (j + 1) (addInto op acc L.acc (s.toUSize - 1) j) ng nullG hasNull slots mask
   else { t := { acc, ng, nullG, hasNull }, slots, mask }
 termination_by L.ng.toNat - j.toNat
 decreasing_by
@@ -192,9 +197,9 @@ decreasing_by
              rw [usize_toNat_succ j L.ng h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
 /-- Funde a tabela de um bloco na global (blocos em ordem ⇒ ordem de 1ª aparição). -/
-def merge (g : G) (L : Tbl) : G :=
+def merge (op : Op) (g : G) (L : Tbl) : G :=
   let { t := { acc, ng, nullG, hasNull }, slots, mask } := g
-  mergeGo L 0 acc ng nullG hasNull slots mask
+  mergeGo op L 0 acc ng nullG hasNull slots mask
 
 end GAgg
 
@@ -209,13 +214,13 @@ namespace GroupAgg
 open GAgg
 
 /-- Agrupa por `key` (com `valid`) agregando `vx` onde `vv` vale; `T` tarefas. -/
-@[specialize] def build {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
-    (vx : Fin n → Float) (T : Nat) : GroupAgg n :=
+@[specialize] def build (op : Op) {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool)
+    (vx : Fin n → UInt64) (T : Nat) : GroupAgg n :=
   let blk : Fin (nBlocks n) → Tbl := fun b =>
     let lo := USize.ofNat (b.val * blockSize)
     let hi := USize.ofNat (min ((b.val + 1) * blockSize) n)
-    if hhi : hi.toNat ≤ n then aggBlock key valid vv vx lo hi hhi else default
-  let g := parCombine (nBlocks n) blk merge G.empty T
+    if hhi : hi.toNat ≤ n then aggBlock op key valid vv vx lo hi hhi else default
+  let g := parCombine (nBlocks n) blk (merge op) G.empty T
   let ng := g.t.ng.toNat
   if hs : ng * 8 < USize.size ∧ ng ≤ n then { ng, acc := g.t.acc, small := hs.1, ng_le := hs.2 }
   else { ng := 0, acc := .empty, small := Nat.lt_of_lt_of_le (by decide) USize.le_size, ng_le := Nat.zero_le _ }
@@ -248,42 +253,52 @@ def mean (g : GroupAgg n) : Column .float64 g.ng :=
 end GroupAgg
 
 namespace Column
+open GAgg (Op)
 variable {t : DType} {n : Nat}
 
 /-- Agrupa pela coluna `c` (despacho pelo tipo); `vv`/`vx` descrevem a coluna de valores.
 `none` para chave `utf8`. -/
-@[inline] def groupAggWith (c : Column t n) (vv : Fin n → Bool) (vx : Fin n → Float) (T : Nat) :
+@[inline] def groupAggWith (c : Column t n) (op : Op) (vv : Fin n → Bool) (vx : Fin n → UInt64) (T : Nat) :
     Option (GroupAgg n) :=
   match t, c.data, c.valid with
-  | .bool, d, none => some (GroupAgg.build (fun i => DType.keyBool d i) (fun _ => true) vv vx T)
-  | .bool, d, some v => some (GroupAgg.build (fun i => DType.keyBool d i) (fun i => v.get i) vv vx T)
-  | .int32, d, none => some (GroupAgg.build (fun i => DType.keyI32 d i) (fun _ => true) vv vx T)
-  | .int32, d, some v => some (GroupAgg.build (fun i => DType.keyI32 d i) (fun i => v.get i) vv vx T)
-  | .int64, d, none => some (GroupAgg.build (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
-  | .int64, d, some v => some (GroupAgg.build (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
-  | .float64, d, none => some (GroupAgg.build (fun i => DType.keyF64 d i) (fun _ => true) vv vx T)
-  | .float64, d, some v => some (GroupAgg.build (fun i => DType.keyF64 d i) (fun i => v.get i) vv vx T)
-  | .float32, d, none => some (GroupAgg.build (fun i => DType.keyF32 d i) (fun _ => true) vv vx T)
-  | .float32, d, some v => some (GroupAgg.build (fun i => DType.keyF32 d i) (fun i => v.get i) vv vx T)
-  | .timestamp, d, none => some (GroupAgg.build (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
-  | .timestamp, d, some v => some (GroupAgg.build (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
+  | .bool, d, none => some (GroupAgg.build op (fun i => DType.keyBool d i) (fun _ => true) vv vx T)
+  | .bool, d, some v => some (GroupAgg.build op (fun i => DType.keyBool d i) (fun i => v.get i) vv vx T)
+  | .int32, d, none => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun _ => true) vv vx T)
+  | .int32, d, some v => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun i => v.get i) vv vx T)
+  | .int64, d, none => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
+  | .int64, d, some v => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
+  | .float64, d, none => some (GroupAgg.build op (fun i => DType.keyF64 d i) (fun _ => true) vv vx T)
+  | .float64, d, some v => some (GroupAgg.build op (fun i => DType.keyF64 d i) (fun i => v.get i) vv vx T)
+  | .float32, d, none => some (GroupAgg.build op (fun i => DType.keyF32 d i) (fun _ => true) vv vx T)
+  | .float32, d, some v => some (GroupAgg.build op (fun i => DType.keyF32 d i) (fun i => v.get i) vv vx T)
+  | .timestamp, d, none => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
+  | .timestamp, d, some v => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
   | .utf8, _, _ => none
 
-/-- Agrupa por `c` somando a coluna `v`. -/
+/-- Agrupa por `c` somando a coluna `v`. Os bits vão ao kernel como estão no buffer: `toBits` não é
+expandido em linha e custaria uma chamada por linha. -/
 def groupAggVal (c : Column t n) (v : Column .float64 n) (T : Nat) : Option (GroupAgg n) :=
   match v.valid with
-  | none => c.groupAggWith (fun _ => true) (fun i => DType.load .float64 v.data i) T
-  | some b => c.groupAggWith (fun i => b.get i) (fun i => DType.load .float64 v.data i) T
+  | none => c.groupAggWith .sumF (fun _ => true) (fun i => Buf.get v.data i) T
+  | some b => c.groupAggWith .sumF (fun i => b.get i) (fun i => Buf.get v.data i) T
+
+/-- Agrupa por `c` acumulando a coluna `v` de `int64`. -/
+def groupAggI64 (c : Column t n) (op : Op) (v : Column .int64 n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int64 v.data i).toUInt64) T
+
+/-- Idem para `int32`, estendida a 64 bits com sinal. -/
+def groupAggI32 (c : Column t n) (op : Op) (v : Column .int32 n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int32 v.data i).toInt64.toUInt64) T
 
 /-- Agrupa por `c` contando as linhas em que `valid` vale (`none` = todas). -/
 def groupAggValid (c : Column t n) (valid : Option (Bitmap n)) (T : Nat) : Option (GroupAgg n) :=
   match valid with
-  | none => c.groupAggWith (fun _ => true) (fun _ => 0) T
-  | some b => c.groupAggWith (fun i => b.get i) (fun _ => 0) T
+  | none => c.groupAggWith .count (fun _ => true) (fun _ => 0) T
+  | some b => c.groupAggWith .count (fun i => b.get i) (fun _ => 0) T
 
 /-- Agrupa por `c` contando só as linhas. -/
 def groupAggLen (c : Column t n) (T : Nat) : Option (GroupAgg n) :=
-  c.groupAggWith (fun _ => false) (fun _ => 0) T
+  c.groupAggWith .count (fun _ => false) (fun _ => 0) T
 
 end Column
 

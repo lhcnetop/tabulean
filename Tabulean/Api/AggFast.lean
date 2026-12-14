@@ -4,12 +4,13 @@ import Tabulean.Proof.FloatKey
 
 /-! # `group_by().agg()` pelo kernel `groupAgg`, com prova
 
-`grp c`: os grupos de uma coluna-chave `c`, como listas de linhas. `GroupOf c w g`: a tabela `g`
-do kernel traz, para cada grupo, a primeira linha, o número de linhas e a soma em blocos e os não
-nulos dos valores `w`. `groupAgg*_spec`: é isso que o kernel devolve.
+`grp c`: os grupos de uma coluna-chave `c`, como listas de linhas. `GroupOf c op w g`: a tabela `g`
+do kernel traz, para cada grupo, a primeira linha, o número de linhas e o par acumulado por `op`
+sobre os valores codificados `w`. `groupAgg*_spec`: é isso que o kernel devolve.
 
-`Aggs.fast` calcula todas as agregações de um `agg` com tabelas do kernel, uma por coluna de
-valores (`sum`, `mean`, `count` e `len` sobre a mesma coluna `float64` usam uma passada só). Se
+`Aggs.fast` calcula todas as agregações de um `agg` com tabelas do kernel, reaproveitando a de uma
+coluna quando ela serve (`sum`, `mean`, `count` e `len` sobre a mesma coluna `float64` usam uma
+passada só; `count` usa a da soma, se já feita). Se
 alguma agregação não é do kernel, devolve `none` e a API agrupa por hash (`groupListH`). -/
 
 namespace Tabulean
@@ -33,9 +34,9 @@ theorem rowKey_spec {t : DType} {n : Nat} (c : Column t n) (key : Fin n → UInt
   · exact (hk i j).symm
 
 theorem groupAggWith_spec {t : DType} {n : Nat} (c : Column t n) :
-    (∀ vv vx T, c.groupAggWith vv vx T = none) ∨
+    (∀ op vv vx T, c.groupAggWith op vv vx T = none) ∨
     ∃ key valid, (∀ i j, (c.get i == c.get j) = (rowKey key valid i == rowKey key valid j)) ∧
-      ∀ vv vx T, c.groupAggWith vv vx T = some (GroupAgg.build key valid vv vx T) := by
+      ∀ op vv vx T, c.groupAggWith op vv vx T = some (GroupAgg.build op key valid vv vx T) := by
   obtain ⟨d, v⟩ := c
   have go : ∀ {t : DType} (d : t.Store n) (v : Option (Bitmap n))
       (k : {n : Nat} → t.Store n → Fin n → UInt64), t.sortKey = some @k →
@@ -43,13 +44,13 @@ theorem groupAggWith_spec {t : DType} {n : Nat} (c : Column t n) :
         (rowKey (k d) (Column.validAt ⟨d, v⟩) i == rowKey (k d) (Column.validAt ⟨d, v⟩) j) :=
     fun d v k hk => rowKey_spec ⟨d, v⟩ (k d) (DType.sortKey_spec _ k hk d)
   cases t with
-  | utf8 => exact Or.inl fun _ _ _ => by cases v <;> rfl
-  | bool => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ => rfl⟩
-  | int32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ => rfl⟩
-  | int64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ => rfl⟩
-  | float64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ => rfl⟩
-  | float32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ => rfl⟩
-  | timestamp => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ => rfl⟩
+  | utf8 => exact Or.inl fun _ _ _ _ => by cases v <;> rfl
+  | bool => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  | int32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  | int64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  | float64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  | float32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  | timestamp => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
 
 /-! ## Os grupos de uma coluna -/
 
@@ -96,23 +97,20 @@ theorem grp_size_le (c : Column t n) : ∀ p ∈ grp c, p.2.length ≤ n := by
 /-- Palavra `f` do grupo `j`. -/
 @[inline] def GroupAgg.raw (g : GroupAgg n) (j f : Nat) : UInt64 := rd64 g.acc (USize.ofNat (j * 5 + f))
 
-/-- A tabela `g` descreve os grupos de `c` com os valores `w`. -/
-structure GroupOf (c : Column t n) (w : Fin n → Option Float) (g : GroupAgg n) : Prop where
+/-- A tabela `g` descreve os grupos de `c` com os valores codificados `w` acumulados por `op`. -/
+structure GroupOf (c : Column t n) (op : Op) (w : Fin n → Option UInt64) (g : GroupAgg n) : Prop where
   ng : g.ng = (grp c).length
   first : ∀ j (h : j < (grp c).length), g.raw j 1 = UInt64.ofNat (grp c)[j].1.val
   len : ∀ j (h : j < (grp c).length), g.raw j 2 = UInt64.ofNat (grp c)[j].2.length
-  sum : ∀ j (h : j < (grp c).length),
-    Float.ofBits (g.raw j 3) = blockSumF ((grp c)[j].2.map fun i => (w i, i.val))
-  cnt : ∀ j (h : j < (grp c).length),
-    g.raw j 4 = UInt64.ofNat ((grp c)[j].2.filter fun i => (w i).isSome).length
+  st : ∀ j (h : j < (grp c).length), (g.raw j 3, g.raw j 4) = op.blocks ((grp c)[j].2.map fun i => (w i, i.val))
 
-theorem build_groupOf (c : Column t n) (key : Fin n → UInt64) (valid : Fin n → Bool)
+theorem build_groupOf (c : Column t n) (op : Op) (key : Fin n → UInt64) (valid : Fin n → Bool)
     (hk : ∀ i j, (c.get i == c.get j) = (rowKey key valid i == rowKey key valid j))
-    (vv : Fin n → Bool) (vx : Fin n → Float) (w : Fin n → Option Float)
+    (vv : Fin n → Bool) (vx : Fin n → UInt64) (w : Fin n → Option UInt64)
     (hw : ∀ i, w i = if vv i then some (vx i) else none)
     (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31) (T : Nat) :
-    GroupOf c w (GroupAgg.build key valid vv vx T) := by
-  obtain ⟨hng, R⟩ := build_spec key valid vv vx hn hn32 T
+    GroupOf c op w (GroupAgg.build op key valid vv vx T) := by
+  obtain ⟨hng, R⟩ := build_spec op key valid vv vx hn hn32 T
   have hrows : rowsTo 0 n = (List.finRange n).map Fin.val := by
     apply List.ext_getElem <;> simp [rowsTo]
   have hkk : ∀ i : Fin n, kkN key valid i.val = rowKey key valid i := by
@@ -123,32 +121,32 @@ theorem build_groupOf (c : Column t n) (key : Fin n → UInt64) (valid : Fin n �
     intro i; unfold optv; rw [hvv, hw]
     have : vxN vx i.val = vx i := by unfold vxN; rw [dite_eq_left_of_eq_true (eq_true i.isLt)]
     rw [this]; cases vv i <;> rfl
-  have hT : specTbl key valid vv vx n = (grp c).map fun p =>
-      (rowKey key valid p.1, aggOf (vvN vv) (gsum (vvN vv) (vxN vx)) (p.2.map Fin.val)) := by
+  have hT : specTbl op key valid vv vx n = (grp c).map fun p =>
+      (rowKey key valid p.1, aggOf (gacc op (vvN vv) (vxN vx)) (p.2.map Fin.val)) := by
     unfold specTbl tbl
     have e := groupList_eq (kkN key valid) (rowsTo 0 n)
     have e2 := groupList_map_val Fin.val (kkN key valid) (List.finRange n)
     rw [← hrows, show (fun x : Fin n => kkN key valid x.val) = rowKey key valid from funext hkk,
       groupList_grp c _ hk, List.map_map] at e2
     have e3 := congrArg (List.map fun g : Option UInt64 × List Nat =>
-      (g.1, aggOf (vvN vv) (gsum (vvN vv) (vxN vx)) g.2)) (e.symm.trans e2)
+      (g.1, aggOf (gacc op (vvN vv) (vxN vx)) g.2)) (e.symm.trans e2)
     simpa [List.map_map, Function.comp_def] using e3
-  have hlen : (specTbl key valid vv vx n).length = (grp c).length := by rw [hT]; simp
+  have hlen : (specTbl op key valid vv vx n).length = (grp c).length := by rw [hT]; simp
   have hle := grp_len_le c
   have hsz := R.sz
   have hcap := R.cap
   rw [hlen] at hsz hcap
   have hraw : ∀ j f, j < (grp c).length → f < 5 →
-      (GroupAgg.build key valid vv vx T).raw j f = W64.read (GroupAgg.build key valid vv vx T).acc (j * 5 + f) := by
+      (GroupAgg.build op key valid vv vx T).raw j f = W64.read (GroupAgg.build op key valid vv vx T).acc (j * 5 + f) := by
     intro j f hj hf
     unfold GroupAgg.raw
     rw [rd64_eq _ _ (by omega), USize.toNat_ofNat_of_lt' (by omega)]
-  have hel : ∀ j (h : j < (grp c).length), (specTbl key valid vv vx n)[j]'(by omega) =
-      (rowKey key valid (grp c)[j].1, aggOf (vvN vv) (gsum (vvN vv) (vxN vx)) ((grp c)[j].2.map Fin.val)) := by
+  have hel : ∀ j (h : j < (grp c).length), (specTbl op key valid vv vx n)[j]'(by omega) =
+      (rowKey key valid (grp c)[j].1, aggOf (gacc op (vvN vv) (vxN vx)) ((grp c)[j].2.map Fin.val)) := by
     intro j h
     have := List.getElem_of_eq hT (by omega : j < _)
     rw [this]; simp
-  refine ⟨by rw [hng, hlen], ?_, ?_, ?_, ?_⟩
+  refine ⟨by rw [hng, hlen], ?_, ?_, ?_⟩
   · intro j h
     rw [hraw j 1 h (by omega), R.first j (by omega), hel j h]
     obtain ⟨ys, e⟩ := grp_head c _ (List.getElem_mem h)
@@ -157,51 +155,66 @@ theorem build_groupOf (c : Column t n) (key : Fin n → UInt64) (valid : Fin n �
     rw [hraw j 2 h (by omega), R.len j (by omega), hel j h]
     simp [aggOf]
   · intro j h
-    rw [hraw j 3 h (by omega), R.sum j (by omega), hel j h]
-    simp only [aggOf, gsum, List.map_map]
-    congr 1
-    apply List.map_congr_left; intro i _; exact hopt i
-  · intro j h
-    rw [hraw j 4 h (by omega), R.cnt j (by omega), hel j h]
-    simp only [aggOf, List.filter_map, List.length_map]
-    congr 2
-    apply List.filter_congr; intro i _; exact hvv i
+    rw [hraw j 3 h (by omega), hraw j 4 h (by omega), R.s j (by omega), R.c j (by omega), hel j h]
+    simp only [aggOf, gacc, List.map_map]
+    rw [show optv (vvN vv) (vxN vx) ∘ Fin.val = fun i : Fin n => (w i, i.val) from funext hopt]
 
 /-- Limites em que o kernel está provado (folgados: 2^31 linhas em 64 bits). -/
 def KernelFits (n : Nat) : Prop := 128 * n + 16384 < USize.size ∧ n < 2 ^ 31
 
 instance : Decidable (KernelFits n) := inferInstanceAs (Decidable (_ ∧ _))
 
-theorem groupAggWith_of (c : Column t n) (hn : KernelFits n) (vv : Fin n → Bool) (vx : Fin n → Float)
-    (w : Fin n → Option Float) (hw : ∀ i, w i = if vv i then some (vx i) else none) (T : Nat) (g : GroupAgg n)
-    (h : c.groupAggWith vv vx T = some g) : GroupOf c w g := by
+theorem groupAggWith_of (c : Column t n) (hn : KernelFits n) (op : Op) (vv : Fin n → Bool) (vx : Fin n → UInt64)
+    (w : Fin n → Option UInt64) (hw : ∀ i, w i = if vv i then some (vx i) else none) (T : Nat) (g : GroupAgg n)
+    (h : c.groupAggWith op vv vx T = some g) : GroupOf c op w g := by
   rcases groupAggWith_spec c with hs | ⟨key, valid, hk, hs⟩
   · rw [hs] at h; cases h
   · rw [hs] at h; cases h
-    exact build_groupOf c key valid hk vv vx w hw hn.1 hn.2 T
+    exact build_groupOf c op key valid hk vv vx w hw hn.1 hn.2 T
+
+theorem GroupOf.congr {c : Column t n} {op : Op} {w w' : Fin n → Option UInt64} {g : GroupAgg n}
+    (G : GroupOf c op w g) (h : ∀ i p j, op.addO p (w i, j) = op.addO p (w' i, j)) : GroupOf c op w' g :=
+  { G with st := fun j hj => (G.st j hj).trans (op.blocks_congr _ w w' (·.val) h) }
 
 theorem groupAggVal_spec (c : Column t n) (hn : KernelFits n) (v : Column .float64 n) (T : Nat) (g : GroupAgg n)
-    (h : c.groupAggVal v T = some g) : GroupOf c v.get g := by
+    (h : c.groupAggVal v T = some g) : GroupOf c .sumF (fun i => (v.get i).map Float.toBits) g := by
+  -- o kernel lê os bits do buffer; somar só vê o `Float` que eles representam
+  suffices G : GroupOf c .sumF (fun i => if v.validAt i then some (Buf.get v.data i) else none) g by
+    refine G.congr fun i p j => ?_
+    rw [Column.get_eq_validAt]
+    cases v.validAt i with
+    | false => rfl
+    | true =>
+      show Op.add .sumF p _ = Op.add .sumF p (Float.toBits (Float.ofBits (Buf.get v.data i)))
+      simp [Op.add, Op.addS, Op.addC, Float.ofBits_toBits]
   unfold Column.groupAggVal at h
   split at h
   · rename_i hv
-    exact groupAggWith_of c hn _ _ _ (fun i => by rw [Column.get_eq_validAt, Column.validAt, hv]) T g h
+    exact groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.validAt, hv]) T g h
   · rename_i b hv
-    exact groupAggWith_of c hn _ _ _ (fun i => by rw [Column.get_eq_validAt, Column.validAt, hv]) T g h
+    exact groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.validAt, hv]) T g h
+
+theorem groupAggI64_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Column .int64 n) (T : Nat) (g : GroupAgg n)
+    (h : c.groupAggI64 op v T = some g) : GroupOf c op (fun i => (v.get i).map Int64.toUInt64) g :=
+  groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
+
+theorem groupAggI32_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Column .int32 n) (T : Nat) (g : GroupAgg n)
+    (h : c.groupAggI32 op v T = some g) : GroupOf c op (fun i => (v.get i).map fun x => x.toInt64.toUInt64) g :=
+  groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
 
 theorem groupAggValid_spec {u : DType} (c : Column t n) (hn : KernelFits n) (v : Column u n) (T : Nat) (g : GroupAgg n)
-    (h : c.groupAggValid v.valid T = some g) : GroupOf c (fun i => (v.get i).map fun _ => 0) g := by
+    (h : c.groupAggValid v.valid T = some g) : GroupOf c .count (fun i => (v.get i).map fun _ => 0) g := by
   unfold Column.groupAggValid at h
   split at h
   · rename_i hv
-    exact groupAggWith_of c hn _ _ _ (fun i => by rw [Column.get_eq_validAt, Column.validAt, hv]; rfl) T g h
+    exact groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt, Column.validAt, hv]; rfl) T g h
   · rename_i b hv
-    exact groupAggWith_of c hn _ _ _
+    exact groupAggWith_of c hn _ _ _ _
       (fun i => by rw [Column.get_eq_validAt, Column.validAt, hv]; cases h : b.get i <;> simp [h]) T g h
 
 theorem groupAggLen_spec (c : Column t n) (hn : KernelFits n) (T : Nat) (g : GroupAgg n)
-    (h : c.groupAggLen T = some g) : GroupOf c (fun _ => none) g :=
-  groupAggWith_of c hn _ _ _ (fun _ => rfl) T g h
+    (h : c.groupAggLen T = some g) : GroupOf c .count (fun _ => none) g :=
+  groupAggWith_of c hn _ _ _ _ (fun _ => rfl) T g h
 
 end
 
@@ -221,38 +234,37 @@ theorem Idx.eq_of_toNat {σ : Schema} {t u : DType} (a : Idx σ t) (b : Idx σ u
       have := ih b (by simpa [Idx.toNat] using h)
       cases this; rfl
 
-/-- A tabela com valores `w` serve para a coluna `v`: mesmos valores se `float64`, senão os
-mesmos nulos. -/
-def Covers {n : Nat} : {t : DType} → (Fin n → Option t.Val) → (Fin n → Option Float) → Prop
-  | .float64, v, w => w = v
-  | .bool, v, w | .int32, v, w | .int64, v, w | .float32, v, w | .timestamp, v, w | .utf8, v, w =>
-    ∀ i, (w i).isSome = (v i).isSome
-
-theorem Covers.isSome {n : Nat} {t : DType} {v : Fin n → Option t.Val} {w : Fin n → Option Float}
-    (h : Covers v w) (i : Fin n) : (w i).isSome = (v i).isSome := by
-  cases t
-  case float64 => cases h; rfl
-  all_goals exact h i
-
 section
 variable {σ : Schema} {k : DType}
 
 /-- Tabela do kernel para a coluna de valores `v`. -/
-def tabOf {n : Nat} (c : Column k n) : {t : DType} → Column t n → Nat → Option (GroupAgg n)
-  | .float64, v, T => c.groupAggVal v T
-  | _, v, T => c.groupAggValid v.valid T
+def tabOf {n : Nat} (c : Column k n) : {t : DType} → KernIn t → Column t n → Nat → Option (GroupAgg n)
+  | _, .sumF, v, T => c.groupAggVal v T
+  | _, .sum64, v, T => c.groupAggI64 .sumI v T
+  | _, .sum32, v, T => c.groupAggI32 .sumI v T
+  | _, .valid, v, T | _, .none, v, T => c.groupAggValid v.valid T
 
-theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (v : Column t n) (T : Nat)
-    (g : GroupAgg n) (h : tabOf c v T = some g) : ∃ w, GroupOf c w g ∧ Covers v.get w := by
-  cases t
-  case float64 => exact ⟨_, groupAggVal_spec c hn v T g h, rfl⟩
-  all_goals exact ⟨_, groupAggValid_spec c hn v T g h, fun i => by simp⟩
+theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (kd : KernIn t) (v : Column t n) (T : Nat)
+    (g : GroupAgg n) (h : tabOf c kd v T = some g) : GroupOf c kd.op (fun i => (v.get i).map kd.enc) g := by
+  cases kd with
+  | sumF => exact groupAggVal_spec c hn v T g h
+  | sum64 => exact groupAggI64_spec c hn _ v T g h
+  | sum32 => exact groupAggI32_spec c hn _ v T g h
+  | valid => exact groupAggValid_spec c hn v T g h
+  | none => exact groupAggValid_spec c hn v T g h
+
+/-- Coluna do frame e o que o kernel leu dela. -/
+structure Src (σ : Schema) where
+  t : DType
+  ix : Idx σ t
+  kd : KernIn t
 
 /-- Uma passada do kernel, com a coluna do frame que ela leu (se foi uma). -/
 structure Tab (df : DataFrame σ) (c : Column k df.nrows) where
   g : GroupAgg df.nrows
-  src : Option (Σ t, Idx σ t)
-  ok : ∃ w, GroupOf c w g ∧ ∀ s, src = some s → Covers (df.cols.getIdx s.2).get w
+  src : Option (Src σ)
+  ok : (∃ op w, GroupOf c op w g) ∧
+    ∀ s, src = some s → GroupOf c s.kd.op (fun i => ((df.cols.getIdx s.ix).get i).map s.kd.enc) g
 
 variable (df : DataFrame σ) (c : Column k df.nrows)
 
@@ -265,26 +277,17 @@ para quem só precisa do número de linhas. -/
 def Reader {β : Type} (ev : List (Row σ × Nat) → β) : Type :=
   { r : Tab df c → Nat → β // ∀ b j (h : j < (grp c).length), r b j = ev (grpRows df c j h) }
 
-/-- O que uma tabela diz sobre as linhas de um grupo. -/
-theorem sees_of {t : DType} (kd : KernIn t) (e : Expr σ t) {w : Fin df.nrows → Option Float}
-    {g : GroupAgg df.nrows} (G : GroupOf c w g) (C : Covers (fun i => e.eval (df.row i)) w)
+/-- O que uma tabela feita para `kd'` diz sobre as linhas de um grupo. -/
+theorem sees_of {t : DType} (kd kd' : KernIn t) (hs : kd'.serves kd = true) (e : Expr σ t)
+    {g : GroupAgg df.nrows} (G : GroupOf c kd'.op (fun i => (e.eval (df.row i)).map kd'.enc) g)
     (j : Nat) (h : j < (grp c).length) :
-    kd.Sees ((grpRows df c j h).map fun r => (e.eval r.1, r.2)) (Float.ofBits (g.raw j 3)) (g.raw j 4) := by
-  have hc : g.raw j 4 = cntOf ((grpRows df c j h).map fun r => (e.eval r.1, r.2)) := by
-    rw [G.cnt j h]
-    unfold cntOf grpRows
-    rw [List.map_map, List.filter_map, List.length_map]
-    congr 2
-    apply List.filter_congr; intro i _; exact C.isSome i
-  cases kd with
-  | none => exact trivial
-  | valid => exact hc
-  | val =>
-    refine ⟨?_, hc⟩
-    have C : w = fun i => e.eval (df.row i) := C
-    rw [G.sum j h, C]
+    kd.Sees ((grpRows df c j h).map fun r => (e.eval r.1, r.2)) (g.raw j 3) (g.raw j 4) := by
+  have := KernIn.sees_of_serves kd' kd hs ((grpRows df c j h).map fun r => (e.eval r.1, r.2))
+  have hp : kd'.pair ((grpRows df c j h).map fun r => (e.eval r.1, r.2)) = (g.raw j 3, g.raw j 4) := by
+    rw [G.st j h, KernIn.pair]
     unfold grpRows
-    rw [List.map_map]; rfl
+    rw [List.map_map, List.map_map]; rfl
+  rwa [hp] at this
 
 theorem len_grpRows_lt (hn : KernelFits df.nrows) (j : Nat) (h : j < (grp c).length) :
     (grpRows df c j h).length < 2 ^ 31 := by
@@ -294,37 +297,39 @@ theorem len_grpRows_lt (hn : KernelFits df.nrows) (j : Nat) (h : j < (grp c).len
 
 /-- Leitor a partir de uma tabela que serve para a expressão. -/
 def readTab (hn : KernelFits df.nrows) {u : DType} (a : AggExpr σ u) (kr : Kern a.f) (g : GroupAgg df.nrows)
-    (h : ∃ w, GroupOf c w g ∧ Covers (fun i => a.e.eval (df.row i)) w) : Reader df c a.eval :=
-  ⟨fun _ j => kr.out (g.raw j 2) (Float.ofBits (g.raw j 3)) (g.raw j 4), fun _ j hj => by
-    obtain ⟨w, G, C⟩ := h
+    (h : ∃ kd' : KernIn a.t, kd'.serves kr.kind = true ∧ GroupOf c kd'.op (fun i => (a.e.eval (df.row i)).map kd'.enc) g) :
+    Reader df c a.eval :=
+  ⟨fun _ j => kr.out (g.raw j 2) (g.raw j 3) (g.raw j 4), fun _ j hj => by
+    obtain ⟨kd', S, G⟩ := h
     show kr.out (g.raw j 2) _ _ = a.f _
-    rw [kr.ok _ (by simpa using len_grpRows_lt df c hn j hj) _ _ (sees_of df c kr.kind a.e G C j hj), G.len j hj]
+    rw [kr.ok _ (by simpa using len_grpRows_lt df c hn j hj) _ _ (sees_of df c kr.kind kd' S a.e G j hj), G.len j hj]
     simp [grpRows]⟩
 
 /-- Leitor de quem só usa o número de linhas. -/
 def readLen (hn : KernelFits df.nrows) {u : DType} (a : AggExpr σ u) (kr : Kern a.f) (hk : kr.kind = .none) :
     Reader df c a.eval :=
   ⟨fun b j => kr.out (b.g.raw j 2) 0 0, fun b j hj => by
-    obtain ⟨w, G, _⟩ := b.ok
+    obtain ⟨⟨_, _, G⟩, _⟩ := b.ok
     show kr.out (b.g.raw j 2) 0 0 = a.f _
     rw [kr.ok _ (by simpa using len_grpRows_lt df c hn j hj) 0 0 (by rw [hk]; exact trivial), G.len j hj]
     simp [grpRows]⟩
 
-/-- Tabela já feita para a mesma coluna. -/
-def findTab {t : DType} (ix : Idx σ t) : (tabs : List (Tab df c)) →
-    Option { g : GroupAgg df.nrows // ∃ w, GroupOf c w g ∧ Covers (df.cols.getIdx ix).get w }
+/-- Tabela já feita para a mesma coluna e que serve para `kd`. -/
+def findTab {t : DType} (ix : Idx σ t) (kd : KernIn t) : (tabs : List (Tab df c)) →
+    Option { g : GroupAgg df.nrows //
+      ∃ kd' : KernIn t, kd'.serves kd = true ∧ GroupOf c kd'.op (fun i => ((df.cols.getIdx ix).get i).map kd'.enc) g }
   | [] => none
   | b :: tabs =>
     match hs : b.src with
-    | some s =>
-      if h : s.2.toNat = ix.toNat then
-        some ⟨b.g, by
-          obtain ⟨w, G, C⟩ := b.ok
-          have e : s = ⟨t, ix⟩ := Idx.eq_of_toNat s.2 ix h
-          subst e
-          exact ⟨w, G, C _ hs⟩⟩
-      else findTab ix tabs
-    | none => findTab ix tabs
+    | some ⟨t', ix', kd'⟩ =>
+      if h : ix'.toNat = ix.toNat then
+        have e : (⟨t', ix'⟩ : Σ t, Idx σ t) = ⟨t, ix⟩ := Idx.eq_of_toNat ix' ix h
+        have et : t' = t := congrArg Sigma.fst e
+        if hk : (et ▸ kd').serves kd = true then
+          some ⟨b.g, by cases e; exact ⟨kd', hk, b.ok.2 _ hs⟩⟩
+        else findTab ix kd tabs
+      else findTab ix kd tabs
+    | none => findTab ix kd tabs
 
 theorem evalCol_get {t : DType} (e : Expr σ t) : (e.evalCol df).get = fun i => e.eval (df.row i) :=
   funext fun i => by rw [Expr.get_evalCol, Expr.evalM_eq_map_canon e _ t.canon_id]
@@ -341,23 +346,22 @@ def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr �
       match he : a.e with
       | .col ix =>
         have hc : (df.cols.getIdx ix).get = fun i => a.e.eval (df.row i) := by rw [he, ← evalCol_get]; rfl
-        match findTab df c ix tabs with
-        | some ⟨g, h⟩ => some (tabs, readTab df c hn a kr g (hc ▸ h))
+        match findTab df c ix kr.kind tabs with
+        | some ⟨g, h⟩ => some (tabs, readTab df c hn a kr g (by simpa only [hc] using h))
         | none =>
-          match hg : tabOf c (df.cols.getIdx ix) T with
+          match hg : tabOf c kr.kind.pass (df.cols.getIdx ix) T with
           | none => none
           | some g =>
-            have h := tabOf_spec c hn _ T g hg
-            some (⟨g, some ⟨_, ix⟩, by
-              obtain ⟨w, G, C⟩ := h
-              exact ⟨w, G, fun s hs => by cases hs; exact C⟩⟩ :: tabs, readTab df c hn a kr g (hc ▸ h))
+            have h := tabOf_spec c hn _ _ T g hg
+            some (⟨g, some ⟨_, ix, kr.kind.pass⟩, ⟨_, _, h⟩, fun s hs => by cases hs; exact h⟩ :: tabs,
+              readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [hc] using h⟩)
       | _ =>
-        match hg : tabOf c (a.e.evalCol df) T with
+        match hg : tabOf c kr.kind.pass (a.e.evalCol df) T with
         | none => none
         | some g =>
-          have h := tabOf_spec c hn _ T g hg
-          some (⟨g, none, by obtain ⟨w, G, _⟩ := h; exact ⟨w, G, fun s hs => by cases hs⟩⟩ :: tabs,
-            readTab df c hn a kr g (evalCol_get df a.e ▸ h))
+          have h := tabOf_spec c hn _ _ T g hg
+          some (⟨g, none, ⟨_, _, h⟩, fun s hs => by cases hs⟩ :: tabs,
+            readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [evalCol_get] using h⟩)
 
 /-- Colunas de saída de `m` grupos: dadas as tabelas, a linha `j` são os agregados do grupo `j`. -/
 def ColsReader {α : Schema} (as : Aggs σ α) : Type :=

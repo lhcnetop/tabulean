@@ -1,6 +1,5 @@
 import Tabulean.Compute.GroupAgg
 import Tabulean.Proof.RawWords
-import Tabulean.Proof.FloatBits
 import Tabulean.Proof.GroupAggSpec
 
 /-! # O acumulador do kernel representa uma lista de grupos
@@ -13,8 +12,6 @@ Contagens são comparadas módulo 2^64 (`UInt64.ofNat`), então não há hipóte
 
 namespace Tabulean.GAggRep
 open Raw GAgg GAggSpec
-
-theorem ofBits_zero : Float.ofBits 0 = 0 := rfl
 
 theorem idx_toNat (a : ByteArray) (g : USize) (f : Nat) (hf : f < 5) (hc : (g.toNat * 5 + 5) * 8 ≤ a.size)
     (hs : a.size < USize.size) : (g * 5 + USize.ofNat f).toNat = g.toNat * 5 + f := by
@@ -35,19 +32,21 @@ theorem read_write (a : ByteArray) (i j : Nat) (v : UInt64) (hs : a.size < USize
   · rename_i h; subst h; exact W64.read_write_self a j v hi hs
   · rename_i h; exact W64.read_write_ne a i j v (Ne.symm h)
 
-theorem size_upd (a : ByteArray) (g : USize) (hv : Bool) (x : Float) : (upd a g hv x).size = a.size := by
+variable (op : Op)
+
+theorem size_upd (a : ByteArray) (g : USize) (hv : Bool) (x : UInt64) : (upd op a g hv x).size = a.size := by
   unfold upd; cases hv <;> simp
 
-theorem size_addInto (a b : ByteArray) (d s : USize) : (addInto a b d s).size = a.size := by
+theorem size_addInto (a b : ByteArray) (d s : USize) : (addInto op a b d s).size = a.size := by
   unfold addInto; simp
 
 /-- As palavras depois de `upd`. -/
-theorem read_upd (a : ByteArray) (g : USize) (hv : Bool) (x : Float) (w : Nat)
+theorem read_upd (a : ByteArray) (g : USize) (hv : Bool) (x : UInt64) (w : Nat)
     (hc : (g.toNat * 5 + 5) * 8 ≤ a.size) (hs : a.size < USize.size) :
-    W64.read (upd a g hv x) w =
+    W64.read (upd op a g hv x) w =
       if w = g.toNat * 5 + 2 then W64.read a w + 1
-      else if hv = true ∧ w = g.toNat * 5 + 3 then (Float.ofBits (W64.read a w) + x).toBits
-      else if hv = true ∧ w = g.toNat * 5 + 4 then W64.read a w + 1
+      else if hv = true ∧ w = g.toNat * 5 + 3 then op.addS (W64.read a w) (W64.read a (w + 1)) x
+      else if hv = true ∧ w = g.toNat * 5 + 4 then op.addC (W64.read a (g.toNat * 5 + 3)) (W64.read a w) x
       else W64.read a w := by
   have e2 : (g * 5 + 2).toNat = g.toNat * 5 + 2 := idx_toNat a g 2 (by omega) hc hs
   have e3 : (g * 5 + 3).toNat = g.toNat * 5 + 3 := idx_toNat a g 3 (by omega) hc hs
@@ -63,7 +62,7 @@ theorem read_upd (a : ByteArray) (g : USize) (hv : Bool) (x : Float) (w : Nat)
     rw [rd64_eq a _ hs, wr64_eq a _ _ hs, e2]
     generalize ha1 : W64.write a (g.toNat * 5 + 2) _ = a1
     have s1 : a1.size = a.size := by rw [← ha1, W64.size_write]
-    rw [rd64_eq a1 _ (by omega), rd64_eq a1 _ (by omega), wr64_eq a1 _ _ (by omega), e3]
+    rw [rd64_eq a1 _ (by omega), rd64_eq a1 _ (by omega), wr64_eq a1 _ _ (by omega), e3, e4]
     generalize ha2 : W64.write a1 (g.toNat * 5 + 3) _ = a2
     have s2 : a2.size = a.size := by rw [← ha2, W64.size_write, s1]
     rw [wr64_eq a2 _ _ (by omega), e4, read_write _ _ _ _ (by omega) (by omega)]
@@ -81,11 +80,12 @@ theorem read_upd (a : ByteArray) (g : USize) (hv : Bool) (x : Float) (w : Nat)
 theorem read_addInto (a b : ByteArray) (d s : USize) (w : Nat)
     (hc : (d.toNat * 5 + 5) * 8 ≤ a.size) (hs : a.size < USize.size)
     (hcb : (s.toNat * 5 + 5) * 8 ≤ b.size) (hsb : b.size < USize.size) :
-    W64.read (addInto a b d s) w =
+    W64.read (addInto op a b d s) w =
       if w = d.toNat * 5 + 2 then W64.read a w + W64.read b (s.toNat * 5 + 2)
       else if w = d.toNat * 5 + 3 then
-        (Float.ofBits (W64.read a w) + Float.ofBits (W64.read b (s.toNat * 5 + 3))).toBits
-      else if w = d.toNat * 5 + 4 then W64.read a w + W64.read b (s.toNat * 5 + 4)
+        op.mrgS (W64.read a w) (W64.read a (w + 1)) (W64.read b (s.toNat * 5 + 3)) (W64.read b (s.toNat * 5 + 4))
+      else if w = d.toNat * 5 + 4 then
+        op.mrgC (W64.read a (d.toNat * 5 + 3)) (W64.read a w) (W64.read b (s.toNat * 5 + 3)) (W64.read b (s.toNat * 5 + 4))
       else W64.read a w := by
   have e2 : (d * 5 + 2).toNat = d.toNat * 5 + 2 := idx_toNat a d 2 (by omega) hc hs
   have e3 : (d * 5 + 3).toNat = d.toNat * 5 + 3 := idx_toNat a d 3 (by omega) hc hs
@@ -98,10 +98,10 @@ theorem read_addInto (a b : ByteArray) (d s : USize) (w : Nat)
   rw [rd64_eq a _ hs, wr64_eq a _ _ hs, e2]
   generalize ha1 : W64.write a (d.toNat * 5 + 2) _ = a1
   have s1 : a1.size = a.size := by rw [← ha1, W64.size_write]
-  rw [rd64_eq a1 _ (by omega), wr64_eq a1 _ _ (by omega), e3]
+  rw [rd64_eq a1 _ (by omega), rd64_eq a1 _ (by omega), wr64_eq a1 _ _ (by omega), e3, e4]
   generalize ha2 : W64.write a1 (d.toNat * 5 + 3) _ = a2
   have s2 : a2.size = a.size := by rw [← ha2, W64.size_write, s1]
-  rw [rd64_eq a2 _ (by omega), wr64_eq a2 _ _ (by omega), e4, read_write _ _ _ _ (by omega) (by omega)]
+  rw [wr64_eq a2 _ _ (by omega), e4, read_write _ _ _ _ (by omega) (by omega)]
   simp only [← ha2, read_write a1 _ _ _ (by omega) (show (d.toNat * 5 + 3 + 1) * 8 ≤ a1.size by omega)]
   simp only [← ha1, read_write a _ _ _ hs (show (d.toNat * 5 + 2 + 1) * 8 ≤ a.size by omega)]
   by_cases h2 : w = d.toNat * 5 + 2
@@ -149,8 +149,8 @@ structure Rep (acc : ByteArray) (L : List (Option UInt64 × Agg)) : Prop where
   key : ∀ j (h : j < L.length), W64.read acc (j * 5) = (L[j].1).getD 0
   first : ∀ j (h : j < L.length), W64.read acc (j * 5 + 1) = UInt64.ofNat L[j].2.first
   len : ∀ j (h : j < L.length), W64.read acc (j * 5 + 2) = UInt64.ofNat L[j].2.len
-  sum : ∀ j (h : j < L.length), Float.ofBits (W64.read acc (j * 5 + 3)) = L[j].2.sum
-  cnt : ∀ j (h : j < L.length), W64.read acc (j * 5 + 4) = UInt64.ofNat L[j].2.cnt
+  s : ∀ j (h : j < L.length), W64.read acc (j * 5 + 3) = L[j].2.st.1
+  c : ∀ j (h : j < L.length), W64.read acc (j * 5 + 4) = L[j].2.st.2
   zero : ∀ w, L.length * 5 ≤ w → W64.read acc w = 0
 
 theorem rep_empty (hs : 2640 < USize.size) : Rep (zeros64 320) [] where
@@ -160,8 +160,8 @@ theorem rep_empty (hs : 2640 < USize.size) : Rep (zeros64 320) [] where
   key := by simp
   first := by simp
   len := by simp
-  sum := by simp
-  cnt := by simp
+  s := by simp
+  c := by simp
   zero := fun w _ => by
     by_cases hw : w < USize.size
     · have hi : (USize.ofNat w).toNat = w := USize.toNat_ofNat_of_lt' hw
@@ -173,11 +173,11 @@ variable {acc : ByteArray} {L L' : List (Option UInt64 × Agg)}
 
 /-- Uma linha acumulada no grupo `g`. -/
 theorem rep_upd (R : Rep acc L) (hs : acc.size < USize.size) (g : USize) (hg : g.toNat < L.length)
-    (vv : Nat → Bool) (vx : Nat → Float) (i : Nat) (hl : L'.length = L.length)
-    (hL : ∀ j (h : j < L.length), L'[j] = if j = g.toNat then (L[j].1, rowUpd vv vx L[j].2 i) else L[j]) :
-    Rep (upd acc g (vv i) (vx i)) L' := by
+    (vv : Nat → Bool) (vx : Nat → UInt64) (i : Nat) (hl : L'.length = L.length)
+    (hL : ∀ j (h : j < L.length), L'[j] = if j = g.toNat then (L[j].1, rowUpd op vv vx L[j].2 i) else L[j]) :
+    Rep (upd op acc g (vv i) (vx i)) L' := by
   have hc : (g.toNat * 5 + 5) * 8 ≤ acc.size := by have := R.cap; omega
-  have rd := fun w => read_upd acc g (vv i) (vx i) w hc hs
+  have rd := fun w => read_upd op acc g (vv i) (vx i) w hc hs
   constructor
   · rw [size_upd]; exact R.al
   · rw [size_upd, hl]; exact R.sz
@@ -201,15 +201,15 @@ theorem rep_upd (R : Rep acc L) (hs : acc.size < USize.size) (g : USize) (hg : g
     rw [rd, hL j h]
     by_cases e : j = g.toNat
     · subst e
-      cases hv : vv i <;> simp [R.sum _ h, rowUpd, hv, Float.ofBits_toBits]
-    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.sum j h]
+      cases hv : vv i <;> simp [R.s _ h, R.c _ h, rowUpd, hv, Op.add]
+    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.s j h]
   · intro j h
     rw [hl] at h
     rw [rd, hL j h]
     by_cases e : j = g.toNat
     · subst e
-      cases hv : vv i <;> simp [R.cnt _ h, rowUpd, hv, UInt64.ofNat_add]
-    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.cnt j h]
+      cases hv : vv i <;> simp [R.s _ h, R.c _ h, rowUpd, hv, Op.add]
+    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.c j h]
   · intro w hw
     rw [hl] at hw
     rw [rd, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
@@ -219,11 +219,11 @@ theorem rep_upd (R : Rep acc L) (hs : acc.size < USize.size) (g : USize) (hg : g
 theorem rep_addInto {b : ByteArray} {B : List (Option UInt64 × Agg)} (R : Rep acc L) (RB : Rep b B)
     (hs : acc.size < USize.size) (hsb : b.size < USize.size) (d s : USize)
     (hd : d.toNat < L.length) (hsB : s.toNat < B.length) (hl : L'.length = L.length)
-    (hL : ∀ j (h : j < L.length), L'[j] = if j = d.toNat then (L[j].1, comb L[j].2 B[s.toNat].2) else L[j]) :
-    Rep (addInto acc b d s) L' := by
+    (hL : ∀ j (h : j < L.length), L'[j] = if j = d.toNat then (L[j].1, comb op L[j].2 B[s.toNat].2) else L[j]) :
+    Rep (addInto op acc b d s) L' := by
   have hc : (d.toNat * 5 + 5) * 8 ≤ acc.size := by have := R.cap; omega
   have hcb : (s.toNat * 5 + 5) * 8 ≤ b.size := by have := RB.cap; omega
-  have rd := fun w => read_addInto acc b d s w hc hs hcb hsb
+  have rd := fun w => read_addInto op acc b d s w hc hs hcb hsb
   constructor
   · rw [size_addInto]; exact R.al
   · rw [size_addInto, hl]; exact R.sz
@@ -246,14 +246,14 @@ theorem rep_addInto {b : ByteArray} {B : List (Option UInt64 × Agg)} (R : Rep a
     rw [hl] at h
     rw [rd, hL j h]
     by_cases e : j = d.toNat
-    · subst e; simp [R.sum _ h, RB.sum _ hsB, comb, Float.ofBits_toBits]
-    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.sum j h]
+    · subst e; simp [R.s _ h, R.c _ h, RB.s _ hsB, RB.c _ hsB, comb, Op.mrg]
+    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.s j h]
   · intro j h
     rw [hl] at h
     rw [rd, hL j h]
     by_cases e : j = d.toNat
-    · subst e; simp [R.cnt _ h, RB.cnt _ hsB, comb, UInt64.ofNat_add]
-    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.cnt j h]
+    · subst e; simp [R.s _ h, R.c _ h, RB.s _ hsB, RB.c _ hsB, comb, Op.mrg]
+    · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right e, R.c j h]
   · intro w hw
     rw [hl] at hw
     rw [rd, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]
@@ -296,7 +296,7 @@ theorem ensureAcc_spec (R : Rep acc L) (ng : USize) (hn : ng.toNat = L.length)
 theorem rep_new (R : Rep acc L) (ng : USize) (hn : ng.toNat = L.length)
     (hb : 80 * (L.length + 1) + 2640 < USize.size) (k : Option UInt64) (row : UInt64) (i : Nat)
     (hrow : row = UInt64.ofNat i) :
-    Rep (newGroup acc ng (k.getD 0) row) (L ++ [(k, ⟨i, 0, 0, 0⟩)]) := by
+    Rep (newGroup acc ng (k.getD 0) row) (L ++ [(k, ⟨i, 0, (0, 0)⟩)]) := by
   obtain ⟨h1, h2, h3, h4⟩ := ensureAcc_spec R ng hn hb
   have hs : (ensureAcc acc ng).size < USize.size := by omega
   have e0 := idx0 (ensureAcc acc ng) ng (by rw [hn]; omega) hs
@@ -309,7 +309,7 @@ theorem rep_new (R : Rep acc L) (ng : USize) (hn : ng.toNat = L.length)
       read_write _ _ _ _ (by simpa [W64.size_write] using hs) (by simp only [W64.size_write]; omega),
       read_write _ _ _ _ hs (by omega), h4]
   have hsz : (newGroup acc ng (k.getD 0) row).size = (ensureAcc acc ng).size := by unfold newGroup; simp
-  have hl : (L ++ [(k, (⟨i, 0, 0, 0⟩ : Agg))]).length = L.length + 1 := by simp
+  have hl : (L ++ [(k, (⟨i, 0, (0, 0)⟩ : Agg))]).length = L.length + 1 := by simp
   constructor
   · rw [hsz]; exact h1
   · rw [hsz, hl]; exact h2
@@ -336,14 +336,14 @@ theorem rep_new (R : Rep acc L) (ng : USize) (hn : ng.toNat = L.length)
     rw [hl] at h
     rw [rd, ite_eq_right (by omega), ite_eq_right (by omega)]
     by_cases e : j = L.length
-    · subst e; rw [R.zero _ (by omega), ofBits_zero, List.getElem_concat_length rfl]
-    · rw [R.sum j (by omega), List.getElem_append_left (by omega)]
+    · subst e; rw [R.zero _ (by omega)]; simp
+    · rw [R.s j (by omega), List.getElem_append_left (by omega)]
   · intro j h
     rw [hl] at h
     rw [rd, ite_eq_right (by omega), ite_eq_right (by omega)]
     by_cases e : j = L.length
     · subst e; rw [R.zero _ (by omega)]; simp
-    · rw [R.cnt j (by omega), List.getElem_append_left (by omega)]
+    · rw [R.c j (by omega), List.getElem_append_left (by omega)]
   · intro w hw
     rw [hl] at hw
     rw [rd, ite_eq_right (by omega), ite_eq_right (by omega)]
@@ -352,10 +352,10 @@ theorem rep_new (R : Rep acc L) (ng : USize) (hn : ng.toNat = L.length)
 /-- Grupo novo já com a sua primeira linha (`upd (newGroup …)` do kernel). -/
 theorem rep_newUpd (R : Rep acc L) (ng : USize) (hn : ng.toNat = L.length)
     (hb : 80 * (L.length + 1) + 2640 < USize.size) (k : Option UInt64) (row : UInt64)
-    (vv : Nat → Bool) (vx : Nat → Float) (i : Nat) (hrow : row = UInt64.ofNat i) :
-    Rep (upd (newGroup acc ng (k.getD 0) row) ng (vv i) (vx i)) (L ++ [(k, newAgg vv vx i)]) := by
+    (vv : Nat → Bool) (vx : Nat → UInt64) (i : Nat) (hrow : row = UInt64.ofNat i) :
+    Rep (upd op (newGroup acc ng (k.getD 0) row) ng (vv i) (vx i)) (L ++ [(k, newAgg op vv vx i)]) := by
   have RN := rep_new R ng hn hb k row i hrow
-  apply rep_upd RN (by have := RN.sz; simp at this; omega) ng (by simp [hn]) vv vx i (by simp)
+  apply rep_upd op RN (by have := RN.sz; simp at this; omega) ng (by simp [hn]) vv vx i (by simp)
   intro j h
   by_cases e : j = ng.toNat
   · rw [ite_eq_left e]; subst e; simp [hn, newAgg]
