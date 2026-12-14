@@ -5,18 +5,19 @@
 ## 1. Ligar a API aos kernels rápidos (prioridade alta)
 
 A API começou como **especificação executável**. Já foram ligados a caminhos rápidos, cada um com a prova de que o resultado não muda:
-- `group_by(k).agg(...)` com uma chave de largura fixa e só `len`, `count`, `null_count`, `sum`, `min`, `max` e `mean` de `float64`: kernel paralelo `groupAgg` (`toRows_agg`);
+- `group_by(k).agg(...)` com qualquer número de chaves e só `len`, `count`, `null_count`, `sum`, `min`, `max` e `mean` de `float64`: kernel paralelo `groupAgg` (`toRows_agg`);
+- `agg` no frame todo: redução por blocos de cada coluna (`toRows_agg'`);
 - `join`, `semiJoin` e `antiJoin`: tabela hash (`toRows_join` e os outros);
-- `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`).
+- `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`);
+- `concat` e `vstack`: cópia dos buffers em bloco (`toRows_concat`, `toRows_vstack`).
 
-O resto do `agg` (várias chaves, chave `utf8`, `std`, `nUnique`, …) agrupa por hash em série. `filterE`, `select` e `withColumns` leem as colunas sem montar linhas, mas avaliam a expressão valor a valor e em série.
+O resto do `agg` (`std`, `nUnique`, …) agrupa por hash em série. `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em série (`get_evalCol`).
 
-**O que falta**, do mais lento para o menos em relação ao polars (medição de 13/dez/2026 com 3 milhões de linhas e 16 threads):
-- `agg` no frame todo, sem `group_by`: percorre listas de linhas, milhares de vezes mais lento;
-- `concat`, copiado elemento a elemento, e `withColumns`/`select`: centenas de vezes;
-- `sort`, um merge sort em série, e `group_by` com chave `utf8`: centenas de vezes;
-- `join`: cerca de cem vezes, e quase não ganha com mais threads;
-- `group_by` com várias chaves, janelas e `filterE`: dezenas de vezes.
+**O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
+- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes; `rank` de texto: cerca de trinta;
+- `sort` com chave `utf8`: cerca de vinte vezes, quase tudo na cópia da coluna de texto;
+- `filterE`, `withColumns` e `select`: cerca de dez vezes;
+- `join`, `rank` e `sort` com as outras chaves: de duas a sete vezes.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 

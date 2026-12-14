@@ -25,8 +25,8 @@ Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele
 
 | polars | Lean | Teorema | Estado | Arquivo |
 |---|---|---|---|---|
-| `pl.concat(dfs)` | `DataFrame.concat (dfs : List (DataFrame σ)) : DataFrame σ` | `toRows_concat`: se o total cabe, `(concat dfs).toRows = dfs.flatMap toRows`. `toRows_concat'`: sem hipótese, cortado em `maxRows` | simples | `Api/Concat.lean` |
-| `df.vstack(b)` | `DataFrame.vstack (a b : DataFrame σ)` | `toRows_vstack`: `a.toRows ++ b.toRows` | simples | `Api/Concat.lean` |
+| `pl.concat(dfs)` | `DataFrame.concat (dfs : List (DataFrame σ)) : DataFrame σ` | `toRows_concat`: se o total cabe, `(concat dfs).toRows = dfs.flatMap toRows`. `toRows_concat'`: sem hipótese, cortado em `maxRows` | rápida | `Api/Concat.lean`, `Compute/Concat.lean` |
+| `df.vstack(b)` | `DataFrame.vstack (a b : DataFrame σ)` | `toRows_vstack`: `a.toRows ++ b.toRows` | rápida | `Api/Concat.lean`, `Compute/Concat.lean` |
 | `df.write_parquet(p)` | `DataFrame.writeParquet df p (opts := {}) : IO Unit` | `writeBytes_eq`: com nomes distintos (exigidos na compilação), a serialização não falha. Conteúdo: `Parquet.RoundTrips df opts`, **só testado** | simples | `Api/Write.lean` |
 | `df.drop_nulls()` | `DataFrame.dropNulls df` | `toRows_dropNulls`: `df.toRows.filter Row.noNulls` | simples | `Api/Verbs.lean` |
 | `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | simples | `Api/Verbs.lean` |
@@ -75,18 +75,21 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
-## Leitura preguiçosa, em `Api/Scan.lean`
+## Leitura preguiçosa, em `Api/Scan.lean` e `Api/ScanCols.lean`
 
 | polars | Lean | Teorema | Estado |
 |---|---|---|---|
 | `pl.scan_parquet(p)` | `scanParquet σ p : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
-| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `toRows_runWith`: a execução dá as linhas da denotação, e falha só quando ela falha | simples (lê tudo) |
+| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.runCols_implements`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem | rápida nas colunas; ainda lê todos os row groups |
+| `.collect()` sem otimizar | `plano.collectIO (opt := false)` | `toRows_runWith`: lê tudo, dá as linhas da denotação e falha só quando ela falha | simples |
 | otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
 
 `Plan σ` virou o caso `S = DataFrame` de `PlanOf S σ`, em que `S` é a origem dos dados. A notação com ponto (`p.filter`, `p.run`) e os teoremas (`Plan.denote_optimize`, …) são os mesmos; o nome completo das funções passou de `Plan.run` a `PlanOf.run`.
 
-**O que a leitura física precisa entregar** (frente Parquet): uma função
-`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre: pode não notar um defeito numa coluna que não precisou ler. `Implements.optimize` permite otimizar antes. Com isso, `collectIO` troca de executor sem mudar de assinatura.
+**Só as colunas usadas.** `ScanPlan.prune` reescreve o plano para um schema menor, com as colunas de que algum filtro, chave de ordenação ou coluna de saída precisa (`denote_prune`). O leitor só descomprime e decodifica as colunas do schema pedido (`Parquet.readBytes_sub`: ler um subconjunto é ler tudo e projetar). O schema declarado em `scanParquet` é conferido inteiro contra o rodapé. Um defeito nas páginas de uma coluna que o plano não usa não é notado.
+
+**Contrato para outro executor:** uma função
+`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre. Falta pular row groups pelas estatísticas, o que exige supor que elas estão corretas.
 
 ## Contratos de dados, em `Api/Contract.lean`
 

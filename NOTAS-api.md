@@ -189,6 +189,6 @@ As interfaces das operações que faltam (assinatura, teorema e estado) estão e
 - `join` só com uma chave; não há right/outer/cross. Colunas homônimas da direita ganham o sufixo `_right`, como no polars; se ainda sobrar nome repetido, o `join` não compila.
 - Faltam `concat`, `pivot`/`unpivot`, janelas (`over`, `rolling`, `cum_*`, `shift`), strings e datas (dependem de `utf8`/datas da frente "disco"), `drop_nulls` em todas as colunas, `fill_null` por estratégia, `quantile`/`median` como agregação (o `describe` já calcula; método "nearest").
 - Agregações só existem em `agg`. Não há broadcast de agregados dentro de expressões (`col "x" - (col "x").mean()`), nem `over`.
-- Lazy: faltam `scanParquet`, pushdown de projeção, pushdown por estatísticas de row group, filtro através de `sort`/`group_by`/`join` e paralelismo.
+- Lazy: faltam pushdown por estatísticas de row group, filtro através de `sort`/`group_by`/`join` e paralelismo.
 - O teorema de soma por grupo cobre `int64`. Para `float64`, a conservação só vale com aritmética intervalar ou racional (pacote `Tabulean.Mathlib`).
 - Dados checados: `KeyUnique` tem checker com prova (`LawfulBEq`; não serve para `Float`). Outros checkers (monotonicidade, intervalos com nulos…) ainda precisam ser escritos.

@@ -16,10 +16,11 @@ let df ← (scanParquet Taxi "taxi.parquet"
 **Semântica**: ler o arquivo inteiro e depois aplicar o plano (`ScanPlan.denote`). Como ler pode
 falhar, a denotação é relativa ao conteúdo dos arquivos (`Files`) e devolve `Except`.
 
-**Interface para a leitura física** (frente Parquet): escrever um `exec` que lê só as colunas e
-os row groups necessários e provar `ScanPlan.Implements exec`. A execução de referência,
-`ScanPlan.runWith`, lê tudo. As reescritas de `Plan` já valem aqui (`ScanPlan.denote_optimize`),
-e o filtro empurrado até a origem aparece como `.filter (.scan arquivo) e`. -/
+**Interface para a leitura física**: um `exec` que lê só o necessário e a prova de
+`ScanPlan.Implements exec`. A execução de referência, `ScanPlan.runWith`, lê tudo; a que lê só as
+colunas usadas, e que `collectIO` usa, está em `Api/ScanCols.lean`.
+
+As reescritas de `Plan` já valem aqui (`ScanPlan.denote_optimize`), e o filtro empurrado até a origem aparece como `.filter (.scan arquivo) e`. -/
 
 namespace Tabulean
 
@@ -140,12 +141,5 @@ theorem Implements.optimize {exec : {σ : Schema} → Files → ScanPlan σ → 
   fun files p rows hp => h files _ rows ((denote_optimize files p).trans hp)
 
 end ScanPlan
-
-/-- `collect()` de um plano sobre arquivo. Lê o arquivo inteiro (execução de referência). -/
-def PlanOf.collectIO {σ : Schema} (p : PlanOf ParquetFile σ) (opt : Bool := true) : IO (DataFrame σ) := do
-  let bs ← IO.FS.readBinFile p.path
-  match ScanPlan.runWith (fun _ => .ok bs) p opt with
-  | .ok df => pure df
-  | .error e => throw (IO.userError s!"{p.path}: {e}")
 
 end Tabulean
