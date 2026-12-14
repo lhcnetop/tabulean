@@ -1,6 +1,7 @@
 import Tabulean.Compute.Filter
 import Tabulean.Compute.Join
-import Tabulean.Api.Agg
+import Tabulean.Api.Core
+import Tabulean.Proof.FloatKey
 
 /-! # Escolher linhas depressa (`take`)
 
