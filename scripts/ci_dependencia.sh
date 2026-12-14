@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Segue o "Getting started" do README numa pasta vazia: copia os blocos `toml`, `lean` e `text`
 # de lá, trocando só o endereço do GitHub por este commit, e compara a saída com a prometida.
+# Com `--publicado`, não troca nada: baixa do GitHub a versão que o README manda usar.
 set -euo pipefail
 R=$(git rev-parse --show-toplevel)
 P=$(mktemp -d); trap 'rm -rf "$P"' EXIT
 # bloco LINGUAGEM: o conteúdo do bloco de código recuado (dentro da lista) nessa linguagem
 bloco() { tr -d '\r' < "$R/README.md" | awk -v l="   \`\`\`$1" '$0 == "   ```" {d=0} d {print substr($0, 4)} $0 == l {d=1}'; }
 cp "$R/lean-toolchain" "$P/"
-bloco toml | sed -e "s#https://github.com/lhcnetop/tabulean#file://$R#" -e "s#rev = \"main\"#rev = \"$(git rev-parse HEAD)\"#" > "$P/lakefile.toml"
+bloco toml > "$P/lakefile.toml"
+case "${1:-}" in
+  --publicado) ;;
+  "") sed -i -e "s#https://github.com/lhcnetop/tabulean#file://$R#" -e "s#^rev = \".*\"#rev = \"$(git rev-parse HEAD)\"#" "$P/lakefile.toml" ;;
+  *) echo "opção desconhecida: $1"; exit 2 ;;
+esac
 bloco lean > "$P/Main.lean"
 bloco text > "$P/esperado.txt"
 [ -s "$P/lakefile.toml" ] && [ -s "$P/Main.lean" ] && [ -s "$P/esperado.txt" ] || { echo "FALHOU: blocos do README não encontrados"; exit 1; }

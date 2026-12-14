@@ -2,6 +2,7 @@ import Lake
 open Lake DSL
 
 package tabulean where
+  version := v!"0.1.0"
   leanOptions := #[⟨`autoImplicit, false⟩]
 
 @[default_target]
