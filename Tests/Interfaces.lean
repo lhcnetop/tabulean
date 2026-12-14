@@ -482,55 +482,6 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
   return ok
 
-/-! ## Contratos -/
-
-abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
-abbrev Corridas : Schema := [("id", .int64), ("tarifa", .float64)]
-
-def zonas : DataFrame Zonas :=
-  { nrows := 3, small := by frame_small,
-    cols := .cons "id" (colOf .int64 [some 1, some 2, some 3]) (.cons "nome" (colOf .utf8 [some "a", some "b", none]) .nil) }
-def corridas : DataFrame Corridas :=
-  { nrows := 5, small := by frame_small,
-    cols := .cons "id" (colOf .int64 [some 1, some 1, some 3, none, some 9])
-      (.cons "tarifa" (colOf .float64 [some 10, none, some (-5), some (0.0 / 0.0), some 2000]) .nil) }
-
-def zonasOk : Contract Zonas := [.notNull "id", .unique "id"]
-def corridasOk (zs : DataFrame Zonas) : Contract Corridas :=
-  [.notNull "id", .subset "id" zs "id", .between "tarifa" (-100.0) 1000.0]
-
-/-- Contratos aprovados viram a hipótese do teorema: o join não perde nem duplica corridas. -/
-theorem join_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs)
-    (hc : (corridasOk zs).Holds cs) : (cs.join zs "id").nrows = cs.nrows :=
-  nrows_join_inner cs zs "id" hc.1 hc.2.1 hz.2.1
-
-/-- E `unique` é a hipótese que o left join já pedia. -/
-theorem left_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs) :
-    (cs.join zs "id" (how := .left)).nrows = cs.nrows := nrows_join_left cs zs "id" hz.2.1
-
-def contratos : IO Bool := do
-  let mut ok := true
-  let resumo {σ : Schema} (vs : List (Violation σ)) := vs.map fun v => (v.rule, v.count, v.examples.map Prod.fst)
-  ok := (← check "zonas aprovadas" (zonasOk.check zonas).isOk) && ok
-  let vs := (corridasOk zonas).violations corridas
-  let esperado := [("not_null(id)", 1, [3]), ("subset(id, id)", 1, [4]),
-    ("between(tarifa, -100.000000, 1000.000000)", 2, [3, 4])]
-  unless resumo vs == esperado do IO.println s!"       veio {resumo vs}"
-  ok := (← check "corridas reprovadas, com contraexemplos" (resumo vs == esperado)) && ok
-  ok := (← check "unique aponta todas as repetidas" (resumo (Contract.violations [.unique "id"] corridas) == [("unique(id)", 2, [0, 1])])) && ok
-  ok := (← check "limite de contraexemplos" (resumo (Contract.violations [.unique "id"] corridas (k := 1)) == [("unique(id)", 2, [0])])) && ok
-  ok := (← check "expr conta nulo como falso"
-    (resumo (Contract.violations [.expr "positiva" (col "tarifa" >. 0.0)] corridas) == [("positiva", 2, [1, 2])])) && ok
-  ok := (← check "relatório" (vs.head?.map toString == some "not_null(id): 1 linha(s) violam\n  linha 3: id=null, tarifa=NaN")) && ok
-  ok := (← check "checkIO falha com o relatório" (← falha "subset(id, id)" ((corridasOk zonas).checkIO corridas))) && ok
-  -- aprovado: a prova acompanha o frame
-  let z ← zonasOk.checkIO zonas
-  let c ← (corridasOk z.1).checkIO (corridas.head' 3)
-  have h : (c.1.join z.1 "id").nrows = c.1.nrows := join_seguro z.1 c.1 z.2 c.2
-  let j : { d : DataFrame _ // d.nrows = c.1.nrows } := ⟨c.1.join z.1 "id", h⟩
-  ok := (← check "join seguro" (j.1.nrows == 3)) && ok
-  return ok
-
 /-! ## Join por várias chaves
 
 Pares conferidos com o polars 2.2.0 (`maintain_order="left_right"`): `NaN` casa com `NaN`, `-0.0` com `0.0`, e
@@ -586,6 +537,55 @@ def variasChaves : IO Bool := do
   ok := (← check "semi a, b" (v (je.semiJoin jd ["a", "b"]) == [["10"], ["20"], ["30"], ["60"]])) && ok
   ok := (← check "anti a, b" (v (je.antiJoin jd ["a", "b"]) == [["40"], ["50"]])) && ok
   ok := (← check "semi a, f" (v (je.semiJoin jd ["a", "f"]) == [["10"], ["20"], ["30"], ["50"], ["60"]])) && ok
+  return ok
+
+/-! ## Contratos -/
+
+abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
+abbrev Corridas : Schema := [("id", .int64), ("tarifa", .float64)]
+
+def zonas : DataFrame Zonas :=
+  { nrows := 3, small := by frame_small,
+    cols := .cons "id" (colOf .int64 [some 1, some 2, some 3]) (.cons "nome" (colOf .utf8 [some "a", some "b", none]) .nil) }
+def corridas : DataFrame Corridas :=
+  { nrows := 5, small := by frame_small,
+    cols := .cons "id" (colOf .int64 [some 1, some 1, some 3, none, some 9])
+      (.cons "tarifa" (colOf .float64 [some 10, none, some (-5), some (0.0 / 0.0), some 2000]) .nil) }
+
+def zonasOk : Contract Zonas := [.notNull "id", .unique "id"]
+def corridasOk (zs : DataFrame Zonas) : Contract Corridas :=
+  [.notNull "id", .subset "id" zs "id", .between "tarifa" (-100.0) 1000.0]
+
+/-- Contratos aprovados viram a hipótese do teorema: o join não perde nem duplica corridas. -/
+theorem join_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs)
+    (hc : (corridasOk zs).Holds cs) : (cs.join zs "id").nrows = cs.nrows :=
+  nrows_join_inner cs zs "id" hc.1 hc.2.1 hz.2.1
+
+/-- E `unique` é a hipótese que o left join já pedia. -/
+theorem left_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs) :
+    (cs.join zs "id" (how := .left)).nrows = cs.nrows := nrows_join_left cs zs "id" hz.2.1
+
+def contratos : IO Bool := do
+  let mut ok := true
+  let resumo {σ : Schema} (vs : List (Violation σ)) := vs.map fun v => (v.rule, v.count, v.examples.map Prod.fst)
+  ok := (← check "zonas aprovadas" (zonasOk.check zonas).isOk) && ok
+  let vs := (corridasOk zonas).violations corridas
+  let esperado := [("not_null(id)", 1, [3]), ("subset(id, id)", 1, [4]),
+    ("between(tarifa, -100.000000, 1000.000000)", 2, [3, 4])]
+  unless resumo vs == esperado do IO.println s!"       veio {resumo vs}"
+  ok := (← check "corridas reprovadas, com contraexemplos" (resumo vs == esperado)) && ok
+  ok := (← check "unique aponta todas as repetidas" (resumo (Contract.violations [.unique "id"] corridas) == [("unique(id)", 2, [0, 1])])) && ok
+  ok := (← check "limite de contraexemplos" (resumo (Contract.violations [.unique "id"] corridas (k := 1)) == [("unique(id)", 2, [0])])) && ok
+  ok := (← check "expr conta nulo como falso"
+    (resumo (Contract.violations [.expr "positiva" (col "tarifa" >. 0.0)] corridas) == [("positiva", 2, [1, 2])])) && ok
+  ok := (← check "relatório" (vs.head?.map toString == some "not_null(id): 1 linha(s) violam\n  linha 3: id=null, tarifa=NaN")) && ok
+  ok := (← check "checkIO falha com o relatório" (← falha "subset(id, id)" ((corridasOk zonas).checkIO corridas))) && ok
+  -- aprovado: a prova acompanha o frame
+  let z ← zonasOk.checkIO zonas
+  let c ← (corridasOk z.1).checkIO (corridas.head' 3)
+  have h : (c.1.join z.1 "id").nrows = c.1.nrows := join_seguro z.1 c.1 z.2 c.2
+  let j : { d : DataFrame _ // d.nrows = c.1.nrows } := ⟨c.1.join z.1 "id", h⟩
+  ok := (← check "join seguro" (j.1.nrows == 3)) && ok
   return ok
 
 /-! ## `left_on`/`right_on`, `full` e `cross`, conferidos com o polars 2.2.0 -/
@@ -750,11 +750,11 @@ def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
   ok := (← datas) && ok
+  ok := (← variasChaves) && ok
   ok := (← janelas) && ok
   ok := (← escolha) && ok
   ok := (← contratos) && ok
   ok := (← blocos) && ok
-  ok := (← variasChaves) && ok
   ok := (← juncoesNovas) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok

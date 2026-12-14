@@ -17,10 +17,13 @@ Se alguma falha, por exemplo por colisão de hash, a API agrupa como antes (`Gro
 
 namespace Tabulean
 
-/-- Todas as agregações são do kernel? -/
+/-- Abaixo disto, uma tarefa só. -/
+def GroupBy.minParRows : Nat := 65536
+
+/-- Todas as agregações têm como sair de tabelas e de cálculos por grupo, sem listas? -/
 def Aggs.allKern {σ : Schema} : {α : Schema} → Aggs σ α → Bool
   | [], .nil => true
-  | _ :: _, .cons _ a rest => a.kern.isSome && rest.allKern
+  | _ :: _, .cons _ a rest => (a.kern.isSome || a.group.isSome) && rest.allKern
 
 /-! ## `∀ linha, p linha`, em paralelo -/
 
