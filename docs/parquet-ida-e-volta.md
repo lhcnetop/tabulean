@@ -76,7 +76,7 @@ Cada etapa já dá um teorema publicável. O tamanho é estimativa minha; como r
 3. **Nulos, bool e strings.** Em andamento, começando pelos nulos em largura fixa.
    - **Feito: uma página com nulos.** `decodeInto_page` (`Tabulean/Proof/ParquetNulls.lean`): decodificar a página das linhas `[s, e)` leva a leitura das linhas `[0, s)` à das linhas `[0, e)`. Voltam a validade de cada linha, os bytes das linhas válidas e a contagem de nulos (`Got`). O conteúdo de uma linha nula não é gravado e pode mudar. As contas de bits, com o `popcount` de 64 bits, ficam em `ParquetBits.lean`.
 4. **Dicionário e híbrido RLE.** Grande.
-5. **Snappy:** `decompress (compress b) = b`. Média, e independente das outras. Depois dela o teorema cobre a configuração padrão.
+5. **Snappy: o codec está provado; falta ligá-lo ao teorema do arquivo.** `decompress_compress` (`Tabulean/Proof/ParquetSnappy.lean`): descomprimir o que o compressor gravou, em qualquer posição de um arquivo, dá o texto original, até 2 GiB por bloco. `loop_enc` (`ParquetSnappyDecode.lean`) vai além do nosso compressor: o descompressor desfaz qualquer sequência de literais e cópias de até 64 bytes com deslocamento de 16 bits (`Enc`). A prova achou um defeito que só aparece em plataformas de 32 bits (literais de mais de 64 KiB), corrigido. Com isso e o dicionário, o teorema cobre a configuração padrão.
 
 ### Garantia por arquivo, antes do teorema
 
