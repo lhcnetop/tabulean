@@ -305,6 +305,90 @@ def testaOrdem (p : IO.Ref Placar) (t : DType) [OrdT t] (v : Float → t.Val) : 
   let r := ((g.groupBy ["k"]).agg (ρ := [("k", .int64), ("mn", t), ("mx", t)]) (.cons "mn" x.min (.cons "mx" x.max .nil))).toRows
   confere p s!"min e max {nomeTipo t}" (r.map (fun l => (l.2.1, l.2.2.1)) == esp.map fun e => (e.1.map v, e.2.map v))
 
+/-! ## Expressões por coluna -/
+
+/-- `evalCol` (um laço por operação) contra `evalFn` (a função da linha), bit a bit. -/
+def colIgual {σ : Schema} {t : DType} (d : DataFrame σ) (e : Expr σ t) : Bool :=
+  let c := e.evalCol d
+  let f := e.evalFn d
+  (List.finRange d.nrows).all fun i => (c.get i).map (bits t) == (f i).map (bits t)
+
+abbrev Exp (t : DType) : Schema := [("a", t), ("b", t), ("p", .bool), ("q", .bool)]
+
+/-- Colunas `a`, `b`, `p`, `q`; `na` e `nb` dizem quais têm nulos. -/
+def frameExp (t : DType) (n m : Nat) (na nb : Bool) (h : n * 8 < USize.size) : DataFrame (Exp t) :=
+  ⟨n, .cons "a" (coluna t n m 11 na h) (.cons "b" (coluna t n m 4 nb h)
+    (.cons "p" (coluna .bool n 2 7 na h) (.cons "q" (coluna .bool n 2 2 nb h) .nil))), h⟩
+
+/-- Formas de cada operação de dois operandos: coluna, literal e literal nulo dos dois lados. -/
+def formas {t : DType} (m : Nat) : List (Expr (Exp t) t × Expr (Exp t) t) :=
+  let a : Expr (Exp t) t := col "a"
+  let b : Expr (Exp t) t := col "b"
+  let l := fun k => (Expr.lit (some (valor t k)) : Expr (Exp t) t)
+  [(a, b), (a, a), (a, .lit none), (.lit none, b), (l 1, .lit none), (l 1, l 2)] ++
+    (List.range (min m 9)).flatMap fun k => [(a, l k), (l k, b)]
+
+def testaExpr (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n m na nb h
+    let nome := s!"{nomeTipo t} {n} m={m} nulos={na},{nb}"
+    let x : Expr (Exp t) .bool := col "p"
+    let y : Expr (Exp t) .bool := col "q"
+    let ver {u : DType} (op : String) (e : Expr (Exp t) u) := confere p s!"expressão {op} {nome}" (colIgual d e)
+    let filtra (op : String) (e : Expr (Exp t) .bool) := do
+      let ref := (d.toRows.zip ((List.finRange d.nrows).map (e.evalFn d))).filter (·.2 == some true) |>.map (·.1)
+      for T in [1, 16] do confere p s!"filter {op} T={T} {nome}" (tudoIgual (d.filterE e T).toRows ref)
+    for (a, b) in formas m do
+      ver "==" (a.eq b); ver "!=" (a.ne b); ver "<" (a.lt b); ver "<=" (a.le b); ver ">" (a.gt b); ver ">=" (a.ge b)
+      ver "fill_null" (a.fillNull b); ver "when" (.cond x a b); ver "when &&" (.cond (x &&& a.lt b) b a)
+    let a : Expr (Exp t) t := col "a"
+    let b : Expr (Exp t) t := col "b"
+    ver "coluna" a; ver "literal" (Expr.lit (σ := Exp t) (some (valor t 3))); ver "nulo" (Expr.lit (σ := Exp t) (t := t) none)
+    ver "is_null" a.isNull; ver "is_null literal" (Expr.lit (σ := Exp t) (t := t) none).isNull
+    for (u, v) in [(x, y), (x, x), (x, .lit none), (.lit none, y), (x, .lit (some true)), (.lit (some false), y), (a.lt b, y), (.lit none, .lit none)] do
+      ver "&&" (u &&& v); ver "||" (u ||| v); ver "not" (~~~u); ver "not &&" (~~~(u &&& ~~~v))
+      filtra "&&" (u &&& v); filtra "||" (u ||| v)
+    filtra "<" (a.lt b); filtra "nulo" (.lit none); filtra "true" (.lit (some true)); filtra "coluna" x
+
+def testaNumExpr (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] [CastT t .int64] (n m : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n m na nb h
+    let ver {u : DType} (op : String) (e : Expr (Exp t) u) :=
+      confere p s!"expressão {op} {nomeTipo t} {n} m={m} nulos={na},{nb}" (colIgual d e)
+    for (a, b) in formas m do
+      ver "+" (a + b); ver "-" (a - b); ver "*" (a * b); ver "/" (a.truediv b); ver "neg" (-a)
+      ver "a - b * a" (a - b * a)
+      ver "cast float64" (a.cast .float64); ver "cast int64" (a.cast .int64)
+
+def testaExprs (p : IO.Ref Placar) : IO Unit := do
+  for (n, m) in [(0, 1), (1, 1), (7, 9), (8, 9), (9, 9), (65, 3), (600, 40)] do
+    for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
+      testaExpr p .bool n m na nb
+      testaExpr p .int32 n m na nb
+      testaExpr p .int64 n m na nb
+      testaExpr p .float64 n m na nb
+      testaExpr p .float32 n m na nb
+      testaExpr p .timestamp n m na nb
+      testaExpr p .utf8 n m na nb
+      testaNumExpr p .int32 n m na nb
+      testaNumExpr p .int64 n m na nb
+      testaNumExpr p .float64 n m na nb
+      if h : n * 8 < USize.size then
+        let d := frameExp .float64 n m na nb h
+        let a : Expr (Exp .float64) .float64 := col "a"
+        for (op, e) in [("sqrt", a.sqrt), ("log", a.log), ("exp", a.exp), ("round", a.round), ("floor", a.floor), ("abs", a.abs)] do
+          confere p s!"expressão {op} {n}" (colIgual d e)
+        confere p s!"expressão is_nan {n}" (colIgual d a.isNan)
+        let e := frameExp .bool n m na nb h
+        confere p s!"expressão cast bool {n}" (colIgual e ((col "a" : Expr (Exp .bool) .bool).cast .int64))
+  if h : 70000 * 8 < USize.size then
+    let d := frameExp .float64 70000 300 true true h
+    let a : Expr (Exp .float64) .float64 := col "a"
+    let b : Expr (Exp .float64) .float64 := col "b"
+    confere p "expressão 70000" (colIgual d (.cond (a.lt b &&& a.ne b) (a - b * a) (b.fillNull a)))
+    for T in [1, 3, 16] do
+      confere p s!"filter 70000 T={T}" (tudoIgual (d.filterE (a.lt b ||| b.isNull) T).toRows (d.toRows.filter (a.lt b ||| b.isNull).holds))
+
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
@@ -353,6 +437,7 @@ def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
+  testaExprs p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
@@ -434,6 +519,38 @@ def benchUnique (t : DType) (n m : Nat) (ref : Bool) : IO Unit := do
     mede s!"unique {nome}" (o fun _ => DataFrame.ofRows _ (distinct d1.toRows)) (fun T _ => d1.uniqueT T)
     mede s!"unique 2 colunas {nome}" (o fun _ => DataFrame.ofRows _ (distinct d2.toRows)) (fun T _ => d2.uniqueT T)
     mede s!"valueCounts {nome}" (o fun _ => DataFrame.ofRows _ (d1.countRows "k")) (fun T _ => d1.countFrame "k" T)
+
+/-- Expressões: a função da linha (a definição, usada antes) e a versão por coluna. -/
+def benchExpr (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    for nulos in [false, true] do
+      let d : DataFrame [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] :=
+        ⟨n, .cons "f" (coluna .float64 n n 5 nulos h) (.cons "g" (coluna .float64 n 1000 8 nulos h) (.cons "i" (coluna .int64 n n 3 nulos h)
+          (.cons "s" (coluna .utf8 n 265 3 nulos h) .nil))), h⟩
+      let f : Expr [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] .float64 := col "f"
+      let g : Expr [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] .float64 := col "g"
+      let i : Expr [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] .int64 := col "i"
+      let s : Expr [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] .utf8 := col "s"
+      let lin (x : Float) : Expr [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] .float64 := .lit (some x)
+      let nome := s!"{n} linhas{if nulos then ", nulos" else ""}"
+      let um {t : DType} (op : String) (e : Expr [("f", .float64), ("g", .float64), ("i", .int64), ("s", .utf8)] t) (ref := true) : IO Unit :=
+        mede s!"{op} {nome}" (if ref then some fun _ => (⟨n, .cons "x" (Column.ofFn n (e.evalFn d) h) .nil, h⟩ : DataFrame [("x", t)]) else none)
+          (fun _ _ => d.select (.cons "x" e .nil))
+      um "f - g * 0.5" (f - g * lin 0.5)
+      um "i + i" (i + i)
+      um "f < g" (f.lt g)
+      um "f < 1000" (f.lt (lin 1000))
+      um "f < g && i > 1000" (f.lt g &&& i.gt (.lit (some 1000)))
+      um "when f < g" (.cond (f.lt g) f g)
+      um "fill_null" (f.fillNull (lin 0))
+      um "is_null" f.isNull
+      um "cast (i == i) int64 float64" (((i.eq i).cast .int64).cast .float64)
+      um "cast f int64" (f.cast .int64) false
+      um "s == chave-7" (s.eq (.lit (some "chave-7")))
+      um "s < chave-7" (s.lt (.lit (some "chave-7")))
+      let e2 : DataFrame [("f", .float64), ("i", .int64)] := d.selectCols ["f", "i"]
+      let e3 : Expr [("f", .float64), ("i", .int64)] .bool := (col "f" : Expr _ .float64).lt (.lit (some 100000.0)) &&& (col "i" : Expr _ .int64).gt (.lit (some 1000))
+      mede s!"filter f < 100000 && i > 1000 {nome}" (some fun _ => e2.filterIdx (fun i => e3.evalFn e2 i == some true)) (fun T _ => e2.filterE e3 T)
 
 /-- `group_by(k)` com uma agregação por vez. -/
 def benchAgg (n m : Nat) : IO Unit := do
@@ -528,5 +645,6 @@ def main (args : List String) : IO UInt32 := do
   | "--bench-chaves" :: rest => benchChaves ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench-todo" :: rest => benchTodo ((rest.head?.bind (·.toNat?)).getD 3000000); return 0
   | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
+  | "--bench-expr" :: rest => benchExpr ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes

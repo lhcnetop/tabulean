@@ -1,6 +1,7 @@
 import Tabulean.Api.Expr
 import Tabulean.Api.Schema
 import Tabulean.Api.SortFast
+import Tabulean.Compute.Filter
 
 /-! # Verbos de dataframe (modelo polars) com especificação em listas
 
@@ -52,19 +53,24 @@ theorem toRows_withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ �
 
 /-! ## filter -/
 
-/-- `filter` por expressão (nulo conta como falso). Vetorizado: avalia `e` sobre as colunas. -/
-def filterE (df : DataFrame σ) (e : Expr σ .bool) : DataFrame σ :=
-  df.filterIdx (fun i => e.evalFn df i == some true)
+/-- `filter` por expressão (nulo conta como falso). Calcula a máscara por coluna (`Expr.evalCol`) e
+depois copia as linhas escolhidas. `threads` é o número de tarefas; não muda o resultado. -/
+def filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) : DataFrame σ :=
+  let m := trueBits df.small (e.evalCol df)
+  df.filterIdxT (fun i => m.get i) (if df.nrows < 65536 then 1 else threads)
 
 /-- O filtro por expressão é o filtro pelo predicado denotado. -/
-theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) : df.filterE e = df.filter e.holds := by
+theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
+    df.filterE e threads = df.filter e.holds := by
   unfold filterE filter
-  congr 1; funext i; simp [Expr.holds]
+  rw [filterIdxT_eq]
+  congr 1; funext i
+  rw [get_trueBits, Expr.get_evalCol, Expr.evalM_eq_map_canon e _ DType.bool.canon_id]; rfl
 
 /-- **Especificação de `filterE`**. -/
-theorem toRows_filterE (df : DataFrame σ) (e : Expr σ .bool) :
-    (df.filterE e).toRows = df.toRows.filter e.holds := by
-  rw [filterE_eq_filter, toRows_filter]
+theorem toRows_filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
+    (df.filterE e threads).toRows = df.toRows.filter e.holds := by
+  rw [filterE_eq_filter df e threads, toRows_filter]
 
 /-- Fusão de filtros (para o otimizador e para raciocinar). -/
 theorem toRows_filterE_filterE (df : DataFrame σ) (a b : Expr σ .bool) :

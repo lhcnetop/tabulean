@@ -1,0 +1,391 @@
+import Tabulean.Proof.FloatKey
+
+/-! # Operações sobre colunas inteiras
+
+Cada operação elemento a elemento das expressões tem aqui uma versão por coluna: um laço
+especializado no tipo e na função, que lê e escreve os buffers sem `Option` nem valores em caixa.
+Os nulos são tratados à parte, um byte do bitmap (8 linhas) por vez.
+
+* `Kern1 f` e `Kern2 f`: versões por coluna de `f`, com a prova de que dão `f` em cada linha;
+* `kandCol`, `korCol`, `isNullCol`: lógica de Kleene sobre bitmaps;
+* `pickCol`: escolhe entre duas colunas por uma máscara (`when/then/otherwise`, `fill_null`).
+
+O valor guardado numa linha nula é qualquer: só o bitmap de validade conta. -/
+
+namespace Tabulean
+
+/-! ## Bits de um byte -/
+
+theorem bit8_eq (x : UInt8) (r : Nat) (hr : r < 8) : bit8 x r = x.toBitVec.getLsbD r := by
+  have h : ∀ k : Fin 256, ∀ r : Fin 8, bit8 (UInt8.ofNat k.val) r.val = (UInt8.ofNat k.val).toBitVec.getLsbD r.val := by
+    decide +kernel
+  simpa using h ⟨x.toNat, x.toNat_lt⟩ ⟨r, hr⟩
+
+theorem bit8_and (x y : UInt8) (r : Nat) (hr : r < 8) : bit8 (x &&& y) r = (bit8 x r && bit8 y r) := by
+  simp [bit8_eq _ _ hr]
+
+theorem bit8_or (x y : UInt8) (r : Nat) (hr : r < 8) : bit8 (x ||| y) r = (bit8 x r || bit8 y r) := by
+  simp [bit8_eq _ _ hr]
+
+theorem bit8_not (x : UInt8) (r : Nat) (hr : r < 8) : bit8 (~~~x) r = !bit8 x r := by
+  simp [bit8_eq _ _ hr, hr]
+
+namespace Bitmap
+variable {n : Nat}
+
+/-- Bitmap a partir dos bytes. -/
+@[inline] def ofBytes (n : Nat) (h : n * 8 < USize.size) (g : Fin ((n + 7) / 8) → UInt8) : Bitmap n :=
+  Buf.ofFn ((n + 7) / 8) g (by show (n + 7) / 8 * 1 < USize.size; omega)
+
+/-- O byte da linha `i`. -/
+@[inline] def byteOf (i : Fin n) : Fin ((n + 7) / 8) := ⟨i.val / 8, by omega⟩
+
+theorem get_eq (b : Bitmap n) (i : Fin n) : b.get i = bit8 (Buf.get b (byteOf i)) (i.val % 8) := rfl
+
+theorem get_ofBytes (h : n * 8 < USize.size) (g : Fin ((n + 7) / 8) → UInt8) (i : Fin n) :
+    (ofBytes n h g).get i = bit8 (g (byteOf i)) (i.val % 8) := by
+  rw [get_eq, ofBytes, Buf.get_ofFn]
+
+theorem mod8 (i : Nat) : i % 8 < 8 := Nat.mod_lt _ (by decide)
+
+end Bitmap
+
+/-- Bits de validade: linhas válidas nas duas colunas. -/
+@[inline] def andValid {n : Nat} (h : n * 8 < USize.size) : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)
+  | none, v => v
+  | v, none => v
+  | some a, some b => some (Bitmap.ofBytes n h fun q => Buf.get a q &&& Buf.get b q)
+
+/-- Validade como função: sem bitmap, todas as linhas valem. -/
+@[inline] def vget {n : Nat} (v : Option (Bitmap n)) (i : Fin n) : Bool := match v with | none => true | some b => b.get i
+
+theorem vget_andValid {n : Nat} (h : n * 8 < USize.size) (a b : Option (Bitmap n)) (i : Fin n) :
+    vget (andValid h a b) i = (vget a i && vget b i) := by
+  cases a <;> cases b
+  · rfl
+  · rfl
+  · exact (Bool.and_true _).symm
+  · simp only [andValid, vget]
+    rw [Bitmap.get_ofBytes, bit8_and _ _ _ (Bitmap.mod8 _)]; rfl
+
+theorem Column.get_eq_vget {t : DType} {n : Nat} (c : Column t n) (i : Fin n) :
+    c.get i = if vget c.valid i then some (t.load c.data i) else none := by
+  cases c with
+  | mk d v => cases v <;> rfl
+
+/-! ## Operandos -/
+
+/-- Coluna ou literal: um literal não vira coluna. -/
+inductive Opd (t : DType) (n : Nat) where
+  | col (c : Column t n)
+  | lit (v : Option t.Val)
+
+namespace Opd
+variable {t : DType} {n : Nat}
+
+def get : Opd t n → Fin n → Option t.Val
+  | .col c => c.get
+  | .lit v => fun _ => v
+
+/-- Coluna toda nula. -/
+def nulls (t : DType) (n : Nat) (h : n * 8 < USize.size) : Column t n :=
+  { data := t.build n (fun _ => default) h, valid := some (Bitmap.ofBytes n h fun _ => 0) }
+
+theorem get_nulls (h : n * 8 < USize.size) (i : Fin n) : (nulls t n h).get i = none := by
+  rw [Column.get_eq_vget]
+  simp [nulls, vget, Bitmap.get_ofBytes, bit8_eq _ _ (Bitmap.mod8 _)]
+
+def toCol (h : n * 8 < USize.size) : Opd t n → Column t n
+  | .col c => c
+  | .lit none => nulls t n h
+  | .lit (some x) => Column.ofFnDense n (fun _ => x) h
+
+theorem get_toCol (h : n * 8 < USize.size) (a : Opd t n) (i : Fin n) : (a.toCol h).get i = a.get i := by
+  match a with
+  | .col c => rfl
+  | .lit none => exact get_nulls h i
+  | .lit (some x) => simp [toCol, get, t.canon_id]
+
+end Opd
+
+/-! ## Núcleos de uma função -/
+
+/-- Versão por coluna de `f` (nulo ↦ nulo). -/
+structure Kern1 {t u : DType} (f : t.Val → Option u.Val) where
+  run : {n : Nat} → n * 8 < USize.size → Column t n → Column u n
+  ok : ∀ {n : Nat} (h : n * 8 < USize.size) (c : Column t n) (i : Fin n), (run h c).get i = (c.get i).bind f
+
+/-- Versão por coluna de `f` com dois operandos (nulo se um deles for nulo). -/
+structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
+  run : {n : Nat} → n * 8 < USize.size → Opd t n → Opd u n → Column v n
+  ok : ∀ {n : Nat} (h : n * 8 < USize.size) (a : Opd t n) (b : Opd u n) (i : Fin n),
+    (run h a b).get i = match a.get i, b.get i with | some x, some y => f x y | _, _ => none
+
+/-- Qualquer `f`, valor a valor. -/
+def Kern1.slow {t u : DType} (f : t.Val → Option u.Val) : Kern1 f where
+  run h c := Column.ofFn _ (fun i => (c.get i).bind f) h
+  ok h c i := by rw [Column.get_ofFn, show u.canon = id from funext u.canon_id, Option.map_id]; rfl
+
+def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f where
+  run h a b :=
+    let fa := a.get
+    let fb := b.get
+    Column.ofFn _ (fun i => match fa i, fb i with | some x, some y => f x y | _, _ => none) h
+  ok h a b i := by rw [Column.get_ofFn, show v.canon = id from funext v.canon_id, Option.map_id]; rfl
+
+/-- Função total: um laço sobre os valores e o mesmo bitmap de nulos. -/
+@[inline] def Kern1.total {t u : DType} (g : t.Val → u.Val) : Kern1 (t := t) (u := u) (fun x => some (g x)) where
+  run h c := { data := u.build _ (fun i => g (t.load c.data i)) h, valid := c.valid }
+  ok h c i := by
+    rw [Column.get_eq_vget, Column.get_eq_vget]
+    simp only [DType.load_build, u.canon_id]
+    cases vget c.valid i <;> rfl
+
+/-- Função total de dois operandos: um laço por forma (coluna com coluna, coluna com literal, …). -/
+@[inline] def Kern2.total {t u v : DType} (g : t.Val → u.Val → v.Val) :
+    Kern2 (t := t) (u := u) (v := v) (fun x y => some (g x y)) where
+  run h a b := match a, b with
+    | .col a, .col b =>
+      { data := v.build _ (fun i => g (t.load a.data i) (u.load b.data i)) h, valid := andValid h a.valid b.valid }
+    | .col a, .lit (some y) => { data := v.build _ (fun i => g (t.load a.data i) y) h, valid := a.valid }
+    | .lit (some x), .col b => { data := v.build _ (fun i => g x (u.load b.data i)) h, valid := b.valid }
+    | .lit (some x), .lit (some y) => Column.ofFnDense _ (fun _ => g x y) h
+    | .lit none, _ => Opd.nulls v _ h
+    | _, .lit none => Opd.nulls v _ h
+  ok h a b i := by
+    match a, b with
+    | .col a, .col b =>
+      simp only [Opd.get]
+      rw [Column.get_eq_vget, Column.get_eq_vget, Column.get_eq_vget]
+      simp only [vget_andValid, DType.load_build, v.canon_id]
+      cases vget a.valid i <;> cases vget b.valid i <;> rfl
+    | .col a, .lit (some y) =>
+      simp only [Opd.get]
+      rw [Column.get_eq_vget, Column.get_eq_vget]
+      simp only [DType.load_build, v.canon_id]
+      cases vget a.valid i <;> rfl
+    | .lit (some x), .col b =>
+      simp only [Opd.get]
+      rw [Column.get_eq_vget, Column.get_eq_vget]
+      simp only [DType.load_build, v.canon_id]
+      cases vget b.valid i <;> rfl
+    | .lit (some x), .lit (some y) => simp [Opd.get, v.canon_id]
+    | .lit none, _ => simp only [Opd.get, Opd.get_nulls]
+    | .col a, .lit none => simp only [Opd.get, Opd.get_nulls]; cases a.get i <;> rfl
+    | .lit (some x), .lit none => simp only [Opd.get, Opd.get_nulls]
+
+/-- `f` com os operandos trocados. -/
+def Kern2.flip {t u v : DType} {f : t.Val → u.Val → Option v.Val} (K : Kern2 f) : Kern2 (fun y x => f x y) where
+  run h a b := K.run h b a
+  ok h a b i := by rw [K.ok]; cases a.get i <;> cases b.get i <;> rfl
+
+/-- O mesmo núcleo para uma função igual. -/
+def Kern1.congr {t u : DType} {f g : t.Val → Option u.Val} (K : Kern1 f) (e : ∀ x, f x = g x) : Kern1 g where
+  run h c := K.run h c
+  ok h c i := by rw [K.ok, show f = g from funext e]
+
+def Kern2.congr {t u v : DType} {f g : t.Val → u.Val → Option v.Val} (K : Kern2 f) (e : ∀ x y, f x y = g x y) : Kern2 g where
+  run h a b := K.run h a b
+  ok h a b i := by rw [K.ok, show f = g from funext fun x => funext (e x)]
+
+/-- Função que pode falhar: `bad` diz onde o resultado é nulo, `g` dá o valor nas outras linhas. -/
+@[inline] def Kern1.partial {t u : DType} (bad : t.Val → Bool) (g : t.Val → u.Val) :
+    Kern1 (t := t) (u := u) (fun x => if bad x then none else some (g x)) where
+  run h c :=
+    { data := u.build _ (fun i => g (t.load c.data i)) h
+      valid := match c.valid with
+        | none => some (Bitmap.ofFn _ (fun i => !bad (t.load c.data i)) h)
+        | some v => some (Bitmap.ofFn _ (fun i => v.get i && !bad (t.load c.data i)) h) }
+  ok h c i := by
+    obtain ⟨d, v⟩ := c
+    cases v <;> simp only [Column.get, Bitmap.get_ofFn, DType.load_build, u.canon_id]
+    · cases hb : bad (t.load d i) <;> simp [hb]
+    · rename_i v
+      cases hv : v.get i <;> cases hb : bad (t.load d i) <;> simp [hb]
+
+/-! ## Colunas booleanas -/
+
+section
+variable {n : Nat}
+
+/-- Negação: inverte os bits dos valores. -/
+def notCol (h : n * 8 < USize.size) (c : Column .bool n) : Column .bool n :=
+  { data := Bitmap.ofBytes n h (fun q => ~~~(Buf.get c.data q)), valid := c.valid }
+
+theorem get_notCol (h : n * 8 < USize.size) (c : Column .bool n) (i : Fin n) :
+    (notCol h c).get i = (c.get i).map (!·) := by
+  rw [Column.get_eq_vget, Column.get_eq_vget]
+  have : DType.load .bool (notCol h c).data i = !DType.load .bool c.data i := by
+    show (Bitmap.ofBytes n h _).get i = !Bitmap.get c.data i
+    rw [Bitmap.get_ofBytes, bit8_not _ _ (Bitmap.mod8 _), Bitmap.get_eq]
+  rw [this]
+  show (if vget c.valid i then _ else _) = _
+  cases vget c.valid i <;> rfl
+
+def Kern1.not : Kern1 (t := .bool) (u := .bool) (fun b => some (!b)) where
+  run h c := notCol h c
+  ok h c i := by rw [get_notCol]; cases c.get i <;> rfl
+
+/-- Comparação negada. -/
+def Kern2.not {t u : DType} {p : t.Val → u.Val → Bool} (K : Kern2 (t := t) (u := u) (v := .bool) fun x y => some (p x y)) :
+    Kern2 (t := t) (u := u) (v := .bool) fun x y => some (!p x y) where
+  run h a b := notCol h (K.run h a b)
+  ok h a b i := by rw [get_notCol, K.ok]; cases a.get i <;> cases b.get i <;> rfl
+
+/-- Byte de validade. -/
+@[inline] def vbyte (v : Option (Bitmap n)) (q : Fin ((n + 7) / 8)) : UInt8 := match v with | none => 0xFF | some b => Buf.get b q
+
+theorem bit8_vbyte (v : Option (Bitmap n)) (i : Fin n) : bit8 (vbyte v (Bitmap.byteOf i)) (i.val % 8) = vget v i := by
+  cases v with
+  | none =>
+    have : ∀ r : Fin 8, bit8 0xFF r.val = true := by decide
+    exact this ⟨i.val % 8, Bitmap.mod8 _⟩
+  | some b => rfl
+
+/-- `isNull`: os bits de validade invertidos. -/
+def isNullCol {t : DType} (h : n * 8 < USize.size) (c : Column t n) : Column .bool n :=
+  { data := match c.valid with
+      | none => Bitmap.ofBytes n h fun _ => 0
+      | some b => Bitmap.ofBytes n h fun q => ~~~(Buf.get b q)
+    valid := none }
+
+theorem get_isNullCol {t : DType} (h : n * 8 < USize.size) (c : Column t n) (i : Fin n) :
+    (isNullCol h c).get i = some (c.get i).isNone := by
+  obtain ⟨d, v⟩ := c
+  cases v with
+  | none =>
+    show some (Bitmap.get (Bitmap.ofBytes n h _) i) = _
+    rw [Bitmap.get_ofBytes]; simp [bit8_eq _ _ (Bitmap.mod8 _), Column.get]
+  | some b =>
+    show some (Bitmap.get (Bitmap.ofBytes n h _) i) = _
+    rw [Bitmap.get_ofBytes, bit8_not _ _ (Bitmap.mod8 _), ← Bitmap.get_eq]
+    simp only [Column.get]; cases b.get i <;> rfl
+
+/-- E de Kleene por bytes: verdadeiro se os dois são verdadeiros, falso se um deles é falso. -/
+def kandCol (h : n * 8 < USize.size) (a b : Column .bool n) : Column .bool n :=
+  match a.valid, b.valid with
+  | none, none => { data := Bitmap.ofBytes n h (fun q => Buf.get a.data q &&& Buf.get b.data q), valid := none }
+  | va, vb =>
+    { data := Bitmap.ofBytes n h (fun q => Buf.get a.data q &&& Buf.get b.data q)
+      valid := some (Bitmap.ofBytes n h fun q =>
+        (vbyte va q &&& vbyte vb q) ||| (vbyte va q &&& ~~~(Buf.get a.data q)) ||| (vbyte vb q &&& ~~~(Buf.get b.data q))) }
+
+/-- OU de Kleene por bytes. -/
+def korCol (h : n * 8 < USize.size) (a b : Column .bool n) : Column .bool n :=
+  match a.valid, b.valid with
+  | none, none => { data := Bitmap.ofBytes n h (fun q => Buf.get a.data q ||| Buf.get b.data q), valid := none }
+  | va, vb =>
+    { data := Bitmap.ofBytes n h (fun q => (vbyte va q &&& Buf.get a.data q) ||| (vbyte vb q &&& Buf.get b.data q))
+      valid := some (Bitmap.ofBytes n h fun q =>
+        (vbyte va q &&& vbyte vb q) ||| (vbyte va q &&& Buf.get a.data q) ||| (vbyte vb q &&& Buf.get b.data q)) }
+
+/-- `get` de uma coluna booleana por dois bits: validade e valor. -/
+theorem get_bool (c : Column .bool n) (i : Fin n) :
+    c.get i = if vget c.valid i then some (Bitmap.get c.data i) else none := Column.get_eq_vget c i
+
+theorem get_kandCol (h : n * 8 < USize.size) (a b : Column .bool n) (i : Fin n) :
+    (kandCol h a b).get i = match a.get i, b.get i with
+      | some false, _ => some false | _, some false => some false | some true, some true => some true | _, _ => none := by
+  have hr := Bitmap.mod8 i.val
+  obtain ⟨da, va⟩ := a
+  obtain ⟨db, vb⟩ := b
+  have gen : ∀ va vb : Option (Bitmap n),
+      (if bit8 ((vbyte va (Bitmap.byteOf i) &&& vbyte vb (Bitmap.byteOf i)) |||
+          (vbyte va (Bitmap.byteOf i) &&& ~~~(Buf.get da (Bitmap.byteOf i))) |||
+          (vbyte vb (Bitmap.byteOf i) &&& ~~~(Buf.get db (Bitmap.byteOf i)))) (i.val % 8)
+        then some (bit8 (Buf.get da (Bitmap.byteOf i) &&& Buf.get db (Bitmap.byteOf i)) (i.val % 8)) else none) =
+      match (if vget va i then some (Bitmap.get da i) else none), (if vget vb i then some (Bitmap.get db i) else none) with
+        | some false, _ => some false | _, some false => some false | some true, some true => some true | _, _ => none := by
+    intro va vb
+    simp only [bit8_or _ _ _ hr, bit8_and _ _ _ hr, bit8_not _ _ hr, bit8_vbyte, ← Bitmap.get_eq]
+    cases vget va i <;> cases vget vb i <;> cases Bitmap.get da i <;> cases Bitmap.get db i <;> rfl
+  rw [get_bool, get_bool, get_bool]
+  refine Eq.trans ?_ (gen va vb)
+  cases va <;> cases vb <;> simp only [kandCol, vget, Bitmap.get_ofBytes]
+  · have := bit8_vbyte (none : Option (Bitmap n)) i
+    simp only [bit8_or _ _ _ hr, bit8_and _ _ _ hr, this, vget]; simp
+
+theorem get_korCol (h : n * 8 < USize.size) (a b : Column .bool n) (i : Fin n) :
+    (korCol h a b).get i = match a.get i, b.get i with
+      | some true, _ => some true | _, some true => some true | some false, some false => some false | _, _ => none := by
+  have hr := Bitmap.mod8 i.val
+  obtain ⟨da, va⟩ := a
+  obtain ⟨db, vb⟩ := b
+  have gen : ∀ va vb : Option (Bitmap n),
+      (if bit8 ((vbyte va (Bitmap.byteOf i) &&& vbyte vb (Bitmap.byteOf i)) |||
+          (vbyte va (Bitmap.byteOf i) &&& Buf.get da (Bitmap.byteOf i)) |||
+          (vbyte vb (Bitmap.byteOf i) &&& Buf.get db (Bitmap.byteOf i))) (i.val % 8)
+        then some (bit8 ((vbyte va (Bitmap.byteOf i) &&& Buf.get da (Bitmap.byteOf i)) |||
+          (vbyte vb (Bitmap.byteOf i) &&& Buf.get db (Bitmap.byteOf i))) (i.val % 8)) else none) =
+      match (if vget va i then some (Bitmap.get da i) else none), (if vget vb i then some (Bitmap.get db i) else none) with
+        | some true, _ => some true | _, some true => some true | some false, some false => some false | _, _ => none := by
+    intro va vb
+    simp only [bit8_or _ _ _ hr, bit8_and _ _ _ hr, bit8_vbyte, ← Bitmap.get_eq]
+    cases vget va i <;> cases vget vb i <;> cases Bitmap.get da i <;> cases Bitmap.get db i <;> rfl
+  rw [get_bool, get_bool, get_bool]
+  refine Eq.trans ?_ (gen va vb)
+  cases va <;> cases vb <;> simp only [korCol, vget, Bitmap.get_ofBytes]
+  · have := bit8_vbyte (none : Option (Bitmap n)) i
+    simp only [bit8_or _ _ _ hr, bit8_and _ _ _ hr, this, vget]; simp
+
+/-! ## Escolha por máscara -/
+
+/-- Linhas em que a coluna é `true` (nulo conta como falso). -/
+def trueBits (h : n * 8 < USize.size) (c : Column .bool n) : Bitmap n :=
+  match c.valid with
+  | none => c.data
+  | some v => Bitmap.ofBytes n h fun q => Buf.get v q &&& Buf.get c.data q
+
+theorem get_trueBits (h : n * 8 < USize.size) (c : Column .bool n) (i : Fin n) :
+    (trueBits h c).get i = (c.get i == some true) := by
+  obtain ⟨d, v⟩ := c
+  cases v with
+  | none => show Bitmap.get d i = (some (Bitmap.get d i) == some true); cases Bitmap.get d i <;> rfl
+  | some v =>
+    show (Bitmap.ofBytes n h _).get i = _
+    rw [Bitmap.get_ofBytes, bit8_and _ _ _ (Bitmap.mod8 _), ← Bitmap.get_eq, ← Bitmap.get_eq, get_bool]
+    have : ∀ a b : Bool, (a && b) = ((if a then some b else none) == some true) := by decide
+    exact this _ _
+
+@[inline] def pickData (t : DType) (h : n * 8 < USize.size) (m : Bitmap n) (a b : t.Store n) : t.Store n :=
+  t.build n (fun i => if m.get i then t.load a i else t.load b i) h
+
+/-- `a` onde a máscara vale, `b` no resto: um laço por tipo. -/
+def pickCol (h : n * 8 < USize.size) (m : Bitmap n) : {t : DType} → (a b : Column t n) → Column t n
+  | .bool, a, b => ⟨pickData .bool h m a.data b.data, vs a.valid b.valid⟩
+  | .int32, a, b => ⟨pickData .int32 h m a.data b.data, vs a.valid b.valid⟩
+  | .int64, a, b => ⟨pickData .int64 h m a.data b.data, vs a.valid b.valid⟩
+  | .float64, a, b => ⟨pickData .float64 h m a.data b.data, vs a.valid b.valid⟩
+  | .float32, a, b => ⟨pickData .float32 h m a.data b.data, vs a.valid b.valid⟩
+  | .timestamp, a, b => ⟨pickData .timestamp h m a.data b.data, vs a.valid b.valid⟩
+  | .utf8, a, b => ⟨pickData .utf8 h m a.data b.data, vs a.valid b.valid⟩
+where
+  vs : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)
+    | none, none => none
+    | va, vb => some (Bitmap.ofBytes n h fun q => (Buf.get m q &&& vbyte va q) ||| (~~~(Buf.get m q) &&& vbyte vb q))
+
+theorem vget_vs (h : n * 8 < USize.size) (m : Bitmap n) (va vb : Option (Bitmap n)) (i : Fin n) :
+    vget (pickCol.vs h m va vb) i = if m.get i then vget va i else vget vb i := by
+  have hr := Bitmap.mod8 i.val
+  have gen : ∀ va vb : Option (Bitmap n),
+      vget (some (Bitmap.ofBytes n h fun q => (Buf.get m q &&& vbyte va q) ||| (~~~(Buf.get m q) &&& vbyte vb q))) i =
+        if m.get i then vget va i else vget vb i := by
+    intro va vb
+    simp only [vget, Bitmap.get_ofBytes, bit8_or _ _ _ hr, bit8_and _ _ _ hr, bit8_not _ _ hr, bit8_vbyte, ← Bitmap.get_eq]
+    cases m.get i <;> simp [vget]
+  cases va <;> cases vb
+  · simp [pickCol.vs, vget]
+  all_goals exact gen _ _
+
+theorem get_pickCol (h : n * 8 < USize.size) (m : Bitmap n) {t : DType} (a b : Column t n) (i : Fin n) :
+    (pickCol h m a b).get i = if m.get i then a.get i else b.get i := by
+  have : ∀ (d : t.Store n), t.load d i = t.canon (if m.get i then t.load a.data i else t.load b.data i) →
+      (⟨d, pickCol.vs h m a.valid b.valid⟩ : Column t n).get i = if m.get i then a.get i else b.get i := by
+    intro d hd
+    rw [Column.get_eq_vget, Column.get_eq_vget, Column.get_eq_vget]
+    simp only [vget_vs, hd, t.canon_id]
+    cases m.get i <;> rfl
+  cases t <;> exact this _ (DType.load_build ..)
+
+end
+end Tabulean
