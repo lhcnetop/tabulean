@@ -23,6 +23,7 @@ First public version.
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - `parquet_schema%` reads a file's schema at compile time.
+- Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
 - `join`, `semiJoin` and `antiJoin` run on a hash table, with up to 16 tasks, instead of comparing every pair of rows. Signatures did not change. ([#18](https://github.com/lhcnetop/tabulean/pull/18))
 - `unique` and `valueCounts` also run by hash instead of comparing each row with every distinct value. Signatures did not change. ([#22](https://github.com/lhcnetop/tabulean/pull/22))
@@ -56,6 +57,7 @@ First public version.
 - `dt.hour` and the day number split the instant exactly, with the hour from 0 to 23 (`hour_spec`). `dt.truncate`, for intervals from microseconds to weeks, gives the start of the interval that contains the instant (`truncate_fixed`). ([#13](https://github.com/lhcnetop/tabulean/pull/13))
 - `withWindows` gives each row the value of its window, computed over the rows with the same key, in dataframe order (`toRows_withWindows`). `shift` and `cumSum` have their value at each position (`getElem?_shiftList`, `getElem?_cumGo`), and an aggregation with `over` gives the value of the aggregation on the group (`AggExpr.evalAt_over`). ([#14](https://github.com/lhcnetop/tabulean/pull/14))
 - Running a plan over a file gives the rows of its meaning, and fails only when reading the file does (`ScanPlan.toRows_runWith`). The optimizer does not change the meaning (`ScanPlan.denote_optimize`). The contents of the file are an input of the proof; the file system is not covered. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
+- A contract check accepts exactly the dataframes that follow the contract (`check_isOk`). With a required key that always has one match, an inner join keeps the number of rows (`nrows_join_inner`). ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parquet page headers and the file footer are read back as written by the Thrift decoder (`pageHeader_roundtrip`, `fileMeta_roundtrip`). This does not yet cover the column data or how the reader uses the fields. ([#6](https://github.com/lhcnetop/tabulean/pull/6))
 - Skipping row groups with a safe test, such as `mayLt` or `mayEq` for the matching filter, loses no row that the filter keeps (`readChunksWhere_filter`). This assumes that the statistics in the file are correct; it does not check them against the data. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - Parallel sums, counts and filters do not depend on the number of tasks. The lazy optimizer preserves the meaning of a plan.

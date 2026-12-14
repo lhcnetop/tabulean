@@ -13,3 +13,4 @@ import Tabulean.Api.Str
 import Tabulean.Api.Dt
 import Tabulean.Api.Window
 import Tabulean.Api.Scan
+import Tabulean.Api.Contract

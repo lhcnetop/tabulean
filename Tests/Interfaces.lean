@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet`.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet` e contratos.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -317,6 +317,55 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
   return ok
 
+/-! ## Contratos -/
+
+abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
+abbrev Corridas : Schema := [("id", .int64), ("tarifa", .float64)]
+
+def zonas : DataFrame Zonas :=
+  { nrows := 3, small := by frame_small,
+    cols := .cons "id" (colOf .int64 [some 1, some 2, some 3]) (.cons "nome" (colOf .utf8 [some "a", some "b", none]) .nil) }
+def corridas : DataFrame Corridas :=
+  { nrows := 5, small := by frame_small,
+    cols := .cons "id" (colOf .int64 [some 1, some 1, some 3, none, some 9])
+      (.cons "tarifa" (colOf .float64 [some 10, none, some (-5), some (0.0 / 0.0), some 2000]) .nil) }
+
+def zonasOk : Contract Zonas := [.notNull "id", .unique "id"]
+def corridasOk (zs : DataFrame Zonas) : Contract Corridas :=
+  [.notNull "id", .subset "id" zs "id", .between "tarifa" (-100.0) 1000.0]
+
+/-- Contratos aprovados viram a hipótese do teorema: o join não perde nem duplica corridas. -/
+theorem join_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs)
+    (hc : (corridasOk zs).Holds cs) : (cs.join zs "id").nrows = cs.nrows :=
+  nrows_join_inner cs zs "id" hc.1 hc.2.1 hz.2.1
+
+/-- E `unique` é a hipótese que o left join já pedia. -/
+theorem left_seguro (zs : DataFrame Zonas) (cs : DataFrame Corridas) (hz : zonasOk.Holds zs) :
+    (cs.join zs "id" (how := .left)).nrows = cs.nrows := nrows_join_left cs zs "id" hz.2.1
+
+def contratos : IO Bool := do
+  let mut ok := true
+  let resumo {σ : Schema} (vs : List (Violation σ)) := vs.map fun v => (v.rule, v.count, v.examples.map Prod.fst)
+  ok := (← check "zonas aprovadas" (zonasOk.check zonas).isOk) && ok
+  let vs := (corridasOk zonas).violations corridas
+  let esperado := [("not_null(id)", 1, [3]), ("subset(id, id)", 1, [4]),
+    ("between(tarifa, -100.000000, 1000.000000)", 2, [3, 4])]
+  unless resumo vs == esperado do IO.println s!"       veio {resumo vs}"
+  ok := (← check "corridas reprovadas, com contraexemplos" (resumo vs == esperado)) && ok
+  ok := (← check "unique aponta todas as repetidas" (resumo (Contract.violations [.unique "id"] corridas) == [("unique(id)", 2, [0, 1])])) && ok
+  ok := (← check "limite de contraexemplos" (resumo (Contract.violations [.unique "id"] corridas (k := 1)) == [("unique(id)", 2, [0])])) && ok
+  ok := (← check "expr conta nulo como falso"
+    (resumo (Contract.violations [.expr "positiva" (col "tarifa" >. 0.0)] corridas) == [("positiva", 2, [1, 2])])) && ok
+  ok := (← check "relatório" (vs.head?.map toString == some "not_null(id): 1 linha(s) violam\n  linha 3: id=null, tarifa=NaN")) && ok
+  ok := (← check "checkIO falha com o relatório" (← falha "subset(id, id)" ((corridasOk zonas).checkIO corridas))) && ok
+  -- aprovado: a prova acompanha o frame
+  let z ← zonasOk.checkIO zonas
+  let c ← (corridasOk z.1).checkIO (corridas.head' 3)
+  have h : (c.1.join z.1 "id").nrows = c.1.nrows := join_seguro z.1 c.1 z.2 c.2
+  let j : { d : DataFrame _ // d.nrows = c.1.nrows } := ⟨c.1.join z.1 "id", h⟩
+  ok := (← check "join seguro" (j.1.nrows == 3)) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
@@ -325,6 +374,7 @@ def arquivo (dir : System.FilePath) : IO Bool := do
 #print axioms Timestamp.truncate_fixed
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements
+#print axioms join_seguro
 #print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
@@ -332,6 +382,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← contratos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
