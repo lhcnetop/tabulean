@@ -303,23 +303,23 @@ def CmpOp.run (op : CmpOp) (t : DType) (a b : t.Val) : Bool :=
 
 /-- `<` por coluna, com um laço por tipo. -/
 def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (t.ordLt a b))
-  | .bool => .total (t := .bool) (u := .bool) (v := .bool) fun a b => !a && b
-  | .int32 => .total (t := .int32) (u := .int32) (v := .bool) fun a b => decide (a < b)
-  | .int64 => .total (t := .int64) (u := .int64) (v := .bool) fun a b => decide (a < b)
-  | .float64 => .total (t := .float64) (u := .float64) (v := .bool) fun a b => DType.floatLt a b
-  | .float32 => .total (t := .float32) (u := .float32) (v := .bool) fun a b => DType.float32Lt a b
+  | .bool => .test (t := .bool) (u := .bool) fun a b => !a && b
+  | .int32 => .test (t := .int32) (u := .int32) fun a b => decide (a < b)
+  | .int64 => .test (t := .int64) (u := .int64) fun a b => decide (a < b)
+  | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatLt a b
+  | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Lt a b
   | .utf8 => textLtK
-  | .timestamp => .total (t := .timestamp) (u := .timestamp) (v := .bool) fun a b => decide (a < b)
+  | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => decide (a < b)
 
 /-- `==` por coluna, com um laço por tipo. -/
 def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
-  | .bool => .total (t := .bool) (u := .bool) (v := .bool) fun a b => a == b
-  | .int32 => .total (t := .int32) (u := .int32) (v := .bool) fun a b => a == b
-  | .int64 => .total (t := .int64) (u := .int64) (v := .bool) fun a b => a == b
-  | .float64 => .total (t := .float64) (u := .float64) (v := .bool) fun a b => DType.floatEq a b
-  | .float32 => .total (t := .float32) (u := .float32) (v := .bool) fun a b => DType.float32Eq a b
+  | .bool => .test (t := .bool) (u := .bool) fun a b => a == b
+  | .int32 => .test (t := .int32) (u := .int32) fun a b => a == b
+  | .int64 => .test (t := .int64) (u := .int64) fun a b => a == b
+  | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatEq a b
+  | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Eq a b
   | .utf8 => textEqK
-  | .timestamp => .total (t := .timestamp) (u := .timestamp) (v := .bool) fun a b => a == b
+  | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/
 def CmpOp.kern (op : CmpOp) (t : DType) : Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (op.run t a b)) :=
@@ -450,23 +450,23 @@ def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Op
 structure View (σ : Schema) where
   n : Nat
   small : n * 8 < USize.size
-  col : {t : DType} → Idx σ t → Column t n
+  col : {t : DType} → Idx σ t → Opd t n
 
-def View.all (df : DataFrame σ) : View σ := ⟨df.nrows, df.small, df.cols.getIdx⟩
+def View.all (df : DataFrame σ) : View σ := ⟨df.nrows, df.small, fun ix => .col (df.cols.getIdx ix)⟩
 
-/-- As linhas `8 * q … 8 * q + len - 1`. Só as colunas usadas são cortadas. -/
+/-- As linhas `8 * q … 8 * q + len - 1`, sem copiar as colunas. -/
 def View.block (df : DataFrame σ) (q len : Nat) (h : 8 * q + len ≤ df.nrows) : View σ :=
-  ⟨len, by have := df.small; omega, fun ix => (df.cols.getIdx ix).slice q len h⟩
+  ⟨len, by have := df.small; omega, fun ix => .win (df.cols.getIdx ix) q h⟩
 
 /-- Avaliação por coluna, um nó de cada vez. Um literal fica literal (`Opd.lit`). -/
 def evalO : {t : DType} → Expr σ t → (v : View σ) → Opd t v.n
-  | _, .col ix, v => .col (v.col ix)
+  | _, .col ix, v => v.col ix
   | _, .lit x, _ => .lit x
   | _, .map _ f a, v => .col ((Kern1.slow f).run v.small ((a.evalO v).toCol v.small))
   | _, .zip _ f a b, v => .col ((Kern2.slow f).run v.small (a.evalO v) (b.evalO v))
   | _, .mapK _ f K a, v => match a.evalO v with
     | .lit x => .lit (x.bind f)
-    | .col c => .col (K.run v.small c)
+    | .win c q h => .col (K.run v.small (Opd.winCol c q h))
   | _, .zipK _ _ K a b, v => .col (K.run v.small (a.evalO v) (b.evalO v))
   | _, .cmp (t := t) _ op _ _ a b, v => .col ((op.kern t).run v.small (a.evalO v) (b.evalO v))
   | _, .and a b, v => .col (kandCol v.small ((a.evalO v).toCol v.small) ((b.evalO v).toCol v.small))
@@ -484,50 +484,50 @@ def evalO : {t : DType} → Expr σ t → (v : View σ) → Opd t v.n
 theorem get_evalO {t : DType} (e : Expr σ t) (v : View σ) (i : Fin v.n) (r : Row σ)
     (hr : ∀ {t : DType} (ix : Idx σ t), (v.col ix).get i = r.getIdx ix) : (e.evalO v).get i = e.eval r := by
   induction e with
-  | col ix => simp [evalO, eval, Opd.get, hr]
+  | col ix => exact hr ix
   | lit v => rfl
-  | map _ f a ih => show ((Kern1.slow f).run _ _).get i = _; rw [Kern1.ok, Opd.get_toCol, ih]; rfl
+  | map _ f a ih => refine (Opd.get_col _ i).trans ?_; show ((Kern1.slow f).run _ _).get i = _; rw [Kern1.ok, Opd.get_toCol, ih]; rfl
   | zip _ f a b iha ihb =>
-    show ((Kern2.slow f).run _ _ _).get i = _
+    refine (Opd.get_col _ i).trans ?_; show ((Kern2.slow f).run _ _ _).get i = _
     rw [Kern2.ok, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
   | mapK _ f K a ih =>
     simp only [evalO, eval, ← ih]
     cases a.evalO v with
     | lit v => rfl
-    | col c => exact K.ok _ c i
+    | win c q h => rw [Opd.get_col, K.ok, Opd.get_winCol]
   | zipK _ f K a b iha ihb =>
-    show (K.run _ _ _).get i = _
+    refine (Opd.get_col _ i).trans ?_; show (K.run _ _ _).get i = _
     rw [K.ok, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
   | @cmp t _ op f hf a b iha ihb =>
-    show ((op.kern t).run _ _ _).get i = _
+    refine (Opd.get_col _ i).trans ?_; show ((op.kern t).run _ _ _).get i = _
     rw [Kern2.ok, iha, ihb]; simp only [eval]
     cases a.eval r <;> cases b.eval r <;> first | rfl | exact (hf _ _).symm
   | and a b iha ihb =>
-    show (kandCol _ _ _).get i = _
+    refine (Opd.get_col _ i).trans ?_; show (kandCol _ _ _).get i = _
     rw [get_kandCol, Opd.get_toCol, Opd.get_toCol, iha, ihb]; simp only [eval]
     generalize a.eval r = x; generalize b.eval r = y
     rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
   | or a b iha ihb =>
-    show (korCol _ _ _).get i = _
+    refine (Opd.get_col _ i).trans ?_; show (korCol _ _ _).get i = _
     rw [get_korCol, Opd.get_toCol, Opd.get_toCol, iha, ihb]; simp only [eval]
     generalize a.eval r = x; generalize b.eval r = y
     rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
-  | isNull a ih => show (isNullCol _ _).get i = _; rw [get_isNullCol, Opd.get_toCol, ih]; rfl
+  | isNull a ih => refine (Opd.get_col _ i).trans ?_; show (isNullCol _ _).get i = _; rw [get_isNullCol, Opd.get_toCol, ih]; rfl
   | fillNull a b iha ihb =>
     have ha : ((a.evalO v).toCol v.small).get i = a.eval r := by rw [Opd.get_toCol, iha]
     have hb : ((b.evalO v).toCol v.small).get i = b.eval r := by rw [Opd.get_toCol, ihb]
     simp only [evalO, eval, ← ha, ← hb]
     generalize (a.evalO v).toCol v.small = c
     split
-    · rename_i h; show c.get i = _; rw [Column.get_eq_vget, h]; rfl
+    · rename_i h; rw [Opd.get_col, Column.get_eq_vget, h]; rfl
     · rename_i b h
-      show (pickCol _ _ _ _).get i = _
+      refine (Opd.get_col _ i).trans ?_; show (pickCol _ _ _ _).get i = _
       rw [get_pickCol, Column.get_eq_vget c, h]; simp only [vget]
       by_cases hv : b.get i = true
       · simp only [hv, if_true]
       · simp only [hv, if_false, Bool.false_eq_true]
   | cond c a b ihc iha ihb =>
-    show (pickCol _ _ _ _).get i = _
+    refine (Opd.get_col _ i).trans ?_; show (pickCol _ _ _ _).get i = _
     rw [get_pickCol, get_trueBits, Opd.get_toCol, Opd.get_toCol, Opd.get_toCol, ihc, iha, ihb]; simp only [eval]
     generalize c.eval r = x
     rcases x with _ | _ | _ <;> rfl
@@ -543,7 +543,7 @@ def evalAll {t : DType} (e : Expr σ t) (df : DataFrame σ) : Column t df.nrows 
 
 theorem get_evalAll {t : DType} (e : Expr σ t) (df : DataFrame σ) (i : Fin df.nrows) :
     (e.evalAll df).get i = e.eval (df.row i) :=
-  get_evalV e (.all df) i (df.row i) (fun {_} ix => (Cols.row_getIdx df.cols ix i).symm)
+  get_evalV e (.all df) i (df.row i) (fun {_} ix => (Opd.get_col _ _).trans (Cols.row_getIdx df.cols ix i).symm)
 
 /-- As linhas `8 * q … 8 * q + len - 1`. -/
 def evalBlock {t : DType} (e : Expr σ t) (df : DataFrame σ) (q len : Nat) (h : 8 * q + len ≤ df.nrows) :
@@ -552,7 +552,7 @@ def evalBlock {t : DType} (e : Expr σ t) (df : DataFrame σ) (q len : Nat) (h :
 theorem get_evalBlock {t : DType} (e : Expr σ t) (df : DataFrame σ) (q len : Nat) (h : 8 * q + len ≤ df.nrows)
     (j : Fin len) : (e.evalBlock df q len h).get j = e.eval (df.row ⟨8 * q + j.val, by omega⟩) :=
   get_evalV e (.block df q len h) j (df.row ⟨8 * q + j.val, by omega⟩)
-    (fun {_} ix => (Column.get_slice (df.cols.getIdx ix) q len h j).trans (Cols.row_getIdx df.cols ix _).symm)
+    (fun {_} ix => (Cols.row_getIdx df.cols ix _).symm)
 
 /-- A expressão como coluna. Colunas passam sem cópia. -/
 def evalCol {t : DType} (e : Expr σ t) (df : DataFrame σ) : Column t df.nrows :=

@@ -13,6 +13,8 @@ import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
 import Tabulean.Compute.Concat
+import Tabulean.Compute.Lanes
+import Tabulean.Compute.BitLoop
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.BufPar
 import Tabulean.Compute.TextCode
