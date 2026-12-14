@@ -500,6 +500,60 @@ def testaQuantisGrandes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit
       | some g => confere p s!"quantil {n} {forma}: conferência" (g.whole (x.evalCol d) h h31 4).isSome
       | none => confere p "median sem cálculo por grupo" false
 
+/-- A numeração direta de uma chave inteira: os números saem na ordem da primeira linha, e o caminho tem de servir quando a faixa é pequena. -/
+def testaDireta (p : IO.Ref Placar) : IO Unit := do
+  let um (t : DType) (rot : String) (n : Nat) (v : Nat → Option t.Val) (serve : Bool) : IO Unit := do
+    if h : n * 8 < USize.size then
+      let c : Column t n := Column.ofFn n (fun i => v i.val) h
+      let mut vistos : List (Option (UInt64 ⊕ String)) := []
+      let mut ref : Array Nat := #[]
+      for i in List.finRange n do
+        let k := (c.get i).map t.enc
+        match vistos.findIdx? (· == k) with
+        | some j => ref := ref.push j
+        | none => ref := ref.push vistos.length; vistos := vistos ++ [k]
+      for T in [1, 3, 16, 40] do
+        confere p s!"numeração direta {nomeTipo t} {rot} n={n} T={T}" <| match Parts.ofCol? c h T with
+          | none => !serve
+          | some r => serve && (n == 0 || r.1.ng == vistos.length) && (List.finRange n).all fun i => r.1.g i == ref[i.val]!
+  for n in [0, 15, 16, 400, 5000, 70000] do
+    let nulo (i : Nat) := mistura i 5 2 == 0
+    for m in [1, 2, 24, 300] do
+      let serve := 16 * (m + 1) ≤ n
+      if serve || n < 16 then
+        for (rot, base) in [("do zero", (0 : Int64)), ("negativas", -150), ("menor", Int64.minValue), ("maior", Int64.maxValue - 299)] do
+          let x (i : Nat) : Int64 := base + Int64.ofNat (if i < m then m - 1 - i else mistura i m 9)
+          um .int64 s!"{rot} m={m}" n (fun i => some (x i)) serve
+          um .int64 s!"{rot} m={m} com nulos" n (fun i => if nulo i then none else some (x i)) serve
+          um .timestamp s!"{rot} m={m}" n (fun i => some ⟨x i⟩) serve
+        if serve then
+          um .int32 s!"m={m}" n (fun i => if nulo i then none else some (Int32.ofNat (mistura i m 9) - 7)) serve
+    if 400 ≤ n then
+      um .bool "com nulos" n (fun i => if nulo i then none else some (mistura i 2 4 == 0)) true
+      um .int64 "tudo nulo" n (fun _ => none) true
+      um .int64 "faixa enorme" n (fun i => some (if i == 3 then Int64.maxValue else Int64.minValue)) false
+      um .int64 "dois distantes" n (fun i => some (Int64.ofNat (mistura i 2 4 * n))) false
+
+/-- Quantis por blocos de linhas e pelo caminho de muitas partições, contra a definição. As conferências têm de passar. -/
+def testaQuantisPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size ∧ n < 2 ^ 31 then
+    -- um grupo com quase todas as linhas, e os outros pequenos
+    let g (i : Nat) : Nat := if mistura i 4 1 == 0 then mistura i m 8 else 0
+    let k : Column .int64 n := Column.ofFnDense n (fun i => Int64.ofNat (g i.val)) h.1
+    let d : Column .float64 n := Column.ofFn n (fun i => if nulos && (mistura i.val 4 5 == 0 || g i.val == 2) then none else some (valor .float64 (mistura i.val 60 3))) h.1
+    match partsOfCol k h.1 4 with
+    | none => confere p "partes dos quantis" false
+    | some ⟨q, _⟩ =>
+      let mut vs : Array (Array Float) := Array.replicate q.ng #[]
+      for i in List.finRange n do
+        if let some x := d.get i then vs := vs.modify (q.g i) (·.push x)
+      for (qt, mt) in [(0.5, QuantileMethod.linear), (0.9, .nearest), (0, .lower), (1, .higher), (0.37, .midpoint)] do
+        let ref := vs.map fun ys => Quant.quantL qt mt ys.toList
+        for T in [1, 3, 16, 40] do
+          confere p s!"quantil em partes n={n} m={m} nulos={nulos} {qt} {repr mt} T={T}" <| match q.quantCol qt mt d h.1 h.2 T with
+            | none => false
+            | some r => (List.finRange q.ng).all fun x => (r.1.get x).map Float.toBits == ref[x.val]!.map Float.toBits
+
 /-- `first`, `last` e `nUnique` de valores de qualquer tipo, por uma e por duas chaves, contra a definição. -/
 def testaPorGrupo (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -1506,6 +1560,32 @@ def testaConferencia (p : IO.Ref Placar) : IO Unit := do
       confere p s!"conferência {l} T={T}" (checkPerm [k] (perm l) T == ok)
       confere p s!"conferência de texto {l} T={T}" (checkPerm [kt] (perm l) T == ok)
 
+/-- `nUnique` de inteiros de faixa pequena, por grupo e com `over`, contra a definição. Com poucos grupos a tabela de presença tem de servir. -/
+def testaPresenca (p : IO.Ref Placar) (n m v : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let nulo (i s : Nat) := nulos && mistura i 6 s == 0
+    let d : DataFrame [("k", .int64), ("s", .utf8), ("a", .int64), ("b", .int32), ("c", .bool), ("t", .timestamp)] :=
+      ⟨n, .cons "k" (Column.ofFn n (fun i => if nulo i 1 then none else some (Int64.ofNat (mistura i m 3) - 5)) h)
+        (.cons "s" (coluna .utf8 n m 4 nulos h)
+        (.cons "a" (Column.ofFn n (fun i => if nulo i 2 then none else some (Int64.minValue + Int64.ofNat (mistura i v 9))) h)
+        (.cons "b" (Column.ofFn n (fun i => if nulo i 5 then none else some (Int32.ofNat (mistura i v 11) - 3)) h)
+        (.cons "c" (coluna .bool n 2 6 nulos h)
+        (.cons "t" (Column.ofFn n (fun i => if nulo i 8 then none else some ⟨Int64.ofNat (mistura i v 12)⟩) h) .nil))))), h⟩
+    let as := Aggs.cons "a" (col "a" : Expr _ .int64).nUnique (.cons "b" (col "b" : Expr _ .int32).nUnique
+      (.cons "c" (col "c" : Expr _ .bool).nUnique (.cons "t" (col "t" : Expr _ .timestamp).nUnique (.cons "l" len .nil))))
+    let nome := s!"presença n={n} m={m} v={v} nulos={nulos}"
+    let r1 := ((d.groupBy ["k"]).aggHash as).1.toRows
+    let r2 := ((d.groupBy ["s"]).aggHash as).1.toRows
+    for T in [1, 3, 16, 40] do
+      confere p s!"{nome} por inteiro T={T}" (tudoIgual ((d.groupBy ["k"]).agg as T).toRows r1)
+      confere p s!"{nome} por texto T={T}" (tudoIgual ((d.groupBy ["s"]).agg as T).toRows r2)
+      if 16 * (m + 2) ≤ n && 16 * (v + 2) ≤ n && m * v ≤ n then
+        confere p s!"{nome} serve T={T}" <| match partsOfCol (d.col "k") h T, Parts.ofCol? (d.col "a") h T with
+          | some q, some w => (q.1.nUniq (d.col "a") w h T).isSome
+          | _, _ => false
+    testaJanela p s!"{nome} over k" d ((col "a" : Expr _ .int64).nUnique.over ["k"])
+    testaJanela p s!"{nome} over s" d ((col "b" : Expr _ .int32).nUnique.over ["s"])
+
 /-- O radix em paralelo dá a mesma permutação que o radix em série, byte por byte, em colunas grandes:
 um valor só, poucos, quase todos iguais e todos diferentes. -/
 def testaRadixPar (p : IO.Ref Placar) (t : DType) (n : Nat) : IO Unit := do
@@ -1538,9 +1618,16 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m true
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
+  testaDireta p
+  for (n, m) in [(1, 3), (50, 7), (3000, 5), (3000, 900), (70000, 3), (70000, 265), (70000, 20000)] do
+    testaQuantisPartes p n m true
+    testaQuantisPartes p n m false
   testaSemiTexto p
   testaAbsClip p
   testaNaN p
+  for (n, m, v) in [(0, 1, 1), (1, 1, 1), (40, 1, 1), (600, 5, 3), (600, 30, 30), (600, 600, 2), (5000, 3, 300), (70000, 20, 60), (70000, 3000, 9), (70000, 60000, 2)] do
+    testaPresenca p n m v true
+    testaPresenca p n m v false
   testaMelhor32 p
   testaExprs p
   for t in tipos do
