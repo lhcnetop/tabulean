@@ -81,6 +81,20 @@ def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
 
 def tipos : List DType := [.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8]
 
+/-! ## Textos pelos bytes -/
+
+/-- Comparação de textos pelos bytes (`StrBuf.sameBytes`): tamanhos 0 a 40, iguais ou com um byte trocado em cada
+posição, e textos que são prefixo um do outro. -/
+def testaBytes (p : IO.Ref Placar) : IO Unit := do
+  for len in List.range 41 do
+    let base := (List.range len).map fun i => Char.ofNat (97 + i % 23)
+    let outros := (List.range len).map fun k => String.ofList (base.set k 'Z')
+    let xs := (String.ofList base :: String.ofList base :: String.ofList (base ++ ['a']) :: String.ofList (base.drop 1) :: outros).toArray
+    if h : xs.size * 8 < USize.size then
+      let s : StrBuf xs.size := StrBuf.build xs.size (fun i => xs[i]) h
+      let ruim := (List.finRange xs.size).any fun i => (List.finRange xs.size).any fun j => s.sameBytes i j != (xs[i] == xs[j])
+      confere p s!"mesmos bytes, tamanho {len}" (!ruim)
+
 /-! ## Joins -/
 
 def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
@@ -189,18 +203,6 @@ def testaJoinCom (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR 
       tudoIgual (l.joinWithT r "k" .inner "_right" false none 5).toRows (l.joinT r "k" .inner 5).toRows &&
       tudoIgual (l.joinWithT r ["k", "s"] .left "_right" false none 5).toRows (l.joinT r ["k", "s"] .left 5).toRows &&
       tudoIgual (l.joinWithT r "k" .full "_right" false none 5).toRows (l.fullJoinT r "k" 5).toRows)
-
-/-- Comparação de textos pelos bytes (`StrBuf.sameBytes`): tamanhos 0 a 40, iguais ou com um byte trocado em cada
-posição, e textos que são prefixo um do outro. -/
-def testaBytes (p : IO.Ref Placar) : IO Unit := do
-  for len in List.range 41 do
-    let base := (List.range len).map fun i => Char.ofNat (97 + i % 23)
-    let outros := (List.range len).map fun k => String.ofList (base.set k 'Z')
-    let xs := (String.ofList base :: String.ofList base :: String.ofList (base ++ ['a']) :: String.ofList (base.drop 1) :: outros).toArray
-    if h : xs.size * 8 < USize.size then
-      let s : StrBuf xs.size := StrBuf.build xs.size (fun i => xs[i]) h
-      let ruim := (List.finRange xs.size).any fun i => (List.finRange xs.size).any fun j => s.sameBytes i j != (xs[i] == xs[j])
-      confere p s!"mesmos bytes, tamanho {len}" (!ruim)
 
 /-! ## unique e value_counts -/
 
