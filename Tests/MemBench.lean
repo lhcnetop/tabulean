@@ -62,6 +62,9 @@ abbrev MainS : Schema :=
   [("id", .int64), ("k", .int64), ("g", .int64), ("p", .int64), ("x", .float64), ("y", .float64), ("jk", .int64)]
 abbrev RightS : Schema := [("r", .int64), ("rk", .int64), ("rv", .float64)]
 
+/-- O resultado dos joins, com as duas chaves (`coalesce=False`). -/
+abbrev JS : Schema := MainS ++ RightS
+
 def i64 (x : Nat) : Int64 := Int64.ofNat x
 
 def mkMain (n : Nat) (h : n * 8 < USize.size) : DataFrame MainS :=
@@ -115,26 +118,13 @@ def c30 : Float := 3.0
 abbrev GS : Schema := [("g", .int64), ("sx", .float64), ("mx", .float64), ("n", .int64)]
 abbrev PS : Schema := [("p", .int64), ("sk", .int64), ("my", .float64), ("n", .int64)]
 
+/-- `group_by("g").agg(sx=sum(x), mx=mean(x), n=len())` -/
 def groupG (df : DataFrame MainS) (T : Nat) : DataFrame GS :=
-  match df.groupIdx "g" T with
-  | some g =>
-    let x := df.col "x"
-    { nrows := g.ng, small := g.small,
-      cols := .cons "g" (g.keys (df.col "g")) (.cons "sx" (g.sumF64 x T) (.cons "mx" (g.meanF64 x T)
-        (.cons "n" (g.size T) .nil))) }
-  | none => { nrows := 0, small := Nat.lt_of_lt_of_le (by decide) USize.le_size,
-              cols := .cons "g" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "sx" (Column.ofFnDense 0 (fun _ => 0) (by frame_small))
-                (.cons "mx" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "n" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) .nil))) }
+  (df.groupBy ["g"]).agg aggs![sx := (col "x").sum, mx := (col "x").mean, n := len] T
 
+/-- `group_by("p").agg(sk=sum(k), my=mean(y), n=len())` -/
 def groupP (df : DataFrame MainS) (T : Nat) : DataFrame PS :=
-  match df.groupIdx "p" T with
-  | some g =>
-    { nrows := g.ng, small := g.small,
-      cols := .cons "p" (g.keys (df.col "p")) (.cons "sk" (g.sumI64 (df.col "k") T) (.cons "my" (g.meanF64 (df.col "y") T)
-        (.cons "n" (g.size T) .nil))) }
-  | none => { nrows := 0, small := Nat.lt_of_lt_of_le (by decide) USize.le_size,
-              cols := .cons "p" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "sk" (Column.ofFnDense 0 (fun _ => 0) (by frame_small))
-                (.cons "my" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) (.cons "n" (Column.ofFnDense 0 (fun _ => 0) (by frame_small)) .nil))) }
+  (df.groupBy ["p"]).agg aggs![sk := (col "k").sum, my := (col "y").mean, n := len] T
 
 def optF : Option Float → Float
   | some x => x
@@ -256,12 +246,6 @@ def main (args : List String) : IO UInt32 := do
       if want "gidx_g" then
         let (ns, r) ← timeBest reps fun _ => pure (df.groupIdx "g" T)
         report "gidx_g" T ns (r.map (·.ng)).get! {}
-        if let some g := r then
-          let (ns, r) ← timeBest reps fun _ => pure (g.size T)
-          report "gsize_g" T ns 1 {ci := if h0 : 0 < g.ng then Buf.get r.data ⟨0, h0⟩ else 0}
-          let (ns, r) ← timeBest reps fun _ => pure (g.sumF64 (df.col "x") T)
-          report "gsum_g" T ns 1 {}
-          let _ := r
       if want "groupby_g" then
         let (ns, r) ← timeBest reps fun _ => pure (groupG df T)
         report "groupby_g" T ns r.nrows (dfCS (r.sortByFast "g"))
@@ -269,15 +253,13 @@ def main (args : List String) : IO UInt32 := do
         let (ns, r) ← timeBest reps fun _ => pure (groupP df T)
         report "groupby_p" T ns r.nrows (dfCS (r.sortByFast "p"))
       if want "join_inner" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.innerJoin rt "jk" "rk" T)
-        match r with
-        | some r => report "join_inner" T ns r.nrows (dfCS r)
-        | none => IO.println "join_inner falhou"
+        let (ns, r) ← timeBest reps fun k => pure <|
+          df.joinWithT (ρ := JS) rt (leftRight "jk" "rk") .inner "_right" false (some false) (T + k - k)
+        report "join_inner" T ns r.nrows (dfCS r)
       if want "join_left" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.leftJoin rt "jk" "rk" T)
-        match r with
-        | some r => report "join_left" T ns r.nrows (dfCS r)
-        | none => IO.println "join_left falhou"
+        let (ns, r) ← timeBest reps fun k => pure <|
+          df.joinWithT (ρ := JS) rt (leftRight "jk" "rk") .left "_right" false (some false) (T + k - k)
+        report "join_left" T ns r.nrows (dfCS r)
     -- map / zipWith
     if want "map_x" then
       let (ns, r) ← timeBest reps fun _ => pure <|
