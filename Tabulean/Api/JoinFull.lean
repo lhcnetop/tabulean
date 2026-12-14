@@ -1,4 +1,5 @@
 import Tabulean.Api.Join
+import Tabulean.Api.Repeat
 
 /-! # `fullJoin` e `crossJoin`
 
@@ -209,13 +210,9 @@ def crossJoinList (df : DataFrame σ) (other : DataFrame τ) [S : Suffixed σ τ
 def crossJoinT (df : DataFrame σ) (other : DataFrame τ) (T : Nat) [S : Suffixed σ τ τ'] [A : SAppend σ τ' ρ] : DataFrame ρ :=
   let m := df.nrows * other.nrows
   if hm : m * 8 < USize.size then
-    have h0 : ∀ j : Fin m, 0 < other.nrows := fun j => Nat.pos_of_ne_zero fun h => by
-      have := j.isLt; simp only [m, h, Nat.mul_zero] at this; omega
-    let a : Array (Fin df.nrows) := Array.ofFn fun j : Fin m => ⟨j.val / other.nrows, (Nat.div_lt_iff_lt_mul (h0 j)).mpr j.isLt⟩
-    let b : Array (Fin other.nrows) := Array.ofFn fun j : Fin m => ⟨j.val % other.nrows, Nat.mod_lt _ (h0 j)⟩
     let T := joinTasks m T
     { nrows := m, small := hm
-      cols := A.cols (df.cols.takeIx a (Array.size_ofFn) hm T) (S.cols (other.cols.takeIx b (Array.size_ofFn) hm T)) }
+      cols := A.cols (df.cols.repeatEach other.nrows hm T) (S.cols (other.cols.tile df.nrows hm (T > 1))) }
   else ofRows ρ (df.crossJoinList other)
 
 theorem length_crossJoinList (df : DataFrame σ) (other : DataFrame τ) [S : Suffixed σ τ τ'] [A : SAppend σ τ' ρ] :
@@ -231,7 +228,9 @@ theorem toRows_crossJoinT (df : DataFrame σ) (other : DataFrame τ) (T : Nat) [
   simp only
   split
   · show List.ofFn (fun j => (A.cols _ _).row j) = _
-    simp only [A.row_cols, S.row_cols, Cols.row_takeIx, Array.getElem_ofFn]
+    have hmod : ∀ j : Fin (df.nrows * other.nrows), j.val % other.nrows < other.nrows := fun j =>
+      Nat.mod_lt _ (Nat.pos_of_ne_zero fun h => by have := j.isLt; simp only [h, Nat.mul_zero] at this; omega)
+    simp only [A.row_cols, S.row_cols, Cols.row_repeatEach]
     have h := JoinFull.divmod_map df.nrows other.nrows fun i r => A.row (df.cols.rowOr i) (S.row (other.cols.rowOr r))
     unfold crossJoinList
     rw [toRows_rowOr df, toRows_rowOr other, List.flatMap_map]
@@ -242,6 +241,7 @@ theorem toRows_crossJoinT (df : DataFrame σ) (other : DataFrame τ) (T : Nat) [
     · intro j h1 h2
       have hj : j < df.nrows * other.nrows := by simpa using h1
       have h0 : 0 < other.nrows := Nat.pos_of_ne_zero fun h => by rw [h] at hj; omega
+      rw [List.getElem_ofFn, Cols.row_tile _ _ _ _ _ (hmod _)]
       simp [Cols.rowOr, (Nat.div_lt_iff_lt_mul h0).mpr hj, Nat.mod_lt _ h0]
   · rw [toRows_ofRows _ _ (by rw [length_crossJoinList]; exact hsize),
       show Row.canon (σ := ρ) = id from funext Row.canon_id, List.map_id]

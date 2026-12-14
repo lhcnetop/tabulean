@@ -110,6 +110,15 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
 abbrev Esq2 (t : DType) : Schema := [("k", t), ("i", .int64), ("s", .utf8), ("j", .int32), ("v", .int64)]
 abbrev Dir2 (t : DType) : Schema := [("w", .float64), ("s", .utf8), ("k", t), ("i", .int64), ("j", .int32)]
 
+/-- `crossJoin` contra a definição, com blocos de um e de dois níveis nas repetições da direita. -/
+def testaCross (p : IO.Ref Placar) (t : DType) (nl nr : Nat) (nulos : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l := esq t nl 7 11 nulos h.1
+    let r : DataFrame [("w", t), ("s", .utf8), ("b", .bool)] := ⟨nr, .cons "w" (coluna t nr 5 5 nulos h.2)
+      (.cons "s" (coluna .utf8 nr 6 8 nulos h.2) (.cons "b" (coluna .bool nr 2 3 (!nulos) h.2) .nil)), h.2⟩
+    for T in [1, 5] do
+      confere p s!"cross T={T} {nomeTipo t} {nl}x{nr} nulos={nulos}" (tudoIgual (l.crossJoinT r T).toRows (l.crossJoinList r))
+
 /-- Join por várias chaves contra a definição: duas e três sem texto (laços próprios), e com texto. -/
 def testaJoinVarias (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
   if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
@@ -1021,6 +1030,9 @@ def testes : IO UInt32 := do
       testaJanelas p t n m true
       testaJanelas p t n m false
     testaJanelas p t 70000 300 true
+    for (nl, nr) in [(0, 3), (3, 0), (1, 1), (4098, 1), (9000, 2), (700, 13), (4, 5000), (5, 4096), (3, 2049)] do
+      testaCross p t nl nr true
+      testaCross p t nl nr false
     testaAgg p t 140000 12 300 true
     testaAgg p t 140000 90000 5 false
     for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
