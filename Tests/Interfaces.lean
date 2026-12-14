@@ -397,6 +397,97 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+abbrev WS : Schema := [("g", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)]
+
+def dws : DataFrame WS :=
+  { nrows := 7, small := by frame_small,
+    cols := .cons "g" (colOf .int64 [some 1, some 1, some 2, some 2, some 1, some 2, some 1])
+      (.cons "a" (colOf .int64 [some 5, none, some 3, some 8, none, some 1, some 7])
+      (.cons "f" (colOf .float64 [some (0.0 / 0.0), some 1.5, none, some (-2), some 4, some 0.5, some 0])
+      (.cons "s" (colOf .utf8 [some "b", some "a", none, some "c", some "c", some "é", none]) .nil))) }
+
+/-- `diff`, `pct_change`, `cum_max`, `cum_min`, `cum_count`, `forward_fill` e `backward_fill`, contra o polars. -/
+def janelasScan : IO Bool := do
+  let mut ok := true
+  let w1 := fun {u : DType} (w : WinExpr WS u) => col1 ((dws.withWindows sel![x := w]).selectCols ["x"])
+  let casos : List (String × List String × List String) := [
+    ("a.diff (1)", w1 ((col "a" : Expr WS .int64).diff (1)), ["null", "null", "null", "5", "null", "null", "6"]),
+    ("a.diff (1) over", w1 (((col "a" : Expr WS .int64).diff (1)).over ["g"]), ["null", "null", "null", "5", "null", "-7", "null"]),
+    ("a.diff (2)", w1 ((col "a" : Expr WS .int64).diff (2)), ["null", "null", "-2", "null", "null", "-7", "null"]),
+    ("a.diff (2) over", w1 (((col "a" : Expr WS .int64).diff (2)).over ["g"]), ["null", "null", "null", "null", "null", "-2", "null"]),
+    ("a.diff (-1)", w1 ((col "a" : Expr WS .int64).diff (-1)), ["null", "null", "-5", "null", "null", "-6", "null"]),
+    ("a.diff (-1) over", w1 (((col "a" : Expr WS .int64).diff (-1)).over ["g"]), ["null", "null", "-5", "7", "null", "null", "null"]),
+    ("a.diff (0)", w1 ((col "a" : Expr WS .int64).diff (0)), ["0", "null", "0", "0", "null", "0", "0"]),
+    ("a.diff (0) over", w1 (((col "a" : Expr WS .int64).diff (0)).over ["g"]), ["0", "null", "0", "0", "null", "0", "0"]),
+    ("a.pctChange", w1 ((col "a" : Expr WS .int64).pctChange), ["null", "null", "null", "1.666667", "null", "null", "6.000000"]),
+    ("a.pctChange over", w1 (((col "a" : Expr WS .int64).pctChange).over ["g"]), ["null", "null", "null", "1.666667", "null", "-0.875000", "null"]),
+    ("a.pctChange (-2)", w1 ((col "a" : Expr WS .int64).pctChange (-2)), ["0.666667", "null", "null", "7.000000", "null", "null", "null"]),
+    ("a.pctChange (-2) over", w1 (((col "a" : Expr WS .int64).pctChange (-2)).over ["g"]), ["null", "null", "2.000000", "null", "null", "null", "null"]),
+    ("f.diff (1)", w1 ((col "f" : Expr WS .float64).diff (1)), ["null", "NaN", "null", "null", "6.000000", "-3.500000", "-0.500000"]),
+    ("f.diff (1) over", w1 (((col "f" : Expr WS .float64).diff (1)).over ["g"]), ["null", "NaN", "null", "null", "2.500000", "2.500000", "-4.000000"]),
+    ("f.diff (2)", w1 ((col "f" : Expr WS .float64).diff (2)), ["null", "null", "null", "-3.500000", "null", "2.500000", "-4.000000"]),
+    ("f.diff (2) over", w1 (((col "f" : Expr WS .float64).diff (2)).over ["g"]), ["null", "null", "null", "null", "NaN", "null", "-1.500000"]),
+    ("f.diff (-1)", w1 ((col "f" : Expr WS .float64).diff (-1)), ["NaN", "null", "null", "-6.000000", "3.500000", "0.500000", "null"]),
+    ("f.diff (-1) over", w1 (((col "f" : Expr WS .float64).diff (-1)).over ["g"]), ["NaN", "-2.500000", "null", "-2.500000", "4.000000", "null", "null"]),
+    ("f.diff (0)", w1 ((col "f" : Expr WS .float64).diff (0)), ["NaN", "0.000000", "null", "0.000000", "0.000000", "0.000000", "0.000000"]),
+    ("f.diff (0) over", w1 (((col "f" : Expr WS .float64).diff (0)).over ["g"]), ["NaN", "0.000000", "null", "0.000000", "0.000000", "0.000000", "0.000000"]),
+    ("f.pctChange", w1 ((col "f" : Expr WS .float64).pctChange), ["null", "NaN", "null", "null", "-3.000000", "-0.875000", "-1.000000"]),
+    ("f.pctChange over", w1 (((col "f" : Expr WS .float64).pctChange).over ["g"]), ["null", "NaN", "null", "null", "1.666667", "-1.250000", "-1.000000"]),
+    ("f.pctChange (-2)", w1 ((col "f" : Expr WS .float64).pctChange (-2)), ["null", "-1.750000", "null", "-5.000000", "inf", "null", "null"]),
+    ("f.pctChange (-2) over", w1 (((col "f" : Expr WS .float64).pctChange (-2)).over ["g"]), ["NaN", "inf", "null", "null", "null", "null", "null"]),
+    ("a.cumMax false", w1 ((col "a" : Expr WS .int64).cumMax false), ["5", "null", "5", "8", "null", "8", "8"]),
+    ("a.cumMax false over", w1 (((col "a" : Expr WS .int64).cumMax false).over ["g"]), ["5", "null", "3", "8", "null", "8", "7"]),
+    ("a.cumMax true", w1 ((col "a" : Expr WS .int64).cumMax true), ["8", "null", "8", "8", "null", "7", "7"]),
+    ("a.cumMax true over", w1 (((col "a" : Expr WS .int64).cumMax true).over ["g"]), ["7", "null", "8", "8", "null", "1", "7"]),
+    ("a.cumMin false", w1 ((col "a" : Expr WS .int64).cumMin false), ["5", "null", "3", "3", "null", "1", "1"]),
+    ("a.cumMin false over", w1 (((col "a" : Expr WS .int64).cumMin false).over ["g"]), ["5", "null", "3", "3", "null", "1", "5"]),
+    ("a.cumMin true", w1 ((col "a" : Expr WS .int64).cumMin true), ["1", "null", "1", "1", "null", "1", "7"]),
+    ("a.cumMin true over", w1 (((col "a" : Expr WS .int64).cumMin true).over ["g"]), ["5", "null", "1", "1", "null", "1", "7"]),
+    ("a.cumCount false", w1 ((col "a" : Expr WS .int64).cumCount false), ["1", "1", "2", "3", "3", "4", "5"]),
+    ("a.cumCount false over", w1 (((col "a" : Expr WS .int64).cumCount false).over ["g"]), ["1", "1", "1", "2", "1", "3", "2"]),
+    ("a.cumCount true", w1 ((col "a" : Expr WS .int64).cumCount true), ["5", "4", "4", "3", "2", "2", "1"]),
+    ("a.cumCount true over", w1 (((col "a" : Expr WS .int64).cumCount true).over ["g"]), ["2", "1", "3", "2", "1", "1", "1"]),
+    ("a.forwardFill", w1 ((col "a" : Expr WS .int64).forwardFill), ["5", "5", "3", "8", "8", "1", "7"]),
+    ("a.forwardFill over", w1 (((col "a" : Expr WS .int64).forwardFill).over ["g"]), ["5", "5", "3", "8", "5", "1", "7"]),
+    ("a.backwardFill", w1 ((col "a" : Expr WS .int64).backwardFill), ["5", "3", "3", "8", "1", "1", "7"]),
+    ("a.backwardFill over", w1 (((col "a" : Expr WS .int64).backwardFill).over ["g"]), ["5", "7", "3", "8", "7", "1", "7"]),
+    ("f.cumMax false", w1 ((col "f" : Expr WS .float64).cumMax false), ["NaN", "1.500000", "null", "1.500000", "4.000000", "4.000000", "4.000000"]),
+    ("f.cumMax false over", w1 (((col "f" : Expr WS .float64).cumMax false).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "4.000000"]),
+    ("f.cumMax true", w1 ((col "f" : Expr WS .float64).cumMax true), ["4.000000", "4.000000", "null", "4.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.cumMax true over", w1 (((col "f" : Expr WS .float64).cumMax true).over ["g"]), ["4.000000", "4.000000", "null", "0.500000", "4.000000", "0.500000", "0.000000"]),
+    ("f.cumMin false", w1 ((col "f" : Expr WS .float64).cumMin false), ["NaN", "1.500000", "null", "-2.000000", "-2.000000", "-2.000000", "-2.000000"]),
+    ("f.cumMin false over", w1 (((col "f" : Expr WS .float64).cumMin false).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "1.500000", "-2.000000", "0.000000"]),
+    ("f.cumMin true", w1 ((col "f" : Expr WS .float64).cumMin true), ["-2.000000", "-2.000000", "null", "-2.000000", "0.000000", "0.000000", "0.000000"]),
+    ("f.cumMin true over", w1 (((col "f" : Expr WS .float64).cumMin true).over ["g"]), ["0.000000", "0.000000", "null", "-2.000000", "0.000000", "0.500000", "0.000000"]),
+    ("f.cumCount false", w1 ((col "f" : Expr WS .float64).cumCount false), ["1", "2", "2", "3", "4", "5", "6"]),
+    ("f.cumCount false over", w1 (((col "f" : Expr WS .float64).cumCount false).over ["g"]), ["1", "2", "0", "1", "3", "2", "4"]),
+    ("f.cumCount true", w1 ((col "f" : Expr WS .float64).cumCount true), ["6", "5", "4", "4", "3", "2", "1"]),
+    ("f.cumCount true over", w1 (((col "f" : Expr WS .float64).cumCount true).over ["g"]), ["4", "3", "2", "2", "2", "1", "1"]),
+    ("f.forwardFill", w1 ((col "f" : Expr WS .float64).forwardFill), ["NaN", "1.500000", "1.500000", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.forwardFill over", w1 (((col "f" : Expr WS .float64).forwardFill).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.backwardFill", w1 ((col "f" : Expr WS .float64).backwardFill), ["NaN", "1.500000", "-2.000000", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.backwardFill over", w1 (((col "f" : Expr WS .float64).backwardFill).over ["g"]), ["NaN", "1.500000", "-2.000000", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("s.cumMax false", w1 ((col "s" : Expr WS .utf8).cumMax false), ["b", "b", "null", "c", "c", "é", "null"]),
+    ("s.cumMax false over", w1 (((col "s" : Expr WS .utf8).cumMax false).over ["g"]), ["b", "b", "null", "c", "c", "é", "null"]),
+    ("s.cumMax true", w1 ((col "s" : Expr WS .utf8).cumMax true), ["é", "é", "null", "é", "é", "é", "null"]),
+    ("s.cumMax true over", w1 (((col "s" : Expr WS .utf8).cumMax true).over ["g"]), ["c", "c", "null", "é", "c", "é", "null"]),
+    ("s.cumMin false", w1 ((col "s" : Expr WS .utf8).cumMin false), ["b", "a", "null", "a", "a", "a", "null"]),
+    ("s.cumMin false over", w1 (((col "s" : Expr WS .utf8).cumMin false).over ["g"]), ["b", "a", "null", "c", "a", "c", "null"]),
+    ("s.cumMin true", w1 ((col "s" : Expr WS .utf8).cumMin true), ["a", "a", "null", "c", "c", "é", "null"]),
+    ("s.cumMin true over", w1 (((col "s" : Expr WS .utf8).cumMin true).over ["g"]), ["a", "a", "null", "c", "c", "é", "null"]),
+    ("s.cumCount false", w1 ((col "s" : Expr WS .utf8).cumCount false), ["1", "2", "2", "3", "4", "5", "5"]),
+    ("s.cumCount false over", w1 (((col "s" : Expr WS .utf8).cumCount false).over ["g"]), ["1", "2", "0", "1", "3", "2", "3"]),
+    ("s.cumCount true", w1 ((col "s" : Expr WS .utf8).cumCount true), ["5", "4", "3", "3", "2", "1", "0"]),
+    ("s.cumCount true over", w1 (((col "s" : Expr WS .utf8).cumCount true).over ["g"]), ["3", "2", "2", "2", "1", "1", "0"]),
+    ("s.forwardFill", w1 ((col "s" : Expr WS .utf8).forwardFill), ["b", "a", "a", "c", "c", "é", "é"]),
+    ("s.forwardFill over", w1 (((col "s" : Expr WS .utf8).forwardFill).over ["g"]), ["b", "a", "null", "c", "c", "é", "c"]),
+    ("s.backwardFill", w1 ((col "s" : Expr WS .utf8).backwardFill), ["b", "a", "c", "c", "c", "é", "null"]),
+    ("s.backwardFill over", w1 (((col "s" : Expr WS .utf8).backwardFill).over ["g"]), ["b", "a", "c", "c", "c", "é", "null"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
+
 /-! ## Escolha de linhas: texto copiado em bytes -/
 
 /-- `n` textos de 0 a 4 bytes quaisquer, inclusive UTF-8 inválido e cortado no meio. -/
@@ -1167,6 +1258,9 @@ def blocos : IO Bool := do
 #print axioms Timestamp.date_datetime
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
+#print axioms cumMax_spec
+#print axioms getElem?_diffList
+#print axioms getElem?_fill
 #print axioms Timestamp.days_hour_datetime
 #print axioms StrExpr.eval_replace
 #print axioms replaceList_first
@@ -1181,6 +1275,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← datas) && ok
   ok := (← variasChaves) && ok
   ok := (← janelas) && ok
+  ok := (← janelasScan) && ok
   ok := (← escolha) && ok
   ok := (← contratos) && ok
   ok := (← blocos) && ok
