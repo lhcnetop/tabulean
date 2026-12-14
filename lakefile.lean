@@ -65,3 +65,6 @@ lean_exe «execucao» where
 
 lean_exe «taxi-example» where
   root := `Examples.Taxi
+
+lean_exe «api-bench» where
+  root := `Tests.ApiBench

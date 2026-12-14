@@ -403,8 +403,8 @@ theorem groups_loop {o : WriteOpts} {cols : Array RawCol} {c : RawCol} {l1 l2 : 
 /-! ## `columnTask` -/
 
 theorem leafOf_dtype (c : RawCol) : (leafOf c).dtype? = some c.t := by
-  unfold leafOf leafRaw Leaf.dtype? Leaf.isTsMicros schemaElem
-  cases c.t <;> simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field]
+  unfold leafOf leafRaw Leaf.dtype? Leaf.annot schemaElem
+  cases c.t <;> simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot]
 
 /-- A conferência de nome e tipo passa para as colunas gravadas. -/
 theorem checkColumn_leafOf {fm : FileMeta} {cols : Array RawCol} {c : RawCol} {l1 l2 : List RawCol}

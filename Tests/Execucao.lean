@@ -196,9 +196,99 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-! ## A ordem de floats, contra o polars
+
+Resultados do polars 2.2.0 para `float64` e `float32` (dão o mesmo). Os valores são
+`[NaN, 0.0, -0.0, 1.0, inf, -inf, nulo, 2.0]`, e as comparações cobrem todos os pares. -/
+
+def testaOrdem (p : IO.Ref Placar) (t : DType) [OrdT t] (v : Float → t.Val) : IO Unit := do
+  let inf : Float := 1.0 / 0.0
+  let nan : Float := 0.0 / 0.0
+  let vs : List (Option Float) := [some nan, some 0.0, some (-0.0), some 1.0, some inf, some (-inf), none, some 2.0]
+  let pares : List (Row [("a", t), ("b", t)]) := vs.flatMap fun a => vs.map fun b => (a.map v, b.map v, ())
+  let d := DataFrame.ofRows [("a", t), ("b", t)] pares
+  let a : Expr [("a", t), ("b", t)] t := col "a"
+  let b : Expr [("a", t), ("b", t)] t := col "b"
+  let um := fun nome (e : Expr [("a", t), ("b", t)] .bool) (esp : String) => do
+    let r := String.join (pares.map fun r => match e.eval r with | none => "-" | some true => "1" | some false => "0")
+    let c := String.join ((d.select (.cons "r" e .nil)).toRows.map fun r => match r.1 with
+      | none => "-" | some true => "1" | some false => "0")
+    confere p s!"{nomeTipo t} {nome}" (r == esp && c == esp)
+  um "<" (.lt a b) "000000-0100110-1100110-1100010-1100000-0111110-1--------100010-0"
+  um "<=" (.le a b) "100000-0111110-1111110-1100110-1100010-0111111-1--------100010-1"
+  um ">" (.gt a b) "011111-1000001-0000001-0011001-0011101-1000000-0--------011101-0"
+  um ">=" (.ge a b) "111111-1011001-0011001-0011101-0011111-1000001-0--------011101-1"
+  um "==" (.eq a b) "100000-0011000-0011000-0000100-0000010-0000001-0--------000000-1"
+  um "!=" (.ne a b) "011111-1100111-1100111-1111011-1111101-1111110-1--------111111-0"
+  um "isBetween" (a.isBetween (.lit (some (v 1.0))) b) "100000-00000000000000000100110-1100010-000000000--------100010-1"
+  let um := DataFrame.ofRows [("a", t), ("i", .int64)] ((vs.zipIdx).map fun x => (x.1.map v, some (Int64.ofNat x.2), ()))
+  let k : Expr [("a", t), ("i", .int64)] t := col "a"
+  for (nome, ks, esp) in [
+      ("asc", [DataFrame.asc k], [6, 5, 1, 2, 3, 7, 4, 0]), ("asc, nulos no fim", [DataFrame.asc k true], [5, 1, 2, 3, 7, 4, 0, 6]),
+      ("desc", [DataFrame.desc k], [6, 0, 4, 7, 3, 1, 2, 5]), ("desc, nulos no fim", [DataFrame.desc k true], [0, 4, 7, 3, 1, 2, 5, 6])] do
+    confere p s!"sort {nomeTipo t} {nome}" ((um.sort ks).toRows.map (fun r => r.2.1) == esp.map fun (i : Nat) => some (Int64.ofNat i))
+  confere p s!"clip {nomeTipo t}" ((um.toRows.map fun r => (k.clip (v 0.5) (v 1.5)).eval r) ==
+    [some nan, some 0.5, some 0.5, some 1.0, some 1.5, some 0.5, none, some 1.5].map (·.map v))
+  let g := DataFrame.ofRows [("k", .int64), ("a", t)] ([(0, some nan), (0, some 3.0), (0, some 1.0), (1, some nan), (1, some nan),
+    (2, some nan), (2, none), (3, none), (4, some 2.0), (4, some nan), (4, some (-inf))].map fun (x : Int64 × Option Float) => (some x.1, x.2.map v, ()))
+  let x : Expr [("k", .int64), ("a", t)] t := col "a"
+  let esp : List (Option Float × Option Float) :=
+    [(some 1.0, some 3.0), (some nan, some nan), (some nan, some nan), (none, none), (some (-inf), some 2.0)]
+  let r := ((g.groupBy ["k"]).agg (ρ := [("k", .int64), ("mn", t), ("mx", t)]) (.cons "mn" x.min (.cons "mx" x.max .nil))).toRows
+  confere p s!"min e max {nomeTipo t}" (r.map (fun l => (l.2.1, l.2.2.1)) == esp.map fun e => (e.1.map v, e.2.map v))
+
+/-! ## sort -/
+
+/-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
+confere também que o caminho por radix foi aceito: se a conferência falhasse, o resultado ainda
+estaria certo, mas só pelo merge sort. -/
+def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] :=
+      ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "f" (coluna .float64 n 9 5 true h)
+        (.cons "i" (coluna .int32 n 3 7 nulos h) (.cons "v" (coluna .int64 n n 1 false h) .nil))), h⟩
+    let ls := d.toRows
+    let k : Expr [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] t := col "k"
+    let f : Expr [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] .float64 := col "f"
+    let i : Expr [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] .int32 := col "i"
+    for d1 in [false, true] do
+      for l1 in [false, true] do
+        let a : DataFrame.SortKey _ := if d1 then DataFrame.desc k l1 else DataFrame.asc k l1
+        for (q, ks) in [("k", [a]), ("k f", [a, DataFrame.desc f (!l1)]), ("i f k", [DataFrame.asc i l1, DataFrame.asc f, a])] do
+          let nome := s!"{nomeTipo t} n={n} m={m} nulos={nulos} [{q}] desc={d1} nulosNoFim={l1}"
+          let ref := ls.mergeSort (DataFrame.SortKey.leRows ks)
+          for T in [1, 3, 16] do
+            confere p s!"sort T={T} {nome}" (tudoIgual (d.sort ks T).toRows ref)
+          let cs := ks.map fun k => k.col d
+          let rapido := match sortPerm cs with
+            | some perm => checkPerm cs perm 4
+            | none => false
+          confere p s!"sort pelo radix {nome}" (rapido == (t != .utf8))
+
+/-- A conferência recusa permutações erradas: fora de ordem, instável, com repetição e fora de faixa. -/
+def testaConferencia (p : IO.Ref Placar) : IO Unit := do
+  let c : Column .int64 4 := Column.ofFn 4 (fun i => [some 2, some 1, some 1, none][i.val]?.join) (by have := USize.le_size; omega)
+  let k : SortCol 4 := ⟨c, false, false⟩
+  let perm (l : List UInt32) : ByteArray := (l.zipIdx).foldl (fun a x => Raw.wr32 a (USize.ofNat x.2) x.1) (Raw.zeros32 4)
+  for (l, ok) in [([3, 1, 2, 0], true), ([3, 2, 1, 0], false), ([1, 2, 0, 3], false), ([3, 1, 1, 0], false),
+      ([3, 1, 2, 2], false), ([3, 1, 9, 0], false), ([9, 1, 2, 0], false)] do
+    for T in [1, 3] do confere p s!"conferência {l} T={T}" (checkPerm [k] (perm l) T == ok)
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
+  testaOrdem p .float64 id
+  testaOrdem p .float32 Float.toFloat32
+  testaConferencia p
+  for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
+    for nulos in (if n < 70000 then [true, false] else [true]) do
+      testaSort p .bool n m nulos
+      testaSort p .int32 n m nulos
+      testaSort p .int64 n m nulos
+      testaSort p .float64 n m nulos
+      testaSort p .float32 n m nulos
+      testaSort p .timestamp n m nulos
+      if n < 70000 then testaSort p .utf8 n m nulos
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 20), (400, 12), (600, 900)] do
       testaUnique p t n m true
@@ -275,6 +365,27 @@ def benchAgg (n m : Nat) : IO Unit := do
     mede s!"max int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).max .nil) T)
     mede s!"max float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).max .nil) T)
 
+/-- Filtro e `sort` de `float64`: comparam com a ordem do polars. -/
+def benchOrdem (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("f", .float64), ("i", .int64)] :=
+      ⟨n, .cons "f" (coluna .float64 n n 5 true h) (.cons "i" (coluna .int64 n n 3 false h) .nil), h⟩
+    let f : Expr [("f", .float64), ("i", .int64)] .float64 := col "f"
+    let i : Expr [("f", .float64), ("i", .int64)] .int64 := col "i"
+    let nome := s!"{n} linhas"
+    mede s!"filter f < 1000 {nome}" none (fun _ _ => d.filterE (f.lt (.lit (some 1000.0))))
+    mede s!"filter f > 1000 {nome}" none (fun _ _ => d.filterE (f.gt (.lit (some 1000.0))))
+    mede s!"filter i > 1000 {nome}" none (fun _ _ => d.filterE (i.gt (.lit (some 1000))))
+    mede s!"sort f {nome}" none (fun T _ => d.sort [DataFrame.asc f] T)
+    mede s!"sort f desc {nome}" none (fun T _ => d.sort [DataFrame.desc f] T)
+    mede s!"sort i {nome}" none (fun T _ => d.sort [DataFrame.asc i] T)
+    let e : DataFrame [("f", .float64), ("i", .int64), ("g", .int64)] :=
+      ⟨n, .cons "f" (coluna .float64 n n 5 true h) (.cons "i" (coluna .int64 n n 3 false h) (.cons "g" (coluna .int64 n 265 9 false h) .nil)), h⟩
+    mede s!"sort g, f desc {nome}" none (fun T _ => e.sort [DataFrame.asc (col "g" : Expr _ .int64), DataFrame.desc (col "f" : Expr _ .float64)] T)
+    if n ≤ 1000000 then
+      let u : DataFrame [("s", .utf8), ("i", .int64)] := ⟨n, .cons "s" (coluna .utf8 n (n / 4) 5 true h) (.cons "i" (coluna .int64 n n 3 false h) .nil), h⟩
+      mede s!"sort s {nome}" none (fun T _ => u.sort [DataFrame.asc (col "s" : Expr _ .utf8)] T)
+
 def bench (n : Nat) : IO Unit := do
   for t in [DType.int64, .utf8] do
     benchUnique t 10000 1000 true
@@ -290,5 +401,6 @@ def main (args : List String) : IO UInt32 := do
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
     for m in [265, n / 8] do benchAgg n m
     return 0
+  | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes
