@@ -1,6 +1,6 @@
 import Tabulean.Api.Core
 import Tabulean.Proof.FloatOrder
-import Tabulean.Compute.VecOps
+import Tabulean.Compute.TextCmp
 import Tabulean.Compute.IntFloat
 
 /-! # Expressões tipadas (modelo polars)
@@ -306,7 +306,7 @@ def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .int64 => .total (t := .int64) (u := .int64) (v := .bool) fun a b => decide (a < b)
   | .float64 => .total (t := .float64) (u := .float64) (v := .bool) fun a b => DType.floatLt a b
   | .float32 => .total (t := .float32) (u := .float32) (v := .bool) fun a b => DType.float32Lt a b
-  | .utf8 => .total (t := .utf8) (u := .utf8) (v := .bool) fun a b => decide ((a : String) < b)
+  | .utf8 => textLtK
   | .timestamp => .total (t := .timestamp) (u := .timestamp) (v := .bool) fun a b => decide (a < b)
 
 /-- `==` por coluna, com um laço por tipo. -/
@@ -316,7 +316,7 @@ def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .int64 => .total (t := .int64) (u := .int64) (v := .bool) fun a b => a == b
   | .float64 => .total (t := .float64) (u := .float64) (v := .bool) fun a b => DType.floatEq a b
   | .float32 => .total (t := .float32) (u := .float32) (v := .bool) fun a b => DType.float32Eq a b
-  | .utf8 => .total (t := .utf8) (u := .utf8) (v := .bool) fun a b => a == b
+  | .utf8 => textEqK
   | .timestamp => .total (t := .timestamp) (u := .timestamp) (v := .bool) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/

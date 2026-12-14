@@ -444,6 +444,42 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
     for T in [1, 3, 16] do
       confere p s!"filter 70000 T={T}" (tudoIgual (d.filterE (a.lt b ||| b.isNull) T).toRows (d.toRows.filter (a.lt b ||| b.isNull).holds))
 
+/-- Comparação de textos pelos bytes contra a definição: prefixos comuns de vários tamanhos, textos vazios,
+bytes fora de UTF-8 e linhas que cortam um caractere ao meio (nessas, o valor é o texto decodificado). -/
+def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+  if h4 : (n + 1) * Word.width UInt32 < USize.size then
+    let letras := #['a', '\x00', 'b', 'é', '😀', '\x7f']
+    let texto (ascii : Bool) (i : Nat) : String :=
+      String.ofList ((List.range (mistura i 27 3)).map fun k =>
+        if k < mistura i 20 5 then 'a' else letras[mistura (i * 31 + k) (if ascii then 3 else 6) 9]!)
+    let coluna (ascii : Bool) (s : Nat) : Column .utf8 n :=
+      Column.ofFn n (fun i => if mistura i.val 7 s == 0 then none else some (texto ascii (i.val / 2 * 2 + s * (i.val % 2)))) h
+    let estraga (c : Column .utf8 n) : Column .utf8 n :=
+      let sb : StrBuf n := c.data
+      let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
+      ⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩
+    -- buffer válido, mas com linhas de tamanho fixo que não respeitam os caracteres
+    let corta (c : Column .utf8 n) : Column .utf8 n :=
+      let sb : StrBuf n := c.data
+      ⟨(⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (min (3 * i.val) sb.data.size)) h4, sb.data, none⟩ : StrBuf n), c.valid⟩
+    let caixa (c : Column .utf8 n) : Column .utf8 n :=
+      let sb : StrBuf n := c.data
+      ⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), c.valid⟩
+    let x := coluna false 0
+    let y := coluna false 1
+    let pares := [("ascii", coluna true 0, coluna true 1), ("válido", x, y), ("inválido", estraga x, estraga y), ("misto", x, estraga y),
+      ("cortado", corta x, corta y), ("caixas", caixa x, y)]
+    for (nome, a, b) in pares do
+      let d : DataFrame (Exp .utf8) := ⟨n, .cons "a" a (.cons "b" b
+        (.cons "p" (Column.ofFn n (fun _ => none) h) (.cons "q" (Column.ofFn n (fun _ => none) h) .nil))), h⟩
+      let ea : Expr (Exp .utf8) .utf8 := col "a"
+      let eb : Expr (Exp .utf8) .utf8 := col "b"
+      let lits : List (Expr (Exp .utf8) .utf8) := ["", "a", "aaaaaaaa", "aaaaaaaaaaaaaaaaé", "é", "\uFFFD"].map fun t => .lit (some t)
+      for (u, v) in [(ea, eb), (eb, ea), (ea, ea)] ++ lits.flatMap (fun l => [(ea, l), (l, eb)]) do
+        for (op, e) in [("==", u.eq v), ("!=", u.ne v), ("<", u.lt v), ("<=", u.le v), (">", u.gt v), (">=", u.ge v)] do
+          confere p s!"texto {op} {nome} n={n}" (colIgual d e)
+
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
@@ -516,6 +552,7 @@ def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
   testaExprs p
+  for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
@@ -631,6 +668,7 @@ def benchExpr (n : Nat) : IO Unit := do
       um "cast f int64" (f.cast .int64) false
       um "s == chave-7" (s.eq (.lit (some "chave-7")))
       um "s < chave-7" (s.lt (.lit (some "chave-7")))
+      um "s < s" (s.lt s)
       let e2 : DataFrame [("f", .float64), ("i", .int64)] := d.selectCols ["f", "i"]
       let e3 : Expr [("f", .float64), ("i", .int64)] .bool := (col "f" : Expr _ .float64).lt (.lit (some 100000.0)) &&& (col "i" : Expr _ .int64).gt (.lit (some 1000))
       mede s!"filter f < 100000 && i > 1000 {nome}" (some fun _ => e2.filterIdx (fun i => e3.evalFn e2 i == some true)) (fun T _ => e2.filterE e3 T)
