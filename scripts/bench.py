@@ -2,11 +2,12 @@
 
   lake build api-bench
   python -I scripts/bench.py run VIAGENS.parquet [--saida docs/desempenho.md] [--reps 5] [--threads 1 16]
-                                 [--rodadas 2] [--nota "texto sobre a medição"]
+                                 [--rodadas 2] [--nota "texto sobre a medição"] [--antes ANTIGA.md --versao v0.1]
   python -I scripts/bench.py run VIAGENS.parquet --so rank rank_over --saida docs/desempenho.md
 
 Com `--so`, mede só essas consultas (nomes em `CONSULTAS`) e troca só as linhas delas na tabela que já
 existe em `--saida`. Com `--rodadas`, repete tudo, fica com o melhor tempo e avisa quais linhas variaram.
+Com `--antes`, a última coluna traz os tempos do Tabulean de uma tabela gravada antes, com o nome em `--versao`.
 
 VIAGENS.parquet: um mês de "Yellow Taxi Trip Records" da NYC TLC com os códigos em int64, como o de
 janeiro de 2023. Cada combinação de motor e número de threads roda num processo próprio. O script
@@ -19,6 +20,7 @@ import math
 import os
 import pathlib
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -229,18 +231,34 @@ def cabecalho(ths):
     return "| Operação | " + " | ".join(cab) + " |\n|---|" + "---:|" * (3 * len(ths))
 
 
+def poe_antes(tabela, antiga, versao, ths):
+    """Acrescenta a coluna com os tempos do Tabulean da tabela que está no texto `antiga`."""
+    velhas = {c[1].strip(): c for c in (li.split("|") for li in antiga.split("\n") if li.startswith("| "))}
+    cab, sep, *linhas = tabela.split("\n")
+    saida = [f"{cab} Tabulean na {versao} ({' e '.join(map(str, ths))}) |", sep + "---:|"]
+    for li in linhas:
+        c = velhas.get(li.split("|")[1].strip())
+        # a tabela antiga tem as mesmas threads, três colunas para cada
+        saida.append(f"{li} {' e '.join(c[2 + 3 * k].strip() for k in range(len(ths))) if c else '-'} |")
+    return "\n".join(saida)
+
+
 def troca_linhas(a, res, data):
     """Troca (ou acrescenta) na tabela de `--saida` só as linhas medidas agora."""
     arq = pathlib.Path(a.saida)
     texto = arq.read_text(encoding="utf8")
-    cab = cabecalho(a.threads)
-    if cab not in texto:
+    cab, sep = cabecalho(a.threads).split("\n")
+    # a última coluna, com os tempos de uma versão antiga, pode existir ou não
+    m = re.search(re.escape(cab) + r"( [^|\n]+ \|)?\n" + re.escape(sep) + r"(?:---:\|)?\n", texto)
+    if not m:
         sys.exit(f"{arq}: a tabela não tem as mesmas colunas (threads {a.threads})")
-    antes, resto = texto.split(cab + "\n")
+    antes, cab, resto = texto[:m.start()], m[0].rstrip("\n"), texto[m.end():]
     velhas, depois = resto.split("\n\n", 1)
-    linhas = {li.rsplit(" | ", 3 * len(a.threads))[0].removeprefix("| "): li for li in velhas.split("\n")}
+    linhas = {li.split(" | ")[0].removeprefix("| "): li for li in velhas.split("\n")}
     for q in a.so:
-        linhas[CONSULTAS[q]] = linha(q, res, a.threads)
+        d = CONSULTAS[q]
+        extra = "" if not m[1] else f" {linhas[d].split('|')[-2].strip() if d in linhas else '-'} |"
+        linhas[d] = linha(q, res, a.threads) + extra
     ordem = [linhas[d] for d in CONSULTAS.values() if d in linhas]
     # a data de cada nova medição fica logo antes da tabela
     nota = f"Medidas de novo em {data}: {'; '.join(CONSULTAS[q] for q in a.so)}.\n\n"
@@ -291,13 +309,16 @@ def run(a):
         else:
             print(cabecalho(a.threads), *(linha(q, res, a.threads) for q in a.so), sep="\n")
         return
+    tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in CONSULTAS])
+    if a.antes:
+        tabela = poe_antes(tabela, pathlib.Path(a.antes).read_text(encoding="utf8"), a.versao, a.threads)
     linhas = pl.scan_parquet(a.trips).select(pl.len()).collect().item()
     texto = MODELO.format(
         data=data, linhas=f"{linhas:,}".replace(",", "."),
         so=f"{platform.system()} {platform.release()}", cpus=os.cpu_count(), polars=pl.__version__,
         toolchain=(raiz / "lean-toolchain").read_text().strip().split(":")[-1],
         nota=a.nota + "\n\n" if a.nota else "", reps=a.reps * a.rodadas,
-        tabela="\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in CONSULTAS]))
+        tabela=tabela)
     if a.saida:
         pathlib.Path(a.saida).write_text(texto, encoding="utf8", newline="\n")
     else:
@@ -344,4 +365,6 @@ if __name__ == "__main__":
         p.add_argument("--so", nargs="+", choices=list(CONSULTAS), default=[], metavar="CONSULTA")
         p.add_argument("--threads", type=int, nargs="+", default=[1, 16])
         p.add_argument("--nota", default="")
+        p.add_argument("--antes", metavar="ANTIGA.md")
+        p.add_argument("--versao", default="versão anterior")
         run(p.parse_args())
