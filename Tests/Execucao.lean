@@ -190,6 +190,61 @@ def testaAgg (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO U
     um "count, sum, nulos" (.cons "a" i.count (.cons "b" i.sum (.cons "c" i.nullCount (.cons "d" j.sum
       (.cons "e" j.count (.cons "g" f.count (.cons "h" f.sum (.cons "l" len .nil))))))))
 
+/-! ## Janelas -/
+
+abbrev Jan (t : DType) : Schema := [("k", t), ("s", .utf8), ("i", .int64), ("j", .int32), ("f", .float64), ("b", .bool)]
+
+/-- A janela em buffers contra a das listas, e o kernel não pode recusar. -/
+def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (df : DataFrame σ) (w : WinExpr σ u) : IO Unit := do
+  let ref := w.evalArr df
+  let igual (c : Column u df.nrows) : Bool :=
+    ref.size == df.nrows && (List.finRange df.nrows).all fun i => (c.get i).map (bits u) == (ref[i.val]?.join).map (bits u)
+  for T in [1, 4] do
+    match w.fast df T with
+    | some c => confere p s!"{nome} T={T}" (igual c)
+    | none => confere p s!"{nome} T={T}: sem caminho rápido" (df.nrows == 0)
+    confere p s!"{nome} T={T}, coluna" (igual (w.evalColT df T))
+
+def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let df : DataFrame (Jan t) := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "s" (coluna .utf8 n 9 2 nulos h)
+      (.cons "i" (coluna .int64 n 50 1 nulos h) (.cons "j" (coluna .int32 n 50 4 nulos h)
+      (.cons "f" (coluna .float64 n 40 5 nulos h) (.cons "b" (coluna .bool n 2 7 nulos h) .nil))))), h⟩
+    let k : Expr (Jan t) t := col "k"
+    let s : Expr (Jan t) .utf8 := col "s"
+    let i : Expr (Jan t) .int64 := col "i"
+    let j : Expr (Jan t) .int32 := col "j"
+    let f : Expr (Jan t) .float64 := col "f"
+    let b : Expr (Jan t) .bool := col "b"
+    let um {u : DType} (nm : String) (w : WinExpr (Jan t) u) : IO Unit := do
+      let nome := s!"janela {nm} {nomeTipo t} n={n} m={m} nulos={nulos}"
+      testaJanela p s!"{nome} over k" df (w.over ["k"])
+      if n < 70000 then
+        testaJanela p nome df w
+        testaJanela p s!"{nome} over k,s" df (w.over ["k", "s"])
+    um "cumSum f" f.cumSum
+    um "cumSum i" i.cumSum
+    um "cumSum j" j.cumSum
+    um "shift 1" (k.shift 1)
+    um "shift -2" (s.shift (-2))
+    um "sum f" (f.sum.over [])
+    um "max i" (i.max.over [])
+    um "len" (len.over [])
+    if n < 70000 then
+      um "cumSum de conta" (i + i).cumSum
+      um "shift 0" (b.shift 0)
+      um "shift 7" (f.shift 7)
+      um "shift longe" (f.shift (-1000000))
+      um "sum j" (j.sum.over [])
+      um "mean f" (f.mean.over [])
+      um "min f" (f.min.over [])
+      um "max b" (b.max.over [])
+      um "count s" (s.count.over [])
+      um "nullCount k" (k.nullCount.over [])
+      um "first k" (k.first.over [])
+      um "nUnique s" (s.nUnique.over [])
+      um "std f" (f.std.over [])
+
 /-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
 `NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
 def testaNaN (p : IO.Ref Placar) : IO Unit := do
@@ -492,6 +547,10 @@ def testes : IO UInt32 := do
       for v in [5, 300] do
         testaAgg p t n m v true
         testaAgg p t n m v false
+    for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
+      testaJanelas p t n m true
+      testaJanelas p t n m false
+    testaJanelas p t 70000 300 true
     testaAgg p t 140000 12 300 true
     testaAgg p t 140000 90000 5 false
     for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
