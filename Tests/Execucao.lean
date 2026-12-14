@@ -408,6 +408,35 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
     um "sum f" (f.sum.over [])
     um "max i" (i.max.over [])
     um "len" (len.over [])
+    -- cálculos por grupo: sem lista por partição, e sem recusar
+    let per {u : DType} (nm : String) (a : AggExpr (Jan t) u) : IO Unit := do
+      um nm (a.over [])
+      let c := a.e.evalCol df
+      for ks in [["k"], ["s", "b"]] do
+        let w : Option (Parts df.nrows) := if ks == ["k"] then partsOf (df.selectCols ["k"]).cols df.small 4 else partsOf (df.selectCols ["s", "b"]).cols df.small 4
+        match w, a.winKern with
+        | some pt, some kr => confere p s!"janela {nm} {nomeTipo t} n={n} {ks}: caminho rápido" (n == 0 || (kr.run (fun _ => c) pt df.small 4).isSome)
+        | none, some _ => confere p s!"janela {nm} {nomeTipo t} n={n} {ks}: sem partições" (n == 0)
+        | _, none => confere p s!"janela {nm} {nomeTipo t}: sem kernel" false
+    per "first k" k.first
+    per "last s" s.last
+    per "nUnique k" k.nUnique
+    per "std f" f.std
+    per "median i" i.median
+    if n < 1500 then
+      per "last k" k.last
+      per "first s" s.first
+      per "first f" f.first
+      per "last b" b.last
+      per "nUnique s" s.nUnique
+      per "nUnique f" f.nUnique
+      per "std i" i.std
+      per "std j" j.std
+      per "mean i" i.mean
+      per "median f" f.median
+      for q in [0.0, 0.3, 0.9, 1.0, 1.5] do
+        per s!"quantile f {q}" (f.quantile q)
+        per s!"quantile j {q} linear" (j.quantile q .linear)
     if n < 70000 then
       um "cumSum de conta" (i + i).cumSum
       um "shift 0" (b.shift 0)
@@ -419,9 +448,6 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
       um "max b" (b.max.over [])
       um "count s" (s.count.over [])
       um "nullCount k" (k.nullCount.over [])
-      um "first k" (k.first.over [])
-      um "nUnique s" (s.nUnique.over [])
-      um "std f" (f.std.over [])
 
 /-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
 `NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
