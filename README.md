@@ -95,9 +95,10 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
 - `unique` and `valueCounts` also run on hash tables and return exactly the rows of their definition (`toRows_unique`, `toRows_valueCounts`). `concat` returns the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
+- Parquet round trip, in a limited case: writing a dataframe and reading it back returns the same dataframe, for `int32`, `int64`, `float32`, `float64` and `timestamp` columns without nulls, written with no dictionary and no compression, within size limits. The default write options use both a dictionary and Snappy, so they are not covered. See `read_write` in [`Tabulean/Proof/ParquetRoundtrip.lean`](Tabulean/Proof/ParquetRoundtrip.lean).
 
 **Tested only**
-- The rest of the Parquet reader and writer, and the codecs: checked against pyarrow, with edge cases and fuzzing.
+- The rest of the Parquet reader and writer (the default write options, nulls, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
 - Radix sort, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
