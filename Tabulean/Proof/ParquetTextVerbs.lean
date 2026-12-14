@@ -670,6 +670,7 @@ theorem colWF_perRun {t u : DType} {n : Nat} {c : Unit → Column t n} {p : Part
   · exact colWF_other (by decide) _
   · exact colWF_other (by decide) _
   · cases hr; exact colWF_spread p (colWF_ofFn _ _) ..
+  · exact colWF_other (by decide) _
   · obtain ⟨r, _, e⟩ := Option.bind_eq_some_iff.mp hr
     unfold WinKern.perTab at e
     split at e
