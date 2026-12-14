@@ -1,4 +1,4 @@
-import Tabulean.Api.PartFold
+import Tabulean.Api.PartQuantile
 
 /-! # `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo, com prova
 
@@ -213,43 +213,6 @@ def uniqueTab (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) {t :
 
 /-! ## Somas em sequência -/
 
-/-- Dobra dos bits dos valores não nulos de `d` por partição. -/
-@[inline] def Parts.foldVals (p : Parts n) (d : Column .float64 n) (g : UInt64 → UInt64 → Fin n → UInt64) (h : n * 8 < USize.size)
-    (T : Nat) : Buf UInt64 p.ng :=
-  match d.valid with
-  | none => p.foldP (fun a i => g a (Buf.get d.data i) i) 0 (Nat.le_refl 8) h T
-  | some b => p.foldP (fun a i => if b.get i then g a (Buf.get d.data i) i else a) 0 (Nat.le_refl 8) h T
-
-theorem Parts.foldVals_eq (p : Parts n) (d : Column .float64 n) (g : UInt64 → UInt64 → Fin n → UInt64) (h : n * 8 < USize.size)
-    (T : Nat) {β : Type} (dec : UInt64 → β) (G : β → Float → β) (x : Fin p.ng)
-    (hg : ∀ a w i, p.g i = x.val → dec (g a w i) = G (dec a) (Float.ofBits w)) :
-    dec ((p.foldVals d g h T).get x) = ((p.rowsOf x.val).filterMap d.get).foldl G (dec 0) := by
-  have e : (p.foldVals d g h T).get x =
-      (p.rowsOf x.val).foldl (fun a i => if d.validAt i then g a (Buf.get d.data i) i else a) 0 := by
-    unfold Parts.foldVals
-    cases hv : d.valid with
-    | none => simp only; rw [p.get_foldP]; simp [Column.validAt, hv]
-    | some b => simp only; rw [p.get_foldP]; simp [Column.validAt, hv]
-  rw [e]
-  have hm : ∀ i ∈ p.rowsOf x.val, p.g i = x.val := fun i hi => by simpa [Parts.rowsOf] using hi
-  generalize p.rowsOf x.val = l at hm
-  clear e
-  generalize (0 : UInt64) = a
-  induction l generalizing a with
-  | nil => rfl
-  | cons i l ih =>
-    rw [List.foldl_cons, ih (fun i hi => hm i (List.mem_cons_of_mem _ hi)), List.filterMap_cons, Column.get_eq_validAt]
-    cases d.validAt i with
-    | false => rfl
-    | true => exact congrArg (List.foldl G · _) (hg _ _ _ (hm i (List.mem_cons_self ..)))
-
-theorem foldl_count64 (l : List Float) (a : Nat) : l.foldl (fun (b : UInt64) _ => b + 1) (UInt64.ofNat a) = UInt64.ofNat (a + l.length) := by
-  induction l generalizing a with
-  | nil => rfl
-  | cons x l ih =>
-    rw [List.foldl_cons, show UInt64.ofNat a + 1 = UInt64.ofNat (a + 1) from (UInt64.ofNat_add ..).symm, ih, List.length_cons]
-    congr 1; omega
-
 /-- `mean` ou `std` de cada partição. Uma coluna, e não uma função: a função refaria as somas a cada grupo. -/
 def momentsCol (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < USize.size) (T : Nat) : Column .float64 p.ng :=
   let cnt := p.foldVals d (fun a _ _ => a + 1) h T
@@ -263,15 +226,7 @@ def momentsCol (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < US
 
 theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
     (momentsCol p sd d h T).get x = (cond sd stdL meanL) ((p.rowsOf x.val).filterMap d.get) := by
-  have hlen : ((p.rowsOf x.val).filterMap d.get).length < 2 ^ 31 := by
-    have h1 := List.length_filterMap_le d.get (p.rowsOf x.val)
-    have h2 := List.length_filter_le (p.g · == x.val) (List.finRange n)
-    rw [List.length_finRange] at h2
-    exact Nat.lt_of_le_of_lt (Nat.le_trans h1 h2) hn
-  have hc : ((p.foldVals d (fun a _ _ => a + 1) h T).get x).toNat = ((p.rowsOf x.val).filterMap d.get).length := by
-    have e := p.foldVals_eq d (fun a _ _ => a + 1) h T (fun a => a) (fun a _ => a + 1) x (fun _ _ _ _ => rfl)
-    rw [show (p.foldVals d (fun a _ _ => a + 1) h T).get x = _ from e, show (0 : UInt64) = UInt64.ofNat 0 from rfl, foldl_count64, Nat.zero_add]
-    exact UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
+  have hc := p.get_foldVals_count d h hn T x
   have hs : Float.ofBits ((p.foldVals d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T).get x) =
       ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 :=
     p.foldVals_eq d _ h T Float.ofBits (· + ·) x (fun _ _ _ _ => Float.ofBits_toBits _)
@@ -330,6 +285,23 @@ abbrev GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat
   { r : GroupAgg n → Nat → Option u.Val //
     ∀ b, (∃ op w, GroupOf c op w b) → ∀ j (h : j < (grp c).length), r b j = f (grpVals c v j h) }
 
+theorem filterMap_toF {t : DType} {tf : t.Val → Float} (conv : ToF t tf) (h : n * 8 < USize.size) (v : Column t n) (l : List (Fin n)) :
+    l.filterMap (conv.run h v).get = (nonNull ((l.map fun i => (v.get i, i.val)).map (·.1))).map tf := by
+  rw [List.map_map, nonNull]
+  induction l with
+  | nil => rfl
+  | cons i l ih =>
+    rw [List.filterMap_cons, conv.ok, List.map_cons, List.filterMap_cons]
+    simp only [Function.comp, id]
+    cases v.get i with
+    | none => exact ih
+    | some x => exact congrArg (_ :: ·) ih
+
+/-- As linhas da partição da primeira linha do grupo são as do grupo. -/
+theorem rowsOf_grp (c : Column k n) (p : Parts n) (hp : ∀ i j, (p.g i == p.g j) = (c.get i == c.get j)) (j : Nat) (hj : j < (grp c).length) :
+    p.rowsOf (p.g (grp c)[j].1) = (grp c)[j].2 := by
+  rw [grp_rows c j hj]; unfold Parts.rowsOf; congr 1; funext i; exact hp _ _
+
 def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (X : GroupCtx c) (T : Nat) {t : DType} (v : Column t n) :
     {u : DType} → {f : List (Option t.Val × Nat) → Option u.Val} → PerGroup f → Option (GroupReader c f v)
   | _, _, .first => some ⟨fun b j => match firstOf b j with | some i => v.get i | none => none, fun b ⟨_, _, G⟩ j hj => by
@@ -359,19 +331,19 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
         simp only [firstOf_eq G hn.2 j hj, m]
         rw [momentsCol_eq p sd _ h hn.2, hf]
         refine congrArg (cond sd stdL meanL) ?_
-        have er : p.rowsOf (p.g (grp c)[j].1) = (grp c)[j].2 := by
-          rw [grp_rows c j hj]; unfold Parts.rowsOf; congr 1; funext i; exact hp _ _
         show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
-        rw [er, grpVals, List.map_map, nonNull]
-        generalize (grp c)[j].2 = l
-        induction l with
-        | nil => rfl
-        | cons i l ih =>
-          rw [List.filterMap_cons, conv.ok, List.map_cons, List.filterMap_cons]
-          simp only [Function.comp, id]
-          cases v.get i with
-          | none => exact ih
-          | some x => exact congrArg (_ :: ·) ih⟩
+        rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _⟩
+  | _, _, .quant q m conv hf => match X.parts.get with
+    | none => none
+    | some ⟨p, hp⟩ => match p.quantCol q m (conv.run h v) h hn.2 T with
+      | none => none
+      | some ⟨r, hr⟩ =>
+        some ⟨fun b j => match firstOf b j with | some i => r.get ⟨p.g i, p.lt i⟩ | none => none, fun b ⟨_, _, G⟩ j hj => by
+          simp only [firstOf_eq G hn.2 j hj]
+          rw [hr, hf]
+          refine congrArg (Quant.quantL q m) ?_
+          show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
+          rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _⟩
 end
 
 /-! ## Todas as agregações de um `agg` -/

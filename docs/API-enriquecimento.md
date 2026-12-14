@@ -6,7 +6,7 @@
 
 A API começou como **especificação executável**. Já foram ligados a caminhos rápidos, cada um com a prova de que o resultado não muda:
 - `group_by(k).agg(...)` com qualquer número de chaves e só `len`, `count`, `null_count`, `sum`, `min`, `max` e `mean` de `float64`: kernel paralelo `groupAgg` (`toRows_agg`);
-- no mesmo `agg`, `first`, `last`, `n_unique`, `std` e `mean` de inteiros: um cálculo por grupo, sem listas (`PerGroup.run`);
+- no mesmo `agg`, `first`, `last`, `n_unique`, `std`, `median`, `quantile` e `mean` de inteiros: um cálculo por grupo, sem listas (`PerGroup.run`);
 - `agg` no frame todo: redução por blocos de cada coluna (`toRows_agg'`);
 - `join`, `semiJoin` e `antiJoin`: tabela hash (`toRows_join` e os outros);
 - `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`);

@@ -75,6 +75,19 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
+## Quantis no `agg`, em `Api/AggCore.lean` e `Compute/Quantile.lean`
+
+| polars | Lean | Teorema | Estado |
+|---|---|---|---|
+| `.quantile(q, interpolation="nearest")` | `(col "x").quantile (q : Float) (interpolation : QuantileMethod := .nearest) : AggExpr σ .float64` | `toRows_agg`, com `Quant.quantL`: ordena os não nulos e lê uma ou duas posições | rápida |
+| `.median()` | `(col "x").median : AggExpr σ .float64` | o mesmo, com `q = 0.5` e `.linear`: a média dos dois do meio | rápida |
+
+`QuantileMethod` tem os seis métodos do polars: `.nearest`, `.lower`, `.higher`, `.midpoint`, `.linear` e `.equiprobable`. As contas são as de lá, na mesma ordem, e o resultado saiu igual bit a bit nos testes. Como lá, nulos ficam de fora, `NaN` é o maior valor e grupo sem valores dá nulo. Diferenças:
+- `q` fora de `[0, 1]` ou `NaN` dá nulo; no polars é erro. Um `agg` aqui não tem como falhar.
+- `q` é um número só; lá também pode ser uma lista ou uma expressão.
+- Só colunas `int32`, `int64` e `float64`, como em `mean` e `std`. No polars `bool`, `float32` e datas também valem.
+- `-0.0` vem antes de `0.0`. No polars a ordem entre os dois não é definida.
+
 ## Leitura preguiçosa, em `Api/Scan.lean` e `Api/ScanCols.lean`
 
 | polars | Lean | Teorema | Estado |
@@ -116,7 +129,6 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 |---|---|---|
 | `df.join(on=[a, b])` | junção por várias chaves | só uma chave; o `group_by` já aceita várias |
 | `df.join(how="full")`, `how="cross"` | junção externa completa e produto | só `inner`, `left`, `semi` e `anti` |
-| `.median()`, `.quantile(q)` | mediana e quantil, no `agg` | o padrão da interpolação é `"nearest"` em `quantile`, mas `median` usa a média dos dois do meio |
 | `.var()` | variância | `std` no `agg`, e o quadrado depois |
 | `df.unique(subset, keep)` | distintos por algumas colunas | `unique` olha a linha toda |
 | `.str.to_uppercase()`, `.str.strip_chars()` | maiúsculas; tirar espaços das pontas | maiúsculas podem mudar o tamanho (`ß` vira `SS`), o que a decisão 9 deixa de fora |

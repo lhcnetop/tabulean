@@ -473,6 +473,29 @@ Não cabem no par de palavras do `groupAgg`. `AggExpr.group` diz qual é a agreg
 | `mean` de `int64` | 137 | 24 | 17 | 244 | 82 | 81 |
 | `std` de `float64` | 123 | 18 | 9,0 | 251 | 79 | 76 |
 
+## `median` e `quantile`
+
+A definição (`Quant.quantL`) ordena os valores e lê uma ou duas posições. O kernel não ordena:
+
+1. cada tarefa copia as chaves dos seus grupos para fatias seguidas e acha o valor com `quickselect`
+   (pivô de 3 ou 9 amostras, partição sem desvios). Nada disso tem prova;
+2. uma passada conta, por grupo, os valores menores que o candidato e os iguais a ele, numa palavra só;
+3. `menores ≤ k < menores + iguais` obriga o candidato a ser o `k`-ésimo (`sorted_of_counts`).
+
+A chave (`Quant.key`) é uma ordem total em que chave igual quer dizer bits iguais; por isso o resultado não
+depende de como se ordena. Se a conferência falhasse, o `agg` iria pelo caminho das listas.
+
+1 milhão de linhas, em ms (provisório):
+
+| agregação | listas | 1 thread | 16 threads |
+|---|---:|---:|---:|
+| `median` de `float64`, frame todo | 372 | 9,4 | 9,6 |
+| `median` de `float64`, 265 grupos | 195 | 20 | 10 |
+| `median` de `float64`, 125 mil grupos | 254 | 99 | 91 |
+| `quantile` de `int64`, frame todo | 462 | 16 | 16 |
+| `quantile` de `int64`, 265 grupos | 256 | 27 | 19 |
+| `quantile` de `int64`, 125 mil grupos | 308 | 104 | 96 |
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a

@@ -198,10 +198,81 @@ def testaAgg (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO U
     todo "distintos" (.cons "a" i.nUnique (.cons "b" f.nUnique (.cons "c" j.last (.cons "d" j.first .nil))))
     -- a definição é quadrática no número de distintos
     if m ≤ 1000 then todo "distintos da chave" (.cons "a" (col "k" : Expr (Agr t) t).nUnique .nil)
+    um "median e quantile" (.cons "a" f.median (.cons "b" i.median (.cons "c" (j.quantile 0.9) (.cons "d" (f.quantile 0.3 .linear)
+      (.cons "e" f.sum (.cons "g" (f.quantile 0.25 .midpoint) .nil))))))
     -- nenhuma destas pode cair nas listas
     let pg {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (o : Option (PerGroup f)) := o.isSome
     confere p "agg com cálculo por grupo" (pg i.mean.group && pg j.mean.group && pg f.std.group && pg i.std.group && pg j.std.group &&
       pg f.first.group && pg f.last.group && pg f.nUnique.group)
+
+/-- Quantis do polars 2.2.0, em bits, dos valores de `valorQ`: para 2, 7 e 41 linhas, os seis métodos com
+`q` em 0; 0,1; 0,3; 0,5; 0,9 e 1, e depois a mediana. -/
+def quantisPolars : Array UInt64 := #[
+  0xBFF6000000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0x400E000000000000, 0x400E000000000000, 0x400E000000000000,
+  0xBFF6000000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0x400E000000000000,
+  0xBFF6000000000000, 0x400E000000000000, 0x400E000000000000, 0x400E000000000000, 0x400E000000000000, 0x400E000000000000,
+  0xBFF6000000000000, 0x3FF3000000000000, 0x3FF3000000000000, 0x3FF3000000000000, 0x3FF3000000000000, 0x400E000000000000,
+  0xBFF6000000000000, 0xBFEB999999999999, 0x3FC4CCCCCCCCCCC8, 0x3FF3000000000000, 0x4009E66666666666, 0x400E000000000000,
+  0xBFF6000000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0x400E000000000000, 0x400E000000000000,
+  0x3FF3000000000000, 0xBFF6000000000000, 0xBFF0000000000000, 0x400E000000000000, 0x4010800000000000, 0x4021C00000000000,
+  0x4021C00000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0xBFF0000000000000, 0x400E000000000000, 0x401A000000000000,
+  0x4021C00000000000, 0xBFF6000000000000, 0xBFF0000000000000, 0x400E000000000000, 0x4010800000000000, 0x4021C00000000000,
+  0x4021C00000000000, 0xBFF6000000000000, 0xBFF3000000000000, 0x3FF6000000000000, 0x400F800000000000, 0x401EC00000000000,
+  0x4021C00000000000, 0xBFF6000000000000, 0xBFF3000000000000, 0x3FF6000000000000, 0x400F800000000000, 0x401EC00000000000,
+  0x4021C00000000000, 0xBFF6000000000000, 0xBFF6000000000000, 0xBFF0000000000000, 0x400E000000000000, 0x4021C00000000000,
+  0x4021C00000000000, 0x400F800000000000, 0xC008000000000000, 0xBFFE000000000000, 0x3FC0000000000000, 0x4012000000000000,
+  0x4022400000000000, 0x7FF8000000000000, 0xC008000000000000, 0xBFFE000000000000, 0xBFD0000000000000, 0x4012000000000000,
+  0x4021C00000000000, 0x7FF8000000000000, 0xC008000000000000, 0xBFF8000000000000, 0x3FC0000000000000, 0x4012000000000000,
+  0x4022400000000000, 0x7FF8000000000000, 0xC008000000000000, 0xBFFB000000000000, 0xBFB0000000000000, 0x4012000000000000,
+  0x4022000000000000, 0x7FF8000000000000, 0xC008000000000000, 0xBFFCCCCCCCCCCCCC, 0xBF999999999999C0, 0x4012000000000000,
+  0x4022266666666666, 0x7FF8000000000000, 0xC008000000000000, 0xBFFE000000000000, 0xBFD0000000000000, 0x4012000000000000,
+  0x4022400000000000, 0x7FF8000000000000, 0x4012000000000000]
+
+def valorQ (i : Nat) : Option Float :=
+  if i % 5 == 3 then none else if i % 11 == 7 then some (0.0 / 0.0) else some (((i * 7919 + 13) % 101).toFloat / 8 - 3)
+
+def metodos : List QuantileMethod := [.nearest, .lower, .higher, .midpoint, .linear, .equiprobable]
+
+def testaQuantis (p : IO.Ref Placar) : IO Unit := do
+  let mut e := 0
+  for n in [2, 7, 41] do
+    if h : n * 8 < USize.size then
+      let d : DataFrame [("k", .bool), ("x", .float64)] :=
+        ⟨n, .cons "k" (Column.ofFnDense n (fun _ => true) h) (.cons "x" (Column.ofFn n (fun i => valorQ i.val) h) .nil), h⟩
+      let x : Expr [("k", .bool), ("x", .float64)] .float64 := col "x"
+      let qs := metodos.flatMap fun m => [0, 0.1, 0.3, 0.5, 0.9, 1].map fun q => (s!"{repr m} {q}", x.quantile q m)
+      for (nome, a) in qs ++ [("median", x.median)] do
+        let esperado := [some quantisPolars[e]!]
+        let t1 := (d.agg (.cons "x" a .nil)).toRows.map fun r => r.1.map (·.toBits)
+        let t2 := ((d.groupBy ["k"]).agg (.cons "x" a .nil)).toRows.map fun r => r.2.1.map (·.toBits)
+        confere p s!"quantil do polars, {n} linhas, {nome}" (t1 == esperado && t2 == esperado)
+        e := e + 1
+      for q in [-0.1, 1.1, 0.0 / 0.0] do
+        confere p s!"quantil {q} é nulo" ((d.agg (.cons "x" (x.quantile q) .nil)).toRows.all (·.1.isNone))
+
+/-- Todos os métodos contra a definição, em colunas grandes, repetidas, ordenadas e constantes. -/
+def testaQuantisGrandes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size ∧ n < 2 ^ 31 then
+    let h31 := h.2
+    have h := h.1
+    for (forma, f) in ([("misturada", fun i => mistura i m 3), ("crescente", id), ("decrescente", (n - ·)), ("constante", fun _ => 7)] :
+        List (String × (Nat → Nat))) do
+      let v (i : Nat) : Option Float := if nulos && mistura i 7 5 == 0 then none else if nulos && mistura i 90 6 == 0 then some (0.0 / 0.0)
+        else some ((f i).toFloat / 3 - 10)
+      let d : DataFrame [("k", .int64), ("x", .float64)] :=
+        ⟨n, .cons "k" (coluna .int64 n 5 11 false h) (.cons "x" (Column.ofFn n (fun i => v i.val) h) .nil), h⟩
+      let x : Expr [("k", .int64), ("x", .float64)] .float64 := col "x"
+      for mt in metodos do
+        let a := x.quantile 0.37 mt
+        let as : Aggs _ [("a", .float64), ("b", .float64)] := .cons "a" a (.cons "b" x.median .nil)
+        let ref := DataFrame.ofRows _ [as.eval d.toRows.zipIdx]
+        for T in [1, 16] do
+          confere p s!"quantil {n} {forma} {repr mt} T={T}" (tudoIgual (d.agg as T).toRows ref.toRows)
+          confere p s!"quantil por grupo {n} {forma} {repr mt} T={T}"
+            (tudoIgual ((d.groupBy ["k"]).agg as T).toRows ((d.groupBy ["k"]).aggHash as).1.toRows)
+      match x.median.group with
+      | some g => confere p s!"quantil {n} {forma}: conferência" (g.whole (x.evalCol d) h h31 4).isSome
+      | none => confere p "median sem cálculo por grupo" false
 
 /-- `first`, `last` e `nUnique` de valores de qualquer tipo, por uma e por duas chaves, contra a definição. -/
 def testaPorGrupo (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
@@ -548,6 +619,11 @@ def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
 
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
+  testaQuantis p
+  for (n, m) in [(1, 1), (30, 5), (1000, 400), (9000, 3000)] do
+    testaQuantisGrandes p n m true
+    testaQuantisGrandes p n m false
+  testaQuantisGrandes p 70000 1000 true
   testaNaN p
   testaExprs p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
@@ -700,6 +776,8 @@ def benchPorGrupo (n : Nat) : IO Unit := do
       um "mean int64" i.mean
       um "std float64" f.std
       um "std int64" i.std
+      um "median float64" f.median
+      um "quantile int64" (i.quantile 0.9)
       mede s!"std, first e sum {n} linhas, {m} grupos" (some fun _ => (d.groupBy ["k"]).agg (.cons "x" (pelasListas f.std) (.cons "y" i.first (.cons "z" f.sum .nil))))
         (fun T _ => (d.groupBy ["k"]).agg (.cons "x" f.std (.cons "y" i.first (.cons "z" f.sum .nil))) T)
 

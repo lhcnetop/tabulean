@@ -1,4 +1,4 @@
-import Tabulean.Api.GroupChain
+import Tabulean.Api.AggGroup
 import Tabulean.Compute.WholeAgg
 
 /-! # `agg` no frame todo, com prova
@@ -72,7 +72,7 @@ theorem length_distinct_map {α β : Type} [BEq α] [BEq β] (g : α → β) (hg
 def oneRow (a : Option t.Val) : Row [("v", t)] := (a, ())
 
 /-- `first`, `last` e `n_unique` de uma coluna inteira. -/
-def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) (T : Nat) :
+def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) (T : Nat) :
     {u : DType} → {f : List (Option t.Val × Nat) → Option u.Val} → PerGroup f → Option { r : Option u.Val // r = f v.posVals }
   | _, _, .first => some ⟨if h : 0 < n then v.get ⟨0, h⟩ else none, by
       unfold Column.posVals
@@ -93,13 +93,27 @@ def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) 
   | _, _, .nUnique =>
     let cs : Cols [("v", t)] n := .cons "v" v .nil
     some ⟨some (Int64.ofNat (firstRows cs h T).size), by
-      have e := congrArg List.length (distinct_firstRows cs h h32 T)
+      have e := congrArg List.length (distinct_firstRows cs h (by omega) T)
       rw [List.length_map, Array.length_toList] at e
       have h1 : (List.finRange n).map cs.row = ((List.finRange n).map v.get).map oneRow := by rw [List.map_map]; rfl
       have h2 : v.posVals.map (·.1) = (List.finRange n).map v.get := by rw [Column.posVals, List.map_map]; rfl
       rw [h1, length_distinct_map oneRow (fun a b => (Bool.and_true _).symm), ← h2] at e
       exact congrArg (fun k => some (Int64.ofNat k)) e⟩
   | _, _, .moments .. => none
+  | _, _, .quant q m conv hf =>
+    let p := Parts.one n h
+    match p.quantCol q m (conv.run h v) h h31 T with
+    | none => none
+    | some ⟨r, hr⟩ => some ⟨r.get ⟨0, Nat.one_pos⟩, by
+        rw [hr, hf]
+        refine congrArg (Quant.quantL q m) ?_
+        have e : p.rowsOf 0 = List.finRange n := by
+          unfold Parts.rowsOf
+          rw [List.filter_eq_self]
+          intro i _
+          simp [p, Parts.one, Parts.g]
+        show (p.rowsOf 0).filterMap _ = _
+        rw [e]; exact filterMap_toF conv h v _⟩
 
 theorem KernIn.serves_self (a : KernIn t) : a.serves a = true := by
   cases a <;> simp [KernIn.serves]
@@ -213,7 +227,7 @@ def AggExpr.whole (hn : df.nrows < 2 ^ 31) (T : Nat) {u : DType} (a : AggExpr σ
   match a.kern with
   | none => match a.direct with
    | some d => (ps, ⟨d.run (a.e.evalCol df), (d.ok _).trans (congrArg a.f (posVals_evalCol df a.e))⟩)
-   | none => match a.group.bind (PerGroup.whole (a.e.evalCol df) df.small (by omega) T) with
+   | none => match a.group.bind (PerGroup.whole (a.e.evalCol df) df.small hn T) with
     | some r => (ps, ⟨r.1, r.2.trans (congrArg a.f (posVals_evalCol df a.e))⟩)
     | none =>
     let ev := a.e.evalFn df

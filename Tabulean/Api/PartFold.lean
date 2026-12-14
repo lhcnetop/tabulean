@@ -151,5 +151,64 @@ theorem get_foldB (p : Parts n) (step : α → Fin n → α) (init : α) (hw : W
 theorem get_foldP (p : Parts n) (step : α → Fin n → α) (init : α) (hw : Word.width α ≤ 8) (h : n * 8 < USize.size) (T : Nat)
     (g : Fin p.ng) : (p.foldP step init hw h T).get g = (p.rowsOf g.val).foldl step init := p.get_foldB ..
 
+/-! ## Valores de uma coluna -/
+
+omit [Word α] in
+/-- Dobra dos bits dos valores não nulos de `d` por partição. -/
+@[inline] def foldVals (p : Parts n) (d : Column .float64 n) (g : UInt64 → UInt64 → Fin n → UInt64) (h : n * 8 < USize.size)
+    (T : Nat) : Buf UInt64 p.ng :=
+  match d.valid with
+  | none => p.foldP (fun a i => g a (Buf.get d.data i) i) 0 (Nat.le_refl 8) h T
+  | some b => p.foldP (fun a i => if b.get i then g a (Buf.get d.data i) i else a) 0 (Nat.le_refl 8) h T
+
+omit [Word α] in
+theorem foldVals_eq (p : Parts n) (d : Column .float64 n) (g : UInt64 → UInt64 → Fin n → UInt64) (h : n * 8 < USize.size)
+    (T : Nat) {β : Type} (dec : UInt64 → β) (G : β → Float → β) (x : Fin p.ng)
+    (hg : ∀ a w i, p.g i = x.val → dec (g a w i) = G (dec a) (Float.ofBits w)) :
+    dec ((p.foldVals d g h T).get x) = ((p.rowsOf x.val).filterMap d.get).foldl G (dec 0) := by
+  have e : (p.foldVals d g h T).get x =
+      (p.rowsOf x.val).foldl (fun a i => if d.validAt i then g a (Buf.get d.data i) i else a) 0 := by
+    unfold foldVals
+    cases hv : d.valid with
+    | none => simp only; rw [p.get_foldP]; simp [Column.validAt, hv]
+    | some b => simp only; rw [p.get_foldP]; simp [Column.validAt, hv]
+  rw [e]
+  have hm : ∀ i ∈ p.rowsOf x.val, p.g i = x.val := fun i hi => by simpa [Parts.rowsOf] using hi
+  generalize p.rowsOf x.val = l at hm
+  clear e
+  generalize (0 : UInt64) = a
+  induction l generalizing a with
+  | nil => rfl
+  | cons i l ih =>
+    rw [List.foldl_cons, ih (fun i hi => hm i (List.mem_cons_of_mem _ hi)), List.filterMap_cons, Column.get_eq_validAt]
+    cases d.validAt i with
+    | false => rfl
+    | true => exact congrArg (List.foldl G · _) (hg _ _ _ (hm i (List.mem_cons_self ..)))
+
+omit [Word α] in
+theorem foldl_count64 (l : List Float) (a : Nat) : l.foldl (fun (b : UInt64) _ => b + 1) (UInt64.ofNat a) = UInt64.ofNat (a + l.length) := by
+  induction l generalizing a with
+  | nil => rfl
+  | cons x l ih =>
+    rw [List.foldl_cons, show UInt64.ofNat a + 1 = UInt64.ofNat (a + 1) from (UInt64.ofNat_add ..).symm, ih, List.length_cons]
+    congr 1; omega
+
+omit [Word α] in
+theorem length_rowsOf_filterMap_lt (p : Parts n) (d : Column .float64 n) (hn : n < 2 ^ 31) (x : Nat) :
+    ((p.rowsOf x).filterMap d.get).length < 2 ^ 31 := by
+  have h1 := List.length_filterMap_le d.get (p.rowsOf x)
+  have h2 := List.length_filter_le (p.g · == x) (List.finRange n)
+  rw [List.length_finRange] at h2
+  exact Nat.lt_of_le_of_lt (Nat.le_trans h1 h2) hn
+
+omit [Word α] in
+/-- Quantos valores não nulos há em cada partição. -/
+theorem get_foldVals_count (p : Parts n) (d : Column .float64 n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
+    ((p.foldVals d (fun a _ _ => a + 1) h T).get x).toNat = ((p.rowsOf x.val).filterMap d.get).length := by
+  have hlen := p.length_rowsOf_filterMap_lt d hn x.val
+  have e := p.foldVals_eq d (fun a _ _ => a + 1) h T (fun a => a) (fun a _ => a + 1) x (fun _ _ _ _ => rfl)
+  rw [show (p.foldVals d (fun a _ _ => a + 1) h T).get x = _ from e, show (0 : UInt64) = UInt64.ofNat 0 from rfl, foldl_count64, Nat.zero_add]
+  exact UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
+
 end Parts
 end Tabulean
