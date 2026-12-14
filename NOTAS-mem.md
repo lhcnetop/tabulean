@@ -299,6 +299,12 @@ cópias de bytes: o começo do bloco é múltiplo de 8, e o bitmap também sai p
 os próprios bytes; com os do buffer inteiro, cada bloco validaria o UTF-8 de todos. Com uma thread só, a
 cópia custa até 20% (`withColumns` de uma conta simples); `threads := 1` volta ao laço único.
 
+**Índices do filtro.** Com mais de uma tarefa, `filterSel` guarda as linhas escolhidas num `Buf UInt32`
+(`Compute/SelBuf.lean`, provado igual a `selIdx`), não num `Array (Fin n)`. Um `Array` entregue a uma tarefa é
+percorrido inteiro para marcar cada elemento como compartilhado; um `ByteArray` não. O que não deu certo:
+copiar as linhas de cada bloco em separado e juntar depois. Com 47 blocos de 10 colunas, a cópia de 97% das
+linhas foi de 29 para 207 ms com 16 threads, pelo custo de alocar tantos buffers ao mesmo tempo.
+
 3 milhões de linhas, 1 thread, em ms (provisório). Antes é a função da linha, medida no mesmo binário.
 
 | expressão | antes | agora | com nulos, antes | com nulos, agora |
