@@ -11,6 +11,7 @@ import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
 import Tabulean.Compute.Concat
+import Tabulean.Compute.Blocks
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
