@@ -16,29 +16,21 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 
 `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em blocos paralelos (`get_evalColT`), que leem as colunas de entrada sem copiá-las. `isIn`, `abs`, `clip` e `round` também têm um laço por tipo. As funções de `.str` leem os bytes, e as de `.dt` usam inteiros de 64 bits.
 
-**O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
-- `rollingMax` e `rollingMin` com janelas grandes: trinta vezes com 100 linhas, porque cada linha percorre a janela dela (#102);
-- `diff` e `shift` sem `over`: 20 e 12 ms, contra menos de 1 ms. O `diff` copia a coluna deslocada antes da conta (#99);
-- `min` e `max` de `float32` no frame todo: mais de vinte vezes (3,9 ms contra 0,1). O de texto, cinco vezes (#104);
-- `rank` com `over`, filtro por igualdade de texto e `unpivot`: de seis a sete vezes;
-- `semiJoin` e `antiJoin` por texto com `nullsEqual`: cerca de cinco vezes (#103);
-- `rank` sem `over`, e as janelas `shift`, `nUnique` e `median` com `over`: de três a cinco vezes;
-- `withColumns` com uma conta, `sort` e `group_by` com chave de texto, `nUnique` e `quantile` no `agg`: de três a quatro vezes;
-- `filterE` com números, `agg` no frame todo, `sort` por número, `crossJoin`, `join` com a tabela de zonas (de 1,5 a 2 vezes, #109), `unique` e `group_by` de duas chaves: cerca de duas vezes.
+**O que falta**, do mais lento para o menos em relação ao polars. É a medição final da v0.1, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
+- `shift` e `diff` sem `over`: 13 e 17 ms, contra 1 ms ou menos (46 e 17 vezes). O `diff` copia a coluna deslocada antes da conta (#99);
+- `rollingMax` com janelas grandes: 24 vezes com 100 linhas e seis com 7, porque cada linha percorre a janela dela (#102). `rollingSum` empata com 7 linhas e leva cinco vezes com 100. `rollingMin` não foi medido;
+- `min` e `max` de `float32` no frame todo: nove vezes (1,7 ms contra 0,2). O de texto, cinco vezes e meia (#104);
+- `semiJoin` por texto com `nullsEqual`: oito vezes (#103). `antiJoin` não foi medido;
+- `rank` com `over`, filtro por igualdade de texto e `unpivot`: de cinco a seis vezes;
+- `rank` sem `over`, `abs`, `ceil`, `forwardFill`, `cumMax`, `str.head` com acentos, `group_by` e `sort` por texto, `quantile` no `agg`, e as janelas `shift`, `nUnique` e `median` com `over`: de três a quatro vezes e meia;
+- `withColumns` com uma conta, `nUnique` no `agg`, `group_by` de duas chaves e `unique`: de duas a três vezes;
+- leitura de Parquet, `filterE` com números, `agg` no frame todo, `clip`, `sort` por número, `crossJoin` e `join` com a tabela de zonas: de 1,2 a duas vezes.
 
-**Com uma thread** a distância costuma ser maior: de dez a vinte vezes em contas simples, filtro por texto, `rank` com `over`, `head` e `tail` em texto com acentos, e `quantile` e `median` por grupo.
+**Com uma thread** a distância costuma ser maior: 191 vezes em `rollingMax` de 100 linhas, 38 em `rollingSum` de 100, 29 em `rollingMax` de 7, e de dez a dezessete em contas simples, `abs`, `ceil`, filtro por texto, `rank` com `over`, e `quantile` e `median` por grupo.
 
-**O que piorou com uma thread** (`LEAN_NUM_THREADS=1` e `threads` no padrão), em 12 rodadas intercaladas com a versão anterior, em ms:
-
-| operação | antes | agora | |
-|---|---:|---:|---|
-| `withColumns`, `a - b * 0.5` | 17,0 | 21,3 | 25% mais lento: cortar e juntar os blocos (#80) |
-| `filterE`, duas condições numéricas | 33,8 | 34,6 | mediana 7% pior na segunda série (#80) |
-| `sort` por `float64` | 664 | 592 | a mediana foi de 4% melhor a 5% pior, conforme a série: inconclusivo (#89) |
-
-Com 16 threads as três melhoraram: de 15 para 6, de 21 para 14 e de 160 para 121 ms.
-
-Depois dessa medição, o #96 e o #101 reduziram as perdas. Pelos números deles, o `filterE` deixou de perder, a conta simples perde de 5% a 15% para o caminho em série, e a permutação do `sort` empata com ele. Falta medir tudo junto.
+**O que piorou com uma thread** (`LEAN_NUM_THREADS=1` e `threads` no padrão):
+- Até o PR #90, a conta simples de `withColumns` ficou 25% mais lenta, pelo custo de cortar e juntar os blocos (#80). Depois, o #96 e o #101 reduziram as perdas. Pelos números deles, a conta ainda leva de 5% a 15% mais que numa passada só, e o `filterE` e a permutação do `sort` empatam. Não repetimos a comparação com o caminho em série.
+- Do PR #90 até a v0.1, em cinco rodadas intercaladas, só o `group_by` de uma chave `int64` piorou além da variação: de 25,7 para 28,0 ms (9%). A causa não foi investigada.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `sortHead` do `topK`, já provado (`toRows_sortHead`).
 

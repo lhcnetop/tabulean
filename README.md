@@ -108,9 +108,13 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- **Many API operations are slower than polars.** In provisional measurements on 3 million rows with 16 threads, `groupBy` with one integer key, `concat`, `valueCounts`, `cumSum` over groups, `str.lenChars`, `str.contains`, `dt.hour`, `dt.truncate` and writing Parquet are close or faster. Reading Parquet, `agg` on a whole dataframe, `filterE` on numbers, `sort` by a number and `crossJoin` take about twice as long. `join` with a small table takes up to about twice as long, `withColumns`, `sort` by text, `groupBy` with a text key, `rank` and several windows 3 to 5 times, and `rank` over groups and text filters 6 to 7 times. `unpivot`, and `min` and `max` of a text column on a whole dataframe, also take about 5 to 7 times as long. See the [provisional table](docs/desempenho.md).
-- **With one thread, the gap is often larger:** 10 to 20 times for simple arithmetic in `withColumns`, text filters, `rank` over groups, and `quantile` and `median` per group. Computing expressions in parallel blocks also has a cost there: with `LEAN_NUM_THREADS=1`, simple arithmetic takes 5% to 15% longer than in a single pass. `(threads := 1)` avoids it.
-- **A few operations are far behind:** `shift` and `diff` without `over` take 12 and 20 ms on 3 million rows, against less than 1 ms in polars. Rolling windows take time proportional to the window: with 16 threads, `rollingSum` is on par at 7 rows and 5 times slower at 100, and `rollingMax` over 100 rows is 30 times slower. `min` and `max` of `float32` on a whole dataframe are more than 20 times slower.
+- **Many API operations are slower than polars.** These are times on 3 million rows with 16 threads, from the [full table](docs/desempenho.md) of 59 operations:
+  - As fast or faster: `groupBy` with one integer key, `valueCounts`, `topK`, `concat`, `join` on two keys, writing Parquet, `cumSum` over groups, the `.dt` functions, and most `.str` functions, such as `contains`, `replaceAll`, `toLowercase` and `toUppercase`.
+  - Up to twice as long: reading Parquet, `filterE` on numbers, `agg` on a whole dataframe, `sort` by a number, `crossJoin`, and `join` with a small table.
+  - 2 to 4 times as long: `unique`, `groupBy` with two keys or a text key, `nUnique` and `quantile` per group, `withColumns` with simple arithmetic, `sort` by text, and most windows.
+  - 4 to 6 times as long: `abs`, `ceil`, `rank`, text filters, `unpivot`, and `min` and `max` of text on a whole dataframe.
+- **With one thread, the gap is often larger:** 10 to 17 times for simple arithmetic in `withColumns`, `abs`, `ceil`, text filters, `rank` over groups, and `quantile` and `median` per group. Computing expressions in parallel blocks also has a cost there: with `LEAN_NUM_THREADS=1`, simple arithmetic took 5% to 15% longer than in a single pass when that was measured. `(threads := 1)` avoids it.
+- **A few operations are far behind:** `shift` and `diff` without `over` take 13 and 17 ms, against 1 ms or less in polars. Rolling windows take time proportional to the window: with 16 threads, `rollingSum` is on par at 7 rows and 5 times slower at 100, and `rollingMax` is 6 times slower at 7 rows and 24 times at 100. With one thread, `rollingMax` over 100 rows is 190 times slower. `min` and `max` of `float32` on a whole dataframe are 9 times slower, and `semiJoin` on text with `nullsEqual` 8 times.
 - There are no regular expressions, CSV files or `pivot`. The [list of what is missing](docs/interfaces.md#o-que-falta-do-polars) is in Portuguese.
 - Nested columns, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
@@ -141,7 +145,7 @@ bash scripts/check.sh --sem-taxi        # what CI runs
 
 Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
 
-`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The current table, with provisional numbers, is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
+`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The table for this version is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 

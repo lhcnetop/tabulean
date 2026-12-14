@@ -5,8 +5,8 @@ Escrito para a 0.1.0. Os comandos usam o Git Bash e um clone de `lhcnetop/tabule
 ## 1. Antes
 
 - [ ] Todos os PRs da versão estão na `main`.
-- [ ] A medição final está em `docs/desempenho.md`, e os textos que citam tempos concordam com ela: "Known limitations" no `README.md`, "Limits" em `docs/notas-v0.1.md` e "O que falta" em `docs/API-enriquecimento.md`. Os números de hoje juntam a tabela do PR #90 com as medidas dos PRs seguintes.
-- [ ] O PR de `docs/v0.1` está na `main`. O último commit dele põe a versão no `lakefile.lean`, a data no `CHANGELOG.md` (confira se é a do dia) e `v0.1.0` no começo rápido do `README.md`. Daí até a tag existir, o README aponta para uma tag que falta: siga logo.
+- [x] A medição final está em `docs/desempenho.md`, e os textos que citam tempos concordam com ela: "Known limitations" no `README.md`, "Limits" em `docs/notas-v0.1.md` e "O que falta" em `docs/API-enriquecimento.md`. Na 0.1.0, isso está feito.
+- [ ] O PR de `docs/v0.1` está na `main`. Um dos commits dele, "Muda a versão para 0.1.0", põe a versão no `lakefile.lean`, a data no `CHANGELOG.md` (confira se é a do dia) e `v0.1.0` no começo rápido do `README.md`. Daí até a tag existir, o README aponta para uma tag que falta: siga logo.
 
 ## 2. Conferir a `main`
 
