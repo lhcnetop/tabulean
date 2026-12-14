@@ -62,6 +62,10 @@ def textoRepetido (n len : Nat) : ByteArray :=
 
 /-! ## Execução -/
 
+/-- 7, 5, 3, 1, 2, 3, 4, 5, 900 e -40 em DELTA_BINARY_PACKED, gravados pelo pyarrow: um minibloco de 64 valores de 11 bits. -/
+def deltaPyarrow : ByteArray :=
+  ⟨#[128, 2, 4, 10, 14, 215, 14, 11, 0, 0, 0, 170, 83, 157, 234, 90, 215, 186, 214, 181, 110, 229]⟩ ++ ByteArray.replicate 77 0
+
 def rows {σ : Schema} (df : DataFrame σ) : List (List String) := df.toRows.map Row.toStrings
 
 def check (nome : String) (ok : Bool) : IO Bool := do
@@ -125,6 +129,18 @@ def main (args : List String) : IO UInt32 := do
     (isError "mais de 2 GiB" (Parquet.readBytes [("s", .utf8)] (textoRepetido 70000 65536)))) && ok
   ok := (← check "o mesmo, lendo por row group"
     (isError "mais de 2 GiB" (Parquet.readChunksBytes [("s", .utf8)] (textoRepetido 70000 65536)))) && ok
+  -- DELTA_BINARY_PACKED: os valores do pyarrow e, com a página cortada em qualquer ponto, os mesmos valores ou um erro
+  let quer : List Int := [7, 5, 3, 1, 2, 3, 4, 5, 900, -40]
+  let delta (stop n w : Nat) : Except String (List Int) := (Tabulean.IO.K.deltaInts deltaPyarrow 0 stop n w).map fun v =>
+    (List.range n).map fun i =>
+      if w == 8 then (Tabulean.IO.rd64 v.1 (8 * i)).toInt64.toInt else (Tabulean.IO.rd32 v.1 (4 * i)).toInt32.toInt
+  for w in [4, 8] do
+    ok := (← check s!"DELTA_BINARY_PACKED, {w} bytes" (match delta 99 10 w with | .ok v => v == quer | .error _ => false)) && ok
+    -- sete bytes de cabeçalho, quatro larguras e 13 bytes para nove diferenças de 11 bits
+    ok := (← check s!"DELTA_BINARY_PACKED cortado, {w} bytes" ((List.range 100).all fun k => match delta k 10 w with
+      | .ok v => k ≥ 24 && v == quer
+      | .error e => k < 24 && (e.splitOn "truncada").length > 1)) && ok
+  ok := (← check "DELTA_BINARY_PACKED com outro número de valores" (isError "eram esperados 9" (delta 99 9 8))) && ok
   -- arquivo de outra ferramenta com a coluna `a` repetida
   if let some p := args.head? then
     let bs ← IO.FS.readBinFile p

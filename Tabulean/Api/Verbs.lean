@@ -32,31 +32,32 @@ theorem toRows_eq_map (df : DataFrame σ) : df.toRows = (List.finRange df.nrows)
 
 /-! ## select / with_columns -/
 
-/-- `select`: as colunas de saída são as expressões (vetorizado; colunas passam sem cópia). -/
-def select {τ : Schema} (df : DataFrame σ) (es : Exprs σ τ) : DataFrame τ :=
-  { nrows := df.nrows, cols := es.evalCols df, small := df.small }
+/-- `select`: as colunas de saída são as expressões (vetorizado; colunas passam sem cópia). `threads` é o
+número de tarefas; não muda o resultado. -/
+def select {τ : Schema} (df : DataFrame σ) (es : Exprs σ τ) (threads : Nat := 16) : DataFrame τ :=
+  { nrows := df.nrows, cols := es.evalColsT df threads, small := df.small }
 
-theorem toRows_select {τ : Schema} (df : DataFrame σ) (es : Exprs σ τ) :
-    (df.select es).toRows = df.toRows.map es.evalRow := by
-  show List.ofFn (fun i => (es.evalCols df).row i) = _
+theorem toRows_select {τ : Schema} (df : DataFrame σ) (es : Exprs σ τ) (threads : Nat := 16) :
+    (df.select es threads).toRows = df.toRows.map es.evalRow := by
+  show List.ofFn (fun i => (es.evalColsT df threads).row i) = _
   simp [toRows, List.map_ofFn]; rfl
 
 /-- `with_columns`: substitui colunas de mesmo nome e acrescenta as novas ao fim
 (todas as expressões são avaliadas sobre o frame *original*, como no polars). -/
-def withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] : DataFrame ρ :=
-  { nrows := df.nrows, cols := U.cols df.cols (es.evalCols df), small := df.small }
+def withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ τ) (threads : Nat := 16) [U : Upsert σ τ ρ] : DataFrame ρ :=
+  { nrows := df.nrows, cols := U.cols df.cols (es.evalColsT df threads), small := df.small }
 
-theorem toRows_withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] :
-    (df.withColumns es).toRows = df.toRows.map (fun r => U.row r (es.evalRow r)) := by
-  show List.ofFn (fun i => (U.cols df.cols (es.evalCols df)).row i) = _
-  simp only [U.row_cols, Exprs.row_evalCols, toRows, List.map_ofFn]; rfl
+theorem toRows_withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ τ) (threads : Nat := 16) [U : Upsert σ τ ρ] :
+    (df.withColumns es threads).toRows = df.toRows.map (fun r => U.row r (es.evalRow r)) := by
+  show List.ofFn (fun i => (U.cols df.cols (es.evalColsT df threads)).row i) = _
+  simp only [U.row_cols, Exprs.row_evalColsT, toRows, List.map_ofFn]; rfl
 
 /-! ## filter -/
 
-/-- `filter` por expressão (nulo conta como falso). Calcula a máscara por coluna (`Expr.evalCol`) e
+/-- `filter` por expressão (nulo conta como falso). Calcula a máscara por coluna (`Expr.evalColT`) e
 depois copia as linhas escolhidas. `threads` é o número de tarefas; não muda o resultado. -/
 def filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) : DataFrame σ :=
-  let m := trueBits df.small (e.evalCol df)
+  let m := trueBits df.small (e.evalColT df threads)
   df.filterSel (fun i => m.get i) (if df.nrows < 65536 then 1 else threads)
 
 /-- O filtro por expressão tem as linhas do filtro pelo predicado denotado. -/
@@ -66,7 +67,7 @@ theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat
   simp only
   rw [toRows_filterSel]
   congr 2; funext i
-  rw [get_trueBits, Expr.get_evalCol, Expr.evalM_eq_map_canon e _ DType.bool.canon_id]; rfl
+  rw [get_trueBits, Expr.get_evalColT, Expr.get_evalCol, Expr.evalM_eq_map_canon e _ DType.bool.canon_id]; rfl
 
 /-- **Especificação de `filterE`**. -/
 theorem toRows_filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
@@ -257,7 +258,7 @@ sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
   let cs := ks.map fun k => k.col df
   let T := if df.nrows < 65536 then 1 else threads
-  match sortPerm cs with
+  match sortPerm cs T with
   | some perm =>
     if checkPerm cs perm T then df.takeFn (permAt perm) df.small T
     else df.sortMerge ks

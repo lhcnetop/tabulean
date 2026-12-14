@@ -107,7 +107,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- **Many API operations are slower than polars.** In provisional measurements on 3 million rows, `groupBy` with one integer key, `agg` on a whole dataframe, `valueCounts`, `cumSum` over groups and writing Parquet are close or faster with 16 threads, and reading Parquet takes about twice as long. `join`, `sort`, `rank`, `withColumns` and `filterE` take from 2 to about 10 times as long. The [provisional table](docs/desempenho.md) is older than most of these numbers.
+- **Many API operations are slower than polars.** In provisional measurements on 3 million rows with 16 threads, `groupBy` with one integer key, `agg` on a whole dataframe, `concat`, `valueCounts`, `cumSum` over groups and writing Parquet are close or faster, and reading Parquet takes about twice as long. `join`, `sort`, `rank`, `withColumns` and `filterE` on numbers take from 2 to about 10 times as long, `groupBy` with a text key and `dt.hour` about 15 times, text filters about 25 to 30 times, and `str.lenChars` about 40 times. See the [provisional table](docs/desempenho.md).
 - In `groupBy`, `min` and `max` of text, `float32` and timestamp columns have no kernel. One of them in an `agg` sends the whole `agg` to single-threaded hash grouping, several times slower.
 - In `sort`, only the check and the copy of the columns run in parallel.
 - As windows, the aggregations outside the kernel (`first`, `last`, `std`, `nUnique`) build one list per group and are single-threaded, about a hundred times slower than polars. `shift` without `over`, which is free in polars, takes tens of milliseconds on 3 million rows.

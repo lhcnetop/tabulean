@@ -1,4 +1,4 @@
-import Tabulean.Api.WindowKern
+import Tabulean.Api.WindowGroup
 
 /-! # Janelas: `shift`, `cum_sum`, `over`
 
@@ -24,7 +24,7 @@ tamanho; um teorema `getElem?_…` que diz o valor na posição `i`; e a versão
 
 **Execução**: as partições são numeradas em buffers, com conferência (`Api/Partition.lean`). `shift`,
 `cumSum` e as agregações com kernel (`WinExpr.kern`) não montam listas; as outras montam uma por
-partição (`Api/WindowKern.lean`). Se a conferência ou o kernel recusar, vale a versão daqui, com uma
+partição (`Api/WindowKern.lean`, `Api/WindowGroup.lean`). Se a conferência ou o kernel recusar, vale a versão daqui, com uma
 tabela hash de listas (`evalArr`). O contrato é um só, `toRows_withWindows`. -/
 
 namespace Tabulean
@@ -281,7 +281,7 @@ end Expr
 `.over []` agrega o frame todo. -/
 def AggExpr.over {σ : Schema} {u : DType} (a : AggExpr σ u) (ks : List String) {κ : Schema} [P : Project σ ks κ] :
     WinExpr σ u :=
-  { name := a.name, e := a.e, f := fun vs => let v := a.f vs; List.replicate vs.length v, P, kern := a.kern.map .over }
+  { name := a.name, e := a.e, f := fun vs => let v := a.f vs; List.replicate vs.length v, P, kern := a.winKern }
 
 /-- A igualdade de linhas é reflexiva (nulo = nulo, `NaN` = `NaN`). -/
 theorem Row.beq_self {σ : Schema} (r : Row σ) : (r == r) = true := by
