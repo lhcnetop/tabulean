@@ -36,6 +36,23 @@ theorem hour_spec (t : Timestamp) : 0 ≤ t.hour.toInt ∧ t.hour.toInt ≤ 23 �
   refine ⟨by omega, by omega, t.micros.toInt % 3600000000, by omega, by omega, ?_⟩
   unfold days dayUs; omega
 
+/-- Mês do ano, 1 a 12. -/
+def month (t : Timestamp) : Int32 := Int32.ofInt (civil t.days).2.1
+
+/-- Dia do mês, 1 a 31. -/
+def day (t : Timestamp) : Int32 := Int32.ofInt (civil t.days).2.2
+
+/-- Dia da semana, de 1 (segunda) a 7 (domingo). O dia 0, 1970-01-01, é quinta. -/
+def weekday (t : Timestamp) : Int32 := Int32.ofInt ((t.days + 3) % 7 + 1)
+
+/-- **`weekday`**: de 1 a 7, e voltando `weekday - 1` dias chega-se a uma segunda-feira, isto é, a
+um número inteiro de semanas de 1970-01-05 (o dia 4). -/
+theorem weekday_spec (t : Timestamp) : 1 ≤ t.weekday.toInt ∧ t.weekday.toInt ≤ 7 ∧
+    (t.days - (t.weekday.toInt - 1) - 4) % 7 = 0 := by
+  have e : t.weekday.toInt = (t.days + 3) % 7 + 1 := by
+    unfold weekday; exact Int32.toInt_ofInt_of_le (by omega) (by omega)
+  rw [e]; omega
+
 /-- Dias desde 1970-01-01 do dia `d/m/y` (algoritmo `days_from_civil` de H. Hinnant; inverso de `civil`). -/
 def daysOf (y : Int) (m d : Nat) : Int :=
   let y := if m ≤ 2 then y - 1 else y
@@ -182,6 +199,25 @@ def year (d : DtExpr σ) : Expr σ .int32 := .map "dt.year" (fun t => some (Time
 
 theorem eval_year (d : DtExpr σ) (r : Row σ) : d.year.eval r = (d.e.eval r).map Timestamp.year := by
   simp only [year, Expr.eval]; cases d.e.eval r <;> rfl
+
+/-- `.dt.month()`, 1 a 12. -/
+def month (d : DtExpr σ) : Expr σ .int32 := .map "dt.month" (fun t => some (Timestamp.month t)) d.e
+
+theorem eval_month (d : DtExpr σ) (r : Row σ) : d.month.eval r = (d.e.eval r).map Timestamp.month := by
+  simp only [month, Expr.eval]; cases d.e.eval r <;> rfl
+
+/-- `.dt.day()`, 1 a 31. -/
+def day (d : DtExpr σ) : Expr σ .int32 := .map "dt.day" (fun t => some (Timestamp.day t)) d.e
+
+theorem eval_day (d : DtExpr σ) (r : Row σ) : d.day.eval r = (d.e.eval r).map Timestamp.day := by
+  simp only [day, Expr.eval]; cases d.e.eval r <;> rfl
+
+/-- `.dt.weekday()`: 1 é segunda, 7 é domingo. -/
+def weekday (d : DtExpr σ) : Expr σ .int32 := .map "dt.weekday" (fun t => some (Timestamp.weekday t)) d.e
+
+/-- **Especificação de `weekday`** (veja `Timestamp.weekday_spec`). -/
+theorem eval_weekday (d : DtExpr σ) (r : Row σ) : d.weekday.eval r = (d.e.eval r).map Timestamp.weekday := by
+  simp only [weekday, Expr.eval]; cases d.e.eval r <;> rfl
 
 /-- `.dt.hour()`, 0 a 23. -/
 def hour (d : DtExpr σ) : Expr σ .int32 := .map "dt.hour" (fun t => some (Timestamp.hour t)) d.e

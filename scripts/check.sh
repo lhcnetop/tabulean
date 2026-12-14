@@ -31,7 +31,7 @@ passo() {
 # Testes das frentes: entram quando o arquivo existe (`Tests/X.lean`, com um `lean_exe` de raiz
 # `Tests.X`). Recebem os dois Parquets de `testdata` e falham com código de saída diferente de 0.
 EXTRAS=""
-for t in Interfaces Execucao ParquetSeletivo; do
+for t in Interfaces Execucao Concat ParquetSeletivo; do
   [ -f "Tests/$t.lean" ] || continue
   exe=$(tr -d '\r' < lakefile.lean | sed -nE "/^lean_exe/{s/^lean_exe «?([^ »]+).*/\1/;h}; /root := \`Tests\.$t\$/{x;p}")
   [ -n "$exe" ] || { echo "FALHOU: Tests/$t.lean existe, mas lakefile.lean não tem o executável"; exit 1; }
@@ -44,7 +44,7 @@ passo "dados de teste" "$PY" -I scripts/gen_taxi.py
 passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
-  regressoes parquet-copy schema-test taxi-example $EXTRAS
+  regressoes parquet-copy schema-test taxi-example api-bench $EXTRAS
 
 passo "tabulean-tests" $B/tabulean-tests
 passo "mem-check" $B/mem-check
