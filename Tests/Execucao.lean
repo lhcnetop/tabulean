@@ -421,6 +421,22 @@ def testaMinMax (p : IO.Ref Placar) (t : DType) [OrdT t] (n m v : Nat) (nulos : 
       testaJanela p s!"min de {nome}" d (x.min.over ["g"])
       testaJanela p s!"max de {nome}" d (x.max.over ["g"])
 
+/-- A chave inteira de `float32` contra as comparações de `Float32`, em volta dos limites de cada classe, nos dois sinais. -/
+def testaChave32 (p : IO.Ref Placar) : IO Unit := do
+  let meio : List UInt32 := [0, 1, 2, 0x007FFFFF, 0x00800000, 0x00800001, 0x3F7FFFFF, 0x3F800000, 0x3F800001, 0x7F7FFFFF, 0x7F800000,
+    0x7F800001, 0x7FC00000, 0x7FFFFFFF]
+  let bits := meio ++ meio.map (· + 0x80000000)
+  let mut ok := true
+  for a in bits do
+    for b in bits do
+      let x := Float32.ofBits a
+      let y := Float32.ofBits b
+      let menor := if x.isNaN then false else if y.isNaN then true else decide (x < y)
+      let maior := if y.isNaN then false else if x.isNaN then true else decide (x < y)
+      ok := ok && decide (Float32Key.okey 0xFFFFFFFF a < Float32Key.okey 0xFFFFFFFF b) == menor
+        && decide (Float32Key.okey 0 a < Float32Key.okey 0 b) == maior
+  confere p "chave inteira de float32" ok
+
 /-- `rank` contra a versão em listas, e o caminho ordenado só pode recusar a tabela vazia. -/
 def testaRank (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -981,6 +997,7 @@ def testes : IO UInt32 := do
     testaPartes p n m false
   testaNumeros p
   testaCurtos p
+  testaChave32 p
   testaInteiroFloat p
   testaDatas p
   testaOrdem p .float64 id
