@@ -155,6 +155,15 @@ def testaJoinVarias (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulo
     confere p s!"semiJoin k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.semiJoin r ["k", "i"]).toRows
       (ls.filter fun x => rs.any (JoinOn.rel ["k", "i"] x)))
 
+/-- `crossJoin` contra a definição, com blocos de um e de dois níveis nas repetições da direita. -/
+def testaCross (p : IO.Ref Placar) (t : DType) (nl nr : Nat) (nulos : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l := esq t nl 7 11 nulos h.1
+    let r : DataFrame [("w", t), ("s", .utf8), ("b", .bool)] := ⟨nr, .cons "w" (coluna t nr 5 5 nulos h.2)
+      (.cons "s" (coluna .utf8 nr 6 8 nulos h.2) (.cons "b" (coluna .bool nr 2 3 (!nulos) h.2) .nil)), h.2⟩
+    for T in [1, 5] do
+      confere p s!"cross T={T} {nomeTipo t} {nl}x{nr} nulos={nulos}" (tudoIgual (l.crossJoinT r T).toRows (l.crossJoinList r))
+
 /-! ## unique e value_counts -/
 
 /-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
@@ -797,6 +806,9 @@ def testes : IO UInt32 := do
     -- acima do limite de paralelismo e com vários blocos
     testaJoin p t 70000 12 40 true false
     testaJoinVarias p t 70000 12 4 true false
+    for (nl, nr) in [(0, 3), (3, 0), (1, 1), (4098, 1), (9000, 2), (700, 13), (4, 5000), (5, 4096), (3, 2049)] do
+      testaCross p t nl nr true
+      testaCross p t nl nr false
   let s ← p.get
   IO.println s!"casos={s.casos} falhas={s.falhas}"
   return if s.falhas == 0 then 0 else 1
