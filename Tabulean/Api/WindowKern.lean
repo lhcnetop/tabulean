@@ -482,8 +482,34 @@ def shiftSrc {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 
   if hs : s < n then p.g ⟨s, hs⟩ == p.g i && (pos.get ⟨s, hs⟩).toNat + up == (pos.get i).toNat + down
   else (pos.get i).toNat + down ≤ up || up + (size.get ⟨p.g i, p.lt i⟩).toNat < (pos.get i).toNat + down
 
+/-- A coluna com a linha `ix j` na posição `j`, e nulo onde `ix j` não é linha. Texto é copiado em bytes. -/
+@[inline] def takeBy {t : DType} {n : Nat} (c : Column t n) (ix : Fin n → Nat) (h : n * 8 < USize.size) (T : Nat) : Column t n :=
+  if t = .utf8 then c.takeOpt (Array.ofFn ix) (by simp) h T
+  else c.gatherOpt (fun j => let s := ix j; if hs : s < n then ⟨s, hs⟩ else j) (fun j => decide (ix j < n)) h
+
+theorem get_takeBy {t : DType} {n : Nat} (c : Column t n) (ix : Fin n → Nat) (h) (T : Nat) (j : Fin n) :
+    (takeBy c ix h T).get j = if hv : ix j < n then c.get ⟨ix j, hv⟩ else none := by
+  unfold takeBy
+  split
+  · rw [Column.get_takeOpt]; simp only [Array.getElem_ofFn]
+  · rw [Column.get_gatherOpt]
+    by_cases hv : ix j < n
+    · simp only [hv, decide_true, ite_true, dite_true]
+    · simp only [hv, decide_false, Bool.false_eq_true, ite_false, dite_false]
+
+theorem rows_one {n : Nat} {p : Parts n} (h1 : p.ng = 1) (i : Fin n) : p.rows i = List.finRange n ∧ (p.before i).length = i.val := by
+  have e : ∀ j, p.g j = p.g i := fun j => by have := p.lt j; have := p.lt i; unfold Parts.g; omega
+  unfold Parts.rows Parts.before
+  rw [List.filter_eq_self.mpr fun x _ => by rw [e x]; simp, List.filter_eq_self.mpr fun x _ => by rw [e x]; simp]
+  refine ⟨rfl, ?_⟩
+  rw [List.length_take, List.length_finRange]; omega
+
 def shiftRun {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) : Option (Column t n) :=
-  if n < 2 ^ 32 then
+  if p.ng = 1 then
+    let up := k.toNat
+    let down := (-k).toNat
+    some (takeBy c (fun i => let q := i.val + down; if up ≤ q then q - up else n) h (tasks n T))
+  else if n < 2 ^ 32 then
     let T := tasks n T
     let cs := counts p h
     let size := cs.1
@@ -502,6 +528,19 @@ theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts 
   have hlt := p.length_before_lt i
   rw [List.map_map, getElem?_shiftList _ _ _ (by simpa using hlt)]
   unfold shiftRun at e
+  split at e
+  · rename_i h1
+    cases e
+    obtain ⟨r1, r2⟩ := rows_one h1 i
+    rw [get_takeBy, r1, r2]
+    by_cases hq : 0 ≤ (i.val : Int) - k
+    · have e1 : ((i.val : Int) - k).toNat = i.val + (-k).toNat - k.toNat := by omega
+      rw [ite_eq_left hq, e1, List.getElem?_map]
+      simp only [show k.toNat ≤ i.val + (-k).toNat by omega, ite_true]
+      by_cases hv : i.val + (-k).toNat - k.toNat < n
+      · rw [dite_eq_left hv, List.getElem?_eq_getElem (by simpa using hv)]; simp
+      · rw [dite_eq_right hv, List.getElem?_eq_none (by simpa using hv)]; rfl
+    · rw [ite_eq_right hq, dite_eq_right (by rw [ite_eq_right (by omega)]; omega)]; rfl
   split at e
   case isFalse => cases e
   rename_i h32

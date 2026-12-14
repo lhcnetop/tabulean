@@ -40,9 +40,12 @@ CONSULTAS = {
     "group_by_str": "`group_by` de uma chave de texto: `len`, `sum`",
     "group_by_nunique": "`group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`",
     "group_by_quantile": "`group_by` de uma chave `int64`: `quantile(0.9)` de `float64`",
+    "group_by_min_max_str": "`group_by` de uma chave `int64`: `min`, `max` de texto",
+    "agg_min_max_str": "`min` e `max` de texto no frame todo",
     "join_left": "`join` à esquerda com 265 zonas",
     "join_text": "`join` à esquerda com 265 zonas, com o nome da zona na saída",
     "join_2_keys": "`join` à esquerda por duas chaves `int64`, com uma linha por par de zonas",
+    "cross_join": "`join` cruzado com uma tabela de 3 linhas",
     "unique": "`unique` de duas colunas `int64`",
     "value_counts": "`value_counts` de uma coluna `int64`",
     "sort": "`sort` decrescente por uma coluna `float64`",
@@ -50,9 +53,14 @@ CONSULTAS = {
     "filter_text": "`filter` por igualdade de texto (3 colunas)",
     "concat": "`concat` do frame com ele mesmo",
     "str_len": "`str.len_chars`",
+    "str_contains": "`str.contains` (literal) em texto ASCII",
+    "str_lower_acento": "`str.to_lowercase` em texto com acentos",
     "dt_hour": "`dt.hour`",
+    "dt_truncate": "`dt.truncate` de uma hora",
     "cum_sum_over": "`cum_sum().over(...)` por zona",
     "shift_over": "`shift(1).over(...)` por zona",
+    "nunique_over": "`n_unique().over(...)` de uma coluna `int64`, por zona",
+    "median_over": "`median().over(...)` de uma coluna `float64`, por zona",
     "rank": "`rank` (`min`) de uma coluna `float64`",
     "rank_over": "`rank` (`min`) com `over(...)` por zona",
 }
@@ -67,6 +75,8 @@ def motor_polars(trips, zonas, reps, so):
     nomes = pl.read_parquet(zonas, columns=["PULocationID", "zone"])
     por_nome = df.select("PULocationID", "total_amount").join(nomes, on="PULocationID").rechunk()
 
+    regioes = df.select("PULocationID").join(pl.read_parquet(zonas, columns=["PULocationID", "regiao"]), on="PULocationID").rechunk()
+    tres = pl.DataFrame({"k": [1, 2, 3]})
     pares = df.group_by("PULocationID", "DOLocationID").agg(n=pl.len().cast(pl.Int64)).rechunk()
 
     def grava():
@@ -76,6 +86,9 @@ def motor_polars(trips, zonas, reps, so):
 
     def soma(nm):
         return lambda d: (d.height, d[nm].sum())
+
+    def conta(nm, v):
+        return lambda d: (d.height, (d[nm] == v).sum())
 
     qs = {
         "read_parquet": (lambda: pl.read_parquet(io.BytesIO(bs), columns=TRIPS), soma("total_amount")),
@@ -92,9 +105,13 @@ def motor_polars(trips, zonas, reps, so):
         "group_by_str": (lambda: df.group_by("store_and_fwd_flag").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
         "group_by_nunique": (lambda: df.group_by("PULocationID").agg(k=c("DOLocationID").n_unique()), soma("k")),
         "group_by_quantile": (lambda: df.group_by("PULocationID").agg(q=c("fare_amount").quantile(0.9)), soma("q")),
+        "group_by_min_max_str": (lambda: df.group_by("PULocationID").agg(
+            mn=c("store_and_fwd_flag").min(), mx=c("store_and_fwd_flag").max()), conta("mx", "Y")),
+        "agg_min_max_str": (lambda: por_nome.select(mn=c("zone").min(), mx=c("zone").max()), conta("mx", "Zone 265")),
         "join_left": (lambda: df.join(z, on="PULocationID", how="left"), soma("borough")),
         "join_text": (lambda: df.join(nomes, on="PULocationID", how="left"), soma("total_amount")),
         "join_2_keys": (lambda: df.join(pares, on=["PULocationID", "DOLocationID"], how="left"), soma("n")),
+        "cross_join": (lambda: df.join(tres, how="cross"), soma("k")),
         "unique": (lambda: df.select("PULocationID", "DOLocationID").unique(), soma("DOLocationID")),
         "value_counts": (lambda: df["PULocationID"].value_counts(), soma("count")),
         "sort": (lambda: df.sort("total_amount", descending=True), lambda d: (d.height, d["total_amount"].head(1000).sum())),
@@ -102,9 +119,15 @@ def motor_polars(trips, zonas, reps, so):
         "filter_text": (lambda: por_nome.filter(c("zone") == "Zone 132"), soma("total_amount")),
         "concat": (lambda: pl.concat([df, df], rechunk=True), soma("total_amount")),
         "str_len": (lambda: df.select(k=c("store_and_fwd_flag").str.len_chars()), soma("k")),
+        "str_contains": (lambda: por_nome.select(k=c("zone").str.contains("13", literal=True).cast(pl.Int64)), soma("k")),
+        "str_lower_acento": (lambda: regioes.select(k=c("regiao").str.to_lowercase()), conta("k", "região 132")),
         "dt_hour": (lambda: df.select(h=c("tpep_pickup_datetime").dt.hour().cast(pl.Int64)), soma("h")),
+        "dt_truncate": (lambda: df.select(h=c("tpep_pickup_datetime").dt.truncate("1h")),
+                        lambda d: (d.height, (d["h"] == datetime.datetime(2023, 1, 18, 18)).sum())),
         "cum_sum_over": (lambda: df.with_columns(c=c("total_amount").cum_sum().over("PULocationID")), soma("c")),
         "shift_over": (lambda: df.with_columns(c=c("total_amount").shift(1).over("PULocationID")), soma("c")),
+        "nunique_over": (lambda: df.with_columns(c=c("DOLocationID").n_unique().over("PULocationID").cast(pl.Int64)), soma("c")),
+        "median_over": (lambda: df.with_columns(c=c("fare_amount").median().over("PULocationID")), soma("c")),
         "rank": (lambda: df.with_columns(c=c("total_amount").rank("min").cast(pl.Int64)), soma("c")),
         "rank_over": (lambda: df.with_columns(c=c("total_amount").rank("min").over("PULocationID").cast(pl.Int64)), soma("c")),
     }
@@ -175,7 +198,8 @@ def run(a):
     with tempfile.TemporaryDirectory() as tmp:
         zonas = str(pathlib.Path(tmp) / "zones.parquet")
         ids = np.arange(1, 266, dtype=np.int64)
-        pl.DataFrame({"PULocationID": ids, "borough": ids % 7, "zone": [f"Zone {i:03}" for i in ids]}).write_parquet(zonas)
+        pl.DataFrame({"PULocationID": ids, "borough": ids % 7, "zone": [f"Zone {i:03}" for i in ids],
+                      "regiao": [f"REGIÃO {i:03}" for i in ids]}).write_parquet(zonas)
         so = ",".join(a.so)
         for rodada in range(a.rodadas):
             for t in a.threads:

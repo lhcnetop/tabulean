@@ -12,7 +12,7 @@
 - [x] NaN na ordem, como no polars, em `sort`, `min`, `max` e comparações (#36)
 - [x] Recusa, com erro, dos tipos do Parquet que viravam inteiros errados em silêncio: decimal, `uint32`, `uint64`, data, hora e timestamp que não é em microssegundos (#39)
 - [x] Ida e volta do Parquet provada para todos os tipos de coluna e todas as opções de gravação (#60)
-- [ ] Decidir se a v0.1 espera operações mais rápidas. Com 16 threads, a maioria das medidas em `docs/desempenho.md` leva de 2 a 15 vezes o tempo do polars, e as de texto, até 40; o README já diz isso
+- [ ] Decidir se a v0.1 espera operações mais rápidas. Com 16 threads, as medidas em `docs/desempenho.md` vão de mais rápidas que o polars a 7 vezes o tempo dele, e uma chega a quase 20; com 1 thread, várias ficam entre 10 e 20. O README já diz isso
 
 ### Texto, depois do código
 

@@ -1,14 +1,13 @@
-import Tabulean.Compute.Concat
-import Tabulean.Compute.Agg
+import Tabulean.Compute.Lanes
 
 /-! # Colunas calculadas por blocos de linhas, em paralelo
 
 `Column.slice c q len` é o trecho de `len` linhas a partir da linha `8 * q`. O começo é múltiplo de 8
 para que os bitmaps também sejam cortados por bytes: nada é deslocado nem lido valor a valor.
 
-`Column.blocks f T seq` calcula uma coluna de `n` linhas em blocos de `blockSize`, em `T` tarefas, e
-junta os resultados com `Column.cat?`. `f q len` deve dar as linhas `8 * q … 8 * q + len - 1` de `seq`,
-a mesma coluna calculada de uma vez. `seq` só é usada se `cat?` recusar (texto de 2 GiB ou mais).
+`Column.blocks f T seq` calcula uma coluna de `n` linhas em blocos de `blockSize`, em `T` filas
+(`Compute/Lanes.lean`), e junta os resultados com `Column.catT?`. `f q len` deve dar as linhas `8 * q … 8 * q + len - 1` de `seq`,
+a mesma coluna calculada de uma vez. `seq` só é usada se `catT?` recusar (texto de 2 GiB ou mais).
 `get_blocks`: o resultado tem os valores de `seq`. -/
 
 namespace Tabulean
@@ -162,47 +161,26 @@ theorem get_slice (c : Column t n) (q len : Nat) (h : 8 * q + len ≤ n) (i : Fi
 theorem blockLen_le {n : Nat} (b : Fin (nBlocks n)) : 8 * (b.val * 8192) + blockLen n b.val ≤ n := by
   have := b.isLt; unfold nBlocks blockSize at this; unfold blockLen blockSize; omega
 
-/-- Os blocos, em ordem, calculados em `T` tarefas. -/
-def pieces (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (T : Nat) : Pieces (Column t) :=
-  (parCombine (nBlocks n) (fun b => (⟨blockLen n b.val, f (b.val * 8192) _ (blockLen_le b)⟩ : (m : Nat) × Column t m))
-    Array.push #[] T).toList
+/-- As linhas do bloco `b`. -/
+@[inline] def piece (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (b : Fin (nBlocks n)) : (m : Nat) × Column t m :=
+  ⟨blockLen n b.val, f (b.val * 8192) _ (blockLen_le b)⟩
 
 theorem toL_pieces (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (T : Nat) (g : Fin n → Option t.Val)
     (hf : ∀ q len h i, (f q len h).get i = g ⟨8 * q + i.val, by omega⟩) :
-    (pieces f T).flatMap (fun p => p.2.toL) = List.ofFn g := by
-  unfold pieces
-  rw [parCombine_eq]
-  have key : ∀ b, b ≤ nBlocks n →
-      (foldR (n := nBlocks n) (fun (acc : Array ((m : Nat) × Column t m)) b =>
-        acc.push ⟨blockLen n b.val, f (b.val * 8192) _ (blockLen_le b)⟩) 0 b #[]).toList.flatMap (fun p => p.2.toL)
-        = (List.ofFn g).take (b * 65536) := by
-    intro b hb
-    induction b with
-    | zero => rw [foldR_stop_of_ge _ _ _ _ (by omega)]; simp
-    | succ b ih =>
-      rw [foldR_split _ 0 b (b + 1) _ (by omega) (by omega), foldR_step _ b (b + 1) _ (by omega) (by omega),
-        foldR_stop_of_ge _ (b + 1) (b + 1) _ (by omega), Array.toList_push, List.flatMap_append, ih (by omega)]
-      simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil]
-      have hb' := hb
-      unfold nBlocks blockSize at hb'
-      apply List.ext_getElem
-      · simp [blockLen, blockSize]; omega
-      · intro i h1 h2
-        simp only [List.length_take, List.length_ofFn] at h2
-        rw [List.getElem_append]
-        split
-        · simp
-        · rename_i hi
-          simp only [List.length_take, List.length_ofFn] at hi
-          simp only [toL, List.getElem_ofFn, List.getElem_take, List.length_take, List.length_ofFn, hf]
-          congr 2; omega
-  rw [key _ (Nat.le_refl _), List.take_of_length_le]
-  rw [List.length_ofFn]; exact nBlocks_cover n
+    ((lanes (nBlocks n) T (piece f)).map Task.get).flatMap (fun p => p.2.toL) = List.ofFn g := by
+  rw [lanes_get]
+  refine flatMap_ofFn_blocks _ _ _ (by simp) fun b => ?_
+  have := blockLen_le b
+  apply List.ext_getElem
+  · simp [piece, blockLen, blockSize]; omega
+  · intro i h1 h2
+    simp only [toL, piece, List.getElem_ofFn, hf, List.getElem_take, List.getElem_drop]
+    congr 2; unfold blockSize; omega
 
 /-- A coluna `seq ()` calculada por blocos, em `T` tarefas. -/
 def blocks (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (T : Nat) (seq : Unit → Column t n) : Column t n :=
   if T ≤ 1 ∨ n ≤ blockSize then seq ()
-  else (cat? (pieces f T) n).getD (seq ())
+  else (catT? (lanes (nBlocks n) T (piece f)) n).getD (seq ())
 
 /-- **Especificação de `blocks`**. -/
 theorem get_blocks (hn : n * 8 < USize.size) (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (T : Nat)
@@ -211,7 +189,8 @@ theorem get_blocks (hn : n * 8 < USize.size) (f : (q len : Nat) → 8 * q + len 
   unfold blocks
   split
   · rfl
-  · cases hc : cat? (pieces f T) n with
+  · rw [catT?_eq]
+    cases hc : cat? ((lanes (nBlocks n) T (piece f)).map Task.get) n with
     | none => rfl
     | some c =>
       have e := (toL_cat? hn hc).trans (toL_pieces f T _ hf)
