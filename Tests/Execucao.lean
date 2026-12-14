@@ -564,6 +564,33 @@ def testaMinMax (p : IO.Ref Placar) (t : DType) [OrdT t] (n m v : Nat) (nulos : 
       testaJanela p s!"min de {nome}" d (x.min.over ["g"])
       testaJanela p s!"max de {nome}" d (x.max.over ["g"])
 
+/-- `min` e `max` de texto no frame todo, onde a chave dos 8 primeiros bytes não basta: prefixos iguais, textos que são começo de outro,
+bytes zero, textos vazios e acentos. Com `corte`, linhas que cortam um caractere ao meio e linhas com o fim antes do começo. -/
+def testaMinMaxTexto (p : IO.Ref Placar) (n passo : Nat) (nulos corte : Bool) : IO Unit := do
+  let ts : Array String := #["prefixo igual b", "prefixo igual", "prefixo igual c", "prefixo", "prefixo ", "a", "a\x00", "a\x00\x00\x00\x00\x00\x00\x00", "ação",
+    "açãozinha ok", "açã", "zzzzzzzz", "zzzzzzzz\x00", "zzzzzzzzé", "é", "b", "B", "12345678", "123456789"]
+  if h : n * 8 < USize.size then
+    for vazio in [false, true] do
+      let c : Column .utf8 n := .ofFn n (fun i => if nulos && i.val % 7 == 3 then none else
+        if vazio && i.val % 11 == 5 then some "" else some (ts.getD ((i.val * passo + i.val / 19) % ts.size) "")) h
+      let c : Column .utf8 n := if corte then
+          let sb : StrBuf n := c.data
+          ⟨(⟨Buf.ofFn (n + 1) (fun i => sb.offsets.get i + (if i.val % 1000 == 17 then 1 else if i.val % 1000 == 400 then 60 else 0)) (StrBuf.offs_small n h),
+            sb.data, none⟩ : StrBuf n), c.valid⟩
+        else c
+      let d : DataFrame [("v", .utf8)] := ⟨n, .cons "v" c .nil, h⟩
+      let x : Expr [("v", .utf8)] .utf8 := col "v"
+      let as : Aggs [("v", .utf8)] [("a", .utf8), ("b", .utf8)] := .cons "a" x.min (.cons "b" x.max .nil)
+      let todo := [as.eval d.toRows.zipIdx]
+      for T in [1, 3, 16] do
+        confere p s!"min e max de texto T={T} n={n} passo={passo} nulos={nulos} corte={corte} vazio={vazio}" (tudoIgual (d.agg as T).toRows todo)
+      if h2 : n < 2 ^ 31 ∧ 8 ≤ (show StrBuf n from c.data).data.size ∧ (show StrBuf n from c.data).data.size < 2 ^ 32 then
+        if n > 65536 then
+          let a := TextBest.go c.data (fun _ _ => true) true (fun x y => TextBest.piorDe true x y)
+            (USize.ofNat (show StrBuf n from c.data).data.size) (toNat_ofNat_lt (by have := USize.le_size; omega))
+            (by rw [toNat_ofNat_lt (by have := USize.le_size; omega)]; exact h2.2.1) (KeyMax.fim n 0) (by rw [KeyMax.fim_toNat h2.1]; omega) 0 0 0 0
+          confere p s!"laço das chaves n={n} corte={corte}" ((a == TextBest.desiste) == corte)
+
 /-- A chave inteira de `float32` contra as comparações de `Float32`, em volta dos limites de cada classe, nos dois sinais. -/
 def testaChave32 (p : IO.Ref Placar) : IO Unit := do
   let meio : List UInt32 := [0, 1, 2, 0x007FFFFF, 0x00800000, 0x00800001, 0x3F7FFFFF, 0x3F800000, 0x3F800001, 0x7F7FFFFF, 0x7F800000,
@@ -1481,6 +1508,9 @@ def testes : IO UInt32 := do
       testaMinMax p .utf8 n m v nulos
       testaMinMax p .utf8 n m v nulos (sujo := true)
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
+  for (n, passo) in [(0, 1), (1, 1), (5, 3), (400, 1), (70000, 7), (140000, 2)] do
+    for nulos in [false, true] do
+      for corte in [false, true] do testaMinMaxTexto p n passo nulos corte
   for nulos in [false, true] do
     testaTopK p .int64 140000 130000 nulos true
     testaTopK p .float64 140000 130000 nulos true
