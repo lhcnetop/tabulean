@@ -5,9 +5,9 @@ import Tabulean.Api.GroupChain
 
 `GroupBy.agg` escolhe o caminho e `toRows_agg` garante o mesmo resultado em todos:
 
-* uma coluna-chave de largura fixa e só agregações do kernel (`sum` de número, `mean` de
+* uma coluna-chave de largura fixa e só agregações do kernel (`sum`, `min`, `max`, `mean` de
   `float64`, `count`, `null_count`, `len`): kernel paralelo `groupAgg`;
-* o resto (várias chaves, `utf8`, `min`, `std`, …): grupos por `Std.HashMap`, em série.
+* o resto (várias chaves, `utf8`, `std`, …): grupos por `Std.HashMap`, em série.
 
 `unique` acha a 1ª ocorrência de cada linha por hash, em paralelo (`firstRows`), e `toRows_unique`
 continua valendo. `valueCounts` é um `group_by` com `len` (`toRows_valueCounts`). -/

@@ -282,6 +282,27 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 `Float.toBits` é uma chamada de função no C gerado (`Float.ofBits`, não): por isso a soma de
 `float64` recebe os bits do buffer, sem passar por `Float`. Com a ida e volta ela custava 25% a mais.
 
+## `min` e `max` no `groupAgg` (provado)
+
+`bool`, `int32`, `int64` e `float64`. As leis estão em `Proof/GroupOp.lean` (`extU_spec`, `extF_spec`).
+
+* Inteiros: o valor com `2^63` somado fica na ordem sem sinal, e o kernel guarda o maior. O mínimo
+  guarda os bits invertidos, então o par zero serve de vazio nos dois casos.
+* `float64`: a definição usa o `<` de IEEE em sequência. Um `NaN` no começo do grupo fica até o fim;
+  um `NaN` depois é ignorado; entre `-0.0` e `0.0` fica o primeiro. Um bloco não sabe se começa o
+  grupo, então guarda o melhor valor que não é `NaN` e se o primeiro era `NaN`. Com isso a fusão é
+  associativa (`pickF_assoc`, com a ordem de `Float` tirada do modelo lógico do Lean).
+* A tabela de `min`/`max` de `float64` não conta os não nulos: `count` da mesma coluna faz outra passada.
+
+Mesma medição provisória da seção anterior, em ms:
+
+| agregação | grupos | antes | 1 thread | 16 threads |
+|---|---:|---:|---:|---:|
+| `max` de `int64` | 265 | 88 | 6,4 | 0,9 |
+| `max` de `float64` (com nulos) | 265 | 113 | 8,6 | 1,1 |
+| `max` de `int64` | 125 mil | 263 | 41 | 30 |
+| `max` de `float64` (com nulos) | 125 mil | 242 | 55 | 33 |
+
 ## Dívidas de prova
 
 1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
