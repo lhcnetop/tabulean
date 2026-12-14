@@ -8,6 +8,7 @@ Para cada consulta (colunas, filtro) compara linhas e checksums com o pyarrow e 
 lidos com o que as estatísticas vistas pelo pyarrow permitem pular. Depois repete a consulta num
 arquivo em que os bytes de tudo o que não era necessário (outras colunas e blocos pulados) foram
 destruídos: o resultado tem de ser o mesmo.
+No fim, confere que cada tipo do pyarrow e do polars é lido com o valor certo ou recusado.
 """
 import os, subprocess, sys, random
 import numpy as np, pyarrow as pa, pyarrow.parquet as pq
@@ -192,15 +193,15 @@ for p in files:
         others = [n for n in names if n != c]
         add(p, [c] + rnd.sample(others, rnd.randint(0, 2)), c, op, x, full, md)
 
-# inteiros sem sinal: gravados como INT32/INT64 com estatística na ordem sem sinal; lidos como com
-# sinal. Usar o min/max perderia linhas, então nenhum bloco pode ser pulado por comparação.
-u = pa.table({"u32": pa.array([1, 2, 2**32 - 5, 7, 2**31, 2**31 + 9], type=pa.uint32())})
+# inteiros sem sinal: gravados com estatística na ordem sem sinal. uint32 em INT32 é recusado (ver os tipos,
+# no fim); uint16 cabe em int32, mas o min/max não é usado, então nenhum bloco é pulado por comparação.
+u = pa.table({"u16": pa.array([1, 2, 2**16 - 5, 7, 2**15, 2**15 + 9], type=pa.uint16())})
 p = os.path.join(out, "uint.parquet"); pq.write_table(u, p, row_group_size=2)
-for op, x in [("<", 0), (">", 5), ("==", -5)]:
-    vs = np.array(u["u32"].to_pylist(), dtype=np.uint32).view(np.int32).tolist()
+for op, x in [("<", 0), (">", 5), ("==", 2**16 - 5)]:
+    vs = u["u16"].to_pylist()
     keep = [OPS[op](v, x) for v in vs]
-    s = sums(pa.table({"u32": pa.array(vs, pa.int32())}), keep)
-    line = f"u32\tu32\t{op}\t{x}"
+    s = sums(pa.table({"u16": pa.array(vs, pa.int32())}), keep)
+    line = f"u16\tu16\t{op}\t{x}"
     work.append(p + "\t" + line); info.append((p, line, (3, 3, sum(keep), s), "igual"))
 
 # arquivos grandes dados na linha de comando: três colunas, filtros na coluna indicada
@@ -231,5 +232,71 @@ for got, (path, line, (k, tot, n, s), st) in zip(lines, info):
     if got != want:
         bad += 1
         if bad <= 10: print("DIFERE", os.path.basename(path), repr(line), "\n  lean:   ", got[:300], "\n  pyarrow:", want[:300])
+
+# Tipos: cada coluna volta com os valores do pyarrow ou é recusada, com a coluna e o tipo na mensagem.
+from decimal import Decimal
+import datetime as dt
+D = lambda *a: [None if x is None else Decimal(x) for x in a]
+T0 = dt.datetime(2024, 2, 29, 23, 59, 59)
+TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
+    ("bool", pa.array([True, None, False]), "bool"),
+    ("i8", pa.array([-128, None, 127], pa.int8()), "int32"), ("i16", pa.array([-2**15, None, 2**15 - 1], pa.int16()), "int32"),
+    ("u8", pa.array([0, None, 255], pa.uint8()), "int32"), ("u16", pa.array([0, None, 65535], pa.uint16()), "int32"),
+    ("i32", pa.array([-2**31, None, 2**31 - 1], pa.int32()), "int32"), ("i64", pa.array([-2**63, None, 2**63 - 1]), "int64"),
+    ("f32", pa.array([1.5, None, -0.0], pa.float32()), "float32"), ("f64", pa.array([1.5, None, -0.0]), "float64"),
+    ("s", pa.array(["maçã", None, ""]), "utf8"), ("ls", pa.array(["maçã", None, ""], pa.large_string()), "utf8"),
+    ("cat", pa.array(["a", None, "b"]).dictionary_encode(), "utf8"),
+    ("us", pa.array([T0, None, T0], pa.timestamp("us")), "timestamp"),
+    ("us_utc", pa.array([T0, None, T0], pa.timestamp("us", "UTC")), "timestamp"),
+    ("so_nulos", pa.nulls(3), "int32"),
+    ("bin_texto", pa.array([b"abc", None, b""]), "utf8"),
+    ("u32", pa.array([0, None, 4000000000], pa.uint32()), "INT32 com inteiro sem sinal de 32 bits"),
+    ("u64", pa.array([0, None, 2**64 - 1], pa.uint64()), "INT64 com inteiro sem sinal de 64 bits"),
+    ("dec32", pa.array(D("1.50", None, "-2.25"), pa.decimal128(7, 2)), "com DECIMAL(7, 2)"),
+    ("dec64", pa.array(D("1.50", None, "-2.25"), pa.decimal128(15, 2)), "com DECIMAL(15, 2)"),
+    ("dec128", pa.array(D("1.50", None, "-2.25"), pa.decimal128(30, 2)), "com DECIMAL(30, 2)"),
+    ("ms", pa.array([T0, None, T0], pa.timestamp("ms")), "INT64 com TIMESTAMP em milissegundos"),
+    ("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "INT64 com TIMESTAMP em nanossegundos"),
+    ("date", pa.array([T0.date(), None, T0.date()]), "INT32 com DATE"),
+    ("t32", pa.array([1, None, 2], pa.time32("ms")), "INT32 com TIME em milissegundos"),
+    ("t64", pa.array([1, None, 2], pa.time64("us")), "INT64 com TIME em microssegundos"),
+    ("t64n", pa.array([1, None, 2], pa.time64("ns")), "INT64 com TIME em nanossegundos"),
+    ("f16", pa.array(np.array([1.5, 2, 3], np.float16)), "com FLOAT16"),
+    ("fixo", pa.array([b"abcd", None, b"efgh"], pa.binary(4)), "FIXED_LEN_BYTE_ARRAY"),
+]
+def tipos(p, names):
+    """(nome -> linha) da saída do programa para o arquivo p."""
+    r = subprocess.run([exe, "--tipos", p], capture_output=True)
+    ls = [l.split("\t") for l in r.stdout.decode("utf-8").splitlines()[1:]]
+    if r.returncode != 0 or [l[0] for l in ls] != names: print("FALHOU --tipos", r.stdout.decode("utf-8")[-600:], r.stderr.decode("utf-8")[-600:])
+    return {l[0]: l[1:] for l in ls}
+
+ALVO = {"bool": pa.bool_(), "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
+        "utf8": pa.string(), "timestamp": pa.timestamp("us")}
+def confere_tipos(p, cols):
+    global bad
+    got = tipos(p, [n for n, _, _ in cols])
+    for n, a, want in cols:
+        g = got.get(n, ["?", "?"])
+        if want in ALVO: exp = [want, sums(pa.table({n: a.cast(pa.string()) if n == "cat" else a.cast(ALVO[want])}), [True] * len(a))[0]]
+        else: exp = ["RECUSA", f"coluna '{n}': tipo do arquivo ainda não suportado: "]
+        ok = g == exp if want in ALVO else g[0] == "RECUSA" and g[1].startswith(exp[1]) and want in g[1] and " / " not in g[1]
+        if not ok: bad += 1; print("DIFERE tipo", os.path.basename(p), n, g, exp, want)
+
+tab = pa.table({n: a for n, a, _ in TIPOS})
+base = os.path.join(out, "tipos")
+pq.write_table(tab, base + "_pa.parquet", store_decimal_as_integer=True); confere_tipos(base + "_pa.parquet", TIPOS)
+pq.write_table(tab, base + "_pa2.parquet", use_dictionary=False, data_page_version="2.0"); confere_tipos(base + "_pa2.parquet", TIPOS)
+# INT96 (timestamps antigos) e o que o polars grava
+i96 = [("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "INT96")]
+pq.write_table(pa.table({"ns": i96[0][1]}), base + "_i96.parquet", use_deprecated_int96_timestamps=True); confere_tipos(base + "_i96.parquet", i96)
+import polars as pl
+fora = {"fixo", "f16", "t32"}   # o polars grava estes com outro tipo
+ptab = [(n, a, "INT64 com TIME em nanossegundos" if n == "t64" else w) for n, a, w in TIPOS if n not in fora]
+pl.from_arrow(tab.select([n for n, _, _ in ptab])).write_parquet(base + "_pl.parquet")
+
+confere_tipos(base + "_pl.parquet", ptab)
+print(f"tipos: {len(TIPOS)} colunas em 2 arquivos do pyarrow, {len(ptab)} do polars, 1 INT96")
+
 print(f"consultas={len(work)} com_blocos_pulados={skipped} em_arquivos_estragados={spoiled} falhas={bad}")
 sys.exit(1 if bad else 0)

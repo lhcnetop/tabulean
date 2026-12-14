@@ -134,23 +134,37 @@ theorem dataPage_usize {o : WriteOpts} (hc : o.codec = .uncompressed) (nr nn enc
   unfold dataPage page
   cases h : o.pageV2 <;> simp [hc, pieces_size, joined, compressBody]
 
-/-- Sem compressão nem dicionário, o tamanho descomprimido é o gravado, e as estatísticas são pequenas. -/
-theorem encodeChunk_limits {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} (hd : o.dictionary = false)
-    (hc : o.codec = .uncompressed) (hv : c.vals = .fixed w src) (a b : Nat) :
-    (encodeChunk o c a b).usize = (encodeChunk o c a b).size ∧
+/-- Sem dicionário, uma relação `K` entre o tamanho descomprimido e o gravado, aditiva e válida em cada página, vale no
+chunk; e as estatísticas são pequenas. -/
+theorem encodeChunk_limitsK {K : Nat → Nat → Prop} (h0 : K 0 0) (hadd : ∀ {a b c d}, K a b → K c d → K (a + c) (b + d))
+    {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} (hd : o.dictionary = false) (hv : c.vals = .fixed w src) (a b : Nat)
+    (hK : ∀ x ∈ (pageBounds (max 8 (o.pageRows / 8 * 8)) a b).toList, ∀ nn,
+      let pg := dataPage o (x.2 - x.1) nn 0 (E.defLevels c.valid x.1 x.2 (E.countValid c.valid x.1 x.2))
+        (E.compactFixed w src c.valid x.1 x.2 (E.countValid c.valid x.1 x.2))
+      K pg.2 (Pieces.size pg.1)) :
+    K (encodeChunk o c a b).usize (encodeChunk o c a b).size ∧
       ∃ nulls mm, nulls ≤ b - a ∧ SmallMM mm ∧ (encodeChunk o c a b).stats = statsW nulls mm := by
   have key : ∃ (st : Pieces × Nat × Option (ByteArray × ByteArray) × Nat) (total : Nat),
-      (st.2.1 = Pieces.size st.1 ∧ SmallMM st.2.2.1) ∧
+      (K st.2.1 (Pieces.size st.1) ∧ SmallMM st.2.2.1) ∧
       encodeChunk o c a b = { pieces := st.1, size := Pieces.size st.1, dictLen := none, numValues := b - a, usize := st.2.1
                               encodings := #[0, 3], stats := statsW (b - a - total) st.2.2.1 } := by
     unfold encodeChunk
     simp only [Id.run, hd, hv, Bool.not_false, ↓reduceIte, Std.Legacy.Range.forIn'_eq_forIn'_range']
     refine ⟨_, _, ?_, rfl⟩
     refine forIn'_inv (fun st : Pieces × Nat × Option (ByteArray × ByteArray) × Nat =>
-      st.2.1 = Pieces.size st.1 ∧ SmallMM st.2.2.1) _ _ ?_ _ ⟨rfl, by intro x hx; simp at hx⟩
+      K st.2.1 (Pieces.size st.1) ∧ SmallMM st.2.2.1) _ _ ?_ _ ⟨h0, by intro x hx; simp at hx⟩
     rintro i hi ⟨out, us, mm, ones⟩ ⟨h1, h2⟩
     dsimp only at h1 h2 ⊢
-    refine ⟨by rw [pieces_append, dataPage_usize hc, h1], ?_⟩
+    have hi' : i < (pageBounds (max 8 (o.pageRows / 8 * 8)) a b).size := by simp at hi; exact hi
+    have hcn : ((pageBounds (max 8 (o.pageRows / 8 * 8)) a b).map fun x => E.countValid c.valid x.1 x.2)[i]! =
+        E.countValid c.valid ((pageBounds (max 8 (o.pageRows / 8 * 8)) a b)[i]).1 ((pageBounds (max 8 (o.pageRows / 8 * 8)) a b)[i]).2 := by
+      rw [getElem!_pos _ i (by simpa using hi')]; simp
+    refine ⟨?_, ?_⟩
+    · rw [pieces_append]
+      refine hadd h1 ?_
+      have := hK _ (Array.getElem_mem_toList hi')
+      simp only [hcn]
+      exact this _
     have hs := fun v n => statsFixed_small (statKind c.t) v n
     split
     · exact hs _ _
@@ -166,6 +180,13 @@ theorem encodeChunk_limits {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArr
   obtain ⟨st, total, ⟨h1, h2⟩, e⟩ := key
   rw [e]
   exact ⟨h1, _, _, by omega, h2, rfl⟩
+
+/-- Sem compressão nem dicionário, o tamanho descomprimido é o gravado, e as estatísticas são pequenas. -/
+theorem encodeChunk_limits {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} (hd : o.dictionary = false)
+    (hc : o.codec = .uncompressed) (hv : c.vals = .fixed w src) (a b : Nat) :
+    (encodeChunk o c a b).usize = (encodeChunk o c a b).size ∧
+      ∃ nulls mm, nulls ≤ b - a ∧ SmallMM mm ∧ (encodeChunk o c a b).stats = statsW nulls mm :=
+  encodeChunk_limitsK (K := (· = ·)) rfl (fun h1 h2 => by rw [h1, h2]) hd hv a b fun _ _ _ => dataPage_usize hc ..
 
 theorem dense_vals {σ : Schema} {n : Nat} (cs : Cols σ n) (h : DenseCols cs) : ∀ c ∈ rawList cs,
     ∃ w src, c.vals = .fixed w src := by
@@ -228,17 +249,22 @@ theorem chunksUsize_eq {o : WriteOpts} {cols : Array RawCol} (hd : o.dictionary 
   obtain ⟨w, src, h⟩ := hv c hc'
   exact (encodeChunk_limits hd hc h a b).1
 
-/-- Os limites que `readFooter_writeRaw` pede saem de `Writable`. -/
-theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : Writable df o) :
+/-- Os limites que `readFooter_writeRaw` pede, para colunas de largura fixa com ou sem nulos,
+se o tamanho descomprimido de cada row group cabe em 64 bits. -/
+theorem footerFits_of_usize {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hdict : o.dictionary = false)
+    (husize : ∀ x ∈ layoutOf (rawCols df.cols #[]) df.nrows o, chunksUsize ((rawCols df.cols #[]).zip x.2).toList < 2 ^ 64)
+    (hvals : ∀ c ∈ rawList df.cols, ∃ w src, c.vals = .fixed w src)
+    (hncols : σ.length + 1 < 2 ^ 64) (hname : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (hfooter : footerSize df o < 2 ^ 32)
+    (hfile : fileSize df o < USize.size) :
     FooterFits (rawCols df.cols #[]) df.nrows o := by
   have hl : (rawCols df.cols #[]).toList = rawList df.cols := by rw [rawCols_eq]; simp
   have hnm := rawList_names df.cols
   have hu := usize_le
   have hsm := df.small
-  have hf := h.file
+  have hf := hfile
   unfold fileSize footerSize at hf
   have hv : ∀ c ∈ (rawCols df.cols #[]).toList, ∃ w src, c.vals = .fixed w src := by
-    rw [hl]; exact dense_vals _ h.cols
+    rw [hl]; exact hvals
   obtain ⟨g1, g2⟩ := pageBounds_spec (pr := max 8 (o.rowGroupRows / 8 * 8)) (by omega) 0 df.nrows
   have hgs : (groupsOf df.nrows o).size ≤ df.nrows := by
     have := length_le_sum ((pageBounds (max 8 (o.rowGroupRows / 8 * 8)) 0 df.nrows).toList.map fun x => x.2 - x.1) (by
@@ -247,31 +273,52 @@ theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts}
       have := (g2 y hy).1; omega)
     rw [g1] at this
     simpa [groupsOf] using this
-  refine ⟨?_, ?_, by omega, ⟨by omega, fun x hx => by have := (g2 x hx).2; omega⟩, ?_, ?_, h.footer, h.file⟩
+  refine ⟨?_, ?_, by omega, ⟨by omega, fun x hx => by have := (g2 x hx).2; omega⟩, husize, ?_, hfooter, hfile⟩
   · have : (rawCols df.cols #[]).size = σ.length := by
       rw [← Array.length_toList, hl, ← List.length_map (f := (·.name)), hnm, List.length_map]
-    rw [this]; exact h.ncols
+    rw [this]; exact hncols
   · intro c hc
     rw [hl] at hc
     have : c.name ∈ σ.map Prod.fst := by rw [← hnm]; exact List.mem_map_of_mem hc
     obtain ⟨p, hp, e⟩ := List.mem_map.1 this
-    rw [← e]; exact h.nameSize p hp
-  · intro x hx
-    have hle : chunksSize ((rawCols df.cols #[]).zip x.2).toList ≤
-        groupsSize (rawCols df.cols #[]) (layoutOf (rawCols df.cols #[]) df.nrows o) := by
-      unfold groupsSize
-      exact le_sum_of_mem (List.mem_map_of_mem (f := fun x : (Nat × Nat) × Array ChunkOut =>
-        chunksSize ((rawCols df.cols #[]).zip x.2).toList) hx)
-    obtain ⟨y, _, rfl⟩ := List.mem_map.1 hx
-    rw [chunksUsize_eq h.dictionary h.codec hv]
-    dsimp only at hle; omega
+    rw [← e]; exact hname p hp
   · intro x hx c hc
     obtain ⟨w, src, e⟩ := hv c hc
-    obtain ⟨_, nulls, mm, m1, m2, m3⟩ := encodeChunk_limits h.dictionary h.codec e x.1 x.2
+    obtain ⟨_, nulls, mm, m1, m2, m3⟩ := encodeChunk_limitsK (K := fun _ _ => True) trivial (fun _ _ => trivial) hdict e x.1 x.2
+      fun _ _ _ => trivial
     have := (g2 x hx).2
-    refine chunkOK_plain h.dictionary c x.1 x.2 (by omega) ?_
+    refine chunkOK_plain hdict c x.1 x.2 (by omega) ?_
     rw [m3]
     exact wf_statsW (by omega) (fun x he => by have := m2 x he; omega)
+
+/-- Um row group não passa do arquivo. -/
+theorem chunksSize_le {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : ∀ x ∈ layoutOf (rawCols df.cols #[]) df.nrows o,
+    chunksSize ((rawCols df.cols #[]).zip x.2).toList ≤ fileSize df o := by
+  intro x hx
+  have : chunksSize ((rawCols df.cols #[]).zip x.2).toList ≤
+      groupsSize (rawCols df.cols #[]) (layoutOf (rawCols df.cols #[]) df.nrows o) := by
+    unfold groupsSize
+    exact le_sum_of_mem (List.mem_map_of_mem (f := fun x : (Nat × Nat) × Array ChunkOut =>
+      chunksSize ((rawCols df.cols #[]).zip x.2).toList) hx)
+  unfold fileSize; omega
+
+/-- Os limites que `readFooter_writeRaw` pede, para colunas de largura fixa com ou sem nulos, sem compressão. -/
+theorem footerFits_of_fixed {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hdict : o.dictionary = false)
+    (hcodec : o.codec = .uncompressed) (hvals : ∀ c ∈ rawList df.cols, ∃ w src, c.vals = .fixed w src)
+    (hncols : σ.length + 1 < 2 ^ 64) (hname : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (hfooter : footerSize df o < 2 ^ 32)
+    (hfile : fileSize df o < USize.size) :
+    FooterFits (rawCols df.cols #[]) df.nrows o := by
+  refine footerFits_of_usize hdict (fun x hx => ?_) hvals hncols hname hfooter hfile
+  have hle := chunksSize_le df o x hx
+  have hu := usize_le
+  obtain ⟨y, _, rfl⟩ := List.mem_map.1 hx
+  rw [chunksUsize_eq hdict hcodec (by rw [rawCols_eq]; simpa using hvals)]
+  dsimp only at hle; omega
+
+/-- Os limites que `readFooter_writeRaw` pede saem de `Writable`. -/
+theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : Writable df o) :
+    FooterFits (rawCols df.cols #[]) df.nrows o :=
+  footerFits_of_fixed h.dictionary h.codec (dense_vals _ h.cols) h.ncols h.nameSize h.footer h.file
 
 /-! ## Ida e volta -/
 
