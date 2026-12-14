@@ -1,6 +1,7 @@
 import Tabulean.Api.Verbs
 import Tabulean.Compute.GroupOp
 import Tabulean.Compute.IntFloat
+import Tabulean.Compute.Quantile
 import Tabulean.Proof.GroupOp
 
 /-! # Agregações e agrupamento em listas (especificação)
@@ -97,6 +98,21 @@ def stdPos : (t : DType) → [NumT t] → List (Option t.Val) → Option Float
   | .int64, _, vs => stdI64 vs
   | .int32, _, vs => stdI32 vs
   | _, _, vs => stdVals vs
+
+/-- Quantil dos valores não nulos, convertidos a `float64` (`Quant.quantL`). -/
+def quantVals {t : DType} [NumT t] (q : Float) (m : QuantileMethod) (vs : List (Option t.Val)) : Option Float :=
+  Quant.quantL q m ((nonNull vs).map NumT.toFloat)
+
+def quantF64 (q : Float) (m : QuantileMethod) (vs : List (Option Float)) : Option Float := quantVals (t := .float64) q m vs
+def quantI64 (q : Float) (m : QuantileMethod) (vs : List (Option Int64)) : Option Float := quantVals (t := .int64) q m vs
+def quantI32 (q : Float) (m : QuantileMethod) (vs : List (Option Int32)) : Option Float := quantVals (t := .int32) q m vs
+
+/-- Quantil: `quantVals`, com as instâncias da biblioteca nos tipos dela. -/
+def quantPos (q : Float) (m : QuantileMethod) : (t : DType) → [NumT t] → List (Option t.Val) → Option Float
+  | .float64, _, vs => quantF64 q m vs
+  | .int64, _, vs => quantI64 q m vs
+  | .int32, _, vs => quantI32 q m vs
+  | _, _, vs => quantVals q m vs
 
 /-- Média: soma em blocos / contagem para `float64`; para os demais, soma em `Float`. -/
 def meanPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → Option Float
@@ -595,6 +611,10 @@ inductive PerGroup {t : DType} : {u : DType} → (List (Option t.Val × Nat) →
   /-- `mean` (`sd = false`) ou `std`, com a soma em sequência. -/
   | moments (sd : Bool) {tf : t.Val → Float} (conv : ToF t tf) {f : List (Option t.Val × Nat) → Option (DType.Val .float64)}
       (h : ∀ vs, f vs = (cond sd stdL meanL) ((nonNull (vs.map (·.1))).map tf)) : PerGroup (u := .float64) f
+  /-- `median` e `quantile`. -/
+  | quant (q : Float) (m : QuantileMethod) {tf : t.Val → Float} (conv : ToF t tf)
+      {f : List (Option t.Val × Nat) → Option (DType.Val .float64)}
+      (h : ∀ vs, f vs = Quant.quantL q m ((nonNull (vs.map (·.1))).map tf)) : PerGroup (u := .float64) f
 
 def ToF.f64 : ToF .float64 (NumT.toFloat (t := .float64)) := ⟨fun _ c => c, fun _ c i => (Option.map_id' (x := c.get i)).symm⟩
 def ToF.ofKern {t : DType} {tf : t.Val → Float} (k : Kern1 (t := t) (u := .float64) (fun x => some (tf x))) : ToF t tf :=
@@ -624,6 +644,13 @@ def PerGroup.std : (t : DType) → [NumT t] → Option (PerGroup (t := t) (u := 
   | .float64, _ => some .stdF64
   | .int64, _ => some .stdI64
   | .int32, _ => some .stdI32
+  | _, _ => none
+
+def PerGroup.quantile (q : Float) (m : QuantileMethod) :
+    (t : DType) → [NumT t] → Option (PerGroup (t := t) (u := .float64) (fun vs => quantPos q m t (vs.map (·.1))))
+  | .float64, _ => some (.quant q m .f64 (fun _ => rfl))
+  | .int64, _ => some (.quant q m .i64 (fun _ => rfl))
+  | .int32, _ => some (.quant q m .i32 (fun _ => rfl))
   | _, _ => none
 
 /-- Agregação: reduz os valores de `e` num grupo. -/
@@ -660,6 +687,11 @@ def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 :=
 def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 :=
   { name := "std", e, f := fun vs => stdPos t (vs.map (·.1)), direct := Direct.std t,
     group := PerGroup.std t }
+/-- Quantil `q`, entre 0 e 1 (fora disso dá nulo; no polars é erro). Como lá, `NaN` é o maior valor. -/
+def quantile [NumT t] (e : Expr σ t) (q : Float) (interpolation : QuantileMethod := .nearest) : AggExpr σ .float64 :=
+  { name := "quantile", e, f := fun vs => quantPos q interpolation t (vs.map (·.1)), group := PerGroup.quantile q interpolation t }
+/-- Mediana: com um número par de valores, a média dos dois do meio. -/
+def median [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { e.quantile 0.5 .linear with name := "median" }
 def min [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t }
 def max [OrdT t] (e : Expr σ t) : AggExpr σ t := { name := "max", e, f := fun vs => maxVals (vs.map (·.1)), kern := Kern.max t }
 /-- Número de valores não nulos. -/

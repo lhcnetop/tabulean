@@ -8,7 +8,7 @@ import Tabulean.Api.AggWhole
 * só agregações do kernel (`sum`, `min`, `max`, `mean` de `float64`, `count`, `null_count`, `len`):
   kernel paralelo `groupAgg`, pela coluna-chave, se for uma só e de largura fixa, ou pelo número de
   grupo de cada linha (`Cols.gidCol`), se forem várias ou texto;
-  `first`, `last`, `n_unique`, `mean` de inteiros e `std` saem pelo mesmo caminho, cada uma com seu
+  `first`, `last`, `n_unique`, `mean` de inteiros, `std`, `median` e `quantile` saem pelo mesmo caminho, cada uma com seu
   cálculo por grupo (`Api/AggGroup.lean`);
 * se houver alguma outra (`min` e `max` de texto, por exemplo): grupos por `Std.HashMap`, em série.
 
