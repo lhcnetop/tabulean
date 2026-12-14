@@ -96,3 +96,4 @@ import Tabulean.Proof.ParquetAssemble
 import Tabulean.Proof.ParquetGroupsCol
 import Tabulean.Proof.ParquetGroupsRows
 import Tabulean.Proof.ParquetConcat
+import Tabulean.Proof.ConcGraph
