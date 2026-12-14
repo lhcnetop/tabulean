@@ -155,6 +155,42 @@ def texto : IO Bool := do
     "FILTER col(\"s\").str.contains[\"a\"]()")) && ok
   return ok
 
+def dc : DataFrame S :=
+  { nrows := 10, small := by frame_small,
+    cols := .cons "s" (colOf .utf8 [some "  ab  ", some "\u0009ação\u000a", some "\u00a0x\u3000", some "", none, some "aaa", some "abcabc", some "ÉaÉ", some "xxaxbxx", some "\u200b \u0085"]) .nil }
+
+/-- `.str` que recorta as pontas, contra o polars. O conjunto de espaços em branco foi conferido nos 1 112 064 caracteres. -/
+def recortes : IO Bool := do
+  let mut ok := true
+  let c := (col "s" : Expr S .utf8).str
+  let casos : List (String × Expr S .utf8 × List String) := [
+    ("stripChars", c.stripChars, ["ab", "ação", "x", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b"]),
+    ("stripChars ''", c.stripChars "", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripChars 'ab'", c.stripChars "ab", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "", "cabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripChars 'É x'", c.stripChars "É x", ["ab", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "a", "axb", "\u200b \u0085"]),
+    ("stripCharsStart", c.stripCharsStart, ["ab  ", "ação\u000a", "x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripCharsStart 'xÉ'", c.stripCharsStart "xÉ", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "aÉ", "axbxx", "\u200b \u0085"]),
+    ("stripCharsEnd", c.stripCharsEnd, ["  ab", "\u0009ação", "\u00a0x", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b"]),
+    ("stripCharsEnd 'xÉ'", c.stripCharsEnd "xÉ", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "Éa", "xxaxb", "\u200b \u0085"]),
+    ("stripPrefix 'a'", c.stripPrefix "a", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aa", "bcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripPrefix ''", c.stripPrefix "", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripPrefix 'Éa'", c.stripPrefix "Éa", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "É", "xxaxbxx", "\u200b \u0085"]),
+    ("stripSuffix 'bc'", c.stripSuffix "bc", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abca", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("stripSuffix 'aÉ'", c.stripSuffix "aÉ", ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "É", "xxaxbxx", "\u200b \u0085"]),
+    ("head 0", c.head 0, ["", "", "", "", "null", "", "", "", "", ""]),
+    ("head 2", c.head 2, ["  ", "\u0009a", "\u00a0x", "", "null", "aa", "ab", "Éa", "xx", "\u200b "]),
+    ("head (-2)", c.head (-2), ["  ab", "\u0009açã", "\u00a0", "", "null", "a", "abca", "É", "xxaxb", "\u200b"]),
+    ("head 9", c.head 9, ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("head (-9)", c.head (-9), ["", "", "", "", "null", "", "", "", "", ""]),
+    ("tail 0", c.tail 0, ["", "", "", "", "null", "", "", "", "", ""]),
+    ("tail 2", c.tail 2, ["  ", "o\u000a", "x\u3000", "", "null", "aa", "bc", "aÉ", "xx", " \u0085"]),
+    ("tail (-2)", c.tail (-2), ["ab  ", "ção\u000a", "\u3000", "", "null", "a", "cabc", "É", "axbxx", "\u0085"]),
+    ("tail 9", c.tail 9, ["  ab  ", "\u0009ação\u000a", "\u00a0x\u3000", "", "null", "aaa", "abcabc", "ÉaÉ", "xxaxbxx", "\u200b \u0085"]),
+    ("tail (-9)", c.tail (-9), ["", "", "", "", "null", "", "", "", "", ""])]
+  for (nome, e, esperado) in casos do
+    ok := (← checkCol s!"str.{nome}" (dc.select sel![x := e]) esperado) && ok
+  return ok
+
 /-! ## Data -/
 
 abbrev T : Schema := [("t", .timestamp)]
@@ -214,6 +250,18 @@ def datas : IO Bool := do
     ["4", "3", "2", "2", "3", "2", "2", "null", "1", "7"]) && ok
   ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
     ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.minute" (dt.select sel![x := (col "t").dt.minute])
+    ["0", "59", "59", "0", "59", "0", "59", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.second" (dt.select sel![x := (col "t").dt.second])
+    ["0", "59", "59", "0", "59", "0", "59", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.millisecond" (dt.select sel![x := (col "t").dt.millisecond])
+    ["0", "999", "999", "0", "999", "0", "999", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.microsecond" (dt.select sel![x := (col "t").dt.microsecond])
+    ["0", "999999", "999999", "0", "999999", "0", "999999", "null", "0", "0"]) && ok
+  ok := (← checkCol "dt.quarter" (dt.select sel![x := (col "t").dt.quarter])
+    ["1", "4", "4", "1", "1", "4", "4", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.ordinal_day" (dt.select sel![x := (col "t").dt.ordinalDay])
+    ["1", "365", "364", "60", "59", "366", "366", "null", "1", "1"]) && ok
   ok := (← check "datetime" ((Timestamp.datetime 2024 2 29 23 59 59 999999).micros.toInt == 1709251199999999 &&
     (Timestamp.datetime (-44) 3 15).micros.toInt == -63549360000000000)) && ok
   ok := (← check "datetime em execução" ([(2024, 2, 29), (2023, 2, 29), (1900, 2, 29), (2000, 2, 29), (2023, 13, 1), (2023, 4, 31)].map
@@ -693,6 +741,36 @@ def fg : DataFrame FD :=
       (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4, some 5, some 6]) .nil))) }
 def fh : DataFrame FQ := (fg.rename "a" "k").rename "b" "c"
 
+/-- `semiJoin` e `antiJoin`, com e sem `nullsEqual`, pela coluna `v` das linhas que ficam. -/
+def semiNulos : IO Bool := do
+  let mut ok := true
+  let vs := fun (d : DataFrame FE) => d.toRows.map fun r => (r.2.2.1.map (·.toInt)).getD (-1)
+  let casos : List (String × List Int × List Int) := [
+    ("semi fg ’a’ False", vs (fe.semiJoin fg "a"), [10, 20, 30, 50]),
+    ("semi fg ’b’ False", vs (fe.semiJoin fg "b"), [10, 20, 30, 40]),
+    ("semi fg [’a’,’b’] False", vs (fe.semiJoin fg ["a", "b"]), [20, 30]),
+    ("semi fh leftRight False", vs (fe.semiJoin fh (leftRight ["a", "b"] ["k", "c"])), [20, 30]),
+    ("semi sem nulos [’a’,’b’] False", vs (fe.semiJoin (fg.dropNulls) ["a", "b"]), [20, 30]),
+    ("semi fg ’a’ True", vs (fe.semiJoin fg "a" (nullsEqual := true)), [10, 20, 30, 40, 50]),
+    ("semi fg ’b’ True", vs (fe.semiJoin fg "b" (nullsEqual := true)), [10, 20, 30, 40, 50]),
+    ("semi fg [’a’,’b’] True", vs (fe.semiJoin fg ["a", "b"] (nullsEqual := true)), [20, 30, 40, 50]),
+    ("semi fh leftRight True", vs (fe.semiJoin fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true)), [20, 30, 40, 50]),
+    ("semi sem nulos [’a’,’b’] True", vs (fe.semiJoin (fg.dropNulls) ["a", "b"] (nullsEqual := true)), [20, 30]),
+    ("anti fg ’a’ False", vs (fe.antiJoin fg "a"), [40]),
+    ("anti fg ’b’ False", vs (fe.antiJoin fg "b"), [50]),
+    ("anti fg [’a’,’b’] False", vs (fe.antiJoin fg ["a", "b"]), [10, 40, 50]),
+    ("anti fh leftRight False", vs (fe.antiJoin fh (leftRight ["a", "b"] ["k", "c"])), [10, 40, 50]),
+    ("anti sem nulos [’a’,’b’] False", vs (fe.antiJoin (fg.dropNulls) ["a", "b"]), [10, 40, 50]),
+    ("anti fg ’a’ True", vs (fe.antiJoin fg "a" (nullsEqual := true)), []),
+    ("anti fg ’b’ True", vs (fe.antiJoin fg "b" (nullsEqual := true)), []),
+    ("anti fg [’a’,’b’] True", vs (fe.antiJoin fg ["a", "b"] (nullsEqual := true)), [10]),
+    ("anti fh leftRight True", vs (fe.antiJoin fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true)), [10]),
+    ("anti sem nulos [’a’,’b’] True", vs (fe.antiJoin (fg.dropNulls) ["a", "b"] (nullsEqual := true)), [10, 40, 50])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
+
 /-- Confere os nomes das colunas e as linhas. -/
 def confereJoin {σ : Schema} (nome : String) (df : DataFrame σ) (nomes : List String) (linhas : List (List String)) : IO Bool :=
   check s!"joinWith {nome}" (σ.map (·.1) == nomes && rows df == linhas)
@@ -853,8 +931,10 @@ def juncoesOpcoes : IO Bool := do
   return ok
 
 #print axioms DataFrame.toRows_joinWith
-#print axioms DataFrame.toRows_unpivot
+#print axioms DataFrame.toRows_semiJoinNulls
+#print axioms DataFrame.toRows_antiJoinNulls
 #print axioms DataFrame.toRows_fullJoin
+#print axioms DataFrame.toRows_unpivot
 #print axioms DataFrame.toRows_crossJoin
 #print axioms DataFrame.nrows_crossJoin
 #print axioms DataFrame.toRows_joinOn
@@ -945,10 +1025,13 @@ def blocos : IO Bool := do
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
 #print axioms Timestamp.days_hour_datetime
+#print axioms StrExpr.stripList_spec
+#print axioms StrExpr.eval_stripChars
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
+  ok := (← recortes) && ok
   ok := (← datas) && ok
   ok := (← variasChaves) && ok
   ok := (← janelas) && ok
@@ -956,8 +1039,9 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← contratos) && ok
   ok := (← blocos) && ok
   ok := (← juncoesNovas) && ok
-  ok := (← juncoesOpcoes) && ok
   ok := (← despivota) && ok
+  ok := (← juncoesOpcoes) && ok
+  ok := (← semiNulos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")

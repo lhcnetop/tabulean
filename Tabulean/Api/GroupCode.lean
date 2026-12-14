@@ -58,21 +58,70 @@ theorem allRows_spec {n : Nat} (p : Fin n → Bool) (T : Nat) (h : allRows p T =
 namespace StrBuf
 variable {n : Nat}
 
-/-- `b[p + k, p + len) = b[q + k, q + len)`? -/
-def eqBytes (b : ByteArray) (p q len k : Nat) : Bool :=
-  if k < len then (if Utf8.byteAt b (p + k) == Utf8.byteAt b (q + k) then eqBytes b p q len (k + 1) else false) else true
-termination_by len - k
+/-- As palavras de 8 bytes inteiras de `b[p, pe)` e `b[q, qe)` são iguais? -/
+def eqWords (b : ByteArray) (p pe q qe : USize) (hp : pe.toNat ≤ b.size) (hq : qe.toNat ≤ b.size) : Nat → Bool
+  | 0 => false
+  | k + 1 =>
+    if h : p.toNat + 8 ≤ pe.toNat ∧ q.toNat + 8 ≤ qe.toNat then
+      b.ugetUInt64LE p (by omega) == b.ugetUInt64LE q (by omega) && eqWords b (p + 8) pe (q + 8) qe hp hq k
+    else true
 
-theorem eqBytes_spec (b : ByteArray) (p q len k : Nat) (h : eqBytes b p q len k = true) (i : Nat) (h1 : k ≤ i) (h2 : i < len) :
-    Utf8.byteAt b (p + i) = Utf8.byteAt b (q + i) := by
-  induction k using eqBytes.induct (b := b) (p := p) (q := q) (len := len) with
-  | case1 k hk he ih =>
-    rw [eqBytes, if_pos hk, if_pos he] at h
-    by_cases e : k = i
-    · subst e; exact beq_iff_eq.mp he
-    · exact ih h (by omega)
-  | case2 k hk he => rw [eqBytes, if_pos hk, if_neg he] at h; cases h
-  | case3 k hk => omega
+theorem eqWords_spec (b : ByteArray) (pe qe : USize) (hp : pe.toNat ≤ b.size) (hq : qe.toNat ≤ b.size) (k : Nat) :
+    ∀ (p q : USize), pe.toNat - p.toNat = qe.toNat - q.toNat → eqWords b p pe q qe hp hq k = true → ∀ i, p.toNat + i / 8 * 8 + 8 ≤ pe.toNat →
+      Utf8.byteAt b (p.toNat + i) = Utf8.byteAt b (q.toNat + i) := by
+  induction k with
+  | zero => intro _ _ _ h; cases h
+  | succ k ih =>
+    intro p q he h i hi
+    unfold eqWords at h
+    rw [dite_eq_left (by omega), Bool.and_eq_true] at h
+    have e8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+    have hp8 : (p + 8).toNat = p.toNat + 8 := by
+      have := pe.toNat_lt_size; rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+    have hq8 : (q + 8).toNat = q.toNat + 8 := by
+      have := qe.toNat_lt_size; rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+    by_cases h8 : i < 8
+    · have := Utf8.bytes_of_word (by omega) (by omega) (beq_iff_eq.mp h.1) i h8
+      unfold Utf8.byteAt
+      rw [dif_pos (by omega), dif_pos (by omega)]; exact this
+    · have := ih (p + 8) (q + 8) (by omega) h.2 (i - 8) (by omega)
+      rwa [hp8, hq8, show p.toNat + 8 + (i - 8) = p.toNat + i by omega, show q.toNat + 8 + (i - 8) = q.toNat + i by omega] at this
+
+/-- `b[p, pe) = b[q, qe)`, para trechos do mesmo tamanho? De 8 em 8 bytes; a última palavra pode repetir bytes da
+anterior. -/
+def eqBytes (b : ByteArray) (p pe q qe : USize) (hp : pe.toNat ≤ b.size) (hq : qe.toNat ≤ b.size) : Bool :=
+  if h : 8 ≤ pe.toNat - p.toNat ∧ 8 ≤ qe.toNat - q.toNat then
+    have e8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+    have hp8 : (pe - 8).toNat = pe.toNat - 8 := by rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr (by omega)), e8]
+    have hq8 : (qe - 8).toNat = qe.toNat - 8 := by rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr (by omega)), e8]
+    b.ugetUInt64LE (pe - 8) (by omega) == b.ugetUInt64LE (qe - 8) (by omega) && eqWords b p pe q qe hp hq (pe.toNat - p.toNat)
+  else Utf8.cmpU b b p pe q qe hp hq == .eq
+
+theorem eqBytes_spec (b : ByteArray) (p pe q qe : USize) (hp hq) (he : pe.toNat - p.toNat = qe.toNat - q.toNat) (hpe : p.toNat ≤ pe.toNat)
+    (hqe : q.toNat ≤ qe.toNat) (h : eqBytes b p pe q qe hp hq = true) (i : Nat) (hi : i < pe.toNat - p.toNat) :
+    Utf8.byteAt b (p.toNat + i) = Utf8.byteAt b (q.toNat + i) := by
+  unfold eqBytes at h
+  split at h
+  · rename_i h8
+    have e8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+    have hp8 : (pe - 8).toNat = pe.toNat - 8 := by rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr (by omega)), e8]
+    have hq8 : (qe - 8).toNat = qe.toNat - 8 := by rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr (by omega)), e8]
+    simp only [Bool.and_eq_true] at h
+    by_cases hw : p.toNat + i / 8 * 8 + 8 ≤ pe.toNat
+    · exact eqWords_spec b pe qe hp hq _ p q he h.2 i hw
+    · have := Utf8.bytes_of_word (by omega) (by omega) (beq_iff_eq.mp h.1) (i - (pe.toNat - p.toNat - 8)) (by omega)
+      unfold Utf8.byteAt
+      rw [dif_pos (by omega), dif_pos (by omega)]
+      simpa only [hp8, hq8, show pe.toNat - 8 + (i - (pe.toNat - p.toNat - 8)) = p.toNat + i by omega,
+        show qe.toNat - 8 + (i - (pe.toNat - p.toNat - 8)) = q.toNat + i by omega] using this
+  · rw [Utf8.cmpU_eq, Utf8.cmpGo_eq] at h
+    have e : b.extract p.toNat pe.toNat = b.extract q.toNat qe.toNat := Std.LawfulEqCmp.eq_of_compare (beq_iff_eq.mp h)
+    have h1 : i < (b.extract p.toNat pe.toNat).size := by rw [ByteArray.size_extract]; omega
+    have h2 : i < (b.extract q.toNat qe.toNat).size := by rw [ByteArray.size_extract]; omega
+    have : (b.extract p.toNat pe.toNat)[i] = (b.extract q.toNat qe.toNat)[i] := by congr 1
+    simp only [ByteArray.getElem_extract] at this
+    unfold Utf8.byteAt
+    rw [dif_pos (by omega), dif_pos (by omega)]; exact this
 
 /-- Bytes da linha `i`. -/
 def slice (s : StrBuf n) (i : Fin n) : ByteArray := s.data.extract (s.start i) (s.stop i)
@@ -83,21 +132,34 @@ def slice (s : StrBuf n) (i : Fin n) : ByteArray := s.data.extract (s.start i) (
   let a' := s.stop i
   let b := s.start j
   let b' := s.stop j
-  a' ≤ s.data.size && b' ≤ s.data.size && a' - a == b' - b && eqBytes s.data a b (a' - a) 0
+  if h : (a ≤ a' ∧ a' ≤ s.data.size) ∧ b ≤ b' ∧ b' ≤ s.data.size then
+    a' - a == b' - b && eqBytes s.data (USize.ofNat a) (USize.ofNat a') (USize.ofNat b) (USize.ofNat b')
+      (by rw [toNat_ofNat_lt (Nat.lt_of_lt_of_le (s.stop_lt i) USize.le_size)]; exact h.1.2)
+      (by rw [toNat_ofNat_lt (Nat.lt_of_lt_of_le (s.stop_lt j) USize.le_size)]; exact h.2.2)
+  else false
 
 theorem sameBytes_spec (s : StrBuf n) (i j : Fin n) (h : s.sameBytes i j = true) : s.slice i = s.slice j := by
   unfold sameBytes at h
-  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
-  apply ByteArray.ext_getElem
-  · simp only [slice, ByteArray.size_extract]; omega
-  · intro k hk hk'
-    simp only [slice, ByteArray.size_extract] at hk hk'
-    have := eqBytes_spec _ _ _ _ _ h4 k (Nat.zero_le _) (by omega)
-    unfold Utf8.byteAt at this
-    rw [dif_pos (by omega), dif_pos (by omega)] at this
-    simp only [slice, ByteArray.getElem_extract]
-    exact this
+  simp only at h
+  split at h
+  · rename_i hb
+    rw [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨h3, h4⟩ := h
+    have e1 := toNat_ofNat_lt (Nat.lt_of_lt_of_le (s.start_lt i) USize.le_size)
+    have e2 := toNat_ofNat_lt (Nat.lt_of_lt_of_le (s.stop_lt i) USize.le_size)
+    have e3 := toNat_ofNat_lt (Nat.lt_of_lt_of_le (s.start_lt j) USize.le_size)
+    have e4 := toNat_ofNat_lt (Nat.lt_of_lt_of_le (s.stop_lt j) USize.le_size)
+    apply ByteArray.ext_getElem
+    · simp only [slice, ByteArray.size_extract]; omega
+    · intro k hk hk'
+      simp only [slice, ByteArray.size_extract] at hk hk'
+      have := eqBytes_spec _ _ _ _ _ _ _ (by omega) (by omega) (by omega) h4 k (by omega)
+      rw [e1, e3] at this
+      unfold Utf8.byteAt at this
+      rw [dif_pos (by omega), dif_pos (by omega)] at this
+      simp only [slice, ByteArray.getElem_extract]
+      exact this
+  · cases h
 
 /-- Bytes iguais e UTF-8 válido: o mesmo texto. -/
 theorem load_eq_of (s : StrBuf n) (hb : s.boxed.isNone = true) (i j : Fin n) (h : s.slice i = s.slice j)
