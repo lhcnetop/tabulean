@@ -190,6 +190,37 @@ def testaJoinCom (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR 
       tudoIgual (l.joinWithT r ["k", "s"] .left "_right" false none 5).toRows (l.joinT r ["k", "s"] .left 5).toRows &&
       tudoIgual (l.joinWithT r "k" .full "_right" false none 5).toRows (l.fullJoinT r "k" 5).toRows)
 
+/-- Join com no máximo um par por linha (`Api/JoinOne.lean`) contra a definição. À direita, as chaves `ini, ini + 1, …`;
+à esquerda, também chaves sem par. Com `tarde`, a última chave da direita é repetida e só aparece à esquerda depois
+da linha `tarde`: a busca tem de desistir no meio. -/
+def testaJoinUm (p : IO.Ref Placar) (t : DType) (nl nr ini : Nat) (nulosL nulosR : Bool) (tarde : Option Nat) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let chaveL := fun (i : Fin nl) =>
+      if nulosL && mistura i.val 5 3 == 0 then none
+      else some (valor t (ini + match tarde with
+        | none => mistura i.val (nr + 1) 11
+        | some x => if i.val < x then mistura i.val (nr - 2) 11 else nr - 2))
+    let chaveR := fun (i : Fin nr) =>
+      if nulosR && i.val % 4 == 1 then none else some (valor t (ini + if tarde.isSome && i.val + 1 == nr then nr - 2 else i.val))
+    let l : DataFrame (Esq t) := ⟨nl, .cons "k" (Column.ofFn nl chaveL h.1) (.cons "v" (coluna .int64 nl nl 1 false h.1)
+      (.cons "s" (coluna .utf8 nl 9 2 true h.1) .nil)), h.1⟩
+    let r : DataFrame [("i", .int32), ("k", t), ("w", .bool), ("f", .float64), ("g", .float32), ("d", .timestamp), ("v", .int64), ("s", .utf8), ("z", .utf8)] :=
+      ⟨nr, .cons "i" (coluna .int32 nr 20 5 false h.2) (.cons "k" (Column.ofFn nr chaveR h.2) (.cons "w" (coluna .bool nr 2 7 true h.2)
+        (.cons "f" (coluna .float64 nr 9 1 true h.2) (.cons "g" (coluna .float32 nr 9 2 false h.2) (.cons "d" (coluna .timestamp nr 9 3 true h.2)
+        (.cons "v" (coluna .int64 nr 9 4 false h.2) (.cons "s" (coluna .utf8 nr 6 8 true h.2) (.cons "z" (coluna .utf8 nr 6 8 false h.2) .nil)))))))), h.2⟩
+    let nome := s!"{nomeTipo t} {nl}x{nr} ini={ini} nulos={nulosL},{nulosR} tarde={tarde}"
+    for how in [JoinHow.inner, .left] do
+      let ref := l.joinList r "k" how
+      for T in [1, 3, 16] do
+        confere p s!"join um {if how == .inner then "inner" else "left"} T={T} {nome}" (tudoIgual (l.joinT r "k" how T).toRows ref)
+      confere p s!"join um [k] {nome}" (tudoIgual (l.joinT r ["k"] how 5).toRows ref)
+    -- a busca dá resultado quando deve, e desiste quando há dois pares
+    let J : JoinOn (Esq t) _ "k" := inferInstanceAs (JoinOn (Esq t) [("i", .int32), ("k", t), ("w", .bool), ("f", .float64), ("g", .float32), ("d", .timestamp), ("v", .int64), ("s", .utf8), ("z", .utf8)] "k")
+    if t != .bool && ini ≥ 8 then
+      for T in [1, 5] do
+        let um := (J.one? l.cols r.cols h.1 h.2 false T).isSome
+        confere p s!"busca um T={T} {nome}" (um == (tarde.isNone || nl ≤ tarde.getD 0))
+
 /-! ## unique e value_counts -/
 
 /-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
@@ -1064,6 +1095,12 @@ def testes : IO UInt32 := do
     testaJoin p t 70000 12 40 true false
     testaJoinVarias p t 70000 12 4 true false
     testaJoinCom p t 70000 12 40 true true
+    for ini in [0, 8] do
+      for (nl, nr) in [(0, 0), (0, 3), (5, 0), (1, 1), (8, 2), (100, 25), (2000, 7), (65536, 9), (70000, 12)] do
+        testaJoinUm p t nl nr ini true true none
+        testaJoinUm p t nl nr ini false false none
+      testaJoinUm p t 3000 9 ini false false (some 2000)
+      testaJoinUm p t 70000 9 ini true false (some 66000)
   let s ← p.get
   IO.println s!"casos={s.casos} falhas={s.falhas}"
   return if s.falhas == 0 then 0 else 1
