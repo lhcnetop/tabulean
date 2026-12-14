@@ -482,6 +482,63 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
   return ok
 
+/-! ## Join por várias chaves
+
+Pares conferidos com o polars 2.2.0 (`maintain_order="left_right"`): `NaN` casa com `NaN`, `-0.0` com `0.0`, e
+uma linha com nulo em alguma chave não casa. -/
+
+abbrev JE : Schema := [("a", .int64), ("b", .utf8), ("f", .float64), ("v", .int64)]
+abbrev JD : Schema := [("a", .int64), ("b", .utf8), ("f", .float64), ("w", .int64)]
+
+def je : DataFrame JE :=
+  let nan : Float := 0.0 / 0.0
+  { nrows := 6, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 1, some 1, some 2, none, some 3, some 2])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "x", none, some "x"])
+      (.cons "f" (colOf .float64 [some 0.0, some nan, some (-0.0), some 1.0, some 2.0, some nan])
+      (.cons "v" (colOf .int64 [some 10, some 20, some 30, some 40, some 50, some 60]) .nil))) }
+def jd : DataFrame JD :=
+  let nan : Float := 0.0 / 0.0
+  { nrows := 7, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 2, some 1, none, some 2, some 1, some 3, some 1])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "x", some "x", none, some "y"])
+      (.cons "f" (colOf .float64 [some 0.0, some nan, some 1.0, some nan, some (-0.0), some 2.0, some 0.0])
+      (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4, some 5, some 6, some 7]) .nil))) }
+
+-- o schema sai sem as chaves da direita, e com sufixo no que sobra repetido
+example : DataFrame [("a", .int64), ("b", .utf8), ("f", .float64), ("v", .int64), ("f_right", .float64), ("w", .int64)] :=
+  je.join jd ["a", "b"]
+
+-- coluna que não existe, tipos diferentes, chave repetida e lista vazia não compilam (no polars, são erros)
+#guard_msgs (drop error) in
+example := je.join jd ["a", "zz"]
+#guard_msgs (drop error) in
+example := je.join (jd.withColumns sel![b := col "a"]) ["a", "b"]
+#guard_msgs (drop error) in
+example := je.semiJoin jd ["a", "a"] |>.join jd ["a", "a"]
+#guard_msgs (drop error) in
+example := je.semiJoin jd ([] : List String)
+
+def variasChaves : IO Bool := do
+  let mut ok := true
+  let vw {σ : Schema} (df : DataFrame σ) [HasIdx σ "v" .int64] [HasIdx σ "w" .int64] : List (List String) :=
+    rows (df.select sel![col "v", col "w"])
+  let par (v w : Nat) : List String := [toString v, if w == 0 then "null" else toString w]
+  let ab := [par 10 5, par 20 2, par 20 7, par 30 1, par 30 4]
+  let ab6 := [par 60 1, par 60 4]
+  ok := (← check "join a, b" (vw (je.join jd ["a", "b"]) == ab ++ ab6)) && ok
+  ok := (← check "join b, a" (vw (je.join jd ["b", "a"]) == ab ++ ab6)) && ok
+  ok := (← check "left join a, b" (vw (je.join jd ["a", "b"] (how := .left)) == ab ++ [par 40 0, par 50 0] ++ ab6)) && ok
+  ok := (← check "join a, f" (vw (je.join jd ["a", "f"]) == [par 10 5, par 10 7, par 20 2, par 30 1, par 50 6, par 60 4])) && ok
+  ok := (← check "left join a, b, f" (vw (je.join jd ["a", "b", "f"] (how := .left)) ==
+    [par 10 5, par 20 2, par 30 1, par 40 0, par 50 0, par 60 4])) && ok
+  ok := (← check "join [a] = join a" (vw (je.join jd ["a"]) == vw (je.join jd "a"))) && ok
+  let v (df : DataFrame JE) := rows (df.select sel![col "v"])
+  ok := (← check "semi a, b" (v (je.semiJoin jd ["a", "b"]) == [["10"], ["20"], ["30"], ["60"]])) && ok
+  ok := (← check "anti a, b" (v (je.antiJoin jd ["a", "b"]) == [["40"], ["50"]])) && ok
+  ok := (← check "semi a, f" (v (je.semiJoin jd ["a", "f"]) == [["10"], ["20"], ["30"], ["50"], ["60"]])) && ok
+  return ok
+
 /-! ## Contratos -/
 
 abbrev Zonas : Schema := [("id", .int64), ("nome", .utf8)]
@@ -531,6 +588,148 @@ def contratos : IO Bool := do
   ok := (← check "join seguro" (j.1.nrows == 3)) && ok
   return ok
 
+/-! ## `left_on`/`right_on`, `full` e `cross`, conferidos com o polars 2.2.0 -/
+
+abbrev FE : Schema := [("a", .int64), ("b", .utf8), ("v", .int64)]
+abbrev FD : Schema := [("a", .int64), ("b", .utf8), ("v", .int64), ("w", .int64)]
+abbrev FQ : Schema := [("k", .int64), ("c", .utf8), ("v", .int64), ("w", .int64)]
+
+def fe : DataFrame FE :=
+  { nrows := 5, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 1, some 1, some 2, none, some 3])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "x", none])
+      (.cons "v" (colOf .int64 [some 10, some 20, some 30, some 40, some 50]) .nil)) }
+def fd : DataFrame FD :=
+  { nrows := 4, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 2, some 1, none, some 4])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "z"])
+      (.cons "v" (colOf .int64 [some 7, some 8, some 9, some 11])
+      (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4]) .nil))) }
+def fq : DataFrame FQ := (fd.rename "a" "k").rename "b" "c"
+
+-- inner e left: sai a chave da direita. full: ficam as duas. cross: todas as colunas
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("c", .utf8), ("v_right", .int64), ("w", .int64)] :=
+  fe.join fq (leftRight (leftOn := "a") (rightOn := "k"))
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("v_right", .int64), ("w", .int64)] :=
+  fe.join fq (leftRight ["a", "b"] ["k", "c"]) (how := .left)
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("k", .int64), ("c", .utf8), ("v_right", .int64), ("w", .int64)] :=
+  fe.fullJoin fq (leftRight "a" "k")
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("a_right", .int64), ("b_right", .utf8), ("v_right", .int64),
+  ("w", .int64)] := fe.fullJoin fd "a"
+example : DataFrame [("a", .int64), ("b", .utf8), ("v", .int64), ("a_right", .int64), ("b_right", .utf8), ("v_right", .int64),
+  ("w", .int64)] := fe.crossJoin fd
+
+-- listas de tamanhos diferentes, tipos trocados e nome que se repete mesmo com o sufixo não compilam
+#guard_msgs (drop error) in
+example := fe.join fq (leftRight ["a", "b"] ["k"])
+#guard_msgs (drop error) in
+example := fe.join fq (leftRight ["a", "b"] ["c", "k"])
+#guard_msgs (drop error) in
+example := (fe.rename "b" "a_right").fullJoin fd "a"
+#guard_msgs (drop error) in
+example := (fe.rename "b" "a_right").crossJoin fd
+
+def juncoesNovas : IO Bool := do
+  let mut ok := true
+  let n := "null"
+  ok := (← check "inner left_on/right_on" (rows (fe.join fq (leftRight "a" "k")) ==
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"]])) && ok
+  ok := (← check "left com duas chaves de nomes diferentes" (rows (fe.join fq (leftRight ["a", "b"] ["k", "c"]) (how := .left)) ==
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], [n, "x", "40", n, n], ["3", n, "50", n, n]])) && ok
+  ok := (← check "semi left_on/right_on" (rows (fe.semiJoin fq (leftRight "a" "k")) ==
+    [["1", "x", "10"], ["1", "y", "20"], ["2", "x", "30"]])) && ok
+  ok := (← check "anti left_on/right_on" (rows (fe.antiJoin fq (leftRight "a" "k")) == [[n, "x", "40"], ["3", n, "50"]])) && ok
+  let fim := [[n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"]]
+  let full := [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"],
+    [n, "x", "40", n, n, n, n], ["3", n, "50", n, n, n, n]] ++ fim
+  ok := (← check "full" (rows (fe.fullJoin fd "a") == full)) && ok
+  ok := (← check "full left_on/right_on" (rows (fe.fullJoin fq (leftRight "a" "k")) == full)) && ok
+  ok := (← check "full com duas chaves" (rows (fe.fullJoin fd ["a", "b"]) ==
+    [["1", "x", "10", n, n, n, n], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"],
+     [n, "x", "40", n, n, n, n], ["3", n, "50", n, n, n, n]] ++ fim)) && ok
+  ok := (← check "cross" (rows ((fe.head 2).crossJoin (fd.head 2)) ==
+    [["1", "x", "10", "2", "x", "7", "1"], ["1", "x", "10", "1", "y", "8", "2"],
+     ["1", "y", "20", "2", "x", "7", "1"], ["1", "y", "20", "1", "y", "8", "2"]])) && ok
+  ok := (← check "cross e full com vazio" ((fe.crossJoin (fd.head 0)).nrows == 0 && ((fe.head 0).crossJoin fd).nrows == 0 &&
+    (fe.fullJoin (fd.head 0) "a").nrows == 5 && ((fe.head 0).fullJoin fd "a").nrows == 4)) && ok
+  return ok
+
+#print axioms DataFrame.toRows_fullJoin
+#print axioms DataFrame.toRows_crossJoin
+#print axioms DataFrame.nrows_crossJoin
+#print axioms DataFrame.toRows_joinOn
+#print axioms DataFrame.toRows_semiJoinOn
+#print axioms DataFrame.toRows_antiJoinOn
+#print axioms DataFrame.nrows_joinOn_left
+
+/-! ## Pular row groups -/
+
+abbrev G : Schema := [("i", .int64), ("f", .float64), ("s", .utf8), ("d", .timestamp), ("n", .int64)]
+
+/-- 6 row groups de 8 linhas; `n` é toda nula no bloco 2, e o bloco 4 tem um `NaN` em `f`. -/
+def dg : DataFrame G :=
+  let n := 48
+  have h : n * 8 < USize.size := by frame_small
+  { nrows := n, small := h, cols :=
+      .cons "i" (.ofFn n (fun k => some (Int64.ofNat k)) h)
+      (.cons "f" (.ofFn n (fun k => some (if k.val == 35 then 0.0 / 0.0 else k.val.toFloat / 2)) h)
+      (.cons "s" (.ofFn n (fun k => some s!"t{10 + k.val}") h)
+      (.cons "d" (.ofFn n (fun k => some ⟨Int64.ofNat (k.val * 86400000000)⟩) h)
+      (.cons "n" (.ofFn n (fun k => if k.val / 8 == 2 then none else some 1) h) .nil)))) }
+
+/-- O plano dá as linhas de ler tudo, inclusive com os blocos `fora` destruídos no arquivo, e o filtro
+aceita exatamente os outros blocos. -/
+def pula (nome : String) (bs : ByteArray) (e : Expr G .bool) (fora : List Nat) : IO Bool := do
+  let fm ← IO.ofExcept (Parquet.readFooter bs)
+  let lidos := fm.rowGroups.toList.map fun rg => e.mayPass (Parquet.groupStats G fm rg)
+  let mut ruim := bs
+  for k in fora do
+    for cm in fm.rowGroups[k]!.2 do
+      let ini := min cm.dataPageOffset (cm.dictPageOffset.getD cm.dataPageOffset)
+      for i in [ini : ini + cm.totalCompressed] do
+        ruim := ruim.set! i 0xff
+  let p := (scanParquet G "x").filter e |>.select sel![col "i", col "n"]
+  let um (r : Except String (DataFrame [("i", .int64), ("n", .int64)])) := r.toOption.map rows
+  let tudo := um (ScanPlan.runWith (fun _ => .ok bs) p)
+  let ok1 ← check s!"pula {nome}: blocos" (lidos == (List.range 6).map fun k => !fora.contains k)
+  let ok2 ← check s!"pula {nome}: linhas" (tudo.isSome && um (ScanPlan.exec (fun _ => .ok ruim) p) == tudo)
+  let p' := (scanParquet G "x" (useStatistics := false)).filter e |>.select sel![col "i", col "n"]
+  let ok3 ← check s!"pula {nome}: sem estatísticas, lê todos"
+    (um (ScanPlan.exec (fun _ => .ok bs) p') == tudo && (um (ScanPlan.exec (fun _ => .ok ruim) p')).isSome == fora.isEmpty)
+  return ok1 && ok2 && ok3
+
+def blocos : IO Bool := do
+  let bs ← IO.ofExcept (Parquet.writeBytes dg { rowGroupRows := 8 })
+  let mut ok := true
+  let i : Expr G .int64 := col "i"
+  let f : Expr G .float64 := col "f"
+  let d : Expr G .timestamp := col "d"
+  let n : Expr G .int64 := col "n"
+  let casos : List (String × Expr G .bool × List Nat) := [
+    ("i > 30", i >. 30, [0, 1, 2]),
+    ("i >= 31", i >=. 31, [0, 1, 2]),
+    ("i < 8", i <. 8, [1, 2, 3, 4, 5]),
+    ("i <= 8", i <=. 8, [2, 3, 4, 5]),
+    ("i == 17", i ==. 17, [0, 1, 3, 4, 5]),
+    ("i != 17", i !=. 17, []),
+    ("17 != i", Expr.ne (lit (17 : Int64)) i, []),
+    ("10 < i", Expr.lt (lit (10 : Int64)) i, [0]),
+    ("entre 10 e 20", i.isBetween (lit (10 : Int64)) (lit (20 : Int64)), [0, 3, 4, 5]),
+    ("i < 3 ou i > 45", (i <. 3) ||| (i >. 45), [1, 2, 3, 4]),
+    ("i > 100", i >. 100, [0, 1, 2, 3, 4, 5]),
+    ("f < 4", f <. 4.0, [1, 2, 3, 4, 5]),
+    ("f > 20, com NaN possível", f >. 20.0, []),
+    ("f == 10", f ==. 10.0, [0, 1, 3, 4, 5]),
+    ("f < NaN", f <. (0.0 / 0.0), []),
+    ("f == NaN", f ==. (0.0 / 0.0), []),
+    ("s == t20", Expr.eq (col "s") (lit "t20"), [0, 2, 3, 4, 5]),
+    ("d >= 1970-02-02", Expr.ge d (lit (Timestamp.datetime 1970 2 2)), [0, 1, 2, 3]),
+    ("n nulo", n.isNull, [0, 1, 3, 4, 5]),
+    ("conta sobre a coluna", i + 1 >. 30, [])]
+  for (nome, e, fora) in casos do
+    ok := (← pula nome bs e fora) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
 #print axioms Expr.rank_f
 #print axioms Expr.rankAverage_f
@@ -544,15 +743,19 @@ def contratos : IO Bool := do
 #print axioms ScanPlan.runCols_implements
 #print axioms Timestamp.date_datetime
 #print axioms join_seguro
+#print axioms ScanPlan.exec_spec
 #print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
   ok := (← datas) && ok
+  ok := (← variasChaves) && ok
   ok := (← janelas) && ok
   ok := (← escolha) && ok
   ok := (← contratos) && ok
+  ok := (← blocos) && ok
+  ok := (← juncoesNovas) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")

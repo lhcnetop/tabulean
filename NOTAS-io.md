@@ -239,12 +239,11 @@ $PY -I scripts/fuzz_read.py <caminho absoluto de parquet-copy.exe> 400 arquivos.
 - **Fuzz do leitor:** 400 arquivos mutados deram 232 lidos e 168 erros `Except`, com **0 pânicos, crashes ou travamentos**.
 - **Mutações nos codecs** (`inflate-check --corrupt`): gzip detecta tudo via CRC e ISIZE.
 - **ZSTD:** detecta com o checksum XXH64 quando ele existe. O zstd do Parquet normalmente vem sem checksum, e aí algumas mutações produzem saída diferente sem erro. O teste reporta esses casos à parte.
-- **Encodings de outros escritores** (`Tests/parquet_encodings.py`): grava com o pyarrow, copia com `parquet-copy`, compara, e depois lê arquivos alterados. `python -I Tests/parquet_encodings.py .lake/build/bin/parquet-copy PASTA [N]`.
 
 ## Limitações
 
 - **Leitura:**
-  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT ou LZ4/LZ4_RAW/BROTLI.
+  - Colunas aninhadas e REPEATED não são suportadas, nem DELTA_*, BYTE_STREAM_SPLIT ou LZ4/LZ4_RAW/BROTLI.
   - **Tipos** (`Leaf.dtype?`, lista de permissão). Uma coluna só é lida se o valor devolvido é o gravado. O resto é recusado com erro que diz a coluna e o tipo do arquivo, em todas as formas de leitura, e fica fora de `parquet_schema%`, com aviso. Vale a anotação nova (`LogicalType`); sem ela, a antiga (`ConvertedType`). Anotação desconhecida é recusada.
 
     | No arquivo | Lido como |

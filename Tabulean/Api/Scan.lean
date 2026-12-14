@@ -18,7 +18,7 @@ falhar, a denotação é relativa ao conteúdo dos arquivos (`Files`) e devolve 
 
 **Interface para a leitura física**: um `exec` que lê só o necessário e a prova de
 `ScanPlan.Implements exec`. A execução de referência, `ScanPlan.runWith`, lê tudo; a que lê só as
-colunas usadas, e que `collectIO` usa, está em `Api/ScanCols.lean`.
+colunas usadas está em `Api/ScanCols.lean`, e a que `collectIO` usa, em `Api/ScanSkip.lean`.
 
 As reescritas de `Plan` já valem aqui (`ScanPlan.denote_optimize`), e o filtro empurrado até a origem aparece como `.filter (.scan arquivo) e`. -/
 
@@ -27,6 +27,8 @@ namespace Tabulean
 /-- Arquivo Parquet de schema `σ`, ainda não lido. -/
 structure ParquetFile (σ : Schema) where
   path : System.FilePath
+  /-- Pode pular row groups confiando no mínimo e no máximo do rodapé? -/
+  useStatistics : Bool := true
 
 instance : ExplainSrc ParquetFile := ⟨fun {σ} f => s!"PARQUET SCAN {f.path}; {σ.map (·.1)}"⟩
 
@@ -34,7 +36,8 @@ instance : ExplainSrc ParquetFile := ⟨fun {σ} f => s!"PARQUET SCAN {f.path}; 
 abbrev ScanPlan : Schema → Type := PlanOf ParquetFile
 
 /-- `pl.scan_parquet(path)`: começa um plano lazy; nada é lido até `collectIO`. -/
-def scanParquet (σ : Schema) (path : System.FilePath) : ScanPlan σ := .scan ⟨path⟩
+def scanParquet (σ : Schema) (path : System.FilePath) (useStatistics : Bool := true) : ScanPlan σ :=
+  .scan { path, useStatistics }
 
 /-- Conteúdo dos arquivos no momento da leitura. -/
 abbrev Files := System.FilePath → Except String ByteArray
