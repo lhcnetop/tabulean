@@ -869,7 +869,29 @@ def testaBlocos (p : IO.Ref Placar) (t : DType) [OrdT t] (n : Nat) (na nb : Bool
     let s16 := d.select sel![u := Expr.cond x a b, v := a, w := a.lt b]
     confere p s!"blocos select {nomeTipo t} {n}" (tudoIgual s16.toRows (d.select sel![u := Expr.cond x a b, v := a, w := a.lt b] 1).toRows)
 
+/-- Contas por blocos, que leem a coluna a partir do meio, contra a definição: coluna com coluna, com literal dos
+dois lados, e uma conta dentro da outra. -/
+def testaBlocosNum (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] (n : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n 300 na nb h
+    let a : Expr (Exp t) t := col "a"
+    let b : Expr (Exp t) t := col "b"
+    let l : Expr (Exp t) t := .lit (some (valor t 2))
+    let ver {u : DType} (op : String) (e : Expr (Exp t) u) := do
+      let f := e.evalFn d
+      for T in [1, 3, 16] do
+        let c := e.evalColT d T
+        confere p s!"contas {op} {nomeTipo t} {n} T={T} nulos={na},{nb}"
+          ((List.finRange d.nrows).all fun i => (c.get i).map (bits u) == (f i).map (bits u))
+    ver "+" (a + b); ver "-" (a - b); ver "*" (a * b); ver "/" (a.truediv b); ver "neg" (-a)
+    ver "+ literal" (a + l); ver "literal -" (l - b); ver "* literal" (a * l); ver "literal /" (l.truediv b)
+    ver "a - b * literal" (a - b * l); ver "(a + literal) * b" ((a + l) * b); ver "cast" (a.cast .float64)
+
 def testaExprs (p : IO.Ref Placar) : IO Unit := do
+  for (n, na, nb) in [(65536 + 77, true, true), (131072 + 9, false, true), (140003, false, false)] do
+    testaBlocosNum p .int32 n na nb
+    testaBlocosNum p .int64 n na nb
+    testaBlocosNum p .float64 n na nb
   testaSelBuf p
   for nulos in [false, true] do
     for n in [1, 8, 29] do
