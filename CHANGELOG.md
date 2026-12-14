@@ -17,7 +17,7 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 
 #### Performance
 
-"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time, and `docs/desempenho.md` still has the table of 0.1.0.
+"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time, and `docs/desempenho.md` has a new table of 59 operations against polars, with the times of 0.1.0 in the last column. With one thread, `sort` by a `float64` column, `filterE` with `isIn` and `rank` are slower than in 0.1.0: 7% to 13%, 5% to 6% and 3% to 6%.
 
 - `rank` and `rankAverage` with `over` sort each group of partitions by itself, in pieces that fit in the cache: about 3 times faster on 3 million rows, with 1 and with 16 threads. `rank_f` and `rankAverage_f` did not change. ([#116](https://github.com/lhcnetop/tabulean/pull/116))
 - Comparing a text column with a literal (`==.`, `!=.`, and `isIn` with up to 3 texts) checks the length and the first 8 bytes of each row in one step, and no longer validates the UTF-8 of the column (`textEqLitK`, `lossyGo_exact`). ([#117](https://github.com/lhcnetop/tabulean/pull/117))
@@ -27,6 +27,8 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `rollingMax` and `rollingMin` without `over` take linear time, whatever the window size. Over 100 rows, `rollingMax` on 3 million `float64` goes from 79 to 5 ms with 16 threads, and from 629 to 26 ms with one. With `over` they still take longer as the window grows. ([#129](https://github.com/lhcnetop/tabulean/pull/129))
 - `rollingSum` and `rollingMean` without `over` are faster on long windows. The sum of integers takes linear time, whatever the window size; with `float64` the time still grows with the window, so that the result does not change. ([#131](https://github.com/lhcnetop/tabulean/pull/131))
 - `min` and `max` of a `float32` column over the whole frame take about a fifth of the time with one thread, and about a ninth with 16, when the column has no nulls. A column with only `NaN` is slower than before. ([#132](https://github.com/lhcnetop/tabulean/pull/132))
+- `semiJoin` and `antiJoin` on one text key compare bytes instead of building a string per row. On 3 million rows, `semiJoin` is 2 to 5 times faster and `antiJoin` 1.4 to 2.4 times. ([#133](https://github.com/lhcnetop/tabulean/pull/133))
+- `abs` of `float64`, and `clip` of `float64` and `float32`, work on the stored bits. With `float64`, they take about 40% less time with one thread, and about the same with 16. ([#134](https://github.com/lhcnetop/tabulean/pull/134))
 
 ### Proved
 

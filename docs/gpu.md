@@ -19,7 +19,7 @@ A biblioteca não confia na GPU: o resultado tem de ser conferido na CPU. Então
 
 ## Candidatas
 
-Tempos de CPU de `docs/desempenho.md` (3,07 milhões de linhas), menos o `join` grande, medido aqui com 3 milhões de linhas de cada lado. A cópia é calculada com as taxas medidas: 19 GB/s de ida e 8 GB/s de volta, para memória recém-alocada.
+Tempos de CPU da v0.1, de [`docs/desempenho.md`](https://github.com/lhcnetop/tabulean/blob/v0.1.0/docs/desempenho.md) (3,07 milhões de linhas), menos o `join` grande, medido aqui com 3 milhões de linhas de cada lado. A cópia é calculada com as taxas medidas: 19 GB/s de ida e 8 GB/s de volta, para memória recém-alocada.
 
 | Operação | 1 thread | 16 threads | Ida (MB) | Volta (MB) | Cópias (ms) | Conferência barata? | Veredito |
 |---|---:|---:|---:|---:|---:|---|---|
