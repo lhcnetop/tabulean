@@ -24,17 +24,15 @@ theorem decompress_body (cd : Codec) {T : ByteArray} (A B : ByteArray) (hs : (A 
       b.size < USize.size ∧ (b.size ≤ (A ++ compressBody cd T ++ B).size ∨ b.size ≤ 2 ^ 31) ∧ p + T.size ≤ b.size ∧
       ∀ i < T.size, gb b (p + i) = gb T i := by
   have hU := usize_big
-  cases cd with
-  | uncompressed =>
+  by_cases hcd : cd = .uncompressed
+  · subst hcd
     simp only [compressBody] at hs ⊢
     refine ⟨_, A.size, ?_, hs, Or.inl (Nat.le_refl _), by simp only [ByteArray.size_append]; omega, fun i hi => ?_⟩
     · have g : ¬ A.size + T.size - A.size < T.size := by omega
       simp only [decompress, Codec.id, g, ↓reduceIte]
     · rw [gb_append, gb_append]; simp only [ByteArray.size_append]
       rw [ite_eq_left (by omega), ite_eq_right (by omega)]; congr 1; omega
-  | snappy =>
-    simp only [compressBody] at hs ⊢
-    exact ⟨T, 0, by rw [Nat.zero_add]; exact decompress_mid A B hT hs, by omega, Or.inr hT, by omega, fun i _ => by rw [Nat.zero_add]⟩
+  · exact ⟨T, 0, by rw [Nat.zero_add]; exact decompress_packed hcd A B hT hs, by omega, Or.inr hT, by omega, fun i _ => by rw [Nat.zero_add]⟩
 
 /-- O que o leitor registra de uma página de dados gravada em `pos`. -/
 def dataRec (o : WriteOpts) (nr nn enc : Nat) (lv vals : ByteArray) (pos row : Nat) : Page :=
@@ -59,7 +57,7 @@ theorem pageBuf_data (o : WriteOpts) (nr nn enc : Nat) {lv V : ByteArray} (pre s
     have hTs : T.size = 4 + lv.size + V.size := by rw [hT]; simp
     have hb : (dataPageOf o nr nn enc lv V).body = compressBody o.codec T := by
       unfold dataPageOf
-      cases hc : o.codec <;> simp [hp, joined, compressBody, hT, wr32_zeros, snappy_ne]
+      cases hc : o.codec <;> simp [hp, joined, compressBody, hT, wr32_zeros, snappy_ne, zstd_ne]
     have hus : (dataPageOf o nr nn enc lv V).usize = T.size := by rw [hTs]; unfold dataPageOf; simp [hp]
     have e1 : pre ++ (dataPageOf o nr nn enc lv V).bytes ++ suf =
         (pre ++ (dataPageOf o nr nn enc lv V).header) ++ compressBody o.codec T ++ suf := by
@@ -106,20 +104,19 @@ theorem pageBuf_data (o : WriteOpts) (nr nn enc : Nat) {lv V : ByteArray} (pre s
     simp only [ByteArray.size_append (a := pre ++ H), ByteArray.size_append (a := pre)] at d1
     have g1 : pre.size + H.size + (lv.size + (compressBody o.codec V).size) = pre.size + H.size + lv.size + (compressBody o.codec V).size := by omega
     have g2 : lv.size + V.size - lv.size = V.size := by omega
-    cases hc : o.codec with
-    | snappy =>
-      rw [hc] at d1 d3 hz hlev g1 hbs
-      refine ⟨{ lb := (pre ++ H ++ lv) ++ compressBody .snappy V ++ suf, ls := pre.size + H.size, le := pre.size + H.size + lv.size
+    by_cases hc : o.codec = .uncompressed
+    case neg =>
+      refine ⟨{ lb := (pre ++ H ++ lv) ++ compressBody o.codec V ++ suf, ls := pre.size + H.size, le := pre.size + H.size + lv.size
                 vb := b, vs := p, ve := p + V.size }, ?_, ⟨hbs, d2, rfl, rfl, by dsimp only; omega, d4, hlev, d5⟩, d3⟩
       unfold pageBuf
-      have hne : (Codec.snappy != Codec.uncompressed) = true := rfl
-      simp only [dataRec, hp, hc, hb, hus, hH, hne, ByteArray.size_append, ↓reduceIte, Nat.add_zero, Nat.sub_zero, g1, g2]
+      have hne : (o.codec != Codec.uncompressed) = true := by rw [bne, packed_ne hc]; rfl
+      simp only [dataRec, hp, hb, hus, hH, hne, ByteArray.size_append, ↓reduceIte, Nat.add_zero, Nat.sub_zero, g1, g2]
       simp only [bind, Except.bind, pure, Except.pure, d1]
-    | uncompressed =>
+    case pos =>
       rw [hc] at hz hlev g1 hbs
       refine ⟨{ lb := (pre ++ H ++ lv) ++ compressBody .uncompressed V ++ suf, ls := pre.size + H.size, le := pre.size + H.size + lv.size
                 vb := (pre ++ H ++ lv) ++ compressBody .uncompressed V ++ suf, vs := pre.size + H.size + lv.size
-                ve := pre.size + H.size + lv.size + V.size }, ?_, ?_, Or.inl (Nat.le_refl _)⟩
+                ve := pre.size + H.size + lv.size + V.size }, ?_, ?_, Or.inl (by rw [hc]; exact Nat.le_refl _)⟩
       · unfold pageBuf
         have hne : (Codec.uncompressed != Codec.uncompressed) = false := rfl
         simp only [dataRec, hp, hc, hb, hus, hH, hne, ByteArray.size_append, ↓reduceIte, Nat.add_zero, Bool.false_eq_true, compressBody]

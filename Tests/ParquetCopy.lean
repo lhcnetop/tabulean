@@ -4,7 +4,7 @@ open Tabulean
 /-! Copia um Parquet plano qualquer (tipos suportados) lendo e reescrevendo em Lean.
 O schema vem do próprio arquivo (é um valor `List (String × DType)` comum).
 
-uso: parquet-copy entrada.parquet saida.parquet [--v2] [--plain] [--codec 0|1] [--rg N] [--page N] [--dict-bytes N] -/
+uso: parquet-copy entrada.parquet saida.parquet [--v2] [--plain] [--codec 0|1|6] [--rg N] [--page N] [--dict-bytes N] -/
 
 def opt (args : List String) (k : String) : Option Nat :=
   ((args.dropWhile (· != k)).drop 1).head?.bind String.toNat?
@@ -20,7 +20,7 @@ def main (args : List String) : IO UInt32 := do
     | .ok d => pure d
     | .error e => IO.eprintln s!"leitura: {e}"; return 1
   let some codec := Parquet.Codec.ofId? ((opt args "--codec").getD 1)
-    | IO.eprintln "--codec: só 0 (sem compressão) e 1 (snappy)"; return 2
+    | IO.eprintln "--codec: só 0 (sem compressão), 1 (snappy) e 6 (zstd)"; return 2
   let o : Parquet.WriteOpts := {
     codec, pageV2 := args.contains "--v2", dictionary := !args.contains "--plain",
     rowGroupRows := (opt args "--rg").getD 1048576, pageRows := (opt args "--page").getD 131072,
