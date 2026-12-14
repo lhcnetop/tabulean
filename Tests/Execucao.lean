@@ -865,9 +865,13 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
       if h : n * 8 < USize.size then
         let d := frameExp .float64 n m na nb h
         let a : Expr (Exp .float64) .float64 := col "a"
-        for (op, e) in [("sqrt", a.sqrt), ("log", a.log), ("exp", a.exp), ("round", a.round), ("floor", a.floor), ("abs", a.abs)] do
+        for (op, e) in [("sqrt", a.sqrt), ("log", a.log), ("exp", a.exp), ("round", a.round), ("floor", a.floor), ("abs", a.abs),
+            ("ceil", a.ceil), ("truncate", a.truncate), ("cbrt", a.cbrt), ("sign", a.sign), ("fill_nan", a.fillNan 9.0)] do
           confere p s!"expressão {op} {n}" (colIgual d e)
-        confere p s!"expressão is_nan {n}" (colIgual d a.isNan)
+        for (op, e) in [("is_nan", a.isNan), ("is_finite", a.isFinite), ("is_infinite", a.isInfinite), ("is_not_nan", a.isNotNan)] do
+          confere p s!"expressão {op} {n}" (colIgual d e)
+        confere p s!"expressão sign int64 {n}" (colIgual (frameExp .int64 n m na nb h) (col "a" : Expr (Exp .int64) .int64).sign)
+        confere p s!"expressão sign int32 {n}" (colIgual (frameExp .int32 n m na nb h) (col "a" : Expr (Exp .int32) .int32).sign)
         let e := frameExp .bool n m na nb h
         confere p s!"expressão cast bool {n}" (colIgual e ((col "a" : Expr (Exp .bool) .bool).cast .int64))
   if h : 70000 * 8 < USize.size then
