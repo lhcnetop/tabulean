@@ -33,6 +33,7 @@ First public version.
 - Snappy decompression is about a third faster, with a proof that the result is the same (`Snappy.run_eq`). On one thread, reading ten columns of a month of NYC taxi trips takes about 10% less time. ([#97](https://github.com/lhcnetop/tabulean/pull/97))
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - The Parquet reader accepts `DELTA_BINARY_PACKED` integer and timestamp columns, written by other tools. Truncated data gives an error. **Tested only:** against pyarrow, with fuzzing. ([#81](https://github.com/lhcnetop/tabulean/pull/81))
+- The Parquet reader accepts text columns in `DELTA_LENGTH_BYTE_ARRAY` and `DELTA_BYTE_ARRAY`. Every text it returns is valid UTF-8, with a proof (`decodeStrPage_utf8`); that the values are those of the file is **tested only**, against pyarrow, with fuzzing. ([#93](https://github.com/lhcnetop/tabulean/pull/93))
 - The Parquet reader accepts `BYTE_STREAM_SPLIT` for `float32`, `float64`, `int32`, `int64` and `timestamp` columns. **Tested only:** against pyarrow, with fuzzing. ([#83](https://github.com/lhcnetop/tabulean/pull/83))
 - `parquet_schema%` reads a file's schema at compile time.
 - With parallel reading, the pages of a Parquet text column are decoded in parallel instead of one after the other. On 16 threads, reading ten columns of a month of NYC taxi trips takes about 20% less time. ([#65](https://github.com/lhcnetop/tabulean/pull/65))
