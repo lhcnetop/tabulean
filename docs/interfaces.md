@@ -43,7 +43,7 @@ Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `e
 | `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | esqueleto |
 | `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | esqueleto |
 | `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | esqueleto |
-| `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `s.map f`, com `f` a minúscula Unicode simples (decisão 9) | esqueleto |
+| `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `String.ofList (s.toList.map lowerSpec)`, com `lowerSpec` a minúscula simples do Unicode 17, em `Api/Lower.lean` | simples (`eval_toLowercase`) |
 | `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | esqueleto |
 
 ## Data (`.dt`), em `Api/Dt.lean`
