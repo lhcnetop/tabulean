@@ -52,11 +52,11 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 
 | polars | Lean | Significado | Estado |
 |---|---|---|---|
-| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário é só **testado** (dia a dia, anos 1 a 4000) | simples (`eval_year`) |
+| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário está provado em `Api/Calendar.lean`: `civil_spec` e `civil_daysOf`, para qualquer ano | simples (`eval_year`) |
 | `.dt.hour()` | `e.dt.hour : Expr σ .int32` | `Timestamp.hour_spec`: instante = dia + hora + resto menor que 1 h, com hora de 0 a 23 | simples (`eval_hour`) |
 | `.dt.truncate("1h")` | `e.dt.truncate (.h 1) : Expr σ .timestamp` | `Timestamp.truncate_fixed`: o múltiplo da duração com `t' ≤ t < t' + len`. Vale de `us` a `w`; em `mo`, `q` e `y`, só **testado** | simples (`eval_truncate`) |
-| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2` | esqueleto |
-| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1` | esqueleto |
+| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2`; a data existe (`month_day_spec`) | simples (`eval_month`, `eval_day`) |
+| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | simples (`eval_weekday`) |
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 

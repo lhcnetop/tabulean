@@ -206,6 +206,12 @@ def datas : IO Bool := do
   ok := (← check "calendário 1 a 4000" (calendario == 0)) && ok
   ok := (← checkCol "dt.year" (dt.select sel![y := (col "t").dt.year])
     ["1970", "1969", "1969", "2000", "2024", "2024", "2024", "null", "1", "2017"]) && ok
+  ok := (← checkCol "dt.month" (dt.select sel![m := (col "t").dt.month])
+    ["1", "12", "12", "2", "2", "12", "12", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.day" (dt.select sel![d := (col "t").dt.day])
+    ["1", "31", "30", "29", "28", "31", "31", "null", "1", "1"]) && ok
+  ok := (← checkCol "dt.weekday" (dt.select sel![d := (col "t").dt.weekday])
+    ["4", "3", "2", "2", "3", "2", "2", "null", "1", "7"]) && ok
   ok := (← checkCol "dt.hour" (dt.select sel![h := (col "t").dt.hour])
     ["0", "23", "23", "0", "23", "0", "23", "null", "0", "0"]) && ok
   ok := (← check "datetime" ((Timestamp.datetime 2024 2 29 23 59 59 999999).micros.toInt == 1709251199999999 &&
@@ -372,6 +378,7 @@ def contratos : IO Bool := do
 #print axioms StrExpr.eval_slice
 #print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
+#print axioms Timestamp.date_datetime
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements
 #print axioms join_seguro

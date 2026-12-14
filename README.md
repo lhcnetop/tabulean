@@ -102,7 +102,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 **Tested only**
 - The rest of the Parquet reader and writer (the default write options, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
-- The calendar behind `dt.year` and `Timestamp.datetime`, day by day from year 1 to 4000, and `dt.truncate` by month, quarter and year.
+- `dt.truncate` by month, quarter and year.
 - The low-level radix sort `sortByFast`, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
