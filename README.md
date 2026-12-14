@@ -94,6 +94,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
 - The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
 - `unique` and `valueCounts` also run on hash tables and return exactly the rows of their definition (`toRows_unique`, `toRows_valueCounts`). `concat` returns the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`).
+- `sort` gives the same rows, sorted: each row is at or before all the later ones, for any list of keys. Floats are ordered as in polars, with NaN above every other value (`sort_pairwise`, `sort_perm`).
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
@@ -106,16 +107,15 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, several times slower.
+- **Most API operations are much slower than polars.** Single-key `groupBy`, `valueCounts` and writing Parquet are close or faster, and reading Parquet takes 2 to 3 times as long. `filterE`, `withColumns`, `join`, `sort`, `concat` and `agg` on a whole dataframe are from about 30 to thousands of times slower on 3 million rows, and gain little or nothing from more threads. See the [provisional table](docs/desempenho.md).
+- `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, much slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
 - `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
 - Window expressions are single-threaded and not optimized.
-- Reading Parquet is still slower than polars.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are read as plain integers, with no error.** A decimal stored as an integer loses its scale (`1.50` becomes `150`), large `uint32` and `uint64` values become negative, and timestamps in milliseconds or nanoseconds lose their unit.
 - The time zone of a Parquet timestamp is dropped. The values stay in UTC.
-- **Sorting a float column that contains NaN gives a wrong order**, and `min` and `max` then depend on the order of the rows. NaN follows polars in equality (`NaN == NaN`), but not yet in `<` and `>`.
 - Error messages are in Portuguese.
 
 ## Build and test
@@ -140,6 +140,8 @@ bash scripts/check.sh --sem-taxi        # what CI runs
 ```
 
 Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
+
+`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The current table, with provisional numbers, is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 

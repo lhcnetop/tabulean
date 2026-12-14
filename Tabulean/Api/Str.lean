@@ -1,4 +1,5 @@
 import Tabulean.Api.Syntax
+import Tabulean.Api.Lower
 
 /-! # Texto: `e.str.…` (o `.str` do polars)
 
@@ -46,6 +47,20 @@ theorem eval_contains (s : StrExpr σ) (pat : String) (r : Row σ) :
   have h : ∀ x : String, x.contains pat = decide (pat.toList <:+: x.toList) := fun x => by
     rw [Bool.eq_iff_iff, decide_eq_true_iff]; exact String.contains_string_iff
   simp only [contains, Expr.eval, h]
+  cases s.e.eval r <;> rfl
+
+/-- `.str.to_lowercase()`: minúsculas do Unicode, caractere a caractere (`lowerChar`). O número de
+caracteres não muda. Difere do polars em dois casos: `Σ` no fim da palavra vira `σ` (lá, `ς`) e
+`İ` vira `i` (lá, `i` e um ponto combinante). -/
+def toLowercase (s : StrExpr σ) : Expr σ .utf8 :=
+  .map "str.to_lowercase" (fun (x : String) => some (x.map lowerChar)) s.e
+
+/-- **Especificação de `toLowercase`**: cada caractere vira a sua minúscula simples. -/
+theorem eval_toLowercase (s : StrExpr σ) (r : Row σ) :
+    s.toLowercase.eval r = (s.e.eval r).map (fun x : String => String.ofList (x.toList.map lowerSpec)) := by
+  have h : ∀ x : String, x.map lowerChar = String.ofList (x.toList.map lowerSpec) := fun x => by
+    rw [← String.toList_inj, String.toList_map, String.toList_ofList, funext lowerChar_eq]
+  simp only [toLowercase, Expr.eval, h]
   cases s.e.eval r <;> rfl
 
 end StrExpr

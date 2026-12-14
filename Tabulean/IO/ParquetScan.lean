@@ -1,5 +1,5 @@
 import Tabulean.Parquet
-import Tabulean.Api.Core
+import Tabulean.Api.Expr
 
 /-! # Leitura seletiva de Parquet: só as colunas e os row groups necessários
 
@@ -17,7 +17,8 @@ sinal, por exemplo); algum dos dois não decodifica (tamanho errado, UTF-8 corta
 
 Estatística truncada (`is_min_value_exact = false`) continua valendo, porque aqui `lo` e `hi` são
 só **limites**: nada garante que o valor ocorra na coluna. NaN fica fora dos limites: uma coluna
-de float pode conter NaN sem que a estatística avise.
+de float pode conter NaN sem que a estatística avise. Como NaN é maior que todos os outros valores,
+`> x` e `≥ x` em coluna de float não pulam bloco nenhum pelo máximo (ver `mayGt`).
 
 Que pular não perde linhas está em `Tabulean.Proof.ParquetSkip` (`readChunksWhere_filter`). -/
 
@@ -27,32 +28,23 @@ namespace Tabulean
 
 namespace DType
 
-/-- `a ≤ b` na ordem das estatísticas. Em floats é a do IEEE (falsa com NaN); em strings, a dos
-bytes. Coincide por definição com a da API nos tipos que ela ordena. -/
-def statLe : (t : DType) → t.Val → t.Val → Bool
-  | .bool, a, b => !a || b
-  | .int32, a, b => a ≤ b
-  | .int64, a, b => a ≤ b
-  | .float64, a, b => a ≤ b
-  | .utf8, a, b => a ≤ b
-  | .float32, a, b => a ≤ b
-  | .timestamp, a, b => a ≤ b
+/-- `a < b` na ordem das estatísticas, que é a da API (`ordLt`). Em floats, NaN é igual a si mesmo e
+maior que todos os outros valores; em strings, vale a ordem dos bytes. -/
+def statLt (t : DType) (a b : t.Val) : Bool := t.ordLt a b
 
-/-- `a < b` na ordem das estatísticas (ver `statLe`). -/
-def statLt : (t : DType) → t.Val → t.Val → Bool
-  | .bool, a, b => !a && b
-  | .int32, a, b => a < b
-  | .int64, a, b => a < b
-  | .float64, a, b => a < b
-  | .utf8, a, b => a < b
-  | .float32, a, b => a < b
-  | .timestamp, a, b => a < b
+/-- `a ≤ b` na ordem das estatísticas (ver `statLt`). -/
+def statLe (t : DType) (a b : t.Val) : Bool := !t.ordLt b a
 
 /-- É NaN? (só floats) -/
 def isNaNV : (t : DType) → t.Val → Bool
   | .float64, x => x.isNaN
   | .float32, x => x.isNaN
   | _, _ => false
+
+/-- Tem NaN? -/
+def isFloat : DType → Bool
+  | .float64 | .float32 => true
+  | _ => false
 
 end DType
 
@@ -161,12 +153,16 @@ variable {t : DType}
 def mayLt (s : ColStats t) (x : t.Val) : Bool := s.lo.all fun l => t.statLt l x
 /-- Pode haver valor `≤ x`? -/
 def mayLe (s : ColStats t) (x : t.Val) : Bool := s.lo.all fun l => t.statLe l x
-/-- Pode haver valor `> x`? -/
-def mayGt (s : ColStats t) (x : t.Val) : Bool := s.hi.all fun h => t.statLt x h
-/-- Pode haver valor `≥ x`? -/
-def mayGe (s : ColStats t) (x : t.Val) : Bool := s.hi.all fun h => t.statLe x h
-/-- Pode haver valor `== x` (igualdade da API, com NaN == NaN)? -/
-def mayEq (s : ColStats t) (x : t.Val) : Bool := t.isNaNV x || (s.mayLe x && s.mayGe x)
+/-- Pode haver valor `> x`? Em floats a resposta é sim, seja qual for o máximo: pode haver NaN, que é maior
+que todos. Só nada é maior que o próprio NaN. -/
+def mayGt (s : ColStats t) (x : t.Val) : Bool :=
+  if t.isFloat then !t.isNaNV x else s.hi.all fun h => t.statLt x h
+/-- Pode haver valor `≥ x`? Em floats, sempre (ver `mayGt`). -/
+def mayGe (s : ColStats t) (x : t.Val) : Bool := t.isFloat || s.hi.all fun h => t.statLe x h
+/-- Pode haver valor `== x` (igualdade da API, com NaN == NaN)? Se `x` não é NaN, os dois limites
+valem, também em floats. -/
+def mayEq (s : ColStats t) (x : t.Val) : Bool :=
+  t.isNaNV x || ((s.lo.all fun l => t.statLe l x) && (s.hi.all fun h => t.statLe x h))
 /-- Pode haver nulo? -/
 def mayNull (s : ColStats t) : Bool := s.nulls != some 0
 /-- Pode haver valor não nulo num bloco de `rows` linhas? -/
