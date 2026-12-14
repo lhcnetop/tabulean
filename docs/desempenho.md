@@ -10,23 +10,23 @@ Tempos em milissegundos, o melhor de até 5 execuções. "Razão" é Tabulean ÷
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler 10 colunas de Parquet (da memória) | 95 | 37 | 2.6× | 35 | 16 | 2.2× |
-| Gravar 10 colunas em Parquet, Snappy (na memória) | 327 | 231 | 1.4× | 68 | 93 | 0.7× |
-| `filter` com duas condições | 285 | 9.2 | 31.1× | 254 | 8.4 | 30.1× |
-| `with_columns` com uma expressão aritmética | 570 | 1.8 | 310.3× | 384 | 2.2 | 175.4× |
-| `sum` e `mean` no frame todo | 2421 | 0.8 | 3119.9× | 2238 | 0.9 | 2602.6× |
-| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 41 | 23 | 1.7× | 6.5 | 11 | 0.6× |
-| `group_by` de uma chave `int64`: `min`, `max` | 852 | 17 | 51.2× | 938 | 8.2 | 114.7× |
-| `group_by` de duas chaves `int64`: `len`, `sum` | 935 | 37 | 25.6× | 995 | 15 | 68.2× |
-| `group_by` de uma chave de texto: `len`, `sum` | 483 | 8.4 | 57.6× | 510 | 1.9 | 269.4× |
-| `join` à esquerda com 265 zonas | 796 | 18 | 43.9× | 829 | 6.9 | 119.4× |
-| `unique` de duas colunas `int64` | 214 | 25 | 8.6× | 34 | 15 | 2.3× |
-| `value_counts` de uma coluna `int64` | 7.0 | 6.5 | 1.1× | 0.9 | 7.2 | 0.1× |
-| `sort` decrescente por uma coluna `float64` | 10921 | 124 | 88.0× | 12107 | 75 | 162.2× |
-| `concat` do frame com ele mesmo | 6128 | 24 | 257.2× | 7558 | 23 | 324.7× |
-| `str.len_chars` | 519 | 5.4 | 95.9× | 588 | 5.4 | 109.2× |
-| `dt.hour` | 884 | 34 | 26.3× | 806 | 28 | 28.9× |
-| `cum_sum().over(...)` por zona | 1923 | 46 | 41.5× | 1796 | 26 | 70.3× |
+| Ler 10 colunas de Parquet (da memória) | 94 | 37 | 2.5× | 35 | 15 | 2.4× |
+| Gravar 10 colunas em Parquet, Snappy (na memória) | 310 | 230 | 1.3× | 69 | 95 | 0.7× |
+| `filter` com duas condições | 325 | 9.3 | 34.8× | 261 | 8.0 | 32.8× |
+| `with_columns` com uma expressão aritmética | 394 | 1.9 | 209.0× | 390 | 1.9 | 200.3× |
+| `sum` e `mean` no frame todo | 2218 | 0.8 | 2723.9× | 2204 | 0.6 | 4003.1× |
+| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 35 | 26 | 1.4× | 5.5 | 12 | 0.5× |
+| `group_by` de uma chave `int64`: `min`, `max` | 53 | 16 | 3.2× | 6.4 | 8.6 | 0.7× |
+| `group_by` de duas chaves `int64`: `len`, `sum` | 1837 | 42 | 44.2× | 1009 | 18 | 56.0× |
+| `group_by` de uma chave de texto: `len`, `sum` | 578 | 8.5 | 67.8× | 516 | 2.2 | 230.2× |
+| `join` à esquerda com 265 zonas | 822 | 19 | 44.1× | 748 | 7.9 | 94.7× |
+| `unique` de duas colunas `int64` | 226 | 27 | 8.5× | 33 | 16 | 2.1× |
+| `value_counts` de uma coluna `int64` | 8.8 | 7.2 | 1.2× | 1.0 | 6.6 | 0.2× |
+| `sort` decrescente por uma coluna `float64` | 12569 | 163 | 76.9× | 12927 | 74 | 173.8× |
+| `concat` do frame com ele mesmo | 8414 | 27 | 315.8× | 7452 | 24 | 315.0× |
+| `str.len_chars` | 564 | 5.7 | 99.8× | 468 | 5.5 | 85.3× |
+| `dt.hour` | 864 | 34 | 25.5× | 588 | 28 | 21.1× |
+| `cum_sum().over(...)` por zona | 1827 | 47 | 38.6× | 1795 | 25 | 71.3× |
 
 ## Como foi medido
 
