@@ -1,6 +1,7 @@
 import Tabulean.DataFrame
 import Tabulean.Thrift
 import Tabulean.IO.Snappy
+import Tabulean.IO.ZstdSafe
 import Tabulean.IO.Encode
 
 /-! Escritor Parquet em Lean puro (colunas planas).
@@ -10,7 +11,8 @@ import Tabulean.IO.Encode
   próprio bitmap Arrow como run bit-packed (zero trabalho por linha).
 * Valores: dicionário (`RLE_DICTIONARY`, página de dicionário `PLAIN`) quando o dicionário do
   row group cabe em `maxDictBytes`; senão `PLAIN`. Booleanos sempre `PLAIN` (bit-packed).
-* Páginas V1 (padrão) ou V2; codecs `UNCOMPRESSED` e `SNAPPY` (compressor em Lean).
+* Páginas V1 (padrão) ou V2; codecs `UNCOMPRESSED`, `SNAPPY` e `ZSTD` (compressores em Lean; o
+  ZSTD confere cada página antes de gravar).
 * Estatísticas por column chunk: `null_count`, `min_value`/`max_value` (ordem do tipo,
   declarada em `column_orders`); CRC-32 de cada página (campo `crc`).
 * Tipos: bool, int32, int64, float32, float64, utf8 (`BYTE_ARRAY`/STRING) e timestamp
@@ -20,19 +22,21 @@ import Tabulean.IO.Encode
 namespace Tabulean.Parquet
 open Tabulean.IO Tabulean.Thrift
 
-/-- Codecs que o escritor sabe usar (o leitor aceita também GZIP e ZSTD). -/
+/-- Codecs que o escritor sabe usar (o leitor aceita também GZIP). -/
 inductive Codec where
-  | uncompressed | snappy
+  | uncompressed | snappy | zstd
   deriving DecidableEq, Repr
 
 /-- Número do codec no formato Parquet (`CompressionCodec`). -/
 def Codec.id : Codec → Nat
   | .uncompressed => 0
   | .snappy => 1
+  | .zstd => 6
 
 def Codec.ofId? : Nat → Option Codec
   | 0 => some .uncompressed
   | 1 => some .snappy
+  | 6 => some .zstd
   | _ => none
 
 structure WriteOpts where
@@ -123,6 +127,7 @@ def compressBody (codec : Codec) (b : ByteArray) : ByteArray :=
   match codec with
   | .uncompressed => b
   | .snappy => Snappy.compress b
+  | .zstd => Zstd.compress b
 
 /-- `PageHeader`: tipo, tamanhos (descomprimido e comprimido), CRC e o cabeçalho específico. -/
 def pageHeader (typ usize csize : Nat) (crc : Option UInt32) (sub : Nat × W) : Array (Nat × W) :=
