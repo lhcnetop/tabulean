@@ -239,6 +239,14 @@ def diff {t u : DType} {g : t.Val → t.Val → Option u.Val} (K : Kern2 (t := t
     rw [(Opd.get_col b i).trans s, Opd.get_col (c ()) i]
     simp only [Option.map_some, Function.comp_apply, Option.join_some]
     split <;> split <;> simp_all
+  one {n} c h _ := some (K.shifted (c ()) k.toNat (-k).toNat h)
+  oneOk {n} c h _ out e i := by
+    cases e
+    have hm : ((List.finRange n).map fun r => ((c ()).get r, r.val)).map (·.1) = (List.finRange n).map (c ()).get := by rw [List.map_map]; rfl
+    rw [K.get_shifted, hm, getElem?_diffList _ _ _ _ (by simp), get_shiftOne]
+    simp only [List.getElem?_map, List.getElem?_eq_getElem (show i.val < (List.finRange n).length by simp), Option.map_some, List.getElem_finRange,
+      Function.comp_apply, Option.join_some]
+    split <;> split <;> simp_all
 
 /-! ## Uma passada com estado -/
 

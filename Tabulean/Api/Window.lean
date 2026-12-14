@@ -173,16 +173,39 @@ end WinExpr
 namespace WinExpr
 variable {σ : Schema} {u : DType}
 
+/-- A janela sem `over`, pelo caminho do frame todo do kernel: não numera partições. Texto fica com o `run`. -/
+def whole (w : WinExpr σ u) (df : DataFrame σ) (T : Nat) : Option (Column u df.nrows) :=
+  if w.κ = [] ∧ u ≠ .utf8 then w.kern.bind fun K => K.one (fun _ => w.e.evalCol df) df.small T else none
+
+theorem row_nil {κ : Schema} (hk : κ = []) (a b : Row κ) : (a == b) = true := by subst hk; rfl
+
+theorem get_whole {w : WinExpr σ u} {df : DataFrame σ} {T : Nat} {c : Column u df.nrows} (e : w.whole df T = some c) (i : Fin df.nrows) :
+    c.get i = w.evalAt df.rowsIdx (df.row i) i.val := by
+  unfold whole at e
+  split at e
+  case isFalse => cases e
+  rename_i hk
+  obtain ⟨K, _, e⟩ := Option.bind_eq_some_iff.mp e
+  rw [K.oneOk _ _ _ _ e i]
+  have hl : min i.val df.nrows = i.val := by omega
+  have ht : ∀ l : List (Fin df.nrows), l.filter (fun _ => true) = l := fun l => List.filter_eq_self.mpr fun _ _ => rfl
+  simp only [evalAt, partOf, DataFrame.rowsIdx_eq, ← List.map_take, List.filter_map, List.map_map, List.length_map, evalCol_get, Function.comp_def,
+    row_nil hk.1, ht, List.length_take, List.length_finRange, hl]
+
 /-- A janela pelo kernel, com até `T` tarefas. `none` se a numeração das partições ou o kernel recusar. -/
 def fast (w : WinExpr σ u) (df : DataFrame σ) (T : Nat) : Option (Column u df.nrows) :=
-  match partsOf (w.P.cols df.cols) df.small T with
-  | none => none
-  | some p => (w.kern.getD (.lists w.f)).run (fun _ => w.e.evalCol df) p df.small T
+  match w.whole df T with
+  | some c => some c
+  | none => match partsOf (w.P.cols df.cols) df.small T with
+    | none => none
+    | some p => (w.kern.getD (.lists w.f)).run (fun _ => w.e.evalCol df) p df.small T
 
 /-- **O kernel dá a denotação.** -/
 theorem get_fast {w : WinExpr σ u} {df : DataFrame σ} {T : Nat} {c : Column u df.nrows} (e : w.fast df T = some c) (i : Fin df.nrows) :
     c.get i = w.evalAt df.rowsIdx (df.row i) i.val := by
   unfold fast at e
+  split at e
+  · rename_i hw; cases e; exact get_whole hw i
   split at e
   · cases e
   rename_i p hp
