@@ -57,7 +57,7 @@ First public version.
 - The same Parquet round trip now also covers files written with Snappy (`read_write_codec`), still with no dictionary. ([#49](https://github.com/lhcnetop/tabulean/pull/49))
 - Dictionary indexes written to Parquet are read back unchanged (`indices_hybrid`). The dictionary itself is not proved yet. ([#50](https://github.com/lhcnetop/tabulean/pull/50))
 - The dictionary the Parquet writer builds for a fixed-width column holds the value of every non-null row (`dictFixed_spec`), and a page written with it decodes to those rows (`decodeInto_dict`). ([#51](https://github.com/lhcnetop/tabulean/pull/51))
-- The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#52](https://github.com/lhcnetop/tabulean/pull/52))
 
 ### Tested only
 
