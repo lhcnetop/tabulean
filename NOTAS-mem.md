@@ -409,6 +409,19 @@ O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.g
 
 Com muitos grupos não escala: 16 tarefas empatam com uma ou perdem dela.
 
+**Textos curtos (provado).** Um texto de até 7 bytes cabe num `UInt64` com o tamanho (`Compute/TextCode.lean`).
+Se todos os textos válidos cabem, a chave é essa coluna de inteiros: não há hash, numeração nem comparação
+de bytes, e textos de um caractere caem na tabela direta do kernel. A prova (`codeAt_inj`) pede UTF-8 válido,
+porque dois textos inválidos diferentes podem decodificar para o mesmo. As 64 primeiras linhas são vistas antes,
+para uma coluna de textos longos não pagar a passada. O hash das outras chaves agora é calculado em blocos
+paralelos (`Buf.ofFnT`).
+
+| chave, 3 milhões de linhas (ms, provisório) | 1 thread, antes | agora | 16 threads, antes | agora |
+|---|---:|---:|---:|---:|
+| `store_and_fwd_flag` do táxi (1 byte) | 57 | 34 | 24 | 8,4 |
+| 265 textos, um de 300 bytes | 116 | 117 | 36 | 24 |
+| inteiro e texto | 98 | 99 | 38 | 29 |
+
 ## Muitos grupos no `groupAgg` (provado)
 
 Com muitos grupos, o que não escalava era fundir em série as tabelas dos blocos. Agora, quando elas
