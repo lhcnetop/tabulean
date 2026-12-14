@@ -1,14 +1,16 @@
 import Tabulean.Api.AggFast
 import Tabulean.Api.AggWhole
 import Tabulean.Api.GroupChain
+import Tabulean.Api.GroupCode
 
 /-! # `group_by`, `agg`, `unique`, `value_counts`, `describe`, `null_count`
 
 `GroupBy.agg` escolhe o caminho e `toRows_agg` garante o mesmo resultado em todos:
 
-* uma coluna-chave de largura fixa e só agregações do kernel (`sum`, `min`, `max`, `mean` de
-  `float64`, `count`, `null_count`, `len`): kernel paralelo `groupAgg`;
-* o resto (várias chaves, `utf8`, `std`, …): grupos por `Std.HashMap`, em série.
+* só agregações do kernel (`sum`, `min`, `max`, `mean` de `float64`, `count`, `null_count`, `len`):
+  kernel paralelo `groupAgg`, pela coluna-chave, se for uma só e de largura fixa, ou pelo número de
+  grupo de cada linha (`Cols.gidCol`), se forem várias ou texto;
+* o resto (`std`, `n_unique`, …): grupos por `Std.HashMap`, em série.
 
 `DataFrame.agg`, sem `group_by`, reduz cada coluna em blocos (`Api/AggWhole.lean`).
 
@@ -110,27 +112,26 @@ def aggHash {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend 
 /-- Abaixo disto, uma tarefa só. -/
 def minParRows : Nat := 65536
 
-/-- Caminho pelo kernel, para uma coluna-chave `c`. -/
-def aggKernel {nm : String} {t : DType} {α ρ : Schema} (df : DataFrame σ) (c : Column t df.nrows)
-    (key : Row σ → Row [(nm, t)]) (ok : ∀ i, (Cols.cons nm c .nil).row i = key (df.row i))
-    (as : Aggs σ α) [A : SAppend [(nm, t)] α ρ] (T : Nat) :
-    Option (Output ⟨df, key, .cons nm c .nil, ok⟩ as) :=
-  if hn : KernelFits df.nrows then
-    let T := if df.nrows < minParRows then 1 else T
-    match as.fast df c hn T [] with
+/-- Caminho pelo kernel, por uma coluna `c` que separa as linhas como as chaves do grupo. -/
+def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.df.nrows)
+    (hc : ∀ i j, (c.get i == c.get j) = (g.keyCols.row i == g.keyCols.row j))
+    (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : Option (g.Output as) :=
+  if hn : KernelFits g.df.nrows then
+    let T := if g.df.nrows < minParRows then 1 else T
+    match as.fast g.df c hn T [] with
     | none => none
     | some (tabs, r) =>
-      let base : Option (Tab df c) := match tabs with
+      let base : Option (Tab g.df c) := match tabs with
         | b :: _ => some b
         | [] => match h : c.groupAggLen T with
           | none => none
-          | some g => some ⟨g, none, ⟨_, _, groupAggLen_spec c hn T g h⟩, fun s hs => by cases hs⟩
+          | some gt => some ⟨gt, none, ⟨_, _, groupAggLen_spec c hn T gt h⟩, fun s hs => by cases hs⟩
       match base with
       | none => none
       | some b =>
         have hb : b.g.ng = (grp c).length := by obtain ⟨⟨_, _, G⟩, _⟩ := b.ok; exact G.ng
-        have hle : b.g.ng ≤ df.nrows := hb ▸ grp_len_le c
-        have hm := small_le hle df.small
+        have hle : b.g.ng ≤ g.df.nrows := hb ▸ grp_len_le c
+        have hm := small_le hle g.df.small
         have hfst : ∀ j (h : j < (grp c).length), (b.g.raw j 1).toNat = (grp c)[j].1.val := by
           intro j h
           obtain ⟨⟨_, _, G⟩, _⟩ := b.ok
@@ -138,13 +139,17 @@ def aggKernel {nm : String} {t : DType} {α ρ : Schema} (df : DataFrame σ) (c 
           have := (grp c)[j].1.isLt
           have := hn.2
           exact UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
-        let ix : Fin b.g.ng → Fin df.nrows := fun j =>
+        let ix : Fin b.g.ng → Fin g.df.nrows := fun j =>
           ⟨(b.g.raw j 1).toNat, by rw [hfst j (hb ▸ j.isLt)]; exact (grp c)[j.val].1.isLt⟩
         some ⟨{ nrows := b.g.ng, small := hm
-                cols := A.cols ((Cols.cons nm c .nil).pick ix hm) (r.1 b b.g.ng hm) }, by
+                cols := A.cols (g.keyCols.pick ix hm) (r.1 b b.g.ng hm) }, by
           rw [aggRows_eq]
-          show List.ofFn (fun j => (A.cols _ _).row j) = (grpK (Cols.cons nm c .nil)).map _
-          rw [grpK_single]
+          have hk : grpK g.keyCols = grp c := by
+            have : g.keyCols.rel = ⟨fun i j => c.get i == c.get j⟩ := by
+              unfold Cols.rel; congr 1; funext i j; exact (hc i j).symm
+            unfold grpK grp; rw [this]
+          show List.ofFn (fun j => (A.cols _ _).row j) = (grpK g.keyCols).map _
+          rw [hk]
           apply List.ext_getElem
           · simp [hb]
           · intro j h1 h2
@@ -155,14 +160,28 @@ def aggKernel {nm : String} {t : DType} {α ρ : Schema} (df : DataFrame σ) (c 
             rfl⟩
   else none
 
+/-- Caminho pelo kernel para várias chaves ou texto: agrupa pelo número de grupo de cada linha. -/
+def aggCoded {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : Option (g.Output as) :=
+  if 512 ≤ g.df.nrows && as.allKern then  -- em tabelas menores, agrupar direto por hash não custa mais
+    -- numerar com poucas linhas por tarefa custa mais do que com uma só
+    match g.keyCols.gidCol g.df.small (if g.df.nrows < 4 * minParRows then 1 else T) with
+    | some ⟨c, hc⟩ => aggKernel g c hc as T
+    | none => none
+  else none
+
 /-- Escolhe o caminho. -/
 def aggWith {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : g.Output as :=
-  match κ, g, A with
-  | [(_, _)], ⟨df, key, .cons _ c .nil, ok⟩, A =>
-    match aggKernel df c key ok as (A := A) T with
+  let direct : Option (g.Output as) := match κ, g, A with
+    | [(nm, t)], ⟨df, key, .cons _ c .nil, ok⟩, A =>
+      if t = .utf8 then none else aggKernel (κ := [(nm, t)]) ⟨df, key, .cons nm c .nil, ok⟩ c (fun i j => by
+        show _ = (c.get i == c.get j && true)
+        rw [Bool.and_true]) as (A := A) T
+    | _, _, _ => none
+  match direct with
+  | some d => d
+  | none => match g.aggCoded as T with
     | some d => d
-    | none => aggHash _ as (A := A)
-  | _, g, A => aggHash g as (A := A)
+    | none => g.aggHash as
 
 /-- `group_by(...).agg(...)`: grupos na ordem da 1ª ocorrência. `threads` é o número de tarefas
 do kernel; o resultado não depende dele (`toRows_agg`). -/

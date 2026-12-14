@@ -12,8 +12,9 @@ def main : IO Unit := do
 ```
 
 * O caminho é relativo ao diretório onde o Lean roda (a raiz do pacote, com `lake build`).
-* Colunas de tipo ainda não suportado (INT96, FIXED_LEN_BYTE_ARRAY, aninhadas…) ficam de
-  fora, com um aviso de compilação que as lista.
+* Colunas de tipo ainda não suportado (DECIMAL, DATE, `uint32`, TIMESTAMP que não seja em
+  microssegundos, INT96, aninhadas…) ficam de fora, com um aviso de compilação que diz o nome e o
+  tipo de cada uma. Usá-las depois não compila, porque não estão no schema.
 * O arquivo é lido de novo a cada elaboração; se ele mudar, recompile o módulo.
 * Em runtime, `Parquet.read` confere nomes e tipos contra o schema, como sempre. -/
 
@@ -40,6 +41,12 @@ def schemaOfMeta (fm : FileMeta) : Schema × List String :=
     | some t => if l.nested || l.rep == 2 then (σ, l.name :: skip) else ((l.name, t) :: σ, skip)
     | none => (σ, l.name :: skip)) ([], [])
 
+/-- As colunas deixadas de fora, com o tipo que têm no arquivo. -/
+def skippedColumns (fm : FileMeta) : List String :=
+  fm.leaves.toList.filterMap fun l =>
+    if l.dtype?.isSome && !l.nested && l.rep != 2 then none
+    else some s!"{l.name} ({l.typeName}{if l.nested || l.rep == 2 then ", aninhada" else ""})"
+
 end Parquet
 
 /-- `parquet_schema% "caminho"`: schema do arquivo, lido em tempo de compilação. -/
@@ -51,7 +58,8 @@ elab "parquet_schema% " path:str : term => do
   match Parquet.readFooter bs with
   | .error e => throwError "parquet_schema%: '{p}' não parece Parquet válido: {e}"
   | .ok fm =>
-    let (σ, skip) := Parquet.schemaOfMeta fm
+    let (σ, _) := Parquet.schemaOfMeta fm
+    let skip := Parquet.skippedColumns fm
     unless skip.isEmpty do
       logWarning m!"parquet_schema%: colunas ignoradas (tipo ainda não suportado): {skip}"
     return toExpr σ
