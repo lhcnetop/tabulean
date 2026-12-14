@@ -894,7 +894,7 @@ def testaCurtos (p : IO.Ref Placar) : IO Unit := do
         match c.shortKey? h T with
         | none => confere p s!"textos curtos {n} T={T}" false
         | some k => confere p s!"textos curtos {n} T={T}" ((List.finRange (min n 41)).all fun i => (List.finRange n).all fun j =>
-            (k.1.get ⟨i.val, by omega⟩ == k.1.get j) == (c.get ⟨i.val, by omega⟩ == c.get j))
+            (k.k.get ⟨i.val, by omega⟩ == k.k.get j) == (c.get ⟨i.val, by omega⟩ == c.get j))
         -- um texto de 8 bytes em qualquer lugar, ou a forma em caixas, recusa; sob um nulo, não
         for m in [0, n / 2, n - 1] do
           confere p s!"texto longo na linha {m} de {n} T={T}" ((col fun i => if i == m then some "abcdefgh" else ts[i % 20]!).shortKey? h T).isNone
@@ -905,6 +905,51 @@ def testaCurtos (p : IO.Ref Placar) : IO Unit := do
           ((⟨longo.data, some (Bitmap.ofFn n (fun i => i.val % 3 != 0) h)⟩ : Column .utf8 n).shortKey? h T).isSome
         let bytes := sb.data.set! (sb.data.size - 1) 0xC3
         if n > 5 then confere p s!"UTF-8 inválido {n} T={T}" ((⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩ : Column .utf8 n).shortKey? h T).isNone
+
+/-- Só textos de até 3 bytes (códigos de 32 bits), um texto maior fora da amostra, e offsets incoerentes. -/
+def testaCurtos32 (p : IO.Ref Placar) : IO Unit := do
+  let ts : Array (Option String) := #[some "Y", some "Y", none, some "", some "é", some "é\x00", some "abc", some "\x00", some "\x00\x00", some "\x00\x00\x00",
+    some "~~~", some "\x7f\x7f\x7f", some "€", some "N", none, some "ab"]
+  for n in [1, 3, 16, 65, 70000] do
+    if h : n * 8 < USize.size then
+      let col (f : Nat → Option String) : Column .utf8 n := Column.ofFn n (fun i => f i.val) h
+      let iguais (c : Column .utf8 n) (k : ShortKey c) : Bool := (List.finRange (min n 33)).all fun i => (List.finRange n).all fun j =>
+        (k.k.get ⟨i.val, by omega⟩ == k.k.get j) == (c.get ⟨i.val, by omega⟩ == c.get j)
+      for T in [1, 3, 16] do
+        for m in [0, 4, 7] do  -- `m` bytes na última linha, longe da amostra das 64 primeiras
+          let c := col fun i => if m != 0 && i + 1 == n then some ("wxyzuvt".take m).toString else ts[i % 16]!
+          match c.shortKey? h T with
+          | none => confere p s!"códigos de 32 bits {n} m={m} T={T}" false
+          | some k =>
+            confere p s!"códigos de 32 bits {n} m={m} T={T}" (iguais c k)
+            if m == 0 then confere p s!"códigos estreitos {n} T={T}" (k.t == .int32)
+          match c.shortKey? h T false with
+          | none => confere p s!"códigos de 64 bits {n} m={m} T={T}" false
+          | some k => confere p s!"códigos de 64 bits {n} m={m} T={T}" (iguais c k && k.t == .int64)
+        -- um offset que volta, ou que passa do fim, recusa
+        let c := col fun i => ts[i % 16]!
+        let sb : StrBuf n := c.data
+        for ruim in [(0xFFFF : UInt32), 0xFFFFFFF0] do
+          let off := Buf.ofFn (n + 1) (fun i => if i.val == n / 2 then ruim else (sb.offsets.get i)) (sb.offsets.size_eq ▸ sb.offsets.lt_usize)
+          confere p s!"offset ruim {n} T={T}" ((⟨(⟨off, sb.data, none⟩ : StrBuf n), none⟩ : Column .utf8 n).shortKey? h T).isNone
+
+/-- Somas com a chave repetida em sequência: o laço que guarda a soma em registradores, contra a definição. -/
+def testaSequencias (p : IO.Ref Placar) : IO Unit := do
+  for n in [600, 5000, 140000] do
+    if h : n * 8 < USize.size then
+      for (nome, ch) in [("uma só", fun (_ : Nat) => some "Y"), ("sequências de 7", fun i => some (if i / 7 % 3 == 0 then "N" else "Y")),
+          ("nulos no meio", fun i => if i % 11 == 5 then none else some (if i / 100 % 2 == 0 then "Y" else "")),
+          ("alternadas depois da amostra", fun i => if i < 64 then some "a" else some (if i % 2 == 0 then "a" else "bc")),
+          ("só nulos no começo", fun i => if i < 100 then none else some "Y")] do
+        for m in [1, 3, 5] do  -- de cada `m` valores, um é nulo (`m = 1`: todos)
+          let d : DataFrame [("k", .utf8), ("x", .float64)] := ⟨n, .cons "k" (Column.ofFn n (fun i => ch i.val) h)
+            (.cons "x" (Column.ofFn n (fun i => if i.val % m == 0 then none else some (Float.ofNat (i.val % 1000) / 7 - 50)) h) .nil), h⟩
+          let as : Aggs _ [("s", .float64), ("m", .float64), ("l", .int64)] :=
+            .cons "s" (col "x" : Expr _ .float64).sum (.cons "m" (col "x" : Expr _ .float64).mean (.cons "l" len .nil))
+          let g := d.groupBy ["k"]
+          let ref := if n ≤ 5000 then g.aggRows as else (g.aggHash as).1.toRows
+          for T in [1, 3, 16] do
+            confere p s!"soma em {nome} n={n} m={m} T={T}" (tudoIgual (g.agg as T).toRows ref)
 
 /-- As conferências recusam números de grupo errados. -/
 def testaNumeros (p : IO.Ref Placar) : IO Unit := do
@@ -1482,6 +1527,8 @@ def testes : IO UInt32 := do
       | _ => testaRankPedacos p .timestamp 70000 60 nulos "900 partições" (fun i => Int64.ofNat (mistura i 900 3)) (true, true)
   testaNumeros p
   testaCurtos p
+  testaCurtos32 p
+  testaSequencias p
   testaChave32 p
   testaInteiroFloat p
   testaDatas p
