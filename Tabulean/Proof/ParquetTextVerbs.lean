@@ -1,0 +1,780 @@
+import Tabulean.Proof.ParquetTextExpr
+import Tabulean.Api.JoinWith
+import Tabulean.Api.WindowScan
+import Tabulean.Api.TopK
+import Tabulean.Api.Unpivot
+import Tabulean.Api.Lazy
+import Tabulean.Api.Syntax
+
+/-! # Textos dos verbos da API
+
+Os verbos (`select`, `with_columns`, `filter`, `sort`, `join`, `group_by`, janelas, planos preguiçosos…) dão colunas de
+texto bem formadas a partir de colunas bem formadas (`DfWF`). Com `read_write_wf`, o resultado volta do Parquet com as
+mesmas linhas.
+
+As operações que mudam o schema vêm de instâncias (`Upsert`, `Project`, `SAppend`…). As classes `…WF` dizem que a
+instância não mexe nos buffers, e a resolução de instâncias as encontra junto com as originais. -/
+
+namespace Tabulean.Parquet
+open Tabulean.IO
+
+/-! ## Operações sobre o schema -/
+
+class Upsert1WF {σ : Schema} {nm : String} {t : DType} {ρ : Schema} (U : Upsert1 σ nm t ρ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n} {c : Column t n}, EachCol ColWF cs → ColWF t n c → EachCol ColWF (U.cols cs c)
+
+instance {nm : String} {t u : DType} {σ : Schema} : Upsert1WF (Upsert1.replace (nm := nm) (t := t) (u := u) (σ := σ)) where
+  wf {_ cs _} h hc := by cases cs; exact ⟨hc, h.2⟩
+
+instance {nm k : String} {t u : DType} {σ ρ : Schema} {U : Upsert1 σ nm t ρ} [W : Upsert1WF U] : Upsert1WF (Upsert1.skip (k := k) (u := u) (U := U)) where
+  wf {_ cs _} h hc := by cases cs; exact ⟨h.1, W.wf h.2 hc⟩
+
+instance {nm : String} {t : DType} : Upsert1WF (Upsert1.nil (nm := nm) (t := t)) where
+  wf {_ cs _} _ hc := by cases cs; exact ⟨hc, trivial⟩
+
+class UpsertWF {σ τ ρ : Schema} (U : Upsert σ τ ρ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n} {ds : Cols τ n}, EachCol ColWF cs → EachCol ColWF ds → EachCol ColWF (U.cols cs ds)
+
+instance {σ : Schema} : UpsertWF (Upsert.nil (σ := σ)) where
+  wf h _ := h
+
+instance {σ σ₁ τ ρ : Schema} {nm : String} {t : DType} {U₁ : Upsert1 σ nm t σ₁} {U : Upsert σ₁ τ ρ} [W₁ : Upsert1WF U₁] [W : UpsertWF U] :
+    UpsertWF (Upsert.cons (U₁ := U₁) (U := U)) where
+  wf {_ _ ds} h hd := by cases ds; exact W.wf (W₁.wf h hd.1) hd.2
+
+class RenameWF {σ : Schema} {old new : String} {ρ : Schema} (R : Rename σ old new ρ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → EachCol ColWF (R.cols cs)
+
+instance {old new : String} {t : DType} {σ : Schema} : RenameWF (Rename.head (old := old) (new := new) (t := t) (σ := σ)) where
+  wf {_ cs} h := by cases cs; exact h
+
+instance {old new k : String} {u : DType} {σ ρ : Schema} {R : Rename σ old new ρ} [W : RenameWF R] : RenameWF (Rename.tail (k := k) (u := u) (R := R)) where
+  wf {_ cs} h := by cases cs; exact ⟨h.1, W.wf h.2⟩
+
+class DropColWF {σ : Schema} {nm : String} {ρ : Schema} (D : DropCol σ nm ρ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → EachCol ColWF (D.cols cs)
+
+instance {nm : String} {t : DType} {σ : Schema} : DropColWF (DropCol.head (nm := nm) (t := t) (σ := σ)) where
+  wf {_ cs} h := by cases cs; exact h.2
+
+instance {nm k : String} {u : DType} {σ ρ : Schema} {D : DropCol σ nm ρ} [W : DropColWF D] : DropColWF (DropCol.tail (k := k) (u := u) (D := D)) where
+  wf {_ cs} h := by cases cs; exact ⟨h.1, W.wf h.2⟩
+
+class DropColsWF {σ : Schema} {nms : List String} {ρ : Schema} (D : DropCols σ nms ρ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → EachCol ColWF (D.cols cs)
+
+instance {σ : Schema} : DropColsWF (DropCols.nil (σ := σ)) where
+  wf h := h
+
+instance {σ σ₁ ρ : Schema} {nm : String} {nms : List String} {D : DropCol σ nm σ₁} {Ds : DropCols σ₁ nms ρ} [W : DropColWF D] [Ws : DropColsWF Ds] :
+    DropColsWF (DropCols.cons (D := D) (Ds := Ds)) where
+  wf h := Ws.wf (W.wf h)
+
+class DropOnWF {τ : Schema} {K : Type} {on : K} {τ₁ : Schema} (D : DropOn τ on τ₁) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols τ n}, EachCol ColWF cs → EachCol ColWF (D.cols cs)
+
+instance {τ τ₁ : Schema} {on : String} {D : DropCol τ on τ₁} [W : DropColWF D] : DropOnWF (DropOn.one (D := D)) := ⟨W.wf⟩
+instance {τ τ₁ : Schema} {on : List String} {D : DropCols τ on τ₁} [W : DropColsWF D] : DropOnWF (DropOn.many (D := D)) := ⟨W.wf⟩
+instance {τ τ₁ : Schema} {K₁ K₂ : Type} {a : K₁} {b : K₂} {D : DropOn τ b τ₁} [W : DropOnWF D] : DropOnWF (DropOn.leftRight (a := a) (D := D)) := ⟨W.wf⟩
+
+class ProjectWF {σ : Schema} {ks : List String} {κ : Schema} (P : Project σ ks κ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → EachCol ColWF (P.cols cs)
+
+instance {σ : Schema} : ProjectWF (Project.nil (σ := σ)) where
+  wf _ := trivial
+
+instance {σ κ : Schema} {k : String} {ks : List String} {t : DType} {h : HasIdx σ k t} {P : Project σ ks κ} [W : ProjectWF P] :
+    ProjectWF (Project.cons (h := h) (P := P)) where
+  wf hc := ⟨colWF_getIdx _ hc, W.wf hc⟩
+
+class SAppendWF {σ τ ρ : Schema} (A : SAppend σ τ ρ) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n} {ds : Cols τ n}, EachCol ColWF cs → EachCol ColWF ds → EachCol ColWF (A.cols cs ds)
+
+instance {τ : Schema} : SAppendWF (SAppend.nil (τ := τ)) where
+  wf _ h := h
+
+instance {p : String × DType} {σ τ ρ : Schema} {A : SAppend σ τ ρ} [W : SAppendWF A] : SAppendWF (SAppend.cons (p := p) (A := A)) where
+  wf {_ cs _} h hd := by cases cs; exact ⟨h.1, W.wf h.2 hd⟩
+
+class SuffixedWF {σ τ τ' : Schema} (S : Suffixed σ τ τ') : Prop where
+  wf : ∀ {n : Nat} {cs : Cols τ n}, EachCol ColWF cs → EachCol ColWF (S.cols cs)
+
+instance {σ : Schema} : SuffixedWF (Suffixed.nil (σ := σ)) where
+  wf h := h
+
+instance {σ τ τ' : Schema} {nm nm' : String} {t u : DType} {i : HasIdx σ nm u} {r : RightName nm nm'} {S : Suffixed σ τ τ'} [W : SuffixedWF S] :
+    SuffixedWF (@Suffixed.clash σ τ τ' nm nm' t u i r S) where
+  wf {_ cs} h := by cases cs; exact ⟨h.1, W.wf h.2⟩
+
+instance {σ τ τ' : Schema} {nm : String} {t : DType} {S : Suffixed σ τ τ'} [W : SuffixedWF S] : SuffixedWF (Suffixed.keep (nm := nm) (t := t) (S := S)) where
+  wf {_ cs} h := by cases cs; exact ⟨h.1, W.wf h.2⟩
+
+/-! ## Verbos de um dataframe -/
+
+section
+variable {σ : Schema} {df : DataFrame σ}
+
+theorem dfWF_select (hd : DfWF df) {τ : Schema} {es : Exprs σ τ} (h : ExprsWF es) (threads : Nat := 16) : DfWF (df.select es threads) :=
+  colsWF_evalColsT hd threads h
+
+theorem dfWF_withColumns (hd : DfWF df) {τ ρ : Schema} {es : Exprs σ τ} (h : ExprsWF es) (threads : Nat := 16) [U : Upsert σ τ ρ] [W : UpsertWF U] :
+    DfWF (df.withColumns es threads) := W.wf hd (colsWF_evalColsT hd threads h)
+
+theorem dfWF_filterE (hd : DfWF df) (e : Expr σ .bool) (threads : Nat) : DfWF (df.filterE e threads) := dfWF_filterSel hd ..
+
+theorem dfWF_slice (offset len : Nat) : DfWF (df.slice offset len) := dfWF_take ..
+theorem dfWF_head' (k : Nat) : DfWF (df.head' k) := dfWF_slice ..
+theorem dfWF_tail (k : Nat) : DfWF (df.tail k) := dfWF_slice ..
+
+theorem dfWF_sort (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (threads : Nat) : DfWF (df.sort ks threads) := by
+  unfold DataFrame.sort
+  simp only
+  generalize (if df.nrows < 65536 then 1 else threads) = T
+  split
+  · split
+    · exact dfWF_takeFn hd ..
+    · exact dfWF_take ..
+  · exact dfWF_take ..
+
+theorem dfWF_sortHead (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (k threads : Nat) : DfWF (df.sortHead ks k threads) := by
+  unfold DataFrame.sortHead
+  split
+  · exact dfWF_head' _
+  · split
+    · split
+      · simp only; split <;> exact dfWF_head' _
+      · exact dfWF_head' _
+    · exact dfWF_head' _
+
+theorem dfWF_topK (hd : DfWF df) (k : Nat) (ks : List (DataFrame.TopKey σ)) (threads : Nat) : DfWF (df.topK k ks threads) := dfWF_sortHead hd ..
+theorem dfWF_bottomK (hd : DfWF df) (k : Nat) (ks : List (DataFrame.TopKey σ)) (threads : Nat) : DfWF (df.bottomK k ks threads) := dfWF_sortHead hd ..
+
+theorem dfWF_rename (hd : DfWF df) (old new : String) {ρ : Schema} [R : Rename σ old new ρ] [W : RenameWF R] : DfWF (df.rename old new) := W.wf hd
+
+theorem dfWF_drop (hd : DfWF df) (nm : String) {ρ : Schema} [D : DropCol σ nm ρ] [W : DropColWF D] : DfWF (df.drop nm) := W.wf hd
+
+theorem dfWF_dropMany (hd : DfWF df) (nms : List String) {ρ : Schema} [D : DropCols σ nms ρ] [W : DropColsWF D] : DfWF (df.dropMany nms) := W.wf hd
+
+theorem dfWF_selectCols (hd : DfWF df) (ks : List String) {κ : Schema} [P : Project σ ks κ] [W : ProjectWF P] : DfWF (df.selectCols ks) := W.wf hd
+
+theorem dfWF_dropNulls (hd : DfWF df) : DfWF df.dropNulls := dfWF_filterSel hd ..
+
+theorem dfWF_dropNullsIn (hd : DfWF df) (ks : List String) {κ : Schema} [P : Project σ ks κ] : DfWF (df.dropNullsIn ks) := dfWF_filterSel hd ..
+
+theorem dfWF_withRowIndex (hd : DfWF df) (name : String) (offset : Nat) (h) : DfWF (df.withRowIndex name offset h) := ⟨trivial, hd⟩
+
+theorem dfWF_uniqueT (hd : DfWF df) (T : Nat) : DfWF (df.uniqueT T) := by
+  unfold DataFrame.uniqueT
+  split
+  · exact dfWF_takeArr hd ..
+  · exact dfWF_ofRows _
+
+theorem dfWF_unique (hd : DfWF df) : DfWF df.unique := dfWF_uniqueT hd 16
+
+end
+
+/-! ## Repetir linhas -/
+
+theorem colWF_repeatEach {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (r : Nat) (h : n * r * 8 < USize.size) (T : Nat) :
+    ColWF t (n * r) (c.repeatEach r h T) := by
+  cases t <;> try exact trivial
+  refine take_wf hc _ _ h T _ fun d j hj => ?_
+  obtain ⟨cd, cv⟩ := c
+  cases cv with
+  | none => rfl
+  | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
+
+theorem colsWF_repeatEach {n : Nat} (r : Nat) (h : n * r * 8 < USize.size) (T : Nat) : ∀ {σ : Schema} {cs : Cols σ n},
+    EachCol ColWF cs → EachCol ColWF (cs.repeatEach r h T)
+  | [], .nil, _ => by unfold Cols.repeatEach; trivial
+  | _ :: _, .cons _ c rest, hc => by
+    rw [Cols.repeatEach.eq_def]
+    simp only
+    split <;> exact ⟨colWF_repeatEach hc.1 r h _, colsWF_repeatEach r h T hc.2⟩
+
+theorem colsWF_tileOnce {σ : Schema} {n : Nat} {cs : Cols σ n} (hc : EachCol ColWF cs) (k : Nat) (h : k * n * 8 < USize.size) (par : Bool) :
+    EachCol ColWF (cs.tileOnce k h par) :=
+  colsWF_cat _ _ fun p hp => by rw [(List.mem_replicate.1 hp).2]; exact hc
+
+theorem colsWF_tile {σ : Schema} {n : Nat} {cs : Cols σ n} (hc : EachCol ColWF cs) (k : Nat) (h : k * n * 8 < USize.size) (par : Bool) :
+    EachCol ColWF (cs.tile k h par) := by
+  unfold Cols.tile
+  simp only
+  split
+  · exact colsWF_tileOnce hc ..
+  · refine colsWF_cat _ _ fun p hp => ?_
+    rcases List.mem_append.1 hp with hp | hp
+    · rw [(List.mem_replicate.1 hp).2]; exact colsWF_tileOnce hc ..
+    · rw [List.mem_singleton.1 hp]; exact colsWF_tileOnce hc ..
+
+/-! ## `unpivot` -/
+
+class UnpivotOnWF {σ : Schema} {on : List String} {u : DType} (U : UnpivotOn σ on u) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → ∀ c ∈ U.cols cs, ColWF u n c.2
+
+instance {σ : Schema} {k : String} {u : DType} [H : HasIdx σ k u] : UnpivotOnWF (UnpivotOn.one (H := H)) where
+  wf h c hc := by rw [List.mem_singleton.1 hc]; exact colWF_getIdx _ h
+
+instance {σ : Schema} {k k' : String} {ks : List String} {u : DType} [H : HasIdx σ k u] [U : UnpivotOn σ (k' :: ks) u] [W : UnpivotOnWF U] :
+    UnpivotOnWF (UnpivotOn.cons (H := H) (U := U)) where
+  wf h c hc := by
+    rcases List.mem_cons.1 hc with rfl | hc
+    · exact colWF_getIdx _ h
+    · exact W.wf h c hc
+
+theorem colWF_constText (s : String) (n : Nat) (h : n * 8 < USize.size) (T : Nat) : ColWF .utf8 n (Column.constText s n h T) := by
+  have key : ∀ (m : Nat) (e : m = n) (c : Column .utf8 m), ColWF .utf8 m c → ColWF .utf8 n (e ▸ c) := by intro m e c hc; subst e; exact hc
+  exact key _ _ _ (colWF_repeatEach (colWF_ofFnDense _ _) ..)
+
+theorem dfWF_unpivot {σ κ ρ : Schema} {u : DType} {df : DataFrame σ} (hd : DfWF df) (on index : List String) (variableName valueName : String) [P : Project σ index κ]
+    [U : UnpivotOn σ on u] [S : SAppend κ [(variableName, .utf8), (valueName, u)] ρ] [WP : ProjectWF P] [WU : UnpivotOnWF U] [WS : SAppendWF S] (h : ρ.Distinct) :
+    DfWF (df.unpivot on index variableName valueName h) := by
+  unfold DataFrame.unpivot
+  refine dfWF_concat fun d hd' => ?_
+  obtain ⟨c, hc, rfl⟩ := List.mem_map.1 hd'
+  exact WS.wf (WP.wf hd) ⟨colWF_constText .., WU.wf hd c hc, trivial⟩
+
+/-! ## Junções -/
+
+section
+variable {σ τ : Schema} {df : DataFrame σ} {other : DataFrame τ}
+
+theorem dfWF_joinOne (hd : DfWF df) {τ' ρ : Schema} {nr : Nat} {right : Cols τ' nr} (hr : EachCol ColWF right) (b : Buf UInt32 df.nrows) (keep : Bool) (T : Nat)
+    [A : SAppend σ τ' ρ] [WA : SAppendWF A] : DfWF (df.joinOne right b keep T) := by
+  unfold DataFrame.joinOne
+  simp only
+  have h := WA.wf hd (colsWF_takeLook b (Chain.allT (fun j => (b.get j - 1).toNat < nr) T) df.small T hr)
+  split
+  · exact h
+  · exact dfWF_filterSel (df := ⟨_, _, _⟩) h ..
+
+theorem dfWF_join (hd : DfWF df) (ho : DfWF other) {τ₁ τ' ρ : Schema} {K : Type} (on : K) (how : JoinHow) [J : JoinOn σ τ on] [D : DropOn τ on τ₁]
+    [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ] [WD : DropOnWF D] [WS : SuffixedWF S] [WA : SAppendWF A] (h : ρ.Distinct) : DfWF (df.join other on how h) := by
+  unfold DataFrame.join DataFrame.joinT
+  simp only
+  split
+  · split
+    · exact dfWF_joinOne hd (WS.wf (WD.wf ho)) ..
+    cases how
+    · simp only
+      split
+      · exact WA.wf (colsWF_takeIx hd ..) (colsWF_takeIx (WS.wf (WD.wf ho)) ..)
+      · exact dfWF_ofRows _
+    · simp only
+      split
+      · exact WA.wf (colsWF_takeIx hd ..) (colsWF_takeOpt _ _ _ _ (WS.wf (WD.wf ho)))
+      · exact dfWF_ofRows _
+  · exact dfWF_ofRows _
+
+theorem dfWF_fullJoinT (hd : DfWF df) (ho : DfWF other) {τ' ρ : Schema} {K : Type} (on : K) (T : Nat) [J : JoinOn σ τ on] [S : Suffixed σ τ τ']
+    [A : SAppend σ τ' ρ] [WS : SuffixedWF S] [WA : SAppendWF A] : DfWF (df.fullJoinT other on T) := by
+  unfold DataFrame.fullJoinT
+  simp only
+  split
+  · split
+    · exact WA.wf (colsWF_takeOpt _ _ _ _ hd) (WS.wf (colsWF_takeOpt _ _ _ _ ho))
+    · exact dfWF_ofRows _
+  · exact dfWF_ofRows _
+
+theorem dfWF_crossJoinT (hd : DfWF df) (ho : DfWF other) {τ' ρ : Schema} (T : Nat) [S : Suffixed σ τ τ'] [A : SAppend σ τ' ρ] [WS : SuffixedWF S]
+    [WA : SAppendWF A] : DfWF (df.crossJoinT other T) := by
+  unfold DataFrame.crossJoinT
+  simp only
+  split
+  · exact WA.wf (colsWF_repeatEach _ _ _ hd) (WS.wf (colsWF_tile ho ..))
+  · exact dfWF_ofRows _
+
+theorem dfWF_fullJoin (hd : DfWF df) (ho : DfWF other) {τ' ρ : Schema} {K : Type} (on : K) [J : JoinOn σ τ on] [S : Suffixed σ τ τ']
+    [A : SAppend σ τ' ρ] [WS : SuffixedWF S] [WA : SAppendWF A] (h : ρ.Distinct) : DfWF (df.fullJoin other on h) := dfWF_fullJoinT hd ho on 16
+
+theorem dfWF_crossJoin (hd : DfWF df) (ho : DfWF other) {τ' ρ : Schema} [S : Suffixed σ τ τ'] [A : SAppend σ τ' ρ] [WS : SuffixedWF S]
+    [WA : SAppendWF A] (h : ρ.Distinct) : DfWF (df.crossJoin other h) := dfWF_crossJoinT hd ho 16
+
+theorem dfWF_semiAnti (hd : DfWF df) {K : Type} (on : K) (keep : Bool) (T : Nat) [J : JoinOn σ τ on] : DfWF (df.semiAntiRows other on keep T) := by
+  unfold DataFrame.semiAntiRows
+  split
+  · exact colsWF_takeIx hd ..
+  · exact dfWF_filter ..
+
+theorem dfWF_semiJoin (hd : DfWF df) {K : Type} (on : K) (nullsEqual : Bool) [J : JoinOnNulls σ τ on nullsEqual] :
+    DfWF (df.semiJoin other on nullsEqual) := dfWF_semiAnti (J := J.toOn) hd ..
+theorem dfWF_antiJoin (hd : DfWF df) {K : Type} (on : K) (nullsEqual : Bool) [J : JoinOnNulls σ τ on nullsEqual] :
+    DfWF (df.antiJoin other on nullsEqual) := dfWF_semiAnti (J := J.toOn) hd ..
+end
+
+/-! ## `joinWith` -/
+
+class DropLeftWF {σ : Schema} {K : Type} {on : K} {σ₁ : Schema} (D : DropLeft σ on σ₁) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → EachCol ColWF (D.cols cs)
+
+instance {σ σ₁ : Schema} {on : String} {D : DropCol σ on σ₁} [W : DropColWF D] : DropLeftWF (DropLeft.one (D := D)) := ⟨W.wf⟩
+instance {σ σ₁ : Schema} {on : List String} {D : DropCols σ on σ₁} [W : DropColsWF D] : DropLeftWF (DropLeft.many (D := D)) := ⟨W.wf⟩
+instance {σ σ₁ : Schema} {K₁ K₂ : Type} {a : K₁} {b : K₂} {D : DropLeft σ a σ₁} [W : DropLeftWF D] : DropLeftWF (DropLeft.leftRight (b := b) (D := D)) := ⟨W.wf⟩
+
+class SuffixedByWF {σ τ : Schema} {suffix : String} {τ' : Schema} (S : SuffixedBy σ τ suffix τ') : Prop where
+  wf : ∀ {n : Nat} {cs : Cols τ n}, EachCol ColWF cs → EachCol ColWF (S.cols cs)
+
+instance {σ : Schema} {suffix : String} : SuffixedByWF (SuffixedBy.nil (σ := σ) (suffix := suffix)) where
+  wf h := h
+
+instance {σ τ τ' : Schema} {nm nm' suffix : String} {t u : DType} {i : HasIdx σ nm u} {r : SuffixName nm suffix nm'} {S : SuffixedBy σ τ suffix τ'}
+    [W : SuffixedByWF S] : SuffixedByWF (@SuffixedBy.clash σ τ τ' nm nm' suffix t u i r S) where
+  wf {_ cs} h := by cases cs; exact ⟨h.1, W.wf h.2⟩
+
+instance {σ τ τ' : Schema} {nm suffix : String} {t : DType} {S : SuffixedBy σ τ suffix τ'} [W : SuffixedByWF S] :
+    SuffixedByWF (SuffixedBy.keep (nm := nm) (t := t) (S := S)) where
+  wf {_ cs} h := by cases cs; exact ⟨h.1, W.wf h.2⟩
+
+theorem colWF_orElse {t : DType} {n : Nat} {a b : Column t n} (ha : ColWF t n a) (h : n * 8 < USize.size) : ColWF t n (a.orElse b h) := by
+  unfold Column.orElse
+  split
+  · exact ha
+  · exact colWF_pickCol ..
+
+theorem colsWF_setIdx {n : Nat} {t : DType} {c : Column t n} (hc : ColWF t n c) : ∀ {σ : Schema} {cs : Cols σ n} (ix : Idx σ t), EachCol ColWF cs →
+    EachCol ColWF (cs.setIdx ix c)
+  | _ :: _, .cons _ _ _, .here, h => ⟨hc, h.2⟩
+  | _ :: _, .cons _ _ _, .there ix, h => ⟨h.1, colsWF_setIdx hc ix h.2⟩
+
+class CoalesceOnWF {σ τ : Schema} {K₁ K₂ : Type} {a : K₁} {b : K₂} (C : CoalesceOn σ τ a b) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n} {ds : Cols τ n} (h), EachCol ColWF cs → EachCol ColWF (C.cols cs ds h)
+
+instance {σ τ : Schema} {a b : String} {t : DType} {hl : HasIdx σ a t} {hr : HasIdx τ b t} : CoalesceOnWF (CoalesceOn.one (hl := hl) (hr := hr)) where
+  wf h hc := colsWF_setIdx (colWF_orElse (colWF_getIdx _ hc) h) _ hc
+
+instance {σ τ : Schema} : CoalesceOnWF (CoalesceOn.nil (σ := σ) (τ := τ)) where
+  wf _ hc := hc
+
+instance {σ τ : Schema} {a b : String} {as bs : List String} {C : CoalesceOn σ τ a b} {Cs : CoalesceOn σ τ as bs} [W : CoalesceOnWF C] [Ws : CoalesceOnWF Cs] :
+    CoalesceOnWF (CoalesceOn.cons (C := C) (Cs := Cs)) where
+  wf h hc := Ws.wf h (W.wf h hc)
+
+class CoalesceKeysWF {σ τ : Schema} {K : Type} {on : K} (C : CoalesceKeys σ τ on) : Prop where
+  wf : ∀ {n : Nat} {cs : Cols σ n} {ds : Cols τ n} (h), EachCol ColWF cs → EachCol ColWF (C.cols cs ds h)
+
+instance {σ τ : Schema} {on : String} {C : CoalesceOn σ τ on on} [W : CoalesceOnWF C] : CoalesceKeysWF (CoalesceKeys.one (C := C)) := ⟨W.wf⟩
+instance {σ τ : Schema} {on : List String} {C : CoalesceOn σ τ on on} [W : CoalesceOnWF C] : CoalesceKeysWF (CoalesceKeys.many (C := C)) := ⟨W.wf⟩
+instance {σ τ : Schema} {K₁ K₂ : Type} {a : K₁} {b : K₂} {C : CoalesceOn σ τ a b} [W : CoalesceOnWF C] :
+    CoalesceKeysWF (CoalesceKeys.leftRight (C := C)) := ⟨W.wf⟩
+
+class JoinShapeWF {σ τ : Schema} {K : Type} {on : K} {how : JoinStrategy} {co : Option Bool} {suffix : String} {ρ : Schema}
+    (O : JoinShape σ τ on how co suffix ρ) : Prop where
+  left : ∀ {n : Nat} {cs : Cols σ n}, EachCol ColWF cs → EachCol ColWF (O.left cs)
+  right : ∀ {n : Nat} {cs : Cols τ n}, EachCol ColWF cs → EachCol ColWF (O.right cs)
+  cols : ∀ {n : Nat} {cs : Cols O.σ₁ n} {ds : Cols O.τ₁ n} (h), EachCol ColWF cs → EachCol ColWF ds → EachCol ColWF (O.cols cs ds h)
+
+section
+variable {σ τ σ₁ τ₁ τ' ρ : Schema} {K : Type} {on : K} {suffix : String} {how : JoinStrategy} {co : Option Bool}
+
+instance {S : SuffixedBy σ τ suffix τ'} {A : SAppend σ τ' ρ} [WS : SuffixedByWF S] [WA : SAppendWF A] :
+    JoinShapeWF (JoinShape.both (on := on) (S := S) (A := A) how co) := ⟨id, WS.wf, fun _ => WA.wf⟩
+
+instance {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [WD : DropOnWF D] [WS : SuffixedByWF S] [WA : SAppendWF A] :
+    JoinShapeWF (JoinShape.keepLeft (D := D) (S := S) (A := A) how co) := ⟨id, fun h => WS.wf (WD.wf h), fun _ => WA.wf⟩
+
+instance {D : DropLeft σ on σ₁} {S : SuffixedBy σ₁ τ suffix τ'} {A : SAppend σ₁ τ' ρ} [WD : DropLeftWF D] [WS : SuffixedByWF S] [WA : SAppendWF A] :
+    JoinShapeWF (JoinShape.keepRight (D := D) (S := S) (A := A) how co) := ⟨WD.wf, WS.wf, fun _ => WA.wf⟩
+
+instance {C : CoalesceKeys σ τ on} {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [WC : CoalesceKeysWF C] [WD : DropOnWF D]
+    [WS : SuffixedByWF S] [WA : SAppendWF A] : JoinShapeWF (JoinShape.merged (C := C) (D := D) (S := S) (A := A) how co) :=
+  ⟨id, id, fun h hc hd => WA.wf (WC.wf h hc) (WS.wf (WD.wf hd))⟩
+
+instance {S : SuffixedBy σ τ suffix τ'} {A : SAppend σ τ' ρ} [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.both' : JoinShape σ τ on how (some false) suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.both ..))
+instance {S : SuffixedBy σ τ suffix τ'} {A : SAppend σ τ' ρ} [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.full : JoinShape σ τ on .full none suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.both ..))
+instance {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [DropOnWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.inner : JoinShape σ τ on .inner none suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.keepLeft ..))
+instance {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [DropOnWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.inner' : JoinShape σ τ on .inner (some true) suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.keepLeft ..))
+instance {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [DropOnWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.left_ : JoinShape σ τ on .left none suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.keepLeft ..))
+instance {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [DropOnWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.left' : JoinShape σ τ on .left (some true) suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.keepLeft ..))
+instance {D : DropLeft σ on σ₁} {S : SuffixedBy σ₁ τ suffix τ'} {A : SAppend σ₁ τ' ρ} [DropLeftWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.right_ : JoinShape σ τ on .right none suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.keepRight ..))
+instance {D : DropLeft σ on σ₁} {S : SuffixedBy σ₁ τ suffix τ'} {A : SAppend σ₁ τ' ρ} [DropLeftWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.right' : JoinShape σ τ on .right (some true) suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.keepRight ..))
+instance {C : CoalesceKeys σ τ on} {D : DropOn τ on τ₁} {S : SuffixedBy σ τ₁ suffix τ'} {A : SAppend σ τ' ρ} [CoalesceKeysWF C] [DropOnWF D] [SuffixedByWF S] [SAppendWF A] :
+    JoinShapeWF (JoinShape.full' : JoinShape σ τ on .full (some true) suffix ρ) := inferInstanceAs (JoinShapeWF (JoinShape.merged ..))
+
+theorem dfWF_joinWithT {df : DataFrame σ} {other : DataFrame τ} (hd : DfWF df) (ho : DfWF other) (on : K) (how : JoinStrategy) (suffix : String)
+    (nullsEqual : Bool) (co : Option Bool) (T : Nat) [J : JoinCols σ τ on] [O : JoinShape σ τ on how co suffix ρ] [W : JoinShapeWF O] :
+    DfWF (df.joinWithT (ρ := ρ) other on how suffix nullsEqual co T) := by
+  unfold DataFrame.joinWithT
+  simp only
+  split
+  · cases how <;> simp only <;> split <;> first
+      | exact dfWF_ofRows _
+      | exact W.cols _ (colsWF_takeIx (W.left hd) ..) (colsWF_takeIx (W.right ho) ..)
+      | exact W.cols _ (colsWF_takeIx (W.left hd) ..) (colsWF_takeOpt _ _ _ _ (W.right ho))
+      | exact W.cols _ (colsWF_takeOpt _ _ _ _ (W.left hd)) (colsWF_takeIx (W.right ho) ..)
+      | exact W.cols _ (colsWF_takeOpt _ _ _ _ (W.left hd)) (colsWF_takeOpt _ _ _ _ (W.right ho))
+  · exact dfWF_ofRows _
+
+/-- **`joinWith`**, com qualquer combinação de opções. -/
+theorem dfWF_joinWith {df : DataFrame σ} {other : DataFrame τ} (hd : DfWF df) (ho : DfWF other) (on : K) (how : JoinStrategy) (suffix : String)
+    (nullsEqual : Bool) (co : Option Bool) [J : JoinCols σ τ on] [O : JoinShape σ τ on how co suffix ρ] [W : JoinShapeWF O] (h : ρ.Distinct) :
+    DfWF (df.joinWith other on how suffix nullsEqual co h) := dfWF_joinWithT hd ho on how suffix nullsEqual co 16
+
+end
+
+/-! ## `group_by` -/
+
+section
+variable {σ κ α ρ : Schema}
+
+theorem colsWF_pick {m n : Nat} (ix : Fin m → Fin n) (h : m * 8 < USize.size) : ∀ {κ : Schema} (cs : Cols κ n), EachCol ColWF (cs.pick ix h)
+  | [], .nil => trivial
+  | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_pick ix h rest⟩
+
+theorem colsWF_slowCols (df : DataFrame σ) (gs : Array (Fin df.nrows × List (Fin df.nrows))) (h : gs.size * 8 < USize.size) : ∀ {α : Schema} (as : Aggs σ α),
+    EachCol ColWF (as.slowCols df gs h)
+  | [], .nil => trivial
+  | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_slowCols df gs h rest⟩
+
+theorem colsWF_fast {df : DataFrame σ} {t : DType} {c : Column t df.nrows} (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α)
+    (tabs : List (Tab df c)) {r}, as.fast df c hn X T tabs = some r → ∀ b m hm, EachCol ColWF (r.2.1 b m hm)
+  | [], .nil, _, _, h, _, _, _ => by cases h; trivial
+  | _ :: _, .cons _ a rest, tabs, r, h, b, m, hm => by
+    rw [Aggs.fast] at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i he
+        cases h
+        exact ⟨colWF_ofFn _ hm, colsWF_fast hn X T rest _ he b m hm⟩
+
+theorem colsWF_whole {df : DataFrame σ} (hn : df.nrows < 2 ^ 31) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α) (ps : List (Pass df)),
+    EachCol ColWF (as.whole df hn T ps).1
+  | [], .nil, _ => trivial
+  | _ :: _, .cons _ _ rest, _ => ⟨colWF_ofFn _ _, colsWF_whole hn T rest _⟩
+
+/-- `df.select(pl.col(..).sum(), …)`: uma linha. -/
+theorem dfWF_aggAll (df : DataFrame σ) (as : Aggs σ α) (threads : Nat) : DfWF (df.agg as threads) := by
+  unfold DataFrame.agg
+  split
+  · exact colsWF_whole _ _ as _
+  · exact dfWF_ofRows _
+
+variable [A : SAppend κ α ρ] [W : SAppendWF A]
+
+theorem aggHash_wf (g : GroupBy σ κ) (as : Aggs σ α) : DfWF (g.aggHash as).1 := W.wf (colsWF_pick ..) (colsWF_slowCols ..)
+
+theorem aggKernel_wf (g : GroupBy σ κ) {t : DType} (c : Column t g.df.nrows) (hc) (p) (as : Aggs σ α) (T : Nat) {d}
+    (h : g.aggKernel c hc p as T = some d) : DfWF d.1 := by
+  unfold GroupBy.aggKernel at h
+  split at h
+  case isFalse => cases h
+  simp only at h
+  split at h
+  · cases h
+  · rename_i hf
+    split at h
+    · cases h
+    · cases h
+      exact W.wf (colsWF_pick ..) (colsWF_fast _ _ _ as _ hf _ _ _)
+
+theorem aggCoded_wf (g : GroupBy σ κ) (as : Aggs σ α) (T : Nat) {d} (h : g.aggCoded as T = some d) : DfWF d.1 := by
+  unfold GroupBy.aggCoded at h
+  split at h
+  · split at h
+    · exact aggKernel_wf _ _ _ _ _ _ h
+    · cases h
+  · cases h
+
+/-- **`group_by(…).agg(…)`**: chaves e agregados são colunas novas. -/
+theorem dfWF_agg (g : GroupBy σ κ) (as : Aggs σ α) (threads : Nat) : DfWF (g.agg as threads) := by
+  obtain ⟨df, key, kc, ok⟩ := g
+  cases kc with
+  | nil =>
+    delta GroupBy.agg GroupBy.aggWith GroupBy.aggWith.match_1
+    dsimp only
+    split
+    · rename_i hd; exact aggCoded_wf _ as _ hd
+    · exact aggHash_wf _ as
+  | cons nm c r =>
+    cases r with
+    | cons nm' c' r =>
+      rename_i t _ _
+      cases t <;>
+      · delta GroupBy.agg GroupBy.aggWith GroupBy.aggWith.match_1
+        dsimp only
+        split
+        · rename_i hd; exact aggCoded_wf _ as _ hd
+        · exact aggHash_wf _ as
+    | nil =>
+      rename_i t
+      delta GroupBy.agg GroupBy.aggWith GroupBy.aggWith.match_1
+      dsimp only
+      split
+      · rename_i hd
+        have hk : ∀ (u : DType) (x y z) (c : Column u df.nrows) (A : SAppend [(nm, u)] α ρ) (key ok), u ≠ .utf8 →
+            GroupBy.aggWith.match_3 (motive := fun κ g A => Option (GroupBy.Output (κ := κ) g as (A := A))) [(nm, u)] ⟨df, key, .cons nm c .nil, ok⟩ A x y z =
+              y nm u df key c ok A := by
+          intro u x y z c A key ok hu
+          cases u <;> first | rfl | exact absurd rfl hu
+        have hu : ∀ (x y z) (c : Column .utf8 df.nrows) (A : SAppend [(nm, .utf8)] α ρ) (key ok),
+            GroupBy.aggWith.match_3 (motive := fun κ g A => Option (GroupBy.Output (κ := κ) g as (A := A))) [(nm, .utf8)] ⟨df, key, .cons nm c .nil, ok⟩ A x y z =
+              x nm df key c ok A := fun _ _ _ _ _ _ _ => rfl
+        by_cases ht : t = .utf8
+        · subst ht
+          rw [hu] at hd
+          split at hd
+          · generalize c.shortKey? df.small _ = o at hd
+            cases o with
+            | none => cases hd
+            | some r => exact aggKernel_wf _ _ _ _ _ _ hd
+          · cases hd
+        · rw [hk _ _ _ _ _ _ _ _ ht] at hd
+          exact aggKernel_wf _ _ _ _ _ _ hd
+      · split
+        · rename_i hd; exact aggCoded_wf _ as _ hd
+        · exact aggHash_wf _ as
+
+end
+
+theorem dfWF_valueCounts {σ : Schema} (df : DataFrame σ) (nm : String) {t : DType} [HasIdx σ nm t] (sort : Bool) : DfWF (df.valueCounts nm sort) := by
+  unfold DataFrame.valueCounts
+  simp only
+  split
+  · exact dfWF_ofRows _
+  · exact dfWF_agg ..
+
+/-! ## Janelas -/
+
+section
+variable {σ : Schema}
+
+/-- O kernel da janela, se houver um, dá colunas bem formadas. Vale para as janelas da API (`winWF_shift`, `winWF_over`,
+`winWF_other`). -/
+def WinWF {u : DType} (w : WinExpr σ u) : Prop :=
+  ∀ K, w.kern = some K → ∀ {n : Nat} (c : Unit → Column w.t n) p h T out, ColWF w.t n (c ()) → K.run c p h T = some out → ColWF u n out
+
+theorem winWF_other {u : DType} (hu : u ≠ .utf8) (w : WinExpr σ u) : WinWF w := fun _ _ _ _ _ _ _ _ _ _ => colWF_other hu _
+
+/-- O mesmo, para um kernel. -/
+def WinKernWF {t u : DType} {f : List (Option t.Val × Nat) → List (Option u.Val)} (K : WinKern (t := t) (u := u) f) : Prop :=
+  ∀ {n : Nat} (c : Unit → Column t n) p h T out, ColWF t n (c ()) → K.run c p h T = some out → ColWF u n out
+
+theorem colWF_takeBy {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (ix : Fin n → Nat) (h : n * 8 < USize.size) (T : Nat) :
+    ColWF t n (WinKern.takeBy c ix h T) := by
+  unfold WinKern.takeBy
+  split
+  · exact colWF_takeOpt hc ..
+  · rename_i ht; exact colWF_other ht _
+
+theorem winWF_shift {t : DType} (e : Expr σ t) (k : Int) : WinWF (e.shift k) := by
+  intro K hK n c p h T out hc hr
+  cases hK
+  replace hr : WinKern.shiftRun k (c ()) p h T = some out := hr
+  unfold WinKern.shiftRun at hr
+  split at hr
+  · cases hr; exact colWF_takeBy hc ..
+  split at hr
+  case isFalse => cases hr
+  simp only at hr
+  split at hr
+  case isFalse => cases hr
+  split at hr
+  · cases hr; exact colWF_takeOpt hc ..
+  · cases hr
+
+theorem winKernWF_pick {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) : WinKernWF (WinKern.pickK (t := t) better keep) := by
+  intro n c p h T out hc hr
+  replace hr : WinKern.pickRun better keep (c ()) p h T = some out := hr
+  unfold WinKern.pickRun at hr
+  split at hr
+  · cases hr; exact colWF_takeBy hc ..
+  · cases hr
+
+/-- De trás para a frente. -/
+theorem winKernWF_rev {t u : DType} {g : List (Option t.Val) → List (Option u.Val)} (hg : ∀ xs, (g xs).length = xs.length)
+    {K : WinKern (t := t) (u := u) fun vs => g (vs.map (·.1))} (hK : WinKernWF K) : WinKernWF (K.rev hg) := by
+  intro n c p h T out hc hr
+  obtain ⟨o, ho, rfl⟩ := Option.map_eq_some_iff.mp hr
+  exact colWF_takeBy (hK _ _ _ _ _ (colWF_takeBy hc ..) ho) ..
+
+theorem winWF_scan {t u : DType} (e : Expr σ t) (nome : String) (g : List (Option t.Val) → List (Option u.Val)) (hg : ∀ xs, (g xs).length = xs.length)
+    {K : WinKern (t := t) (u := u) fun vs => g (vs.map (·.1))} (hK : WinKernWF K) (reverse : Bool) : WinWF (e.scanWin nome g hg K reverse) := by
+  intro K' hK'
+  cases reverse
+  · cases hK'; exact hK
+  · cases hK'; exact winKernWF_rev hg hK
+
+theorem winWF_cumMax (e : Expr σ .utf8) (reverse : Bool) : WinWF (e.cumMax reverse) := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
+theorem winWF_cumMin (e : Expr σ .utf8) (reverse : Bool) : WinWF (e.cumMin reverse) := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
+theorem winWF_forwardFill {t : DType} (e : Expr σ t) : WinWF e.forwardFill := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
+theorem winWF_backwardFill {t : DType} (e : Expr σ t) : WinWF e.backwardFill := winWF_scan _ _ _ _ (winKernWF_pick _ _) _
+
+/-- Outra partição, mesma janela. -/
+theorem winWF_part {u : DType} {w : WinExpr σ u} (h : WinWF w) (ks : List String) {κ : Schema} [Project σ ks κ] : WinWF (w.over ks) := h
+
+theorem colWF_spread {n : Nat} (p : Parts n) {u : DType} {vs : Column u p.ng} (hv : ColWF u p.ng vs) (h : n * 8 < USize.size) (T : Nat) :
+    ColWF u n (p.spread vs h T) := by
+  unfold Parts.spread
+  split
+  · exact colWF_takeIx hv ..
+  · exact colWF_gather ..
+
+theorem colWF_perRun {t u : DType} {n : Nat} {c : Unit → Column t n} {p : Parts n} {h : n * 8 < USize.size} {T : Nat}
+    {f : List (Option t.Val × Nat) → Option u.Val} (pg : PerGroup f) {out : Column u n} (hr : WinKern.perRun c p h T pg = some out) : ColWF u n out := by
+  unfold WinKern.perRun at hr
+  split at hr
+  case isFalse => cases hr
+  simp only at hr
+  split at hr
+  · exact colWF_other (by decide) _
+  · exact colWF_other (by decide) _
+  · cases hr; exact colWF_spread p (colWF_ofFn _ _) ..
+  · obtain ⟨r, _, e⟩ := Option.bind_eq_some_iff.mp hr
+    unfold WinKern.perTab at e
+    split at e
+    · cases e
+    · split at e
+      · cases e; exact colWF_spread p (colWF_ofFn _ _) ..
+      · cases e
+
+/-- Um agregado repetido em cada linha do grupo. -/
+theorem winWF_over {u : DType} (a : AggExpr σ u) (ks : List String) {κ : Schema} [P : Project σ ks κ] : WinWF (a.over ks) := by
+  intro K hK n c p h T out _ hr
+  replace hK : a.winKern = some K := hK
+  unfold AggExpr.winKern at hK
+  split at hK
+  · cases hK
+    rename_i kr _
+    replace hr : WinKern.overRun kr c p h T = some out := hr
+    unfold WinKern.overRun at hr
+    split at hr
+    case isFalse => cases hr
+    simp only at hr
+    split at hr
+    · cases hr
+    · split at hr
+      · cases hr; exact colWF_gather ..
+      · cases hr
+  · obtain ⟨pg, _, rfl⟩ := Option.map_eq_some_iff.1 hK
+    exact colWF_perRun pg hr
+
+/-- `WinWF` para uma lista de janelas. -/
+def WinsWF : {τ : Schema} → Wins σ τ → Prop
+  | [], .nil => True
+  | _ :: _, .cons _ w ws => WinWF w ∧ ExprWF w.e ∧ WinsWF ws
+
+theorem colsWF_wins {df : DataFrame σ} (hd : DfWF df) : ∀ {τ : Schema} {ws : Wins σ τ}, WinsWF ws → EachCol ColWF (ws.evalCols df)
+  | [], .nil, _ => trivial
+  | _ :: _, .cons _ w ws, h => by
+    refine ⟨?_, colsWF_wins hd h.2.2⟩
+    unfold WinExpr.evalColT
+    split
+    · rename_i c hc
+      unfold WinExpr.fast at hc
+      split at hc
+      · cases hc
+      · cases hk : w.kern with
+        | none =>
+          rw [hk] at hc
+          replace hc : WinKern.listsRun w.f _ _ _ = some c := hc
+          unfold WinKern.listsRun at hc
+          split at hc
+          · cases hc; exact colWF_ofFn _ _
+          · cases hc
+        | some K =>
+          rw [hk] at hc
+          exact h.1 K hk _ _ _ _ _ (colWF_evalCol hd h.2.1) hc
+    · exact colWF_ofFn _ _
+
+theorem dfWF_withWindows {df : DataFrame σ} (hd : DfWF df) {τ ρ : Schema} {ws : Wins σ τ} (h : WinsWF ws) [U : Upsert σ τ ρ] [W : UpsertWF U] :
+    DfWF (df.withWindows ws) := W.wf hd (colsWF_wins hd h)
+
+end
+
+macro_rules | `(tactic| text_wf) => `(tactic| repeat' first
+  | exact True.intro
+  | with_reducible exact kernWF_slice _ _
+  | with_reducible exact kernWF_lower
+  | with_reducible exact kernWF_upper
+  | with_reducible exact kernWF_cut _
+  | with_reducible exact kernWF_replace _ _ _ _
+  | exact kernWF_other (by decide) _
+  | exact kern2WF_other (by decide) _
+  | with_reducible exact winWF_shift _ _
+  | with_reducible exact winWF_over _ _
+  | with_reducible exact winWF_cumMax _ _
+  | with_reducible exact winWF_cumMin _ _
+  | with_reducible exact winWF_forwardFill _
+  | with_reducible exact winWF_backwardFill _
+  | exact winWF_other (by decide) _
+  | apply And.intro)
+
+/-! ## Planos preguiçosos -/
+
+/-- Toda origem do plano é bem formada, e as expressões são da API. -/
+def PlanWF : {σ : Schema} → Plan σ → Prop
+  | _, .scan df => DfWF df
+  | _, .filter p _ | _, .sort p _ | _, .slice p _ _ => PlanWF p
+  | _, .select p es => PlanWF p ∧ ExprsWF es
+  | _, .withCols p es U => PlanWF p ∧ ExprsWF es ∧ UpsertWF U
+
+theorem dfWF_collect : ∀ {σ : Schema} (p : Plan σ), PlanWF p → DfWF p.collect
+  | _, .scan _, h => h
+  | _, .filter p _, h => dfWF_filterE (dfWF_collect p h) ..
+  | _, .sort p _, h => dfWF_sort (dfWF_collect p h) ..
+  | _, .slice _ _ _, _ => dfWF_slice ..
+  | _, .select p _, h => dfWF_select (dfWF_collect p h.1) h.2
+  | _, .withCols p _ U, h => @dfWF_withColumns _ _ (dfWF_collect p h.1) _ _ _ h.2.1 16 U h.2.2
+
+theorem planWF_pushFilter : ∀ {σ : Schema} (p : Plan σ) (e : Expr σ .bool), PlanWF p → PlanWF (p.pushFilter e) := by
+  intro σ p
+  induction p with
+  | scan _ => intro _ h; exact h
+  | sort _ _ _ => intro _ h; exact h
+  | slice _ _ _ _ => intro _ h; exact h
+  | filter _ _ ih => intro _ h; exact ih _ h
+  | select _ _ ih =>
+    intro _ h
+    simp only [PlanOf.pushFilter]
+    split
+    · exact ⟨ih _ h.1, h.2⟩
+    · exact h
+  | withCols _ _ _ ih =>
+    intro _ h
+    simp only [PlanOf.pushFilter]
+    split
+    · exact ⟨ih _ h.1, h.2⟩
+    · exact h
+
+theorem planWF_optimize : ∀ {σ : Schema} (p : Plan σ), PlanWF p → PlanWF p.optimize
+  | _, .scan _, h => h
+  | _, .filter p e, h => planWF_pushFilter _ e (planWF_optimize p h)
+  | _, .sort p _, h => planWF_optimize p h
+  | _, .slice p _ _, h => planWF_optimize p h
+  | _, .select p _, h => ⟨planWF_optimize p h.1, h.2⟩
+  | _, .withCols p _ _, h => ⟨planWF_optimize p h.1, h.2⟩
+
+/-- **`collect` de um plano** sobre dataframes bem formados, com ou sem otimizador. -/
+theorem dfWF_run {σ : Schema} (p : Plan σ) (h : PlanWF p) (opt : Bool) : DfWF (p.run opt) := by
+  unfold PlanOf.run
+  split
+  · exact dfWF_collect _ (planWF_optimize p h)
+  · exact dfWF_collect p h
+
+/-! ## Exemplo: a resolução de instâncias encontra as classes `…WF` -/
+
+example (a : DataFrame [("id", .int64), ("nome", .utf8)]) (b : DataFrame [("id", .int64), ("nome", .utf8), ("x", .float64)]) (ha : DfWF a) (hb : DfWF b) :
+    DfWF (((((a.join b "id").withColumns sel![m := (col "nome").str.toLowercase]).withWindows sel![ant := (col "m").shift 1]).rename "nome" "n").drop "id") :=
+  dfWF_drop (dfWF_rename (dfWF_withWindows (dfWF_withColumns (dfWF_join ha hb ..) (by text_wf)) (by text_wf)) ..) ..
+
+example (a : DataFrame [("id", .int64), ("nome", .utf8)]) (b : DataFrame [("k", .int64), ("nome", .utf8)]) (ha : DfWF a) (hb : DfWF b) :
+    DfWF ((a.joinWith b (leftRight (leftOn := "id") (rightOn := "k")) (how := .full) (suffix := "_d") (coalesce := some true)).withColumns
+      sel![p := (col "nome_d").str.slice (-3)]) := dfWF_withColumns (dfWF_joinWith ha hb ..) (by text_wf)
+
+example (a : DataFrame [("g", .utf8), ("x", .float64)]) :
+    DfWF (((a.sort [DataFrame.asc (col "x")]).groupBy ["g"]).agg aggs![s := (col "x").sum, p := (col "g").first]) := dfWF_agg ..
+
+example (a : DataFrame [("id", .int64), ("nome", .utf8)]) (ha : DfWF a) :
+    DfWF ((a.withColumns sel![p := ((col "nome").str.stripChars).str.toUppercase, q := (col "nome").str.replace "a" "bc", r := (col "nome").str.head 3]).withWindows
+      sel![m := (col "nome").cumMax, f := (col "q").forwardFill]) := dfWF_withWindows (dfWF_withColumns ha (by text_wf)) (by text_wf)
+
+end Tabulean.Parquet

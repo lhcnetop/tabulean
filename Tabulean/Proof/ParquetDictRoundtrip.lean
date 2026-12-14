@@ -160,13 +160,9 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
       | none => rfl
       | some d => exact absurd ⟨h, d, hx⟩ hdi)
     rw [he] at hbs ⊢
-    cases hc : o.codec with
-    | uncompressed =>
-      have := plain_steps (o := { o with dictionary := false }) rfl (codecOK_plain n hc (by dsimp only; omega)) hF hL.file ha (Nat.le_of_lt hab) hb pre suf hbs par
-      dsimp only at this; rwa [hc] at this
-    | snappy =>
-      have := plain_steps (o := { o with dictionary := false }) rfl (codecOK_snappy n hc hpg) hF hL.file ha (Nat.le_of_lt hab) hb pre suf hbs par
-      dsimp only at this; rwa [hc] at this
+    by_cases hc : o.codec = .uncompressed
+    · exact plain_steps (o := { o with dictionary := false }) rfl (codecOK_plain n hc (by dsimp only; omega)) hF hL.file ha (Nat.le_of_lt hab) hb pre suf hbs par
+    · exact plain_steps (o := { o with dictionary := false }) rfl (codecOK_packed n hc hpg) hF hL.file ha (Nat.le_of_lt hab) hb pre suf hbs par
 
 /-! ## A coluna -/
 
@@ -304,12 +300,12 @@ theorem columnTask_steps {o : WriteOpts} {cols : Array RawCol} {n : Nat} {bs : B
 
 /-! ## O rodapé -/
 
-/-- Nos dois codecs, o tamanho descomprimido de uma página não passa de 64 vezes o gravado. -/
+/-- Em qualquer codec, o tamanho descomprimido de uma página não passa de 64 vezes o gravado. -/
 theorem dataPage_usize64 {o : WriteOpts} (nr nn enc : Nat) {lv vals : ByteArray} (h1 : lv.size ≤ 2 ^ 24 + 16) (h2 : vals.size ≤ 2 ^ 30) :
     (dataPage o nr nn enc lv vals).2 ≤ 64 * Pieces.size (dataPage o nr nn enc lv vals).1 := by
-  cases hc : o.codec with
-  | uncompressed => rw [dataPage_usize hc]; omega
-  | snappy => exact dataPage_usize_snappy hc _ _ _ h1 h2
+  by_cases hc : o.codec = .uncompressed
+  · rw [dataPage_usize hc]; omega
+  · exact dataPage_usize_packed hc _ _ _ h1 h2
 
 /-- Os metadados de um chunk, com ou sem dicionário, cabem no formato. -/
 theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hF : Fixed c n w src) (hpg : o.pageRows ≤ 2 ^ 27)
@@ -333,9 +329,7 @@ theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} 
     obtain ⟨e1, e2, e3, e4, e5, e6⟩ := encodeChunk_dict (K := fun u z => u ≤ 64 * z) (fun h1 h2 => by omega) hF ha (Nat.le_of_lt hab) hb hdi hd
       (page_usize_le _ _ _ (by
         simp only [pieces_size, joined, ByteArray.append_empty]
-        cases hc : o.codec with
-        | uncompressed => simp only [compressBody]; omega
-        | snappy => exact compress_ratio (by omega)))
+        exact body_ratio _ (by omega)))
       (fun x hx => by
         rw [pageBounds_eq] at hx
         obtain ⟨⟨x0, x1⟩, x2, x3⟩ := hb3 x hx

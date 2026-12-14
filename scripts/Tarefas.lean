@@ -56,6 +56,7 @@ def usos : List Uso := [
   -- duas levas
   ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .conferido ``DataFrame.toRows_sort⟩,
   ⟨``GroupIdx.build, 2, ``twoPhase_yields, .conferido ``GroupBy.toRows_agg⟩,
+  ⟨``Split.plan, 1, ``twoPhase_yields, .conferido ``Split.run_ok⟩,
   -- leitura de Parquet
   ⟨``Parquet.spawnIf, 1, ``pages_yields, .igual ``Parquet.spawnIf_get⟩,
   ⟨``Parquet.fragTask, 2, ``pages_yields, .igual ``Parquet.fragTask_get⟩,
