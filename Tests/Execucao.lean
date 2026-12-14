@@ -558,6 +558,9 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
     um "cumMax f" f.cumMax
     um "cumMin s reverse" (s.cumMin (reverse := true))
     um "shift -2" (s.shift (-2))
+    um "rollingSum f 7" (f.rollingSum 7)
+    um "rollingMean i 5 1" (i.rollingMean 5 (minSamples := 1))
+    um "rollingMax f 4 2" (f.rollingMax 4 (minSamples := 2))
     um "sum f" (f.sum.over [])
     um "max i" (i.max.over [])
     um "len" (len.over [])
@@ -603,6 +606,12 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
       um "cumMax s" s.cumMax
       um "forwardFill de conta" (i + i).forwardFill
       um "shift 0" (b.shift 0)
+      um "rollingSum i 3 0" (i.rollingSum 3 (minSamples := 0))
+      um "rollingSum j 0" (j.rollingSum 0)
+      um "rollingMin f 6 1" (f.rollingMin 6 (minSamples := 1))
+      um "rollingMin j 1" (j.rollingMin 1)
+      um "rollingMax i 9 3" (i.rollingMax 9 (minSamples := 3))
+      um "rollingMean f 2 3" (f.rollingMean 2 (minSamples := 3))
       um "shift 7" (f.shift 7)
       um "shift longe" (f.shift (-1000000))
       um "sum j" (j.sum.over [])
