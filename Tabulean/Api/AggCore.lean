@@ -1,5 +1,6 @@
 import Tabulean.Api.Verbs
-import Tabulean.Compute.Agg
+import Tabulean.Compute.GroupOp
+import Tabulean.Proof.FloatBits
 
 /-! # Agregações e agrupamento em listas (especificação)
 
@@ -70,9 +71,15 @@ where
         | none => (acc, 0)
       go r acc (some (b, match o with | some x => p + x | none => p))
 
+/-- Soma modular de `int64` e de `int32`: `sumVals` com as instâncias da biblioteca. -/
+def sumI64 (vs : List (Option Int64)) : Int64 := sumVals (t := .int64) vs
+def sumI32 (vs : List (Option Int32)) : Int32 := sumVals (t := .int32) vs
+
 /-- Soma de um grupo: em blocos para `float64`, sequencial (exata) para os demais tipos. -/
 def sumPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → t.Val
   | .float64, _, vs => blockSumF vs
+  | .int64, _, vs => sumI64 (vs.map (·.1))
+  | .int32, _, vs => sumI32 (vs.map (·.1))
   | _, _, vs => sumVals (vs.map (·.1))
 
 /-- Média: soma em blocos / contagem para `float64`; para os demais, soma em `Float`. -/
@@ -84,32 +91,88 @@ def meanPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → Option
 
 /-! ### Agregações que o kernel `groupAgg` calcula
 
-Para cada grupo o kernel dá três números: linhas, soma em blocos e não nulos de uma coluna
-`Float`. `Kern f` diz que coluna é essa e como obter `f` dos três números, com a prova. -/
+Para cada grupo o kernel dá o número de linhas e o par acumulado por uma operação `Op` sobre uma
+coluna codificada em `UInt64`. `Kern f` diz qual é a operação e a codificação (`KernIn`) e como
+obter `f` dos três números, com a prova. -/
 
-/-- O que o kernel lê da expressão agregada. -/
+open GAgg (Op)
+
+/-- O que o kernel lê da expressão agregada e o que acumula. -/
 inductive KernIn : DType → Type where
-  /-- A própria coluna `float64`. -/
-  | val : KernIn .float64
+  /-- Soma em blocos (bits do `Float`). -/
+  | sumF : KernIn .float64
+  /-- Soma modular. -/
+  | sum64 : KernIn .int64
+  /-- Soma modular de 64 bits dos valores estendidos com sinal. -/
+  | sum32 : KernIn .int32
   /-- Só a validade. -/
   | valid {t : DType} : KernIn t
   /-- Nada: basta o número de linhas. -/
   | none {t : DType} : KernIn t
 
+namespace KernIn
+variable {t : DType}
+
+def op : {t : DType} → KernIn t → Op
+  | _, .sumF => .sumF
+  | _, .sum64 | _, .sum32 => .sumI
+  | _, .valid | _, .none => .count
+
+/-- Codificação de um valor. -/
+def enc : {t : DType} → KernIn t → t.Val → UInt64
+  | _, .sumF, x => Float.toBits x
+  | _, .sum64, x => Int64.toUInt64 x
+  | _, .sum32, x => (Int32.toInt64 x).toUInt64
+  | _, .valid, _ | _, .none, _ => 0
+
+/-- Par que o kernel acumula sobre os valores de um grupo. -/
+def pair (kd : KernIn t) (vs : List (Option t.Val × Nat)) : Op.St :=
+  kd.op.blocks (vs.map fun r => (r.1.map kd.enc, r.2))
+
+/-- O que vale do par `(s, c)` lido do kernel. -/
+def Sees : {t : DType} → KernIn t → List (Option t.Val × Nat) → UInt64 → UInt64 → Prop
+  | _, .none, _, _, _ => True
+  | _, .valid, vs, _, c => c = (KernIn.valid.pair vs).2
+  | _, kd, vs, s, c => (s, c) = kd.pair vs
+
+/-- A tabela feita para `a` responde também a `b`? Toda tabela conta os não nulos. -/
+def serves : {t : DType} → (a b : KernIn t) → Bool
+  | _, _, .none | _, _, .valid => true
+  | _, .sumF, .sumF | _, .sum64, .sum64 | _, .sum32, .sum32 => true
+  | _, _, _ => false
+
+/-- Passe feito quando nenhuma tabela pronta serve: para contar uma coluna `float64` já soma. -/
+def pass : {t : DType} → KernIn t → KernIn t
+  | .float64, _ => .sumF
+  | _, kd => kd
+
+end KernIn
+
 /-- Não nulos, como o kernel os conta. -/
 def cntOf {t : DType} (vs : List (Option t.Val × Nat)) : UInt64 :=
   UInt64.ofNat (vs.filter fun r => r.1.isSome).length
 
-/-- O que vale da soma `s` e da contagem `c` lidas do kernel, conforme a coluna pedida. -/
-def KernIn.Sees : {t : DType} → KernIn t → List (Option t.Val × Nat) → Float → UInt64 → Prop
-  | _, .val, vs, s, c => s = blockSumF vs ∧ c = cntOf (t := .float64) vs
-  | _, .valid, vs, _, c => c = cntOf vs
-  | _, .none, _, _, _ => True
+theorem KernIn.pair_snd {t : DType} (kd : KernIn t) (vs : List (Option t.Val × Nat)) : (kd.pair vs).2 = cntOf vs := by
+  rw [pair, Op.blocks_snd, cntOf, List.filter_map, List.length_map]
+  congr 2
+  apply List.filter_congr; intro r _; simp
+
+theorem KernIn.sees_of_serves {t : DType} (a b : KernIn t) (h : a.serves b = true) (vs : List (Option t.Val × Nat)) :
+    b.Sees vs (a.pair vs).1 (a.pair vs).2 := by
+  cases b with
+  | none => exact trivial
+  | valid => show _ = _; rw [pair_snd, pair_snd]
+  | _ => cases a <;> first | rfl | cases h
+
+theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true := by
+  cases a with
+  | valid | none => cases t <;> rfl
+  | _ => rfl
 
 structure Kern {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) where
   kind : KernIn t
-  /-- Linhas, soma, não nulos ↦ resultado. -/
-  out : UInt64 → Float → UInt64 → Option u.Val
+  /-- Linhas e par acumulado ↦ resultado. -/
+  out : UInt64 → UInt64 → UInt64 → Option u.Val
   ok : ∀ vs, vs.length < 2 ^ 31 → ∀ s c, kind.Sees vs s c → f vs = out (UInt64.ofNat vs.length) s c
 
 theorem length_nonNull {t : DType} (vs : List (Option t.Val × Nat)) :
@@ -135,14 +198,15 @@ def Kern.count {t : DType} :
     Kern (t := t) (u := .int64) (fun vs => some (Int64.ofNat (nonNull (vs.map (·.1))).length)) where
   kind := .valid
   out _ _ c := some c.toInt64
-  ok vs _ _ c h := by cases h; simp only [length_nonNull, cntOf]; rfl
+  ok vs _ _ c h := by rw [show c = cntOf vs from h.trans (KernIn.pair_snd ..), length_nonNull]; rfl
 
 def Kern.nullCount {t : DType} :
     Kern (t := t) (u := .int64) (fun vs => some (Int64.ofNat ((vs.map (·.1)).filter Option.isNone).length)) where
   kind := .valid
   out n _ c := some (n - c).toInt64
-  ok vs _ _ c h := by
-    cases h
+  ok vs hl s c h := by
+    rw [show c = cntOf vs from h.trans (KernIn.pair_snd ..)]
+    clear h hl
     have : ((vs.map (·.1)).filter Option.isNone).length + (vs.filter fun r => r.1.isSome).length = vs.length := by
       induction vs with
       | nil => rfl
@@ -150,16 +214,99 @@ def Kern.nullCount {t : DType} :
     unfold cntOf
     rw [← this, UInt64.ofNat_add, UInt64.add_sub_cancel]; rfl
 
+/-- O kernel acumula a soma em blocos da especificação. -/
+theorem sumF_pair (vs : List (Option Float × Nat)) :
+    Float.ofBits (KernIn.sumF.pair vs).1 = blockSumF vs := by
+  have : ∀ (vs : List (Option Float × Nat)) (a : Op.St) (cur : Option (Nat × Op.St)),
+      Float.ofBits (Op.sumF.fin ((vs.map fun r => (r.1.map KernIn.sumF.enc, r.2)).foldl Op.sumF.step (a, cur))).1 =
+        blockSumF.go vs (Float.ofBits a.1) (cur.map fun q => (q.1, Float.ofBits q.2.1)) := by
+    intro vs
+    induction vs with
+    | nil =>
+      intro a cur
+      cases cur <;> simp [Op.fin, blockSumF.go, Op.mrg, Op.mrgS, Float.ofBits_toBits]
+    | cons r vs ih =>
+      obtain ⟨o, i⟩ := r
+      intro a cur
+      rw [List.map_cons, List.foldl_cons]
+      have hO : ∀ p : Op.St, Float.ofBits (Op.sumF.addO p (o.map KernIn.sumF.enc, i)).1 =
+          match o with | some x => Float.ofBits p.1 + x | none => Float.ofBits p.1 := by
+        intro p; cases o <;> simp [Op.addO, Op.add, Op.addS, KernIn.enc, Float.ofBits_toBits]
+      have h0 : Float.ofBits ((0, 0) : Op.St).1 = 0 := rfl
+      cases cur with
+      | none =>
+        simp only [Op.step, Option.map_none, blockSumF.go]
+        rw [ih]; simp only [Option.map_some, hO, h0]
+      | some c =>
+        obtain ⟨b, p⟩ := c
+        simp only [Op.step, Option.map_some, blockSumF.go]
+        split
+        · rw [ih]; simp only [Option.map_some, hO]
+        · rw [ih]; simp only [Option.map_some, hO, h0, Op.mrg, Op.mrgS, Float.ofBits_toBits]
+  exact this vs (0, 0) none
+
+theorem sumI_run (l : List (Option UInt64 × Nat)) : Op.sumI.blocks l = Op.sumI.run l :=
+  Op.blocks_eq_run _ (fun p => by simp [Op.mrg, Op.mrgS, Op.mrgC])
+    (fun p q x => by simp [Op.mrg, Op.add, Op.mrgS, Op.mrgC, Op.addS, Op.addC, UInt64.add_assoc]) l
+
+theorem sum64_pair (vs : List (Option Int64 × Nat)) :
+    (KernIn.sum64.pair vs).1.toInt64 = sumI64 (vs.map (·.1)) := by
+  have : ∀ (vs : List (Option Int64 × Nat)) (p : Op.St),
+      ((vs.map fun r => (r.1.map KernIn.sum64.enc, r.2)).foldl Op.sumI.addO p).1.toInt64 =
+        p.1.toInt64 + sumI64 (vs.map (·.1)) := by
+    intro vs
+    induction vs with
+    | nil => intro p; exact (Int64.add_zero _).symm
+    | cons r vs ih =>
+      obtain ⟨o, i⟩ := r
+      intro p
+      rw [List.map_cons, List.foldl_cons, ih]
+      cases o with
+      | none => rfl
+      | some x =>
+        show (p.1 + x.toUInt64).toInt64 + _ = _ + (x + _)
+        rw [UInt64.toInt64_add, Int64.toInt64_toUInt64, Int64.add_assoc]; rfl
+  rw [KernIn.pair, show KernIn.sum64.op = .sumI from rfl, sumI_run, Op.run, this]
+  exact Int64.zero_add _
+
+theorem sum32_pair (vs : List (Option Int32 × Nat)) :
+    (KernIn.sum32.pair vs).1.toInt64.toInt32 = sumI32 (vs.map (·.1)) := by
+  have : ∀ (vs : List (Option Int32 × Nat)) (p : Op.St),
+      ((vs.map fun r => (r.1.map KernIn.sum32.enc, r.2)).foldl Op.sumI.addO p).1.toInt64.toInt32 =
+        p.1.toInt64.toInt32 + sumI32 (vs.map (·.1)) := by
+    intro vs
+    induction vs with
+    | nil => intro p; exact (Int32.add_zero _).symm
+    | cons r vs ih =>
+      obtain ⟨o, i⟩ := r
+      intro p
+      rw [List.map_cons, List.foldl_cons, ih]
+      cases o with
+      | none => rfl
+      | some x =>
+        show (p.1 + x.toInt64.toUInt64).toInt64.toInt32 + _ = _ + (x + _)
+        rw [UInt64.toInt64_add, Int64.toInt64_toUInt64, Int64.toInt32_add, Int32.toInt32_toInt64, Int32.add_assoc]; rfl
+  rw [KernIn.pair, show KernIn.sum32.op = .sumI from rfl, sumI_run, Op.run, this]
+  exact Int32.zero_add _
+
 def Kern.sum : (t : DType) → [NumT t] → Option (Kern (t := t) (u := t) (fun vs => some (sumPos t vs)))
   | .float64, _ => some
-    { kind := .val, out := fun _ s _ => some s
-      ok := fun vs _ s c h => by rw [h.1]; rfl }
+    { kind := .sumF, out := fun _ s _ => some (Float.ofBits s)
+      ok := fun vs _ s c h => by rw [show s = _ from congrArg Prod.fst h, sumF_pair]; rfl }
+  | .int64, _ => some
+    { kind := .sum64, out := fun _ s _ => some s.toInt64
+      ok := fun vs _ s c h => by rw [show s = _ from congrArg Prod.fst h, sum64_pair]; rfl }
+  | .int32, _ => some
+    { kind := .sum32, out := fun _ s _ => some s.toInt64.toInt32
+      ok := fun vs _ s c h => by rw [show s = _ from congrArg Prod.fst h, sum32_pair]; rfl }
   | _, _ => none
 
 def Kern.mean : (t : DType) → [NumT t] → Option (Kern (t := t) (u := .float64) (meanPos t))
   | .float64, _ => some
-    { kind := .val, out := fun _ s c => if c.toNat = 0 then none else some (s / c.toNat.toFloat)
-      ok := fun vs hl s c h => by rw [h.1, h.2, toNat_cntOf vs hl]; rfl }
+    { kind := .sumF, out := fun _ s c => if c.toNat = 0 then none else some (Float.ofBits s / c.toNat.toFloat)
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, KernIn.pair_snd, sumF_pair,
+          toNat_cntOf vs hl]; rfl }
   | _, _ => none
 
 /-- Agregação: reduz os valores de `e` num grupo. -/

@@ -7,6 +7,7 @@ import Tabulean.Compute.Filter
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
+import Tabulean.Compute.Chain
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
@@ -14,7 +15,7 @@ import Tabulean.Api.GroupSpec
 import Tabulean.Proof.FloatBits
 import Tabulean.Proof.RawWords
 import Tabulean.Proof.GroupMerge
-import Tabulean.Proof.BlockSum
+import Tabulean.Compute.GroupOp
 import Tabulean.Proof.GroupAggSpec
 import Tabulean.Proof.HashInv
 import Tabulean.Proof.AccRep
@@ -22,6 +23,18 @@ import Tabulean.Proof.SlotRep
 import Tabulean.Proof.LocalAgg
 import Tabulean.Proof.MergeAgg
 import Tabulean.Proof.FloatKey
+import Tabulean.Proof.Chain
 import Tabulean.Proof.ThriftVarint
+import Tabulean.Proof.ParquetThrift
+import Tabulean.Proof.ParquetHeaders
+import Tabulean.Proof.ParquetLayout
+import Tabulean.Proof.ParquetFooter
+import Tabulean.Proof.ParquetScan
+import Tabulean.Proof.ParquetLevels
+import Tabulean.Proof.ParquetDecode
+import Tabulean.Proof.ParquetColumn
+import Tabulean.Proof.ParquetRoundtrip
 import Tabulean.IO.ParquetWrite
 import Tabulean.ParquetSchema
+import Tabulean.IO.ParquetScan
+import Tabulean.Proof.ParquetSkip

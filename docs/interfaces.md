@@ -1,0 +1,125 @@
+# Interfaces das operações da API
+
+13/dez/2026. Cada linha fixa a **assinatura** e o **enunciado do teorema**. A implementação pode ser trocada por uma mais rápida sem mudar nenhum dos dois: o teorema é o contrato. A semântica foi conferida com o polars 2.2.0.
+
+Cada grupo entra por um pull request próprio, e o estado na tabela vale a partir dele:
+
+| Grupo | Branch |
+|---|---|
+| `concat` e gravação | `feat/concat-gravacao` |
+| `drop_nulls`, `with_row_index` | `feat/drop-nulls-row-index` |
+| Texto | `feat/str` |
+| Data | `feat/dt` |
+| Janelas | `feat/janelas` |
+| Leitura preguiçosa | `feat/scan-parquet` |
+| Contratos de dados | `feat/contratos-de-dados` |
+
+Estados:
+- **esqueleto**: só a assinatura e o enunciado, ainda sem código;
+- **simples**: implementada, com o teorema provado e os testes em `Tests/Interfaces.lean`, mas sem otimização;
+- **rápida**: implementação otimizada com o mesmo teorema.
+
+Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele é a identidade.
+
+## Linhas e arquivos
+
+| polars | Lean | Teorema | Estado | Arquivo |
+|---|---|---|---|---|
+| `pl.concat(dfs)` | `DataFrame.concat (dfs : List (DataFrame σ)) : DataFrame σ` | `toRows_concat`: se o total cabe, `(concat dfs).toRows = dfs.flatMap toRows`. `toRows_concat'`: sem hipótese, cortado em `maxRows` | simples | `Api/Concat.lean` |
+| `df.vstack(b)` | `DataFrame.vstack (a b : DataFrame σ)` | `toRows_vstack`: `a.toRows ++ b.toRows` | simples | `Api/Concat.lean` |
+| `df.write_parquet(p)` | `DataFrame.writeParquet df p (opts := {}) : IO Unit` | `writeBytes_eq`: com nomes distintos (exigidos na compilação), a serialização não falha. Conteúdo: `Parquet.RoundTrips df opts`, **só testado** | simples | `Api/Write.lean` |
+| `df.drop_nulls()` | `DataFrame.dropNulls df` | `toRows_dropNulls`: `df.toRows.filter Row.noNulls` | simples | `Api/Verbs.lean` |
+| `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | simples | `Api/Verbs.lean` |
+| `df.with_row_index(nm, offset)` | `DataFrame.withRowIndex df (name := "index") (offset := 0)` | `toRows_withRowIndex`: a linha `i` ganha `offset + i` na frente | simples | `Api/Verbs.lean` |
+
+## Texto (`.str`), em `Api/Str.lean`
+
+Todas são elemento a elemento, e nulo dá nulo. O teorema tem sempre a forma `eval_*`: `(e.str.op …).eval r = (e.eval r).map f`, com `f` descrita em termos de `String.toList` (a lista de caracteres).
+
+| polars | Lean | `f` no teorema | Estado |
+|---|---|---|---|
+| `.str.len_chars()` | `e.str.lenChars : Expr σ .int64` | `Int64.ofNat s.toList.length` | simples (`eval_lenChars`) |
+| `.str.contains(p, literal=True)` | `e.str.contains p : Expr σ .bool` | `decide (p.toList <:+: s.toList)` | simples (`eval_contains`) |
+| `.str.len_bytes()` | `e.str.lenBytes : Expr σ .int64` | `Int64.ofNat s.utf8ByteSize` | esqueleto |
+| `.str.starts_with(p)` | `e.str.startsWith p : Expr σ .bool` | `decide (p.toList <+: s.toList)` | esqueleto |
+| `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | esqueleto |
+| `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `s.map f`, com `f` a minúscula Unicode simples (decisão 9) | esqueleto |
+| `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | esqueleto |
+
+## Data (`.dt`), em `Api/Dt.lean`
+
+Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com teoremas `eval_*`.
+
+| polars | Lean | Significado | Estado |
+|---|---|---|---|
+| `.dt.year()` | `e.dt.year : Expr σ .int32` | `Timestamp.year`, por `civil`. O calendário é só **testado** (dia a dia, anos 1 a 4000) | simples (`eval_year`) |
+| `.dt.hour()` | `e.dt.hour : Expr σ .int32` | `Timestamp.hour_spec`: instante = dia + hora + resto menor que 1 h, com hora de 0 a 23 | simples (`eval_hour`) |
+| `.dt.truncate("1h")` | `e.dt.truncate (.h 1) : Expr σ .timestamp` | `Timestamp.truncate_fixed`: o múltiplo da duração com `t' ≤ t < t' + len`. Vale de `us` a `w`; em `mo`, `q` e `y`, só **testado** | simples (`eval_truncate`) |
+| `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2` | esqueleto |
+| `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1` | esqueleto |
+
+`Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
+
+## Janelas, em `Api/Window.lean`
+
+Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha). É um `WinExpr σ u`, usado com o verbo `withWindows`.
+
+| polars | Lean | Teorema | Estado |
+|---|---|---|---|
+| `df.with_columns(...)` com janelas | `df.withWindows sel![prev := (col "x").shift 1]` | `toRows_withWindows`: a linha `i` recebe `ws.evalAt df.rowsIdx r i` | simples |
+| `.over("g")` | `w.over ["g"]` | `WinExpr.evalAt`: aplica a janela às linhas de mesma chave, na ordem do frame | simples |
+| `pl.col(x).sum().over("g")` | `(col "x").sum.over ["g"]`, e o mesmo para qualquer `AggExpr` | `AggExpr.evalAt_over`: o valor é `AggExpr.eval` do grupo, o mesmo do `group_by` | simples |
+| `.shift(n)` | `(col "x").shift (n : Int := 1)` | `getElem?_shiftList`: a posição `i` recebe a `i - n`, ou nulo | simples |
+| `.cum_sum()` | `(col "x").cumSum` | `getElem?_cumGo`: nulo onde a entrada é nula; senão, soma dos não nulos até `i` | simples |
+| `.rank(method, descending)` | `(col "x").rank (method : RankMethod) (descending := false) : WinExpr σ .int64` | nulo fica nulo; `.min` é 1 + quantos não nulos são menores, `max` é quantos são menores ou iguais, `dense` é 1 + quantos valores distintos são menores, `ordinal` desempata pela posição | esqueleto |
+
+No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage : WinExpr σ .float64`, para o tipo de saída não depender do argumento.
+
+## Leitura preguiçosa, em `Api/Scan.lean`
+
+| polars | Lean | Teorema | Estado |
+|---|---|---|---|
+| `pl.scan_parquet(p)` | `scanParquet σ p : ScanPlan σ` | `ScanPlan.denote files p`: ler tudo e depois aplicar o plano | simples |
+| `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `toRows_runWith`: a execução dá as linhas da denotação, e falha só quando ela falha | simples (lê tudo) |
+| otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
+
+`Plan σ` virou o caso `S = DataFrame` de `PlanOf S σ`, em que `S` é a origem dos dados. A notação com ponto (`p.filter`, `p.run`) e os teoremas (`Plan.denote_optimize`, …) são os mesmos; o nome completo das funções passou de `Plan.run` a `PlanOf.run`.
+
+**O que a leitura física precisa entregar** (frente Parquet): uma função
+`exec : {σ : Schema} → Files → ScanPlan σ → Except String (DataFrame σ)` e a prova de `ScanPlan.Implements exec`. Isto é: sempre que ler tudo funciona, `exec` funciona e dá as mesmas linhas, na mesma ordem. Se ler tudo falha, `exec` é livre: pode não notar um defeito numa coluna que não precisou ler. `Implements.optimize` permite otimizar antes. Com isso, `collectIO` troca de executor sem mudar de assinatura.
+
+## Contratos de dados, em `Api/Contract.lean`
+
+Uma `Rule σ` junta a propriedade (`Holds`), o verificador (`bad`, as posições das linhas que violam) e a prova `bad_iff` de que "nenhuma violação" equivale à propriedade. `Contract σ` é uma lista de regras.
+
+| Regra | Lean | Propriedade | Estado |
+|---|---|---|---|
+| não nulo | `.notNull "x"` | toda linha tem `x` não nulo | simples |
+| intervalo | `.between "x" lo hi` | todo `x` não nulo está em `[lo, hi]` | simples |
+| único | `.unique "id"` | `KeyUnique`, a hipótese de `nrows_join_left` | simples |
+| subconjunto | `.subset "zona" zonas "id"` | todo `zona` não nulo aparece em `zonas.id` | simples |
+| qualquer expressão | `.expr "nome" e` | `AllRows df e.holds` (nulo conta como falso) | simples |
+| verificar | `c.check df : Except (List (Violation σ)) (Checked σ c.Holds)`; `c.checkIO df` | `violations_eq_nil`, `check_isOk`: o verificador aprova exatamente os frames que cumprem o contrato | simples |
+
+Consequência já provada: `nrows_join_inner`. Com `notNull` e `subset` na esquerda e `unique` na direita, o inner join preserva o número de linhas.
+
+## Decisões tomadas aqui
+
+1. **`concat []` é um frame vazio.** No polars é erro, porque lá não se sabe o schema; aqui ele está no tipo.
+2. **Contagens e índices são `int64`.** O polars usa `UInt32`, que não existe em `DType`. Partes de data são `int32` (no polars, `year` é `Int32` e o resto é `Int8`).
+3. **`dropNullsIn` é um nome à parte** de `dropNulls`, porque o schema das colunas escolhidas é calculado no tipo.
+4. **Nulos nos contratos:** só `notNull` reclama deles, como no SQL (`CHECK`, `UNIQUE` e chave estrangeira).
+5. **`str.contains` é sempre literal.** No polars o padrão é expressão regular (`literal=False`), que não temos.
+6. **`truncate` recebe um valor (`.h 1`)**, não um texto (`"1h"`): uma unidade errada não compila.
+
+Aprovadas pelo usuário em 13/dez/2026:
+
+7. **`withWindows` é um verbo separado** de `withColumns`. No polars, janelas vão em `with_columns`.
+8. **`Plan σ` é `PlanOf DataFrame σ`.** `Plan.run p` deixa de existir e vira `PlanOf.run p`; `p.run` continua igual. Vale para todas as funções de `Plan`.
+9. **`toLowercase` segue o Unicode simples**, com uma tabela em Lean: cada caractere vira um caractere. Ficam de fora os casos que dependem do contexto (`Σ` no fim da palavra) ou mudam o tamanho (`İ`); neles, o resultado difere do polars.
+10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
+11. **Data inválida não compila.** `Timestamp.datetime` exige `ValidDatetime` e devolve `Timestamp`, sem `Option`; não há `datetime?`.
+
+## Limites conhecidos
+
+1. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.

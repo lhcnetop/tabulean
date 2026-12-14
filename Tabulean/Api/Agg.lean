@@ -1,12 +1,16 @@
 import Tabulean.Api.AggFast
+import Tabulean.Api.GroupChain
 
 /-! # `group_by`, `agg`, `unique`, `value_counts`, `describe`, `null_count`
 
 `GroupBy.agg` escolhe o caminho e `toRows_agg` garante o mesmo resultado em todos:
 
-* uma coluna-chave de largura fixa e só agregações do kernel (`sum`/`mean` de `float64`,
-  `count`, `null_count`, `len`): kernel paralelo `groupAgg`;
-* o resto (várias chaves, `utf8`, `min`, `std`, …): grupos por `Std.HashMap`, em série. -/
+* uma coluna-chave de largura fixa e só agregações do kernel (`sum` de número, `mean` de
+  `float64`, `count`, `null_count`, `len`): kernel paralelo `groupAgg`;
+* o resto (várias chaves, `utf8`, `min`, `std`, …): grupos por `Std.HashMap`, em série.
+
+`unique` acha a 1ª ocorrência de cada linha por hash, em paralelo (`firstRows`), e `toRows_unique`
+continua valendo. `valueCounts` é um `group_by` com `len` (`toRows_valueCounts`). -/
 
 namespace Tabulean
 
@@ -107,16 +111,16 @@ def aggKernel {nm : String} {t : DType} {α ρ : Schema} (df : DataFrame σ) (c 
         | b :: _ => some b
         | [] => match h : c.groupAggLen T with
           | none => none
-          | some g => some ⟨g, none, _, groupAggLen_spec c hn T g h, fun s hs => by cases hs⟩
+          | some g => some ⟨g, none, ⟨_, _, groupAggLen_spec c hn T g h⟩, fun s hs => by cases hs⟩
       match base with
       | none => none
       | some b =>
-        have hb : b.g.ng = (grp c).length := by obtain ⟨_, G, _⟩ := b.ok; exact G.ng
+        have hb : b.g.ng = (grp c).length := by obtain ⟨⟨_, _, G⟩, _⟩ := b.ok; exact G.ng
         have hle : b.g.ng ≤ df.nrows := hb ▸ grp_len_le c
         have hm := small_le hle df.small
         have hfst : ∀ j (h : j < (grp c).length), (b.g.raw j 1).toNat = (grp c)[j].1.val := by
           intro j h
-          obtain ⟨_, G, _⟩ := b.ok
+          obtain ⟨⟨_, _, G⟩, _⟩ := b.ok
           rw [G.first j h]
           have := (grp c)[j].1.isLt
           have := hn.2
@@ -231,20 +235,83 @@ theorem length_distinct_le {α : Type} [BEq α] (xs : List α) : (distinct xs).l
     · have := ih acc; omega
     · have := ih (acc ++ [x]); simp at this; omega
 
-/-- `unique()`: remove linhas repetidas, mantendo a 1ª ocorrência e a ordem. -/
-def unique (df : DataFrame σ) : DataFrame σ := ofRows σ (distinct df.toRows)
+/-- `unique` por hash com até `T` tarefas (com 2^32 linhas ou mais, a definição). -/
+def uniqueT (df : DataFrame σ) (T : Nat) : DataFrame σ :=
+  if h32 : df.nrows < 2 ^ 32 then
+    let T := if df.nrows < GroupBy.minParRows then 1 else T
+    let a := firstRows df.cols df.small T
+    have ha : a.size ≤ df.nrows := by rw [show a = _ from firstRows_eq df.cols df.small h32 T]; exact selIdx_size_le _ _
+    df.takeT (fun j : Fin a.size => a[j]) (GroupBy.small_le ha df.small) T
+  else ofRows σ (distinct df.toRows)
 
-theorem toRows_unique (df : DataFrame σ) : df.unique.toRows = (distinct df.toRows).map Row.canon :=
-  toRows_ofRows _ _ (Nat.le_trans (length_distinct_le _) (by rw [length_toRows]; exact maxRows_of_small df.small))
+/-- **`unique` por hash é a definição**, com qualquer número de tarefas. -/
+theorem toRows_uniqueT (df : DataFrame σ) (T : Nat) : (df.uniqueT T).toRows = distinct df.toRows := by
+  unfold uniqueT
+  split
+  · rename_i h32
+    simp only
+    rw [takeT_eq, toRows_take, ofFn_getElem_map, show df.row = df.cols.row from rfl, distinct_firstRows _ _ h32, toRows_eq_map]
+    rfl
+  · rw [toRows_ofRows _ _ (Nat.le_trans (length_distinct_le _) (by rw [length_toRows]; exact maxRows_of_small df.small)),
+      show Row.canon (σ := σ) = id from funext Row.canon_id, List.map_id]
+
+/-- `unique()`: remove linhas repetidas, mantendo a 1ª ocorrência e a ordem. Por hash, com até 16
+tarefas (`uniqueT` escolhe outro número; o resultado é o mesmo). -/
+def unique (df : DataFrame σ) : DataFrame σ := df.uniqueT 16
+
+theorem toRows_unique (df : DataFrame σ) : df.unique.toRows = (distinct df.toRows).map Row.canon := by
+  rw [unique, toRows_uniqueT, show Row.canon (σ := σ) = id from funext Row.canon_id, List.map_id]
+
+/-- Valores distintos da coluna, na ordem da 1ª ocorrência, e quantas linhas cada um tem. -/
+def countRows (df : DataFrame σ) (nm : String) {t : DType} [h : HasIdx σ nm t] : List (Row [(nm, t), ("count", .int64)]) :=
+  (groupList id (df.toRows.map (·.getIdx h.idx))).map fun g => (g.1, some (Int64.ofNat g.2.length), ())
+
+/-- Linhas de `value_counts` (semântica). -/
+def valueCountsList (df : DataFrame σ) (nm : String) {t : DType} [HasIdx σ nm t] (sort : Bool := false) :
+    List (Row [(nm, t), ("count", .int64)]) :=
+  if sort then (df.countRows nm).mergeSort (fun a b => (b.2.1.getD 0) ≤ (a.2.1.getD 0)) else df.countRows nm
+
+/-- `countRows` como frame, pelo `group_by`, com até `T` tarefas. -/
+def countFrame (df : DataFrame σ) (nm : String) {t : DType} [HasIdx σ nm t] (T : Nat) : DataFrame [(nm, t), ("count", .int64)] :=
+  (df.groupBy [nm]).agg (.cons "count" len .nil) T
+
+theorem toRows_countFrame (df : DataFrame σ) (nm : String) {t : DType} [h : HasIdx σ nm t] (T : Nat) :
+    (df.countFrame nm T).toRows = df.countRows nm := by
+  rw [countFrame, GroupBy.toRows_agg (threads := T), show Row.canon (σ := [(nm, t), ("count", .int64)]) = id from funext Row.canon_id, List.map_id,
+    GroupBy.aggRows, countRows]
+  have e1 : df.toRows.map (·.getIdx h.idx) = (df.groupBy [nm]).rowsIdx.map (fun p => p.1.getIdx h.idx) := by
+    rw [GroupBy.rowsIdx]
+    show _ = df.toRows.zipIdx.map ((fun r => r.getIdx h.idx) ∘ Prod.fst)
+    rw [← List.map_map, List.zipIdx_map_fst]
+  have e2 : groupList (fun p : Row σ × Nat => (df.groupBy [nm]).key p.1) (df.groupBy [nm]).rowsIdx =
+      (groupList (fun p : Row σ × Nat => p.1.getIdx h.idx) (df.groupBy [nm]).rowsIdx).map
+        fun g => (((g.1, ()) : Row [(nm, t)]), g.2) :=
+    groupList_map_key (K := Option t.Val) (L := Row [(nm, t)]) (fun k => (k, ())) (fun a b => by
+      show _ = (a == b && true)
+      rw [Bool.and_true]) (fun p : Row σ × Nat => p.1.getIdx h.idx) _
+  rw [e1, groupList_map_val, e2]
+  refine (List.map_map ..).trans (Eq.trans ?_ (List.map_map ..).symm)
+  apply List.map_congr_left
+  intro g _
+  exact congrArg (fun k => (g.1, some (Int64.ofNat k), ())) ((List.length_map ..).trans (List.length_map ..).symm)
 
 /-- `value_counts(col)`: valores distintos (na ordem da 1ª ocorrência) e suas contagens.
 Com `sort := true`, ordena por contagem decrescente (estável). -/
-def valueCounts (df : DataFrame σ) (nm : String) {t : DType} [h : HasIdx σ nm t] (sort : Bool := false) :
+def valueCounts (df : DataFrame σ) (nm : String) {t : DType} [HasIdx σ nm t] (sort : Bool := false) :
     DataFrame [(nm, t), ("count", .int64)] :=
-  let gs := groupList id (df.toRows.map (·.getIdx h.idx))
-  let rows : List (Row [(nm, t), ("count", .int64)]) := gs.map fun g => (g.1, some (Int64.ofNat g.2.length), ())
-  let rows := if sort then rows.mergeSort (fun a b => (b.2.1.getD 0) ≤ (a.2.1.getD 0)) else rows
-  ofRows _ rows
+  let c := df.countFrame nm 16
+  if sort then ofRows _ (c.toRows.mergeSort (fun a b => (b.2.1.getD 0) ≤ (a.2.1.getD 0))) else c
+
+/-- **Especificação de `valueCounts`**. -/
+theorem toRows_valueCounts (df : DataFrame σ) (nm : String) {t : DType} [HasIdx σ nm t] (sort : Bool := false) :
+    (df.valueCounts nm sort).toRows = df.valueCountsList nm sort := by
+  unfold valueCounts valueCountsList
+  cases sort with
+  | false => exact df.toRows_countFrame nm 16
+  | true =>
+    simp only [ite_true]
+    rw [toRows_ofRows _ _ (by rw [List.length_mergeSort, length_toRows]; exact maxRows_of_small (df.countFrame nm 16).small),
+      show Row.canon (σ := [(nm, t), ("count", .int64)]) = id from funext Row.canon_id, List.map_id, toRows_countFrame]
 
 /-- Contagem de nulos por coluna. -/
 def nullCounts (df : DataFrame σ) : List (String × Nat) :=

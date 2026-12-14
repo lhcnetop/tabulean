@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # na main, cada commit tem a sua execução: uma nova não pode cancelar a anterior
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ELAN_VERSION: v4.5.0
+  ELAN_SHA256: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+
+jobs:
+  # Documentação não compila nada: os outros trabalhos são pulados e `verificacao` passa em segundos.
+  mudancas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      codigo: ${{ steps.m.outputs.codigo }}
+      readme: ${{ steps.m.outputs.readme }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: m
+        env:
+          MODO: ${{ github.event_name == 'workflow_dispatch' && 'tudo' || '' }}
+        run: |
+          bash scripts/ci_mudancas.sh "$MODO" > saida.txt
+          cat saida.txt
+          cat saida.txt >> "$GITHUB_OUTPUT"
+
+  # Compila, confere axiomas e roda todos os testes que não usam os arquivos de táxi.
+  testes:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/requirements.txt
+      - run: pip install -r scripts/requirements.txt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+          restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
+      - run: scripts/check.sh --sem-taxi
+
+  # Um projeto novo que usa o Tabulean como dependência, com os arquivos que o README manda criar.
+  dependencia:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true' || needs.mudancas.outputs.readme == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      - run: bash scripts/ci_dependencia.sh
+
+  # Compila do zero, sem cache, e reconfere todas as provas fora do processo que as compilou.
+  provas:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      - name: Instala o bubblewrap (isolamento usado pelo lake check)
+        run: |
+          # só os repositórios do Ubuntu: o da Microsoft, que não usamos, às vezes responde 403.
+          # Um comando por linha: em `a && b`, o `set -e` não vê a falha de `a`
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update -q -o Acquire::Retries=3
+          sudo apt-get install -qy -o Acquire::Retries=3 bubblewrap
+          bwrap --version
+          # o Ubuntu 24.04 proíbe por padrão os namespaces de usuário de que o bwrap precisa
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: lake check --paranoid
+
+  # Checagem obrigatória da `main`: só passa se tudo o que a mudança exige passar. Nome fixo.
+  # Trabalho novo entra também em `needs` e na conferência abaixo.
+  verificacao:
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [mudancas, testes, dependencia, provas]
+    steps:
+      - env:
+          CODIGO: ${{ needs.mudancas.outputs.codigo }}
+          README: ${{ needs.mudancas.outputs.readme }}
+          MUDANCAS: ${{ needs.mudancas.result }}
+          TESTES: ${{ needs.testes.result }}
+          DEPENDENCIA: ${{ needs.dependencia.result }}
+          PROVAS: ${{ needs.provas.result }}
+        run: |
+          echo "codigo=$CODIGO readme=$README mudancas=$MUDANCAS testes=$TESTES dependencia=$DEPENDENCIA provas=$PROVAS"
+          [ "$MUDANCAS" = success ] || exit 1
+          # pulado só vale quando a mudança não exige o trabalho
+          case "$CODIGO/$README" in
+            true/*)      [ "$TESTES/$DEPENDENCIA/$PROVAS" = success/success/success ] ;;
+            false/true)  [ "$TESTES/$DEPENDENCIA/$PROVAS" = skipped/success/skipped ] ;;
+            false/false) [ "$TESTES/$DEPENDENCIA/$PROVAS" = skipped/skipped/skipped ] ;;
+            *) exit 1 ;;
+          esac
