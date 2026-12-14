@@ -9,6 +9,7 @@ First public version.
 ### Library
 
 - `DataFrame σ` with the schema in the type, over Arrow-layout columns: `bool`, `int32`, `int64`, `float32`, `float64`, `utf8` and `timestamp`, all nullable.
+- `isBetween` takes `closed`, as in Polars: `.both` (the default), `.left`, `.right` or `.none` (`eval_isBetween`). `scanParquet` skips blocks with all four. ([#112](https://github.com/lhcnetop/tabulean/pull/112))
 - Polars-style API: expressions, `select`, `filterE`, `sort`, `groupBy`/`agg`, `join`, `semiJoin`, `antiJoin`, `unique`, `valueCounts`, `vstack`, `concat`, and a lazy plan with an optimizer.
 - `Expr` has `ceil`, `truncate`, `sign`, `cbrt`, `isFinite`, `isInfinite`, `isNotNan` and `fillNan`, with the results of Polars. ([#107](https://github.com/lhcnetop/tabulean/pull/107))
 - Join keys can have different names on each side, the `left_on` and `right_on` of Polars: `df.join other (leftRight (leftOn := "a") (rightOn := "k"))`. There are two new joins, `fullJoin` and `crossJoin`, for `how="full"` and `how="cross"`, with `toRows_fullJoin` and `toRows_crossJoin`. As in Polars, `fullJoin` keeps the key columns of both sides. ([#75](https://github.com/lhcnetop/tabulean/pull/75))

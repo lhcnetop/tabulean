@@ -718,6 +718,9 @@ def testaOrdem (p : IO.Ref Placar) (t : DType) [OrdT t] (v : Float → t.Val) : 
   um ">=" (.ge a b) "111111-1011001-0011001-0011101-0011111-1000001-0--------011101-1"
   um "==" (.eq a b) "100000-0011000-0011000-0000100-0000010-0000001-0--------000000-1"
   um "!=" (.ne a b) "011111-1100111-1100111-1111011-1111101-1111110-1--------111111-0"
+  for (c, f, g) in [(ClosedInterval.left, Expr.ge a b, Expr.lt a b), (.right, .gt a b, .le a b), (.none, .gt a b, .lt a b)] do
+    confere p s!"isBetween {repr c} {nomeTipo t}" ((d.select (.cons "x" (a.isBetween b b c) .nil)).toRows.map (·.1) ==
+      (d.select (.cons "x" (.and f g) .nil)).toRows.map (·.1))
   um "isBetween" (a.isBetween (.lit (some (v 1.0))) b) "100000-00000000000000000100110-1100010-000000000--------100010-1"
   let um := DataFrame.ofRows [("a", t), ("i", .int64)] ((vs.zipIdx).map fun x => (x.1.map v, some (Int64.ofNat x.2), ()))
   let k : Expr [("a", t), ("i", .int64)] t := col "a"
