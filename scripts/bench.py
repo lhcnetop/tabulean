@@ -1,0 +1,191 @@
+"""Compara os tempos da API do Tabulean com os do polars e grava a tabela em Markdown.
+
+  lake build api-bench
+  python -I scripts/bench.py run VIAGENS.parquet [--saida docs/desempenho.md] [--reps 5] [--threads 1 16]
+                                 [--nota "texto sobre a medição"]
+
+VIAGENS.parquet: um mês de "Yellow Taxi Trip Records" da NYC TLC com os códigos em int64, como o de
+janeiro de 2023. Cada combinação de motor e número de threads roda num processo próprio. O script
+para com erro se um resultado do Tabulean diferir do polars (linhas e soma de uma coluna).
+"""
+import argparse
+import datetime
+import io
+import math
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+
+TRIPS = ["VendorID", "tpep_pickup_datetime", "passenger_count", "trip_distance", "store_and_fwd_flag", "PULocationID",
+         "DOLocationID", "fare_amount", "tip_amount", "total_amount"]
+
+# consulta -> o que faz, como aparece na tabela
+CONSULTAS = {
+    "read_parquet": "Ler 10 colunas de Parquet (da memória)",
+    "write_parquet": "Gravar 10 colunas em Parquet, Snappy (na memória)",
+    "filter": "`filter` com duas condições",
+    "with_columns": "`with_columns` com uma expressão aritmética",
+    "agg": "`sum` e `mean` no frame todo",
+    "group_by_int": "`group_by` de uma chave `int64`: `len`, `sum`, `mean`",
+    "group_by_min_max": "`group_by` de uma chave `int64`: `min`, `max`",
+    "group_by_2_keys": "`group_by` de duas chaves `int64`: `len`, `sum`",
+    "group_by_str": "`group_by` de uma chave de texto: `len`, `sum`",
+    "join_left": "`join` à esquerda com 265 zonas",
+    "unique": "`unique` de duas colunas `int64`",
+    "value_counts": "`value_counts` de uma coluna `int64`",
+    "sort": "`sort` decrescente por uma coluna `float64`",
+    "concat": "`concat` do frame com ele mesmo",
+    "str_len": "`str.len_chars`",
+    "dt_hour": "`dt.hour`",
+    "cum_sum_over": "`cum_sum().over(...)` por zona",
+}
+
+
+def motor_polars(trips, zonas, reps):
+    import polars as pl
+    c = pl.col
+    bs = pathlib.Path(trips).read_bytes()
+    df = pl.read_parquet(io.BytesIO(bs), columns=TRIPS).select(TRIPS).rechunk()
+    z = pl.read_parquet(zonas)
+
+    def grava():
+        pl_out = io.BytesIO()
+        df.write_parquet(pl_out, compression="snappy")
+        return pl_out
+
+    def soma(nm):
+        return lambda d: (d.height, d[nm].sum())
+
+    qs = {
+        "read_parquet": (lambda: pl.read_parquet(io.BytesIO(bs), columns=TRIPS), soma("total_amount")),
+        "write_parquet": (grava, lambda b: (df.height, 0)),
+        "filter": (lambda: df.filter((c("trip_distance") > 5.0) & (c("fare_amount") > 0.0)), soma("tip_amount")),
+        "with_columns": (lambda: df.with_columns(net=c("total_amount") - c("tip_amount") * 0.5), soma("net")),
+        "agg": (lambda: df.select(s=c("total_amount").sum(), m=c("trip_distance").mean()), soma("s")),
+        "group_by_int": (lambda: df.group_by("PULocationID").agg(
+            n=pl.len(), s=c("total_amount").sum(), m=c("trip_distance").mean()), soma("m")),
+        "group_by_min_max": (lambda: df.group_by("PULocationID").agg(
+            mn=c("fare_amount").min(), mx=c("fare_amount").max()), soma("mx")),
+        "group_by_2_keys": (lambda: df.group_by("PULocationID", "DOLocationID").agg(
+            n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "group_by_str": (lambda: df.group_by("store_and_fwd_flag").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "join_left": (lambda: df.join(z, on="PULocationID", how="left"), soma("borough")),
+        "unique": (lambda: df.select("PULocationID", "DOLocationID").unique(), soma("DOLocationID")),
+        "value_counts": (lambda: df["PULocationID"].value_counts(), soma("count")),
+        "sort": (lambda: df.sort("total_amount", descending=True), lambda d: (d.height, d["total_amount"].head(1000).sum())),
+        "concat": (lambda: pl.concat([df, df], rechunk=True), soma("total_amount")),
+        "str_len": (lambda: df.select(k=c("store_and_fwd_flag").str.len_chars()), soma("k")),
+        "dt_hour": (lambda: df.select(h=c("tpep_pickup_datetime").dt.hour().cast(pl.Int64)), soma("h")),
+        "cum_sum_over": (lambda: df.with_columns(c=c("total_amount").cum_sum().over("PULocationID")), soma("c")),
+    }
+    for nome, (f, resumo) in qs.items():
+        melhor, total = math.inf, 0.0
+        for k in range(reps):
+            if k and total > 4:
+                break
+            a = time.perf_counter()
+            r = resumo(f())   # o resumo entra no tempo, como no Tabulean
+            t = time.perf_counter() - a
+            melhor, total = min(melhor, t), total + t
+        print(f"{nome};{melhor * 1e3};{r[0]};{r[1]}", flush=True)
+
+
+def roda(cmd, env):
+    p = subprocess.run(cmd, env={**os.environ, **env}, capture_output=True, text=True, encoding="utf8")
+    if p.returncode:
+        sys.exit(f"FALHOU: {cmd[0]}\n{p.stdout}\n{p.stderr}")
+    linhas = [li.split(";") for li in p.stdout.splitlines() if li.count(";") == 3]
+    return {q: (float(ms), int(n), float(s)) for q, ms, n, s in linhas}
+
+
+def num(ms):
+    return f"{ms:.0f}" if ms >= 10 else f"{ms:.1f}"
+
+
+def tabela(res, ths):
+    cab = [f"Tabulean, {t} thread{'s' * (t > 1)} | polars, {t} thread{'s' * (t > 1)} | razão" for t in ths]
+    out = ["| Operação | " + " | ".join(cab) + " |", "|---|" + "---:|" * (3 * len(ths))]
+    for q, desc in CONSULTAS.items():
+        cel = []
+        for t in ths:
+            a, b = res["tabulean", t][q][0], res["polars", t][q][0]
+            cel += [num(a), num(b), f"{a / b:.1f}×"]
+        out.append(f"| {desc} | " + " | ".join(cel) + " |")
+    return "\n".join(out)
+
+
+def run(a):
+    import numpy as np
+    import polars as pl
+    raiz = pathlib.Path(__file__).resolve().parent.parent
+    exe = raiz / ".lake/build/bin" / ("api-bench.exe" if os.name == "nt" else "api-bench")
+    res = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        zonas = str(pathlib.Path(tmp) / "zones.parquet")
+        ids = np.arange(1, 266, dtype=np.int64)
+        pl.DataFrame({"PULocationID": ids, "borough": ids % 7}).write_parquet(zonas)
+        for t in a.threads:
+            for motor, cmd, var in [
+                ("tabulean", [str(exe), a.trips, zonas, str(a.reps)], "LEAN_NUM_THREADS"),
+                ("polars", [sys.executable, "-I", __file__, "polars", a.trips, zonas, str(a.reps)], "POLARS_MAX_THREADS")]:
+                res[motor, t] = roda(cmd, {var: str(t)})
+                print(f"{motor}, {t} thread(s): ok", file=sys.stderr)
+    for (motor, t), r in res.items():
+        for q in CONSULTAS:
+            _, n, s = r[q]
+            _, n0, s0 = res["polars", a.threads[0]][q]
+            if n != n0 or not math.isclose(s, s0, rel_tol=1e-9, abs_tol=1e-6):
+                sys.exit(f"DIFERE: {q}, {motor} com {t} threads: {(n, s)} != polars {(n0, s0)}")
+    linhas = pl.scan_parquet(a.trips).select(pl.len()).collect().item()
+    texto = MODELO.format(
+        data=datetime.date.today().strftime("%d/%m/%Y"), linhas=f"{linhas:,}".replace(",", "."),
+        so=f"{platform.system()} {platform.release()}", cpus=os.cpu_count(), polars=pl.__version__,
+        toolchain=(raiz / "lean-toolchain").read_text().strip().split(":")[-1],
+        nota=a.nota + "\n\n" if a.nota else "", reps=a.reps, tabela=tabela(res, a.threads))
+    if a.saida:
+        pathlib.Path(a.saida).write_text(texto, encoding="utf8", newline="\n")
+    else:
+        print(texto)
+
+
+MODELO = """# Desempenho da API contra o polars
+
+<!-- Gerado por scripts/bench.py; não edite à mão. -->
+
+{nota}**{data}**, {so}, {cpus} processadores lógicos, Lean {toolchain}, polars {polars}. Dados: um mês de viagens de táxi da NYC TLC ({linhas} linhas, 10 colunas).
+
+Tempos em milissegundos, o melhor de até {reps} execuções. "Razão" é Tabulean ÷ polars: abaixo de 1, o Tabulean foi mais rápido.
+
+{tabela}
+
+## Como foi medido
+
+- Só a API pública dos dois lados, no modo imediato (sem plano lazy). Cada tempo inclui somar uma coluna do resultado, para forçar o cálculo.
+- O Tabulean limita as threads com `LEAN_NUM_THREADS` e o polars com `POLARS_MAX_THREADS`. Cada combinação roda num processo próprio.
+- Todos os resultados conferem com os do polars: número de linhas e soma de uma coluna, com tolerância relativa de 1e-9. É uma conferência leve; a igualdade linha a linha está nos testes da API.
+- Os arquivos são lidos e gravados na memória: o disco não entra na conta.
+
+Para repetir:
+
+```bash
+lake build api-bench
+python -I scripts/bench.py run yellow_tripdata_2023-01.parquet --saida docs/desempenho.md
+```
+"""
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["polars"]:
+        motor_polars(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    else:
+        p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        p.add_argument("cmd", choices=["run"])
+        p.add_argument("trips")
+        p.add_argument("--saida")
+        p.add_argument("--reps", type=int, default=5)
+        p.add_argument("--threads", type=int, nargs="+", default=[1, 16])
+        p.add_argument("--nota", default="")
+        run(p.parse_args())
