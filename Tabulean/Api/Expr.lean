@@ -700,6 +700,16 @@ theorem eval_lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx 
 
 /-! ## Construtores no estilo polars -/
 
+end Expr
+
+/-- Os limites que entram no intervalo de `isBetween` (`closed` no polars). -/
+inductive ClosedInterval where
+  | both | left | right | none
+  deriving DecidableEq, Repr
+
+namespace Expr
+variable {σ : Schema} {t : DType}
+
 /-- Literal a partir de um valor Lean (`lit (2.5 : Float)`, `lit true`). -/
 def litOf {α : Type} {t : DType} [LitT α t] (x : α) : Expr σ t := .lit (some (LitT.toVal x))
 
@@ -716,8 +726,23 @@ def lt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp "<" .lt (fun x y => so
 def le [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp "<=" .le (fun x y => some (OrdT.le x y)) (fun x y => congrArg some (OrdT.le_eq x y)) a b
 def gt [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp ">" .gt (fun x y => some (OrdT.lt y x)) (fun x y => congrArg some (OrdT.lt_eq y x)) a b
 def ge [OrdT t] (a b : Expr σ t) : Expr σ .bool := .cmp ">=" .ge (fun x y => some (OrdT.le y x)) (fun x y => congrArg some (OrdT.le_eq y x)) a b
-/-- `lo ≤ a ≤ hi`. -/
-def isBetween [OrdT t] (a lo hi : Expr σ t) : Expr σ .bool := .and (ge a lo) (le a hi)
+/-- `lo ≤ a ≤ hi`. `closed` diz que limites entram: `.both`, `.left`, `.right` ou `.none`. -/
+def isBetween [OrdT t] (a lo hi : Expr σ t) (closed : ClosedInterval := .both) : Expr σ .bool :=
+  match closed with
+  | .both => .and (ge a lo) (le a hi)
+  | .left => .and (ge a lo) (lt a hi)
+  | .right => .and (gt a lo) (le a hi)
+  | .none => .and (gt a lo) (lt a hi)
+/-- **Especificação de `isBetween`** sem nulos, na ordem do tipo (`DType.ordLt`). -/
+theorem eval_isBetween [OrdT t] (a lo hi : Expr σ t) (closed : ClosedInterval) (r : Row σ) {x l h : t.Val}
+    (ea : a.eval r = some x) (el : lo.eval r = some l) (eh : hi.eval r = some h) :
+    (a.isBetween lo hi closed).eval r = some (match closed with
+      | .both => !t.ordLt x l && !t.ordLt h x
+      | .left => !t.ordLt x l && t.ordLt x h
+      | .right => t.ordLt l x && !t.ordLt h x
+      | .none => t.ordLt l x && t.ordLt x h) := by
+  have key : ∀ p q : Bool, kand (some p) (some q) = some (p && q) := by decide
+  cases closed <;> simp only [isBetween, ge, gt, le, lt, eval, ea, el, eh, OrdT.lt_eq, OrdT.le_eq] <;> exact key _ _
 
 /-- Pertinência a uma lista de valores (`is_in`). -/
 def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .mapK "is_in" (fun x => some (vs.contains x)) (isInK t vs) a

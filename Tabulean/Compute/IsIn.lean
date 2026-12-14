@@ -33,7 +33,8 @@ theorem get_textIsInCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) 
     cases vget c.valid i <;> simp
   | cons v vs ih =>
     have e : (textEqK.run h (.col c) (.lit (some v))).get i = (c.get i).bind fun x => some ((x : String) == v) := by
-      rw [textEqK.ok]; simp only [Opd.get]; cases c.get i <;> rfl
+      have g : (Opd.col c).get i = c.get i := by first | rfl | exact Opd.get_col c i
+      rw [textEqK.ok, g]; simp only [Opd.get]; cases c.get i <;> rfl
     cases vs with
     | nil => rw [textIsInCol, e]; simp only [List.contains_cons, List.contains_nil, Bool.or_false]
     | cons w ws =>
