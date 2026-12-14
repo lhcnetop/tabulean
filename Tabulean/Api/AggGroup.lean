@@ -1,4 +1,5 @@
 import Tabulean.Api.PartQuantile
+import Tabulean.Api.PartUnique
 import Tabulean.Api.GroupBest
 
 /-! # `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo, com prova
@@ -9,7 +10,8 @@ montar a lista de valores de cada grupo, `PerGroup.run` calcula cada uma assim:
 * `first`: toda tabela do kernel já traz a primeira linha do grupo.
 * `last`: o kernel com `maxU` sobre o número da linha dá a última.
 * `n_unique`: num grupo, os valores distintos são tantos quantas as linhas que são a 1ª ocorrência do
-  par (chave, valor) no frame. `firstRows` acha essas linhas e o kernel as conta por grupo.
+  par (chave, valor) no frame. `firstRows` acha essas linhas e o kernel as conta por grupo. Se os valores são inteiros
+  de faixa pequena, uma tabela de presença responde antes (`Parts.nUniq`).
 * `mean` de inteiros e `std`: a soma da definição é em sequência, então as linhas não podem ser
   divididas em blocos. Cada linha recebe o número do grupo (`Parts`) e `Parts.foldP` divide o trabalho
   pelos grupos.
@@ -282,6 +284,22 @@ def partsOfCol (c : Column k n) (h : n * 8 < USize.size) (T : Nat) :
       show (c.get i == c.get j && true) = _
       rw [Bool.and_true])⟩
 
+/-- Quase todas as linhas de uma amostra têm chaves diferentes? Então há grupos demais para uma tabela de presença, e numerar as
+chaves custaria mais do que o hash dos pares. Só escolhe o caminho: o resultado é o mesmo. -/
+def muitasChaves (c : Column k n) (h : n * 8 < USize.size) : Bool :=
+  let m := min n 4096
+  have hm : m ≤ n := Nat.min_le_left ..
+  let passo := n / m
+  have hs : m * 8 < USize.size := by omega
+  match partsOfCol (c.gather (fun i : Fin m => ⟨i.val * passo, by
+      have h1 : (i.val + 1) * passo ≤ m * (n / m) := Nat.mul_le_mul_right _ i.isLt
+      have h2 := Nat.mul_div_le n m
+      rw [Nat.succ_mul] at h1
+      have : 0 < passo := Nat.div_pos hm (by have := i.isLt; omega)
+      omega⟩) hs) hs 1 with
+  | some p => decide (9 * m < 10 * p.1.ng)
+  | none => false
+
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
 abbrev GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) (v : Column t n) : Type :=
   { r : GroupAgg n → Nat → Option u.Val //
@@ -322,9 +340,23 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
           have e : (g.raw j 3).toNat = i.val := by simpa using e
           simp only [e]
           rw [dite_eq_left i.isLt]; rfl⟩
-  | _, _, .nUnique => match uniqueTab c hn h v T with
-    | none => none
-    | some ⟨g, hg⟩ => some ⟨fun _ j => some (g.raw j 4).toInt64, fun _ _ j hj => congrArg some (hg j hj)⟩
+  | _, _, .nUnique =>
+    let presenca : Option (GroupReader c _ v) := match Parts.ofCol? v h T with
+      | none => none
+      | some q => match if muitasChaves c h then none else X.parts.get with
+        | none => none
+        | some ⟨p, hp⟩ => match p.nUniq v q h T with
+          | none => none
+          | some ⟨r, hr⟩ => some ⟨fun b j => match firstOf b j with | some i => some (r.get ⟨p.g i, p.lt i⟩).toInt64 | none => none, fun b ⟨_, _, G⟩ j hj => by
+              simp only [firstOf_eq G hn.2 j hj, hr]
+              rw [rowsOf_grp c p hp j hj]
+              unfold grpVals
+              rw [List.map_map]; rfl⟩
+    match presenca with
+    | some r => some r
+    | none => match uniqueTab c hn h v T with
+      | none => none
+      | some ⟨g, hg⟩ => some ⟨fun _ j => some (g.raw j 4).toInt64, fun _ _ j hj => congrArg some (hg j hj)⟩
   | _, _, .moments sd conv hf => match X.parts.get with
     | none => none
     | some ⟨p, hp⟩ =>
