@@ -142,6 +142,7 @@ First public version.
 - Reading a whole Parquet file gives the rows of its row groups, in order (`readBytes_chunks`), and the same holds when row groups are skipped (`readWhereBytes_chunks`). This covers every column type and any file that `readBytes` accepts, whoever wrote it. ([#55](https://github.com/lhcnetop/tabulean/pull/55))
 - Task graphs have no data race, and every schedule ends in the same state, in a step-by-step model with shared memory and an arbitrary scheduler (`Conc.Graph.not_race`, `Conc.Graph.spec`). The Lean runtime itself is trusted, not proved.
 - The parallel shapes of the library are instances of that model: whatever the schedule, they end with the value of the library function, which is the one-thread value (`parCombine_yields`, `lanes_yields`, `gatherT_yields`, `forkJoin_yields`, `twoPhase_yields`, `pages_yields`).
+- With a free processor for each task, `parCombine` is strictly faster than one thread when creating, starting and awaiting the tasks, plus the blocks of the busiest task, cost less than all the blocks (`Conc.faster`, `Conc.faster_const`). The minimum gain is stated too (`gain`, `speedup`), and so are the limits (`serial_le`, `speedup_le`). It is a cost model: memory bandwidth and the scheduler are not in it.
 
 ### Tested only
 
