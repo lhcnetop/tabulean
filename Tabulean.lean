@@ -79,3 +79,4 @@ import Tabulean.Proof.ParquetStrCol
 import Tabulean.Proof.ParquetAll
 import Tabulean.Proof.ParquetTextWF
 import Tabulean.Proof.ParquetTextRead
+import Tabulean.Proof.ParquetTextConcat
