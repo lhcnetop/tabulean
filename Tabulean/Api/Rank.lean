@@ -644,7 +644,7 @@ theorem fwd_spec (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T
     Option (Column u n) :=
   if hz : out.size = n * 8 then some ⟨hu ▸ (⟨out, hz, by rw [hz]; exact h8⟩ : Buf UInt64 n), c.valid⟩ else none
 
-/-- Postos inteiros. `none` em textos. -/
+/-- Postos inteiros. `none` se a conferência da ordem recusar. -/
 def run (m : RankMethod) (d : Bool) (c : Column t n) (p : Parts n) (h8 : n * 8 < USize.size) (T : Nat) : Option (Column .int64 n) :=
   if h0 : 0 < n then
     match perm c d p (WinKern.tasks n T) with

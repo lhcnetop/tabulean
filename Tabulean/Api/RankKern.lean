@@ -343,7 +343,7 @@ theorem vcmp_trans [O : OrdT t] (p : Parts n) (c : Column t n) (d : Bool) (h : n
       cases gcmp p i j <;> rfl
     rw [← e]; exact key [kg]
 
-/-- As linhas ordenadas por partição e valor, com a ordem conferida. `none` para texto. -/
+/-- As linhas ordenadas por partição e valor, com a ordem conferida. `none` se a conferência recusar. -/
 def perm (c : Column t n) (d : Bool) (p : Parts n) (T : Nat) :
     Option { perm : ByteArray // ∀ j (hj : j + 1 < n), before (vcmp p (vkey c d).cmp) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true } :=
   if h1 : p.ng = 1 then

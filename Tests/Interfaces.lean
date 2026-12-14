@@ -434,6 +434,26 @@ def falha {α : Type} (parte : String) (x : IO α) : IO Bool := do
   | .ok _ => return false
   | .error e => return (toString e).contains parte
 
+/-- Destrói as páginas de uma coluna, sem mexer no rodapé. -/
+def estraga (nm : String) (bs : ByteArray) : Except String ByteArray := do
+  let fm ← Parquet.readFooter bs
+  let mut out := bs
+  for (_, cms) in fm.rowGroups do
+    for cm in cms do
+      if cm.name == nm then
+        let ini := min cm.dataPageOffset (cm.dictPageOffset.getD cm.dataPageOffset)
+        for i in [ini : ini + cm.totalCompressed] do
+          out := out.set! i 0xff
+  return out
+
+/-- O plano dá as linhas de ler tudo, mesmo com a coluna `s` destruída no arquivo. -/
+def semS {τ : Schema} (nome : String) (bs ruim : ByteArray) (p : ScanPlan τ) : IO Bool := do
+  let um (r : Except String (DataFrame τ)) : Option (List (List String)) := r.toOption.map rows
+  let tudo := um (ScanPlan.runWith (fun _ => .ok bs) p)
+  let ok1 ← check s!"{nome}: lê só o que usa" (tudo.isSome && um (ScanPlan.runCols (fun _ => .ok ruim) p) == tudo)
+  let ok2 ← check s!"{nome}: ler tudo percebe o defeito" (um (ScanPlan.runWith (fun _ => .ok ruim) p)).isNone
+  return ok1 && ok2
+
 def arquivo (dir : System.FilePath) : IO Bool := do
   let mut ok := true
   let p := dir / "interfaces.parquet"
@@ -442,6 +462,21 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   for opt in [false, true] do
     ok := (← checkRows s!"scanParquet = ler e aplicar, opt={opt}" (← (plano (scanParquet A p)).collectIO opt)
       (rows ((plano df.lazy).run opt))) && ok
+  let bs ← IO.FS.readBinFile p
+  let ruim ← IO.ofExcept (estraga "s" bs)
+  let scan := scanParquet A p
+  ok := (← semS "plano" bs ruim (plano scan)) && ok
+  ok := (← semS "ordem por coluna que não sai" bs ruim (scan.sort [desc (col "x"), asc (col "a")] |>.select sel![col "a"])) && ok
+  ok := (← semS "filtro por coluna que não sai" bs ruim (scan.select sel![col "x", col "a"] |>.filter (col "a" >. 1)
+    |>.select sel![col "x"])) && ok
+  ok := (← semS "coluna substituída" bs ruim (scan.withColumns sel![s := col "x" + 1.0] |>.filter (col "s" >. 2.0))) && ok
+  ok := (← semS "coluna calculada e não usada" bs ruim
+    (scan.withColumns sel![n := (col "s").str.lenChars, y := col "a" + 1] |>.select sel![col "y"] |>.head 5)) && ok
+  ok := (← semS "nenhuma coluna" bs ruim (scan.select sel![k := lit (1 : Int64)])) && ok
+  ok := (← check "coluna usada e defeituosa é erro"
+    (ScanPlan.runCols (fun _ => .ok ruim) (scan.select sel![col "s"])).toOption.isNone) && ok
+  ok := (← check "coluna ausente é erro, mesmo sem uso" (← falha "zzz"
+    ((scanParquet [("a", .int64), ("zzz", .int64)] p).select sel![col "a"]).collectIO)) && ok
   ok := (← check "explain mostra o arquivo" ((plano (scanParquet A p)).optimize.explain.contains "PARQUET SCAN")) && ok
   ok := (← check "arquivo inexistente é erro" (← falha "nao-existe" (scanParquet A (dir / "nao-existe.parquet")).collectIO)) && ok
   ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
@@ -504,9 +539,10 @@ def contratos : IO Bool := do
 #print axioms StrExpr.eval_slice
 #print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
-#print axioms Timestamp.date_datetime
 #print axioms ScanPlan.denote_optimize
 #print axioms ScanPlan.runWith_implements
+#print axioms ScanPlan.runCols_implements
+#print axioms Timestamp.date_datetime
 #print axioms join_seguro
 #print axioms Timestamp.days_hour_datetime
 
