@@ -333,6 +333,31 @@ theorem footerFits_of_writable {σ : Schema} {df : DataFrame σ} {o : WriteOpts}
 
 /-! ## Ida e volta -/
 
+theorem groupSpec_rows (cols : Array RawCol) (codec : Codec) : ∀ (l : List ((Nat × Nat) × Array ChunkOut)) (pos a : Nat),
+    (groupSpec cols codec l pos).foldl (fun a rg => a + rg.1) a = a + (l.map fun x => x.1.2 - x.1.1).sum := by
+  intro l
+  induction l with
+  | nil => intro pos a; simp [groupSpec]
+  | cons x l ih =>
+    obtain ⟨⟨c, d⟩, chs⟩ := x
+    intro pos a; simp only [groupSpec, List.foldl_cons, ih, List.map_cons, List.sum_cons]; omega
+
+/-- O rodapé do escritor passa na conferência do total de linhas. -/
+theorem checkRows_writer (cols : Array RawCol) (n : Nat) (o : WriteOpts) (leaves : Array Leaf) :
+    checkRows { numRows := n, leaves, rowGroups := (groupSpec cols o.codec (layoutOf cols n o) 4).toArray } = .ok () := by
+  have h : groupsRows (groupSpec cols o.codec (layoutOf cols n o) 4).toArray = n := by
+    unfold groupsRows
+    rw [List.foldl_toArray, groupSpec_rows]
+    unfold layoutOf groupsOf
+    rw [pageBounds_eq]
+    simp only [List.map_map]
+    generalize hq : max 8 (o.rowGroupRows / 8 * 8) = q
+    have hp : 0 < q := by omega
+    have := (boundsFrom_spec (b := n) hp ((n - 0) / q + 1) 0 (by
+      rw [Nat.succ_mul]; have h1 := Nat.div_add_mod' (n - 0) q; have h2 := Nat.mod_lt (n - 0) hp; omega)).1
+    exact (Nat.zero_add _).trans this
+  simp only [checkRows, h, ↓reduceIte]
+
 /-- O arquivo gravado volta como o mesmo dataframe, buffers inclusive. -/
 theorem readBytes_writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : Writable df o) (parallel : Bool := true) :
     ∃ bs, writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df := by
@@ -353,7 +378,7 @@ theorem readBytes_writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (
     rfl parallel df.cols [] hl h.cols
   unfold readBytes
   rw [readFooter_writeRaw hF]
-  simp only [bind, Except.bind, df.small, ↓reduceDIte]
+  simp only [bind, Except.bind, checkRows_writer, df.small, ↓reduceDIte]
   unfold buildCols
   simp only [t1, bind, Except.bind, t2]
   rfl
