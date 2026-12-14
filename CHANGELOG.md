@@ -28,7 +28,7 @@ First public version.
 - **Renamed:** `Plan σ` is now `PlanOf DataFrame σ`, so `Plan.run p` no longer exists: write `PlanOf.run p`. The same goes for the other functions of `Plan`. `p.run`, `p.filter` and the theorems named `Plan.*` work as before. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - Reading dictionary-encoded Parquet columns decodes eight values at a time, with a proof that the result is the same as one by one (`bpRun_eq`). On one thread, reading a month of NYC taxi trips takes about 15% less time. ([#63](https://github.com/lhcnetop/tabulean/pull/63))
-- Snappy decompression is about a third faster, with a proof that the result is the same (`Snappy.run_eq`). On one thread, reading ten columns of a month of NYC taxi trips takes about 10% less time. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- Snappy decompression is about a third faster, with a proof that the result is the same (`Snappy.run_eq`). On one thread, reading ten columns of a month of NYC taxi trips takes about 10% less time. ([#97](https://github.com/lhcnetop/tabulean/pull/97))
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - `parquet_schema%` reads a file's schema at compile time.
 - With parallel reading, the pages of a Parquet text column are decoded in parallel instead of one after the other. On 16 threads, reading ten columns of a month of NYC taxi trips takes about 20% less time. ([#65](https://github.com/lhcnetop/tabulean/pull/65))
