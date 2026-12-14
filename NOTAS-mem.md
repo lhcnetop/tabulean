@@ -326,7 +326,9 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 | 499 mil | 107 | 101 | 92 | 67 |
 
 Com 125 mil grupos e 16 threads, o kernel leva cerca de 13 ms no protótipo. O resto é montar as
-colunas de saída, ainda em série.
+colunas de saída, ainda em série. Só pôr essa montagem em tarefas piora (499 mil grupos: de 68 para
+117 ms): o leitor de cada agregação é uma closure, e as tarefas disputam a contagem de referências
+dela. Para ganhar ali, o laço precisa ser especializado por agregação e ler o acumulador direto.
 
 Dividir as linhas (cada tarefa relê tudo e agrupa só a sua parte) foi testado e rejeitado: com 265
 grupos passa de 9 para 21 ms.
