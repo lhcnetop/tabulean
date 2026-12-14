@@ -3,6 +3,7 @@ import Tabulean.Api.GroupChain
 import Tabulean.Compute.Join
 import Tabulean.Api.Take
 import Tabulean.Api.JoinKeys
+import Tabulean.Api.JoinOne
 
 /-! # Joins
 
@@ -166,6 +167,10 @@ def joinT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFr
   let T := joinTasks (df.nrows + other.nrows) T
   if h32 : other.nrows < 2 ^ 32 then
     let right := S.cols (D.cols other.cols)
+    -- direita bem menor: em geral cada linha da esquerda tem no máximo um par (`Api/JoinOne.lean`)
+    match if other.nrows * 4 ≤ df.nrows ∧ other.nrows < 2 ^ 32 - 1 then J.one? df.cols other.cols df.small other.small (how == .inner) T else none with
+    | some b => df.joinOne right b (how == .left) T
+    | none =>
     match how with
     | .inner =>
       let p := J.inner df.cols other.cols df.small other.small T
@@ -206,6 +211,16 @@ theorem toRows_joinOnT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (o
   simp only
   split
   · rename_i h32
+    split
+    · rename_i b hb
+      split at hb
+      · rename_i hn
+        rw [toRows_joinOne, hlist]
+        congr 1; funext i
+        rw [J.one?_spec _ _ _ _ _ _ hn.2 hb i]
+        unfold Chain.rowsOf
+        cases how <;> by_cases hv : (b.get i - 1).toNat < other.nrows <;> simp [hv, hrow] <;> rfl
+      · cases hb
     cases how with
     | inner =>
       simp only

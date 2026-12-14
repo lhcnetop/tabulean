@@ -21,6 +21,8 @@ abbrev Zones : Schema := [("PULocationID", .int64), ("borough", .int64)]
 /-- A mesma tabela, com o nome da zona: saída de texto no `join`. -/
 abbrev Nomes : Schema := [("PULocationID", .int64), ("zone", .utf8)]
 
+abbrev Regioes : Schema := [("PULocationID", .int64), ("regiao", .utf8)]
+
 /-- Mede `f`. O índice da repetição impede que o compilador tire o cálculo do laço. -/
 @[noinline, nospecialize] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α)
     (resumo : α → Nat × Float) : IO Unit := do
@@ -48,6 +50,10 @@ def somaF {σ : Schema} (nm : String) [HasCol σ nm .float64] (df : DataFrame σ
 def somaI {σ : Schema} (nm : String) [HasCol σ nm .int64] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, Float.ofInt ((df.col nm).sumI64 16).toInt)
 
+/-- Linhas, e em quantas delas `mx` é igual a `v`. -/
+def contaMx {σ : Schema} (v : String) [HasIdx σ "mx" .utf8] (df : DataFrame σ) : Nat × Float :=
+  (df.nrows, (df.filterE (col "mx" ==. lit v)).nrows.toFloat)
+
 def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
 
 /-- Leitura que depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
@@ -65,6 +71,8 @@ def main (args : List String) : IO UInt32 := do
   let porNome := (df.selectCols ["PULocationID", "total_amount"]).join nomes "PULocationID"
   -- uma linha por par de zonas, para o join de duas chaves
   let pares := (df.groupBy ["PULocationID", "DOLocationID"]).agg aggs![n := len]
+  let regioes := (df.selectCols ["PULocationID"]).join (← Parquet.read Regioes zonesPath) "PULocationID"
+  let tres := ofRows [("k", .int64)] [(some 1, ()), (some 2, ()), (some 3, ())]
   let nada : Nat × Float := (0, 0)
   medir "read_parquet" reps (fun k => le k bs)
     (fun r => match r with | .ok d => somaF "total_amount" d | .error _ => nada)
@@ -84,9 +92,14 @@ def main (args : List String) : IO UInt32 := do
     aggs![k := (col "DOLocationID").nUnique]) (somaI "k")
   medir "group_by_quantile" reps (fun _ => (df.groupBy ["PULocationID"]).agg
     aggs![q := (col "fare_amount").quantile 0.9]) (somaF "q")
+  medir "group_by_min_max_str" reps (fun _ => (df.groupBy ["PULocationID"]).agg
+    aggs![mn := (col "store_and_fwd_flag").min, mx := (col "store_and_fwd_flag").max]) (contaMx "Y")
+  medir "agg_min_max_str" reps (fun _ => porNome.agg aggs![mn := (col "zone").min, mx := (col "zone").max])
+    (contaMx "Zone 265")
   medir "join_left" reps (fun _ => df.join zones "PULocationID" (how := .left)) (somaI "borough")
   medir "join_text" reps (fun _ => df.join nomes "PULocationID" (how := .left)) (somaF "total_amount")
   medir "join_2_keys" reps (fun _ => df.join pares ["PULocationID", "DOLocationID"] (how := .left)) (somaI "n")
+  medir "cross_join" reps (fun _ => df.crossJoin tres) (somaI "k")
   medir "unique" reps (fun _ => (df.selectCols ["PULocationID", "DOLocationID"]).unique) (somaI "DOLocationID")
   medir "value_counts" reps (fun _ => df.valueCounts "PULocationID") (somaI "count")
   medir "sort" reps (fun _ => df.sort [desc (col "total_amount")])
@@ -97,9 +110,16 @@ def main (args : List String) : IO UInt32 := do
   medir "filter_text" reps (fun _ => porNome.filterE (col "zone" ==. lit "Zone 132")) (somaF "total_amount")
   medir "concat" reps (fun _ => concat [df, df]) (somaF "total_amount")
   medir "str_len" reps (fun _ => df.select sel![k := (col "store_and_fwd_flag").str.lenChars]) (somaI "k")
+  medir "str_contains" reps (fun _ => porNome.select sel![k := (col "zone").str.contains "13" |>.cast .int64]) (somaI "k")
+  medir "str_lower_acento" reps (fun _ => regioes.select sel![k := (col "regiao").str.toLowercase])
+    (fun d => (d.nrows, (d.filterE (col "k" ==. lit "região 132")).nrows.toFloat))
   medir "dt_hour" reps (fun _ => df.select sel![h := (col "tpep_pickup_datetime").dt.hour |>.cast .int64]) (somaI "h")
+  medir "dt_truncate" reps (fun _ => df.select sel![h := (col "tpep_pickup_datetime").dt.truncate (.h 1)])
+    (fun d => (d.nrows, (d.filterE (col "h" ==. lit (Timestamp.datetime 2023 1 18 18))).nrows.toFloat))
   medir "cum_sum_over" reps (fun _ => df.withWindows sel![c := (col "total_amount").cumSum.over ["PULocationID"]]) (somaF "c")
   medir "shift_over" reps (fun _ => df.withWindows sel![c := (col "total_amount").shift 1 |>.over ["PULocationID"]]) (somaF "c")
+  medir "nunique_over" reps (fun _ => df.withWindows sel![c := (col "DOLocationID").nUnique.over ["PULocationID"]]) (somaI "c")
+  medir "median_over" reps (fun _ => df.withWindows sel![c := (col "fare_amount").median.over ["PULocationID"]]) (somaF "c")
   medir "rank" reps (fun _ => df.withWindows sel![c := (col "total_amount").rank .min]) (somaI "c")
   medir "rank_over" reps (fun _ => df.withWindows sel![c := (col "total_amount").rank .min |>.over ["PULocationID"]]) (somaI "c")
   return 0
