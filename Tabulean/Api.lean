@@ -10,6 +10,7 @@ import Tabulean.Api.JoinWith
 import Tabulean.Api.Lazy
 import Tabulean.Api.Checked
 import Tabulean.Api.Concat
+import Tabulean.Api.Unpivot
 import Tabulean.Api.Write
 import Tabulean.Api.Str
 import Tabulean.Api.Dt

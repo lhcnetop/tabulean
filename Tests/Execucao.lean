@@ -190,6 +190,18 @@ def testaJoinCom (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR 
       tudoIgual (l.joinWithT r ["k", "s"] .left "_right" false none 5).toRows (l.joinT r ["k", "s"] .left 5).toRows &&
       tudoIgual (l.joinWithT r "k" .full "_right" false none 5).toRows (l.fullJoinT r "k" 5).toRows)
 
+/-! ## unpivot -/
+
+/-- `unpivot` contra a definição, com todos os tipos de coluna. -/
+def testaUnpivot (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("k", t), ("s", .utf8), ("k2", t), ("k3", t)] := ⟨n, .cons "k" (coluna t n 50 11 nulos h)
+      (.cons "s" (coluna .utf8 n 4 2 nulos h) (.cons "k2" (coluna t n 9 3 (!nulos) h) (.cons "k3" (coluna t n 9 4 nulos h) .nil))), h⟩
+    confere p s!"unpivot {nomeTipo t} {n} nulos={nulos}" (tudoIgual (d.unpivot ["k3", "k"] (index := ["s", "k2"]) (_distinct := by show List.Nodup ["s", "k2", "variable", "value"]; decide)).toRows
+      (d.unpivotList ["k3", "k"] ["s", "k2"] "variable" "value"))
+    confere p s!"unpivot uma {nomeTipo t} {n} nulos={nulos}" (tudoIgual (d.unpivot ["k2"] (variableName := "longo demais para 8") (_distinct := by show List.Nodup ["longo demais para 8", "value"]; decide)).toRows
+      (d.unpivotList ["k2"] [] "longo demais para 8" "value"))
+
 /-! ## unique e value_counts -/
 
 /-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
@@ -1005,6 +1017,15 @@ def testes : IO UInt32 := do
       testaMinMax p .utf8 n m v nulos
       testaMinMax p .utf8 n m v nulos (sujo := true)
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
+  for n in [0, 1, 2, 300, 70000] do
+    for nulos in [false, true] do
+      testaUnpivot p .bool n nulos
+      testaUnpivot p .int32 n nulos
+      testaUnpivot p .int64 n nulos
+      testaUnpivot p .float64 n nulos
+      testaUnpivot p .float32 n nulos
+      testaUnpivot p .timestamp n nulos
+      testaUnpivot p .utf8 n nulos
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do
       testaSort p .bool n m nulos
