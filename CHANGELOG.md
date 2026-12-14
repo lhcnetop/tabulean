@@ -143,7 +143,7 @@ First public version.
 
 ### Tested only
 
-- The rest of the Parquet reader and writer, and the codecs; radix sort, top-k, the `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`.
+- The rest of the Parquet reader and writer, and the codecs; radix sort, top-k and the `groupIdx` kernel.
 - `dt.truncate` by month, quarter and year. ([#13](https://github.com/lhcnetop/tabulean/pull/13))
 - The table of `str.toLowercase`, checked against Polars 2.2.0 for every Unicode character. ([#33](https://github.com/lhcnetop/tabulean/pull/33))
 
