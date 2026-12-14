@@ -804,6 +804,28 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
       if nome == "ascii" || nome == "válido" then
         confere p "slice pelos bytes" (StrKern.slice? (-4) (some 2) a.data h).isSome
 
+/-- `.dt` por coluna contra a definição: um dia de cada mês e as viradas de ano e de século, datas antes de
+1970, os extremos de `Int64` e os limites a partir dos quais `truncate` volta ao cálculo valor a valor. -/
+def testaDatas (p : IO.Ref Placar) : IO Unit := do
+  let dia : Int := 86400000000
+  let limites : List Int := [0, 2 ^ 63 - 1, -(2 ^ 63), 2 ^ 62, -(2 ^ 62), 8640000000000000000, -8640000000000000000]
+  let perto (xs : List Int) : List Int := xs.flatMap fun x => [x - dia, x - 1, x, x + 1, x + dia]
+  let viradas := [1, 4, 100, 400, 1600, 1899, 1900, 1969, 1970, 1999, 2000, 2023, 2024, 2100, 9999, -1, -4, -400, -5000].flatMap fun y =>
+    [(1, 1), (2, 28), (3, 1), (12, 31)].map fun (m, d) => Timestamp.daysOf y m d * dia
+  let meses := (List.range 400).map fun (i : Nat) => (Timestamp.daysOf 1900 1 1 + 137 * i) * dia + 7919 * i * 1000003
+  let todas := ((perto limites ++ perto viradas ++ meses).filter fun x => -(2 ^ 63) ≤ x && x < 2 ^ 63).toArray
+  -- a primeira leva tem os extremos; a segunda fica dentro dos limites e usa o caminho rápido
+  for (nome, xs) in [("todas", todas), ("comuns", todas.filter fun x => -(2 ^ 62) ≤ x && x ≤ 2 ^ 62), ("uma", todas.extract 0 1), ("nenhuma", #[])] do
+    if h : xs.size * 8 < USize.size then
+      let c : Column .timestamp xs.size := Column.ofFn xs.size (fun i => if mistura i.val 9 1 == 0 then none else some ⟨Int64.ofInt xs[i]⟩) h
+      let d : DataFrame [("t", .timestamp)] := ⟨xs.size, .cons "t" c .nil, h⟩
+      let t : Expr [("t", .timestamp)] .timestamp := col "t"
+      for (op, e) in [("hour", t.dt.hour), ("weekday", t.dt.weekday), ("day", t.dt.day), ("month", t.dt.month), ("year", t.dt.year)] do
+        confere p s!"dt.{op} {nome}" (colIgual d e)
+      for k in [0, 1, 2, 3, 5, 7, 12, 90, 1000, 12001, 10 ^ 13, 2 ^ 70] do
+        for e in [Timestamp.Every.us k, .ms k, .s k, .m k, .h k, .d k, .w k, .mo k, .q k, .y k] do
+          confere p s!"dt.truncate {e.toStr} {nome}" (colIgual d (t.dt.truncate e))
+
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
@@ -909,6 +931,7 @@ def testes : IO UInt32 := do
   testaNumeros p
   testaCurtos p
   testaInteiroFloat p
+  testaDatas p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
