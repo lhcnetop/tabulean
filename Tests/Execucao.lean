@@ -509,6 +509,30 @@ def testaChaves (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO 
     um "s,k" (d.groupBy ["s", "k"])
     um "f,s,k,b" (d.groupBy ["f", "s", "k", "b"])
 
+/-- Textos curtos como inteiros: todos os pares contra a igualdade dos textos, e o que tem de ser recusado. -/
+def testaCurtos (p : IO.Ref Placar) : IO Unit := do
+  let ts : Array (Option String) := #[some "", none, some "a", some "a\x00", some "\x00", some "\x00\x00", some "b", some "ab", some "ba",
+    some "é", some "😀", some "abcdefg", some "bbcdefg", some "abcdefh", some "😀é", some "\x7f\x7f\x7f\x7f\x7f\x7f\x7f", some "a", none, some "😀", some "abcdefg"]
+  for n in [1, 5, 20, 41, 70000] do
+    if h : n * 8 < USize.size then
+      let col (f : Nat → Option String) : Column .utf8 n := Column.ofFn n (fun i => f i.val) h
+      let c := col fun i => ts[i % 20]!
+      for T in [1, 3, 16] do
+        match c.shortKey? h T with
+        | none => confere p s!"textos curtos {n} T={T}" false
+        | some k => confere p s!"textos curtos {n} T={T}" ((List.finRange (min n 41)).all fun i => (List.finRange n).all fun j =>
+            (k.1.get ⟨i.val, by omega⟩ == k.1.get j) == (c.get ⟨i.val, by omega⟩ == c.get j))
+        -- um texto de 8 bytes em qualquer lugar, ou a forma em caixas, recusa; sob um nulo, não
+        for m in [0, n / 2, n - 1] do
+          confere p s!"texto longo na linha {m} de {n} T={T}" ((col fun i => if i == m then some "abcdefgh" else ts[i % 20]!).shortKey? h T).isNone
+        let sb : StrBuf n := c.data
+        confere p s!"caixas {n} T={T}" ((⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), c.valid⟩ : Column .utf8 n).shortKey? h T).isNone
+        let longo := col fun i => some (if i % 3 == 0 then "abcdefghij" else "x")
+        confere p s!"texto longo sob nulo {n} T={T}"
+          ((⟨longo.data, some (Bitmap.ofFn n (fun i => i.val % 3 != 0) h)⟩ : Column .utf8 n).shortKey? h T).isSome
+        let bytes := sb.data.set! (sb.data.size - 1) 0xC3
+        if n > 5 then confere p s!"UTF-8 inválido {n} T={T}" ((⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩ : Column .utf8 n).shortKey? h T).isNone
+
 /-- As conferências recusam números de grupo errados. -/
 def testaNumeros (p : IO.Ref Placar) : IO Unit := do
   let h : 4 * 8 < USize.size := by have := USize.le_size; omega
@@ -518,8 +542,9 @@ def testaNumeros (p : IO.Ref Placar) : IO Unit := do
   let i : Column .int32 4 := Column.ofFn 4 (fun i => [some 7, some 8, none, some 7].getD i.val none) h
   for (l, ok) in [([0, 1, 2, 0], true), ([0, 1, 2, 1], false), ([0, 1, 0, 0], false), ([2, 1, 2, 0], false)] do
     for T in [1, 3] do
-      confere p s!"conferência do texto {l} T={T}" ((c.view h).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
-      confere p s!"conferência do inteiro {l} T={T}" ((i.view h).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
+      confere p s!"conferência do texto {l} T={T}" ((KeyView.text c.data c.valid).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
+      confere p s!"conferência do inteiro {l} T={T}" ((i.view h T).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
+      confere p s!"conferência do texto curto {l} T={T}" ((c.view h T).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
   -- linhas 0 e 3 iguais em grupos diferentes: só a busca por representantes repetidas pega
   let cs : Cols [("c", .utf8)] 4 := .cons "c" c .nil
   confere p "representantes repetidas" ((firstRows cs h 1).size == 3)
@@ -854,6 +879,7 @@ def testes : IO UInt32 := do
     testaPartes p n m true
     testaPartes p n m false
   testaNumeros p
+  testaCurtos p
   testaInteiroFloat p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
