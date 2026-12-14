@@ -3,6 +3,7 @@ import Tabulean.Api.Expr
 import Tabulean.Api.Syntax
 import Tabulean.Api.Schema
 import Tabulean.Api.Verbs
+import Tabulean.Api.TopK
 import Tabulean.Api.Agg
 import Tabulean.Api.Join
 import Tabulean.Api.JoinFull

@@ -904,6 +904,32 @@ def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
             | some perm => checkPerm cs perm 4
             | none => false
           confere p s!"sort pelo radix {nome}" rapido
+        for q in [0, 1, 7, n / 2, n + 1] do
+          let a : DataFrame.TopKey _ := DataFrame.key k (reverse := l1)
+          let ks := if d1 then [a] else [DataFrame.key i, a]
+          let ref (top : Bool) := (ls.mergeSort (DataFrame.SortKey.leRows (ks.map (·.sortKey top)))).take q
+          confere p s!"topK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.topK q ks).toRows (ref true))
+          confere p s!"bottomK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.bottomK q ks).toRows (ref false))
+
+/-- `topK` acima do tamanho em que há corte: o resultado é o do `sort`, e o corte deixa passar ao menos `k` linhas e poucas a mais. -/
+def testaTopK (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos muitos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("k", t), ("v", .int64)] := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "v" (coluna .int64 n n 1 false h) .nil), h⟩
+    let k : Expr [("k", t), ("v", .int64)] t := col "k"
+    let v : Expr [("k", t), ("v", .int64)] .int64 := col "v"
+    for q in [0, 1, 10, 1000, n / 8, n / 8 + 1] do
+      for r in [false, true] do
+        let ks := [DataFrame.key k r, DataFrame.key v]
+        for top in [false, true] do
+          let sk := ks.map (·.sortKey top)
+          let ref := ((d.sort sk).head' q).toRows
+          for T in [1, 16] do
+            confere p s!"topK grande {nomeTipo t} n={n} m={m} k={q} top={top} r={r}" (tudoIgual (if top then d.topK q ks T else d.bottomK q ks T).toRows ref)
+          let k0 := (DataFrame.key k r).sortKey top
+          if muitos && q > 0 then
+            confere p s!"corte {nomeTipo t} n={n} m={m} k={q} top={top} r={r}" (match d.topCut k0 q with
+              | some x => let s := (d.filterE (k0.upTo x)).nrows; q ≤ s && s ≤ 2 * q + n / 100
+              | none => false)
 
 /-- Textos que diferem só no comprimento, em zeros no fim ou depois do 8º byte, e bytes fora de UTF-8.
 Nesses últimos a ordem é a do texto decodificado, e o `sort` pode recorrer ao merge sort. -/
@@ -1005,6 +1031,11 @@ def testes : IO UInt32 := do
       testaMinMax p .utf8 n m v nulos
       testaMinMax p .utf8 n m v nulos (sujo := true)
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
+  for nulos in [false, true] do
+    testaTopK p .int64 140000 130000 nulos true
+    testaTopK p .float64 140000 130000 nulos true
+    testaTopK p .int32 140000 3 nulos false
+    testaTopK p .utf8 100000 70000 nulos false
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do
       testaSort p .bool n m nulos
