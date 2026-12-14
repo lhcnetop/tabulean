@@ -348,7 +348,7 @@ theorem loop_enc {src s : ByteArray} {e : Nat} (hs : src.size < USize.size) (he 
   | done =>
     intro fuel out hf hz hG
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
-    unfold loop
+    unfold loop step
     have : e.toUSize ≥ e.toUSize := USize.le_refl _
     simp only [this, ↓reduceIte, beq_self_eq_true]
     rw [good_all hz hG]
@@ -357,7 +357,7 @@ theorem loop_enc {src s : ByteArray} {e : Nat} (hs : src.size < USize.size) (he 
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
     have hle := h.le.1
     have hh := hdrLen_pos ln
-    unfold loop
+    unfold loop step
     have c1 : ¬ p.toUSize ≥ e.toUSize := by
       show ¬ e.toUSize ≤ p.toUSize; rw [ofN_le (by omega) (by omega)]; omega
     -- cabeçalho
@@ -437,7 +437,7 @@ theorem loop_enc {src s : ByteArray} {e : Nat} (hs : src.size < USize.size) (he 
     intro fuel out hf hz hG
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
     have hle := h.le.1
-    unfold loop
+    unfold loop step
     have c1 : ¬ p.toUSize ≥ e.toUSize := by
       show ¬ e.toUSize ≤ p.toUSize; rw [ofN_le (by omega) (by omega)]; omega
     have t := tag_copy ⟨l - 1, by omega⟩
