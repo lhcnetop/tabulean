@@ -282,13 +282,22 @@ def groupAggVal (c : Column t n) (v : Column .float64 n) (T : Nat) : Option (Gro
   | none => c.groupAggWith .sumF (fun _ => true) (fun i => Buf.get v.data i) T
   | some b => c.groupAggWith .sumF (fun i => b.get i) (fun i => Buf.get v.data i) T
 
-/-- Agrupa por `c` acumulando a coluna `v` de `int64`. -/
-def groupAggI64 (c : Column t n) (op : Op) (v : Column .int64 n) (T : Nat) : Option (GroupAgg n) :=
-  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int64 v.data i).toUInt64) T
+/-- Agrupa por `c` acumulando a coluna `v` de `int64`, com `m` somado a cada valor (`2^63` põe os
+valores na ordem sem sinal; `0` serve para somar). -/
+def groupAggI64 (c : Column t n) (op : Op) (m : UInt64) (v : Column .int64 n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int64 v.data i).toUInt64 + m) T
 
 /-- Idem para `int32`, estendida a 64 bits com sinal. -/
-def groupAggI32 (c : Column t n) (op : Op) (v : Column .int32 n) (T : Nat) : Option (GroupAgg n) :=
-  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int32 v.data i).toInt64.toUInt64) T
+def groupAggI32 (c : Column t n) (op : Op) (m : UInt64) (v : Column .int32 n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int32 v.data i).toInt64.toUInt64 + m) T
+
+/-- Idem para `bool` (0 ou 1). -/
+def groupAggBool (c : Column t n) (op : Op) (v : Column .bool n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .bool v.data i).toUInt64) T
+
+/-- Agrupa por `c` acumulando os bits da coluna `v` de `float64`. -/
+def groupAggF64 (c : Column t n) (op : Op) (v : Column .float64 n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => Buf.get v.data i) T
 
 /-- Agrupa por `c` contando as linhas em que `valid` vale (`none` = todas). -/
 def groupAggValid (c : Column t n) (valid : Option (Bitmap n)) (T : Nat) : Option (GroupAgg n) :=

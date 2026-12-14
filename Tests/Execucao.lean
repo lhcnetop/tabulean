@@ -162,11 +162,43 @@ def testaAgg (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO U
     um "sum j" (.cons "a" j.sum .nil)
     um "sum f" (.cons "a" f.sum .nil)
     um "sum de expressão" (.cons "a" (i + i).sum (.cons "b" (j * j).sum .nil))
+    um "min i" (.cons "a" i.min .nil)
+    um "max i" (.cons "a" i.max .nil)
+    um "min j" (.cons "a" j.min .nil)
+    um "max j" (.cons "a" j.max .nil)
+    um "min f" (.cons "a" f.min .nil)
+    um "max f" (.cons "a" f.max .nil)
+    um "min, max de bool" (.cons "a" (i ==. 0).min (.cons "b" (i ==. 0).max .nil))
+    um "min antes de count" (.cons "a" f.min (.cons "b" f.count (.cons "c" f.max (.cons "d" f.sum (.cons "e" f.min .nil)))))
+    um "max, count, sum, min" (.cons "a" i.max (.cons "b" i.count (.cons "c" i.sum (.cons "d" i.min (.cons "e" i.nullCount .nil)))))
     um "count, sum, nulos" (.cons "a" i.count (.cons "b" i.sum (.cons "c" i.nullCount (.cons "d" j.sum
       (.cons "e" j.count (.cons "g" f.count (.cons "h" f.sum (.cons "l" len .nil))))))))
 
+/-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
+`NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
+def testaNaN (p : IO.Ref Placar) : IO Unit := do
+  let n := 140000
+  if h : n * 8 < USize.size then
+    let difs : List (Option Float) := [none, some (0.0 / 0.0), some 0.0, some (-0.0), some 1.0, some (-1.0)]
+    for a in difs do
+      for b in difs do
+        for c in difs do
+          -- grupo 0: três valores, um por bloco; grupo 1: as outras linhas
+          let pos := [5, 70000, 135000]
+          let k : Column .int64 n := Column.ofFnDense n (fun i => if pos.contains i.val then 0 else 1) h
+          let f : Column .float64 n := Column.ofFn n (fun i =>
+            if i.val == 5 then a else if i.val == 70000 then b else if i.val == 135000 then c else some 2.0) h
+          let d : DataFrame [("k", .int64), ("f", .float64)] := ⟨n, .cons "k" k (.cons "f" f .nil), h⟩
+          let x : Expr [("k", .int64), ("f", .float64)] .float64 := col "f"
+          let r := ((d.groupBy ["k"]).agg (ρ := [("k", .int64), ("a", .float64), ("b", .float64)])
+            (.cons "a" x.min (.cons "b" x.max .nil)) 16).toRows
+          let ok := r.any fun l => l.1 == some 0 && (l.2.1.map Float.toBits == (minVals (t := .float64) [a, b, c]).map Float.toBits)
+            && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
+          confere p s!"NaN entre blocos {a} {b} {c}" ok
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
+  testaNaN p
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 20), (400, 12), (600, 900)] do
       testaUnique p t n m true
