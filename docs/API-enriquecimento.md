@@ -16,7 +16,8 @@ O resto do `agg` (várias chaves, chave `utf8`, `std`, `nUnique`, …) agrupa po
 - `concat`, copiado elemento a elemento, e `withColumns`/`select`: centenas de vezes;
 - `sort`, um merge sort em série, e `group_by` com chave `utf8`: centenas de vezes;
 - `join`: cerca de cem vezes, e quase não ganha com mais threads;
-- `group_by` com várias chaves, janelas e `filterE`: dezenas de vezes.
+- `group_by` com várias chaves e `filterE`: dezenas de vezes;
+- janelas: `shift`, `cumSum` e as agregações com kernel têm tempos próximos; `rank`, `first`, `last`, `std` e `nUnique` com `over`, cerca de cem vezes.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 

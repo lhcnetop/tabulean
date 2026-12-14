@@ -22,9 +22,10 @@ posição dentro dela. Chaves nulas formam uma partição, como no polars.
 **Padrão para acrescentar uma operação**: a função sobre listas, que devolve uma lista do mesmo
 tamanho; um teorema `getElem?_…` que diz o valor na posição `i`; e a versão em `Expr`.
 
-**Execução**: `shift`, `cumSum` e as agregações com kernel (`WinExpr.kern`) numeram as partições em
-buffers e não montam listas (`Api/WindowKern.lean`). As outras, e o que um kernel recusar, passam pela
-versão em listas daqui (`evalArr`), em série. O contrato é um só, `toRows_withWindows`. -/
+**Execução**: as partições são numeradas em buffers, com conferência (`Api/Partition.lean`). `shift`,
+`cumSum` e as agregações com kernel (`WinExpr.kern`) não montam listas; as outras montam uma por
+partição (`Api/WindowKern.lean`). Se a conferência ou o kernel recusar, vale a versão daqui, com uma
+tabela hash de listas (`evalArr`). O contrato é um só, `toRows_withWindows`. -/
 
 namespace Tabulean
 
@@ -40,7 +41,7 @@ structure WinExpr (σ : Schema) (u : DType) where
   {κ : Schema}
   /-- Colunas que definem a partição (nenhuma: o frame todo). -/
   P : Project σ ks κ
-  /-- Como calculá-la em buffers, se der (`none`: pelas listas). -/
+  /-- Como calculá-la sem montar listas (`none`: `WinKern.lists`, uma lista por partição). -/
   kern : Option (WinKern f) := none
 
 namespace WinExpr
@@ -172,14 +173,11 @@ end WinExpr
 namespace WinExpr
 variable {σ : Schema} {u : DType}
 
-/-- A janela pelo kernel, com até `T` tarefas. `none` se não houver kernel ou se ele recusar. -/
+/-- A janela pelo kernel, com até `T` tarefas. `none` se a numeração das partições ou o kernel recusar. -/
 def fast (w : WinExpr σ u) (df : DataFrame σ) (T : Nat) : Option (Column u df.nrows) :=
-  match w.kern with
+  match partsOf (w.P.cols df.cols) df.small T with
   | none => none
-  | some k =>
-    match partsOf (w.P.cols df.cols) df.small T with
-    | none => none
-    | some p => k.run (w.e.evalCol df) p df.small T
+  | some p => (w.kern.getD (.lists w.f)).run (fun _ => w.e.evalCol df) p df.small T
 
 /-- **O kernel dá a denotação.** -/
 theorem get_fast {w : WinExpr σ u} {df : DataFrame σ} {T : Nat} {c : Column u df.nrows} (e : w.fast df T = some c) (i : Fin df.nrows) :
@@ -187,13 +185,10 @@ theorem get_fast {w : WinExpr σ u} {df : DataFrame σ} {T : Nat} {c : Column u 
   unfold fast at e
   split at e
   · cases e
-  rename_i k _
-  split at e
-  · cases e
   rename_i p hp
   have H : ∀ i j, (p.g i == p.g j) = (w.P.row (df.row i) == w.P.row (df.row j)) := fun i j => by
     rw [partsOf_spec hp i j, w.P.row_cols, w.P.row_cols]; rfl
-  rw [k.ok _ _ _ _ _ e i]
+  rw [(w.kern.getD (.lists w.f)).ok _ _ _ _ _ e i]
   simp only [evalAt, partOf, DataFrame.rowsIdx_eq, ← List.map_take, List.filter_map, List.map_map, List.length_map,
     Parts.rows, Parts.before, evalCol_get, Function.comp_def, H]
 

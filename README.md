@@ -112,7 +112,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
 - `sort` with a text key is a single-threaded merge sort, many times slower than with the other types. With the other types, only the check and the copy of the columns run in parallel.
-- Window expressions are single-threaded and not optimized.
+- As windows, `rank` and the aggregations outside the kernel (`first`, `last`, `std`, `nUnique`) build one list per group and are single-threaded, about a hundred times slower than polars. `shift`, `cumSum` and the other aggregations take from about the same time to four times as long; `shift` without `over`, which is free in polars, takes tens of milliseconds on 3 million rows.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
 - The time zone of a Parquet timestamp is dropped, without a warning. The values stay in UTC, and so do `.dt.hour` and the other date expressions.

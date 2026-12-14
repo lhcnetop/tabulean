@@ -208,9 +208,10 @@ end Parts
 /-- Calcula a janela `f` sobre uma coluna, dada a numeração das partições, com até `T` tarefas. `none`
 quando não se aplica. -/
 structure WinKern {t u : DType} (f : List (Option t.Val × Nat) → List (Option u.Val)) where
-  run : {n : Nat} → Column t n → Parts n → n * 8 < USize.size → Nat → Option (Column u n)
-  ok : ∀ {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) (out : Column u n), run c p h T = some out →
-    ∀ i, out.get i = ((f ((p.rows i).map fun r => (c.get r, r.val)))[(p.before i).length]?).join
+  /-- A coluna vem adiada porque `len` não precisa dela. -/
+  run : {n : Nat} → (Unit → Column t n) → Parts n → n * 8 < USize.size → Nat → Option (Column u n)
+  ok : ∀ {n : Nat} (c : Unit → Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) (out : Column u n), run c p h T = some out →
+    ∀ i, out.get i = ((f ((p.rows i).map fun r => ((c ()).get r, r.val)))[(p.before i).length]?).join
 
 namespace WinKern
 
@@ -278,10 +279,10 @@ theorem step_mask {t : DType} {α : Type} {n : Nat} (d : t.Store n) (v : Bitmap 
 
 /-- Kernel de `cumSum` para os tipos numéricos de armazenamento fixo. -/
 def cumF64K : WinKern (cumF .float64) where
-  run c p h _ := some (cumF64 c p h)
+  run c p h _ := some (cumF64 (c ()) p h)
   ok c p h _ out e i := by
     cases e
-    obtain ⟨d, v⟩ := c
+    obtain ⟨d, v⟩ := c ()
     have hf : ∀ (s : UInt64) (i), Float.ofBits (addF s (Buf.get d i)) = Float.ofBits s + DType.load .float64 d i := fun s i => Float.ofBits_toBits _
     cases v with
     | none => exact cum_ok (c := ⟨d, none⟩) (out := cumF64 ⟨d, none⟩ p h) (p := p) (h := h) (t := .float64) Float.ofBits _ _ (Nat.le_refl 8) hf (Float.ofBits_toBits _) rfl (fun _ => rfl) i
@@ -290,10 +291,10 @@ def cumF64K : WinKern (cumF .float64) where
         (step_mask (t := .float64) d v Float.ofBits (· + ·) _ hf) (Float.ofBits_toBits _) rfl (fun _ => rfl) i
 
 def cumI64K : WinKern (cumF .int64) where
-  run c p h _ := some (cumI64 c p h)
+  run c p h _ := some (cumI64 (c ()) p h)
   ok c p h _ out e i := by
     cases e
-    obtain ⟨d, v⟩ := c
+    obtain ⟨d, v⟩ := c ()
     have hf : ∀ (s : UInt64) (i), (s + Buf.get d i).toInt64 = s.toInt64 + DType.load .int64 d i := fun s i => UInt64.toInt64_add ..
     cases v with
     | none => exact cum_ok (c := ⟨d, none⟩) (out := cumI64 ⟨d, none⟩ p h) (p := p) (h := h) (t := .int64) UInt64.toInt64 _ _ (Nat.le_refl 8) hf rfl rfl (fun _ => rfl) i
@@ -302,10 +303,10 @@ def cumI64K : WinKern (cumF .int64) where
         (step_mask (t := .int64) d v UInt64.toInt64 (· + ·) _ hf) rfl rfl (fun _ => rfl) i
 
 def cumI32K : WinKern (cumF .int32) where
-  run c p h _ := some (cumI32 c p h)
+  run c p h _ := some (cumI32 (c ()) p h)
   ok c p h _ out e i := by
     cases e
-    obtain ⟨d, v⟩ := c
+    obtain ⟨d, v⟩ := c ()
     have hf : ∀ (s : UInt32) (i), (s + Buf.get d i).toInt32 = s.toInt32 + DType.load .int32 d i := fun s i => UInt32.toInt32_add ..
     cases v with
     | none => exact cum_ok (c := ⟨d, none⟩) (out := cumI32 ⟨d, none⟩ p h) (p := p) (h := h) (t := .int32) UInt32.toInt32 _ _ (by decide : 4 ≤ 8) hf rfl rfl (fun _ => rfl) i
@@ -340,13 +341,35 @@ theorem grp_gidCol {n : Nat} (p : Parts n) (j : Nat) (h : j < (grp (gidCol p)).l
   simp only at e1 e2
   rw [← e2, e1]
 
-def overRun {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr : Kern f) {n : Nat} (c : Column t n) (p : Parts n)
-    (h : n * 8 < USize.size) (T : Nat) : Option (Column u n) :=
-  if KernelFits n then
-    let T := tasks n T
-    match tabOf (gidCol p) kr.kind.pass c T with
+/-- A tabela do kernel para os números das partições, com o que ela diz de cada uma. -/
+def overTab {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr : Kern f) {n : Nat} (hn : KernelFits n)
+    (c : Unit → Column t n) (p : Parts n) (T : Nat) :
+    Option { g : GroupAgg n // (∃ op w, GroupOf (gidCol p) op w g) ∧ ∀ j (h : j < (grp (gidCol p)).length),
+      kr.kind.Sees ((grp (gidCol p))[j].2.map fun r => ((c ()).get r, r.val)) (g.raw j 3) (g.raw j 4) } :=
+  match hk : kr.kind with
+  | .none =>
+    match hg : (gidCol p).groupAggLen T with
+    | none => none
+    | some g => some ⟨g, ⟨_, _, groupAggLen_spec _ hn _ _ hg⟩, fun _ _ => trivial⟩
+  | kd =>
+    match hg : tabOf (gidCol p) kd.pass (c ()) T with
     | none => none
     | some g =>
+      have G := tabOf_spec _ hn _ _ _ _ hg
+      some ⟨g, ⟨_, _, G⟩, fun j hj => by
+        have := KernIn.sees_of_serves kd.pass kd kd.serves_pass ((grp (gidCol p))[j].2.map fun r => ((c ()).get r, r.val))
+        have hp : kd.pass.pair ((grp (gidCol p))[j].2.map fun r => ((c ()).get r, r.val)) = (g.raw j 3, g.raw j 4) := by
+          rw [G.st _ hj, KernIn.pair, List.map_map]; rfl
+        rwa [hp] at this⟩
+
+def overRun {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr : Kern f) {n : Nat} (c : Unit → Column t n) (p : Parts n)
+    (h : n * 8 < USize.size) (T : Nat) : Option (Column u n) :=
+  if hn : KernelFits n then
+    let T := tasks n T
+    match overTab kr hn c p T with
+    | none => none
+    | some r =>
+      let g := r.1
       if g.ng == p.ng && allRows (n := p.ng) (fun j =>
           let r := (g.raw j.val 1).toNat
           if hr : r < n then p.g ⟨r, hr⟩ == j.val else false) 1 then
@@ -358,10 +381,10 @@ def overRun {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr 
       else none
   else none
 
-theorem overRun_ok {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr : Kern f) {n : Nat} (c : Column t n) (p : Parts n)
+theorem overRun_ok {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} (kr : Kern f) {n : Nat} (c : Unit → Column t n) (p : Parts n)
     (h : n * 8 < USize.size) (T : Nat) (out : Column u n) (e : overRun kr c p h T = some out) (i : Fin n) :
-    out.get i = ((overF f ((p.rows i).map fun r => (c.get r, r.val)))[(p.before i).length]?).join := by
-  have hr : ((overF f ((p.rows i).map fun r => (c.get r, r.val)))[(p.before i).length]?).join = f ((p.rows i).map fun r => (c.get r, r.val)) := by
+    out.get i = ((overF f ((p.rows i).map fun r => ((c ()).get r, r.val)))[(p.before i).length]?).join := by
+  have hr : ((overF f ((p.rows i).map fun r => ((c ()).get r, r.val)))[(p.before i).length]?).join = f ((p.rows i).map fun r => ((c ()).get r, r.val)) := by
     unfold overF
     rw [List.getElem?_replicate, ite_eq_left (by simpa using p.length_before_lt i)]; rfl
   rw [hr]
@@ -372,13 +395,14 @@ theorem overRun_ok {t u : DType} {f : List (Option t.Val × Nat) → Option u.Va
   simp only at e
   split at e
   · cases e
-  rename_i g hg
+  rename_i r _
+  obtain ⟨g, hG, hS⟩ := r
   split at e
   case isFalse => cases e
   rename_i hc
   cases e
   obtain ⟨hng, hall⟩ := Bool.and_eq_true_iff.mp hc
-  have G := tabOf_spec _ hn _ _ _ _ hg
+  obtain ⟨_, _, G⟩ := hG
   have hj : p.g i < (grp (gidCol p)).length := by rw [← G.ng, beq_iff_eq.mp hng]; exact p.lt i
   have hfirst : p.g (grp (gidCol p))[p.g i].1 = p.g i := by
     have := allRows_spec _ _ hall ⟨p.g i, p.lt i⟩
@@ -389,13 +413,9 @@ theorem overRun_ok {t u : DType} {f : List (Option t.Val × Nat) → Option u.Va
     rw [dite_eq_left (grp (gidCol p))[p.g i].1.isLt] at this
     exact beq_iff_eq.mp this
   have hrows : (grp (gidCol p))[p.g i].2 = p.rows i := by rw [grp_gidCol, hfirst]; rfl
-  have hval : f ((p.rows i).map fun r => (c.get r, r.val)) = kr.out (g.raw (p.g i) 2) (g.raw (p.g i) 3) (g.raw (p.g i) 4) := by
-    rw [kr.ok _ (by have := p.length_rows_le i; have := hn.2; simp only [List.length_map]; omega) (g.raw (p.g i) 3) (g.raw (p.g i) 4),
-      G.len _ hj, hrows, List.length_map]
-    have := KernIn.sees_of_serves kr.kind.pass kr.kind kr.kind.serves_pass ((p.rows i).map fun r => (c.get r, r.val))
-    have hp : kr.kind.pass.pair ((p.rows i).map fun r => (c.get r, r.val)) = (g.raw (p.g i) 3, g.raw (p.g i) 4) := by
-      rw [G.st _ hj, KernIn.pair, hrows, List.map_map]; rfl
-    rwa [hp] at this
+  have hval : f ((p.rows i).map fun r => ((c ()).get r, r.val)) = kr.out (g.raw (p.g i) 2) (g.raw (p.g i) 3) (g.raw (p.g i) 4) := by
+    rw [kr.ok _ (by have := p.length_rows_le i; have := hn.2; simp only [List.length_map]; omega) (g.raw (p.g i) 3) (g.raw (p.g i) 4)
+      (by have := hS _ hj; rwa [hrows] at this), G.len _ hj, hrows, List.length_map]
   rw [Column.get_gather, hval]
   split
   · rename_i hs
@@ -437,6 +457,10 @@ theorem counts_size {n : Nat} (p : Parts n) (h) (h32 : n < 2 ^ 32) (i : Fin n) :
 /-- As linhas em ordem de partição (contagem), e para cada linha a que está `k` antes na partição
 (`n` se não houver). Sem prova: `shiftOk` confere. -/
 def shiftSrc {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 n) (k : Int) : Array Nat := Id.run do
+  if p.ng == 1 then  -- uma partição só: a linha vizinha
+    let up := k.toNat
+    let down := (-k).toNat
+    return Array.ofFn fun i : Fin n => if up ≤ i.val + down then min (i.val + down - up) n else n
   let mut start : Array Nat := Array.emptyWithCapacity p.ng
   let mut s := 0
   for h : g in [0:p.ng] do
@@ -509,8 +533,48 @@ theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts 
     · rfl
 
 def shift {t : DType} (k : Int) : WinKern (t := t) (u := t) (fun vs => shiftList k (vs.map (·.1))) where
-  run := shiftRun k
-  ok c p h T out e i := shiftRun_ok k c p h T out e i
+  run c := shiftRun k (c ())
+  ok c p h T out e i := shiftRun_ok k (c ()) p h T out e i
+
+/-! ### Qualquer função, pelas listas -/
+
+/-- As linhas de cada partição, em listas: percorre de trás para a frente. -/
+def rowLists {n : Nat} (p : Parts n) : (k : Nat) → k ≤ n → Array (List (Fin n)) → Array (List (Fin n))
+  | 0, _, gs => gs
+  | k + 1, h, gs => rowLists p k (by omega) (gs.modify (p.g ⟨k, h⟩) (⟨k, h⟩ :: ·))
+
+theorem rowLists_spec {n : Nat} (p : Parts n) (k : Nat) (h : k ≤ n) (gs : Array (List (Fin n)))
+    (H : ∀ j < p.ng, gs[j]? = some (((List.finRange n).drop k).filter (p.g · == j))) :
+    ∀ j < p.ng, (rowLists p k h gs)[j]? = some ((List.finRange n).filter (p.g · == j)) := by
+  induction k generalizing gs with
+  | zero => intro j hj; rw [rowLists, H j hj, List.drop_zero]
+  | succ k ih =>
+    apply ih
+    intro j hj
+    rw [Array.getElem?_modify, H j hj, List.drop_eq_getElem_cons (i := k) (by rw [List.length_finRange]; exact h), List.filter_cons]
+    by_cases e : p.g ⟨k, h⟩ = j <;> simp [e]
+
+/-- Calcula `f` uma vez por partição e distribui pelas posições. Serve a qualquer `f`. -/
+def listsRun {t u : DType} (f : List (Option t.Val × Nat) → List (Option u.Val)) {n : Nat} (c : Column t n) (p : Parts n)
+    (h : n * 8 < USize.size) : Option (Column u n) :=
+  if n < 2 ^ 32 then
+    let pos := (counts p h).2
+    let res : Array (Array (Option u.Val)) :=
+      (rowLists p n (Nat.le_refl _) (Array.replicate p.ng [])).map fun l => (f (l.map fun r => (c.get r, r.val))).toArray
+    some (Column.ofFn n (fun i => match res[p.g i]? with | some a => (a[(pos.get i).toNat - 1]?).join | none => none) h)
+  else none
+
+def lists {t u : DType} (f : List (Option t.Val × Nat) → List (Option u.Val)) : WinKern f where
+  run c p h _ := listsRun f (c ()) p h
+  ok c p h T out e i := by
+    unfold listsRun at e
+    split at e
+    case isFalse => cases e
+    rename_i h32
+    cases e
+    have e := rowLists_spec p _ (Nat.le_refl _) (Array.replicate p.ng []) (by intro j hj; rw [List.drop_of_length_le (by simp)]; simp [hj]) (p.g i) (p.lt i)
+    rw [Column.get_ofFn, show u.canon = id from funext u.canon_id, Option.map_id, counts_pos p h h32, Array.getElem?_map, e]
+    simp [Parts.rows]
 
 end WinKern
 
