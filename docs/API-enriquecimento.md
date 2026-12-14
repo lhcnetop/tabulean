@@ -14,10 +14,12 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 O resto do `agg` (`std`, `nUnique`, …) agrupa por hash em série. `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em série (`get_evalCol`).
 
 **O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
-- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes; `rank` de texto: cerca de trinta;
+- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes;
+- `rank`: cerca de cem vezes sem `over` e setenta com ele; de texto, cerca de trinta;
+- filtro por texto e `str.lenChars`: de 35 a 60 vezes;
 - `sort` com chave `utf8`: cerca de vinte vezes, quase tudo na cópia da coluna de texto;
-- `filterE`, `withColumns` e `select`: cerca de dez vezes;
-- `join`, `rank` e `sort` com as outras chaves: de duas a sete vezes.
+- `filterE`, `withColumns` e `select` com números e datas, `sort` com as outras chaves, `join` e `group_by` com chave de texto: de sete a catorze vezes;
+- `group_by` de duas chaves, `unique` e `shift` com `over`: de duas a três vezes.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 

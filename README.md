@@ -107,7 +107,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- **Many API operations are slower than polars.** In provisional measurements on 3 million rows, `groupBy` with one integer key, `agg` on a whole dataframe, `valueCounts`, `cumSum` over groups and writing Parquet are close or faster with 16 threads, and reading Parquet takes about twice as long. `join`, `sort`, `rank`, `withColumns` and `filterE` take from 2 to about 20 times as long. The [provisional table](docs/desempenho.md) is older than most of these numbers.
+- **Many API operations are slower than polars.** In provisional measurements on 3 million rows with 16 threads, `groupBy` with one integer key, `agg` on a whole dataframe, `concat`, `valueCounts`, `cumSum` over groups and writing Parquet are close or faster, and reading Parquet takes about twice as long. `join`, `sort`, `withColumns` and `filterE` on numbers take from 2 to about 20 times as long, text filters and `str.lenChars` about 35 to 60 times, and `rank` about 70 to 100 times. See the [provisional table](docs/desempenho.md).
 - `groupBy` uses the parallel kernel only with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other aggregations use single-threaded hash grouping, several times slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - In `sort`, only the check and the copy of the columns run in parallel. Copying a text column takes most of the time.
