@@ -1,7 +1,7 @@
 import Tabulean.Api.Lower
 import Tabulean.Api.Take
 import Tabulean.Compute.TextFn
-import Tabulean.Compute.TextLower
+import Tabulean.Compute.TextCase
 
 /-! # `.str` por coluna
 
@@ -308,56 +308,49 @@ def slice (offset : Int) (length : Option Nat) :
     Kern1 (t := .utf8) (u := .utf8) (fun x => some (StrExpr.sliceStr offset length x)) :=
   .textCol _ (slice? offset length) (load_slice? offset length)
 
-/-! ### `toLowercase` -/
+/-! ### `toLowercase` e `toUppercase` -/
 
-/-- Os bytes ASCII em minúsculas. -/
-def lowerBytes (d : ByteArray) (h : d.size < 2 ^ 32) : ByteArray :=
-  (Buf.ofFn (α := UInt8) d.size (fun i => lowerByte d[i]) (by have := USize.le_size; show d.size * 1 < _; omega)).bytes
+section Case
+variable {g : Char → List Char} {asc : UInt8 → UInt8} {emit : ByteArray → Char → ByteArray}
 
-theorem lowerBytes_eq (d : ByteArray) (h : d.size < 2 ^ 32) : (lowerBytes d h).data.toList = d.data.toList.map lowerByte := by
-  have hs : (lowerBytes d h).size = d.size := (Buf.size_eq _).trans (Nat.mul_one _)
+/-- Todos os bytes trocados por `asc`. -/
+@[inline] def mapBytes (asc : UInt8 → UInt8) (d : ByteArray) (h : d.size < 2 ^ 32) : ByteArray :=
+  (Buf.ofFn (α := UInt8) d.size (fun i => asc d[i]) (by have := USize.le_size; show d.size * 1 < _; omega)).bytes
+
+theorem mapBytes_eq (asc : UInt8 → UInt8) (d : ByteArray) (h : d.size < 2 ^ 32) : (mapBytes asc d h).data.toList = d.data.toList.map asc := by
+  have hs : (mapBytes asc d h).size = d.size := (Buf.size_eq _).trans (Nat.mul_one _)
   apply List.ext_getElem
   · simp [hs]
   · intro i h1 h2
     have hi : i < d.size := by simpa using h2
-    have := Buf.get_ofFn (α := UInt8) d.size (fun i => lowerByte d[i]) (by have := USize.le_size; show d.size * 1 < _; omega) ⟨i, hi⟩
-    have : W8.read (lowerBytes d h) i = lowerByte d[i] := this
+    have := Buf.get_ofFn (α := UInt8) d.size (fun i => asc d[i]) (by have := USize.le_size; show d.size * 1 < _; omega) ⟨i, hi⟩
+    have : W8.read (mapBytes asc d h) i = asc d[i] := this
     unfold W8.read at this
     rw [dite_eq_left (by omega)] at this
     rw [List.getElem_map]
     exact this
 
-theorem enc_lower (l : List Char) (h : ∀ x ∈ enc l, x < 0x80) : enc (l.map lowerChar) = (enc l).map lowerByte := by
-  have key : ∀ k : Fin 128, String.utf8EncodeChar (lowerChar (Char.ofNat k.val)) =
-      (String.utf8EncodeChar (Char.ofNat k.val)).map lowerByte := by decide +kernel
-  induction l with
-  | nil => rfl
-  | cons c l ih =>
-    rw [enc_cons] at h
-    obtain ⟨k, rfl⟩ := char_of_byte fun x hx => h x (List.mem_append_left _ hx)
-    rw [List.map_cons, enc_cons, enc_cons, List.map_append, key, ih fun x hx => h x (List.mem_append_right _ hx)]
-
-/-- `toLowercase` por coluna. Toda em ASCII, as posições não mudam; em UTF-8, cada linha é reescrita. -/
-def lower? (s : StrBuf n) (hn : n * 8 < USize.size) : Option (StrBuf n) :=
+/-- Troca de caracteres por coluna. Toda em ASCII, as posições não mudam; em UTF-8, cada linha é reescrita. -/
+@[inline] def case? (asc : UInt8 → UInt8) (emit : ByteArray → Char → ByteArray) (s : StrBuf n) (hn : n * 8 < USize.size) : Option (StrBuf n) :=
   match s.mode with
   | none => none
   | some true =>
     if h : s.data.size < 2 ^ 32 then
-      if allOk s then some { offsets := s.offsets, data := lowerBytes s.data h } else none
+      if allOk s then some { offsets := s.offsets, data := mapBytes asc s.data h } else none
     else none
   | some false =>
     if hk : allOk s = true then
       StrBuf.put? (fun i a =>
-        lowGo s.data (USize.ofNat (s.stop i)) (by
+        caseGo asc emit s.data (USize.ofNat (s.stop i)) (by
           have big := USize.le_size
           have h2 := (StrBuf.rowOk_iff (allOk_spec hk i)).2.1
           have h3 := s.stop_lt i
           rw [toNat_ofNat_lt (by omega)]; exact h2) (USize.ofNat (s.start i)) a) hn
     else none
 
-theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : lower? s h = some r) :
-    r.load i = (s.load i).map lowerChar := by
-  unfold lower? at e
+theorem load_case? (H : CaseOk g asc emit) (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : case? asc emit s h = some r) :
+    r.load i = String.ofList ((s.load i).toList.flatMap g) := by
+  unfold case? at e
   split at e
   · cases e
   · rename_i m
@@ -367,9 +360,9 @@ theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : l
       · rename_i hs k
         cases e
         have hx := StrBuf.enc_load hc (allOk_spec k i)
-        refine (decode_of_bs (l := ((s.load i).map lowerChar).toList) ?_).trans (String.ofList_toList ..)
-        rw [String.toList_map, enc_lower _ (fun x hx' => ?_), hx]
-        · simp only [bs, lowerBytes_eq, List.map_take, List.map_drop]; rfl
+        refine decode_of_bs (l := (s.load i).toList.flatMap g) ?_
+        rw [enc_flatMap_ascii H _ (fun x hx' => ?_), hx]
+        · simp only [bs, mapBytes_eq, List.map_take, List.map_drop]; rfl
         · rw [hx] at hx'
           obtain ⟨j, hj, rfl⟩ := mem_bs hx'
           exact asciiAll_spec (ha rfl) j hj
@@ -379,13 +372,27 @@ theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : l
     have hc := (StrBuf.mode_spec m).1
     split at e
     · rename_i hk
-      rw [StrBuf.load_put?_enc (fun i => (s.load i).toList.map lowerChar) (fun j a => ?_) e i, ← String.toList_map, String.ofList_toList]
+      refine StrBuf.load_put?_enc (fun i => (s.load i).toList.flatMap g) (fun j a => ?_) e i
       have hj := allOk_spec hk j
       obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hj
       have h3 := s.stop_lt j
       have big := USize.le_size
-      rw [toList_lowGo, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load hc hj, lowL_enc]
+      rw [toList_caseGo H, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load hc hj, caseL_enc H]
     · cases e
+
+end Case
+
+def lower? (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) := case? lowerByte putLower s h
+
+theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : lower? s h = some r) :
+    r.load i = (s.load i).map lowerChar := by
+  rw [load_case? lower_ok s r h i e, ← String.toList_inj, String.toList_ofList, String.toList_map, List.map_eq_flatMap]
+
+def upper? (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) := case? upperByte putUpper s h
+
+/-- `.str.to_uppercase()` por coluna. -/
+def toUppercase : Kern1 (t := .utf8) (u := .utf8) (fun x => some (String.ofList ((x : String).toList.flatMap upperChars))) :=
+  .textCol (fun x => String.ofList (x.toList.flatMap upperChars)) upper? (fun s r h i e => load_case? upper_ok s r h i e)
 
 def toLowercase : Kern1 (t := .utf8) (u := .utf8) (fun x => some ((x : String).map lowerChar)) :=
   .textCol _ lower? load_lower?
