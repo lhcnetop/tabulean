@@ -1,0 +1,160 @@
+import Tabulean.Proof.ParquetLevels
+
+/-! # Os valores de uma página voltam como foram gravados
+
+`decodePage_plain`: colunas de largura fixa (int32, int64, float32, float64, timestamp), sem nulos,
+PLAIN e sem compressão, em páginas V1 ou V2. É a etapa 2 de `docs/parquet-ida-e-volta.md`, página a
+página; falta juntar as páginas na coluna. -/
+
+namespace Tabulean.Parquet
+open Tabulean.Thrift Tabulean.IO
+
+/-- Copiar um trecho do meio do arquivo é copiar o trecho. -/
+theorem copySlice_mid (A V B d : ByteArray) (o : Nat) (ex : Bool) :
+    (A ++ V ++ B).copySlice A.size d o V.size ex = V.copySlice 0 d o V.size ex := by
+  rw [ByteArray.copySlice_eq_append, ByteArray.copySlice_eq_append]
+  have e1 : (A ++ V ++ B).extract A.size (A.size + V.size) = V := by
+    have := ByteArray.extract_append_size_add (a := A) (b := V ++ B) (i := 0) (j := V.size)
+    rw [Nat.add_zero] at this
+    rw [ByteArray.append_assoc, this]
+    simp [ByteArray.extract_append]
+  have e2 : min V.size ((A ++ V ++ B).data.size - A.size) = V.size := by
+    simp only [ByteArray.size_data, ByteArray.size_append]; omega
+  have e3 : min V.size (V.data.size - 0) = V.size := by simp
+  rw [e1, e2, e3]; simp
+
+theorem length_venc (k : Nat) : ∀ v, (venc k v).length ≤ k := by
+  induction k with
+  | zero => intro v; simp [venc]
+  | succ k ih => intro v; unfold venc; split <;> simp; exact ih _
+
+theorem holds_mid (A B : ByteArray) (l : List UInt8) : Holds (A ++ ByteArray.mk l.toArray ++ B) A.size l := by
+  intro i hi
+  have hs : (ByteArray.mk l.toArray).size = l.length := by simp [← ByteArray.size_data]
+  rw [gb_lt (by simp only [ByteArray.size_append]; omega), ByteArray.getElem_append_left (by simp only [ByteArray.size_append]; omega),
+    ByteArray.getElem_append_right (by omega)]
+  simp [ByteArray.getElem_eq_getElem_data]
+
+/-- Uma página PLAIN sem nulos, já localizada: níveis em `lb[ls, le)` e valores `V` em `vb[vs, ve)`. -/
+theorem decodeInto_dense {t : DType} {w : Nat} (ht : width t = w) (hw : 0 < w) (A V B : ByteArray) (pg : Page)
+    (row : Nat) (st : ColState) (d : Option Dict) (he : pg.enc = 0) (hV : V.size = pg.nv * w) (hn : pg.nv * 2 < 128 ^ 10)
+    (hu : (pg.nv + 7) / 8 + 8 < USize.size) :
+    let lv := ByteArray.mk (denseLevels pg.nv).toArray
+    ∃ valid, decodeInto t true d pg
+      { lb := A ++ lv ++ V ++ B, ls := A.size, le := A.size + lv.size, vb := A ++ lv ++ V ++ B, vs := A.size + lv.size,
+        ve := A.size + lv.size + V.size } row st =
+      .ok { vals := V.copySlice 0 st.vals (row * w) (pg.nv * w) false, valid, nulls := st.nulls } := by
+  intro lv
+  have hls : lv.size = (denseLevels pg.nv).length := by simp [lv, ← ByteArray.size_data]
+  have hh : Holds (A ++ lv ++ V ++ B) A.size (denseLevels pg.nv) := by
+    have := holds_mid A (V ++ B) (denseLevels pg.nv)
+    rwa [← ByteArray.append_assoc] at this
+  obtain ⟨bm, hd⟩ := defLevels_dense hn hu hh
+  have hc := copySlice_mid (A ++ lv) V B st.vals (row * w) false
+  rw [hV, ByteArray.size_append] at hc
+  refine ⟨K.setRange st.valid row (row + pg.nv), ?_⟩
+  unfold decodeInto
+  have hve : ¬ A.size + lv.size + V.size - (A.size + lv.size) < pg.nv * w := by omega
+  cases t <;> simp [width] at ht <;> first
+    | (exfalso; omega)
+    | (subst ht
+       rw [← hls] at hd
+       simp only [↓reduceIte, hd, he]
+       simp only [bind, Except.bind, pure, Except.pure, hve, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
+         Bool.false_eq_true, hc, Nat.sub_self, Nat.add_zero]
+       rfl)
+
+theorem wr32_zeros (v : UInt32) : wr32 (ByteArray.replicate 4 0) 0 v = le32 v := by
+  have hz : (ByteArray.replicate 4 0).size = 4 := Buf.size_replicate _ _
+  have hu : 4 < USize.size := by
+    unfold USize.size; rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+  rw [wr32_eq _ _ _ (by omega) (by omega), hz]
+  simp
+
+/-- O que `scanChunk` registra da página das linhas `[s, e)`, gravada em `pos`. -/
+def plainRec (o : WriteOpts) (c : RawCol) (s e pos row : Nat) : Page :=
+  let p := plainPage o c s e
+  { v2 := o.pageV2, body := pos + p.header.size, csize := p.body.size, usize := p.usize, nv := e - s, enc := 0
+    dl := if o.pageV2 then (E.defLevels c.valid s e (E.countValid c.valid s e)).size else 0
+    rl := 0, compressed := if o.pageV2 then o.codec != .uncompressed else true, row }
+
+theorem record_plainPage (o : WriteOpts) (c : RawCol) (s e pos row : Nat) (d : Option DictPage) (ps : Array Page) :
+    (plainPage o c s e).record pos row d ps = (d, ps.push (plainRec o c s e pos row)) := by
+  unfold plainRec WPage.record plainPage dataPageOf
+  cases h : o.pageV2 <;> rfl
+
+/-- **Uma página de largura fixa, sem nulos, PLAIN e sem compressão, volta como foi gravada:** o leitor
+copia para as linhas `[row, row + (e - s))` exatamente os bytes das linhas `[s, e)` da coluna original, e
+não conta nenhum nulo. A página pode estar em qualquer posição do arquivo, e ser V1 ou V2. -/
+theorem decodePage_plain {o : WriteOpts} {c : RawCol} {t : DType} {w : Nat} {src : ByteArray} (hc : o.codec = .uncompressed)
+    (hv : c.valid = none) (hf : c.vals = .fixed w src) (ht : width t = w) (hw : 0 < w) {s e : Nat} (hse : s ≤ e)
+    (hsrc : e * w ≤ src.size) (pre suf : ByteArray) (hbs : (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size)
+    (hn : (e - s) * 2 < 128 ^ 10) (hu : (e - s + 7) / 8 + 8 < USize.size) (row : Nat) (st : ColState) (d : Option Dict) :
+    let bs := pre ++ (plainPage o c s e).bytes ++ suf
+    let pg := plainRec o c s e pre.size row
+    ∃ pb valid, pageBuf true bs o.codec.id pg = .ok pb ∧
+      decodeInto t true d pg pb row st =
+        .ok { vals := (src.extract (s * w) (e * w)).copySlice 0 st.vals (row * w) ((e - s) * w) false, valid
+              nulls := st.nulls } := by
+  intro bs pg
+  have hV : (src.extract (s * w) (e * w)).size = (e - s) * w := by
+    have : s * w ≤ e * w := Nat.mul_le_mul_right _ hse
+    rw [ByteArray.size_extract, Nat.sub_mul]; omega
+  have hlv : E.defLevels c.valid s e (E.countValid c.valid s e) = ByteArray.mk (denseLevels (e - s)).toArray := by
+    rw [hv]; exact defLevels_none ..
+  have hlz : (ByteArray.mk (denseLevels (e - s)).toArray).size < 2 ^ 32 := by
+    have := length_venc 10 ((e - s) * 2)
+    simp only [← ByteArray.size_data, denseLevels, List.size_toArray, List.length_append, List.length_singleton]; omega
+  have hvals : E.compactFixed w src c.valid s e (E.countValid c.valid s e) = src.extract (s * w) (e * w) := by
+    rw [hv]; rfl
+  have key := fun (A B : ByteArray) => decodeInto_dense ht hw A (src.extract (s * w) (e * w)) B pg row st d rfl hV hn hu
+  have hnv : pg.nv = e - s := rfl
+  simp only [hnv] at key
+  generalize hLV : ByteArray.mk (denseLevels (e - s)).toArray = lv at *
+  generalize src.extract (s * w) (e * w) = V at *
+  have hid : o.codec.id = 0 := by rw [hc]; rfl
+  cases hp : o.pageV2
+  · have hb : (plainPage o c s e).body = le32 lv.size.toUInt32 ++ lv ++ V := by
+      unfold plainPage dataPageOf
+      simp only [hp, hc, hf, hlv, hvals, wr32_zeros, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, joined,
+        ByteArray.append_empty]
+    have hus : (plainPage o c s e).usize = 4 + lv.size + V.size := by
+      unfold plainPage dataPageOf
+      simp only [hp, hf, hlv, hvals, Bool.false_eq_true, ↓reduceIte]
+    have e1 : bs = pre ++ (plainPage o c s e).header ++ le32 lv.size.toUInt32 ++ lv ++ V ++ suf := by
+      simp only [bs, WPage.bytes, hb, ByteArray.append_assoc]
+    have hr := rd32_append (pre ++ (plainPage o c s e).header) (lv ++ V ++ suf) lv.size.toUInt32 (by
+      have : pre ++ (plainPage o c s e).header ++ le32 lv.size.toUInt32 ++ (lv ++ V ++ suf) = bs := by
+        rw [e1]; simp only [ByteArray.append_assoc]
+      rw [this]; exact hbs)
+    rw [show pre ++ (plainPage o c s e).header ++ le32 lv.size.toUInt32 ++ (lv ++ V ++ suf) = bs by
+      rw [e1]; simp only [ByteArray.append_assoc]] at hr
+    obtain ⟨valid, hk⟩ := key (pre ++ (plainPage o c s e).header ++ le32 lv.size.toUInt32) suf
+    rw [← e1] at hk
+    refine ⟨_, valid, ?_, hk⟩
+    have hl : lv.size.toUInt32.toNat = lv.size := by simp; omega
+    simp only [ByteArray.size_append, size_le32] at hr ⊢
+    have g1 : ¬ pre.size + (plainPage o c s e).header.size + (4 + lv.size + V.size) -
+        (pre.size + (plainPage o c s e).header.size) < 4 + lv.size + V.size := by omega
+    have g2 : ¬ pre.size + (plainPage o c s e).header.size + 4 + lv.size >
+        pre.size + (plainPage o c s e).header.size + (4 + lv.size + V.size) := by omega
+    have g3 : pre.size + (plainPage o c s e).header.size + (4 + lv.size + V.size) =
+        pre.size + (plainPage o c s e).header.size + 4 + lv.size + V.size := by omega
+    unfold pageBuf
+    simp only [pg, plainRec, hp, hid, decompress, hb, hus, ByteArray.size_append, size_le32, g1, Bool.false_eq_true, ↓reduceIte]
+    simp only [bind, Except.bind, pure, Except.pure, hr, hl, g2, ↓reduceIte]
+    rw [g3]
+  · have hb : (plainPage o c s e).body = lv ++ V := by
+      unfold plainPage dataPageOf
+      simp only [hp, hc, hf, hlv, hvals, ↓reduceIte, joined, compressBody, ByteArray.append_empty]
+    have e1 : bs = pre ++ (plainPage o c s e).header ++ lv ++ V ++ suf := by
+      simp only [bs, WPage.bytes, hb, ByteArray.append_assoc]
+    obtain ⟨valid, hk⟩ := key (pre ++ (plainPage o c s e).header) suf
+    rw [← e1] at hk
+    refine ⟨_, valid, ?_, hk⟩
+    unfold pageBuf
+    simp only [pg, plainRec, hp, hc, hlv, hb, ByteArray.size_append, ↓reduceIte, bne_self_eq_false, Bool.false_eq_true,
+      Nat.add_zero, Nat.add_assoc]
+    rfl
+
+end Tabulean.Parquet
