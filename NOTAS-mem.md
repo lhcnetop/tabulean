@@ -293,12 +293,6 @@ da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` contin
   `float64` para `int64` são constantes com nome por isso.
 * A instância precisa dizer o tipo (`Kern2.total (t := .float64) …`), senão o laço não é especializado.
 
-**Em blocos.** `Expr.evalColT` corta as colunas usadas em blocos de 65536 linhas, avalia cada bloco numa
-tarefa com os mesmos laços e junta os resultados (`Compute/Blocks.lean`, provado). Cortar e juntar são
-cópias de bytes: o começo do bloco é múltiplo de 8, e o bitmap também sai por bytes. O texto é cortado com
-os próprios bytes; com os do buffer inteiro, cada bloco validaria o UTF-8 de todos. Com uma thread só, a
-cópia custa até 20% (`withColumns` de uma conta simples); `threads := 1` volta ao laço único.
-
 3 milhões de linhas, 1 thread, em ms (provisório). Antes é a função da linha, medida no mesmo binário.
 
 | expressão | antes | agora | com nulos, antes | com nulos, agora |
