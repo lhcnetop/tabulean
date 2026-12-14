@@ -155,6 +155,32 @@ def testaJoinVarias (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulo
     confere p s!"semiJoin k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.semiJoin r ["k", "i"]).toRows
       (ls.filter fun x => rs.any (JoinOn.rel ["k", "i"] x)))
 
+/-- `joinWith` contra a definição, com e sem `nullsEqual`: uma chave, várias, com texto. -/
+def testaJoinCom (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l : DataFrame [("k", t), ("s", .utf8), ("v", .int64)] := ⟨nl, .cons "k" (coluna t nl m 11 nulosL h.1)
+      (.cons "s" (coluna .utf8 nl 4 2 nulosL h.1) (.cons "v" (coluna .int64 nl nl 1 false h.1) .nil)), h.1⟩
+    let r : DataFrame [("w", .float64), ("s", .utf8), ("k", t)] := ⟨nr, .cons "w" (coluna .float64 nr 20 5 true h.2)
+      (.cons "s" (coluna .utf8 nr 4 8 nulosR h.2) (.cons "k" (coluna t nr m 5 nulosR h.2) .nil)), h.2⟩
+    for how in [JoinStrategy.inner, .left, .right, .full] do
+      for ne in [false, true] do
+        let nome := s!"{repr how} nullsEqual={ne} {nomeTipo t} {nl}x{nr} m={m} nulos={nulosL},{nulosR}"
+        confere p s!"joinWith k {nome}" (tudoIgual (l.joinWithT r "k" how "_right" ne (some false) 5).toRows
+          (l.joinWithList r "k" how "_right" ne (some false)))
+        confere p s!"joinWith s {nome}" (tudoIgual (l.joinWithT r "s" how "_right" ne (some false) 1).toRows
+          (l.joinWithList r "s" how "_right" ne (some false)))
+        confere p s!"joinWith k,s {nome}" (tudoIgual (l.joinWithT r ["k", "s"] how "_right" ne (some false) 5).toRows
+          (l.joinWithList r ["k", "s"] how "_right" ne (some false)))
+    confere p s!"joinWith full junto {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinWithT r ["s", "k"] .full "_right" true (some true) 5).toRows
+      (l.joinWithList r ["s", "k"] .full "_right" true (some true)))
+    confere p s!"joinWith right junto {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinWithT r "k" .right "_right" false none 5).toRows
+      (l.joinWithList r "k" .right "_right" false none))
+    -- sem opções, é o `join`
+    confere p s!"joinWith = join {nomeTipo t} {nl}x{nr}" (
+      tudoIgual (l.joinWithT r "k" .inner "_right" false none 5).toRows (l.joinT r "k" .inner 5).toRows &&
+      tudoIgual (l.joinWithT r ["k", "s"] .left "_right" false none 5).toRows (l.joinT r ["k", "s"] .left 5).toRows &&
+      tudoIgual (l.joinWithT r "k" .full "_right" false none 5).toRows (l.fullJoinT r "k" 5).toRows)
+
 /-! ## unique e value_counts -/
 
 /-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
@@ -794,9 +820,13 @@ def testes : IO UInt32 := do
       testaJoinVarias p t nl nr m true true
       testaJoinVarias p t nl nr m false false
       testaJoinVarias p t nl nr m false true
+      testaJoinCom p t nl nr m true true
+      testaJoinCom p t nl nr m true false
+      testaJoinCom p t nl nr m false true
     -- acima do limite de paralelismo e com vários blocos
     testaJoin p t 70000 12 40 true false
     testaJoinVarias p t 70000 12 4 true false
+    testaJoinCom p t 70000 12 40 true true
   let s ← p.get
   IO.println s!"casos={s.casos} falhas={s.falhas}"
   return if s.falhas == 0 then 0 else 1
