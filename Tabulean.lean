@@ -1,6 +1,7 @@
 import Tabulean.Ops
 import Tabulean.Compute.Agg
 import Tabulean.Compute.Sort
+import Tabulean.Compute.SortPar
 import Tabulean.Compute.GroupBy
 import Tabulean.Compute.Join
 import Tabulean.Compute.Filter
@@ -11,6 +12,7 @@ import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
 import Tabulean.Compute.Concat
+import Tabulean.Compute.Blocks
 import Tabulean.Compute.BufPar
 import Tabulean.Compute.TextCode
 import Tabulean.Thrift

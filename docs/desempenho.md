@@ -4,29 +4,38 @@
 
 > **Números provisórios.** A máquina compilava outros projetos durante a medição, então os tempos variam entre execuções. Valem pela ordem de grandeza.
 
-**13/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0. Dados: um mês de viagens de táxi da NYC TLC (3.066.766 linhas, 10 colunas).
+**14/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0. Dados: um mês de viagens de táxi da NYC TLC (3.066.766 linhas, 10 colunas).
 
-Tempos em milissegundos, o melhor de até 5 execuções. "Razão" é Tabulean ÷ polars: abaixo de 1, o Tabulean foi mais rápido.
+Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean ÷ polars: abaixo de 1, o Tabulean foi mais rápido.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler 10 colunas de Parquet (da memória) | 94 | 37 | 2.5× | 35 | 15 | 2.4× |
-| Gravar 10 colunas em Parquet, Snappy (na memória) | 310 | 230 | 1.3× | 69 | 95 | 0.7× |
-| `filter` com duas condições | 325 | 9.3 | 34.8× | 261 | 8.0 | 32.8× |
-| `with_columns` com uma expressão aritmética | 394 | 1.9 | 209.0× | 390 | 1.9 | 200.3× |
-| `sum` e `mean` no frame todo | 2218 | 0.8 | 2723.9× | 2204 | 0.6 | 4003.1× |
-| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 35 | 26 | 1.4× | 5.5 | 12 | 0.5× |
-| `group_by` de uma chave `int64`: `min`, `max` | 53 | 16 | 3.2× | 6.4 | 8.6 | 0.7× |
-| `group_by` de duas chaves `int64`: `len`, `sum` | 1837 | 42 | 44.2× | 1009 | 18 | 56.0× |
-| `group_by` de uma chave de texto: `len`, `sum` | 578 | 8.5 | 67.8× | 516 | 2.2 | 230.2× |
-| `join` à esquerda com 265 zonas | 822 | 19 | 44.1× | 748 | 7.9 | 94.7× |
-| `unique` de duas colunas `int64` | 226 | 27 | 8.5× | 33 | 16 | 2.1× |
-| `value_counts` de uma coluna `int64` | 8.8 | 7.2 | 1.2× | 1.0 | 6.6 | 0.2× |
-| `sort` decrescente por uma coluna `float64` | 12569 | 163 | 76.9× | 12927 | 74 | 173.8× |
-| `concat` do frame com ele mesmo | 8414 | 27 | 315.8× | 7452 | 24 | 315.0× |
-| `str.len_chars` | 564 | 5.7 | 99.8× | 468 | 5.5 | 85.3× |
-| `dt.hour` | 864 | 34 | 25.5× | 588 | 28 | 21.1× |
-| `cum_sum().over(...)` por zona | 1827 | 47 | 38.6× | 1795 | 25 | 71.3× |
+| Ler 10 colunas de Parquet (da memória) | 69 | 36 | 1.9× | 25 | 15 | 1.7× |
+| Gravar 10 colunas em Parquet, Snappy (na memória) | 306 | 231 | 1.3× | 63 | 88 | 0.7× |
+| `filter` com duas condições | 33 | 8.8 | 3.7× | 20 | 7.9 | 2.5× |
+| `with_columns` com uma expressão aritmética | 17 | 1.7 | 10.2× | 15 | 1.8 | 8.3× |
+| `sum` e `mean` no frame todo | 5.7 | 0.7 | 8.2× | 0.9 | 0.5 | 1.7× |
+| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 28 | 23 | 1.2× | 4.4 | 9.8 | 0.4× |
+| `group_by` de uma chave `int64`: `min`, `max` | 32 | 14 | 2.3× | 5.4 | 7.9 | 0.7× |
+| `group_by` de duas chaves `int64`: `len`, `sum` | 79 | 39 | 2.0× | 35 | 14 | 2.5× |
+| `group_by` de uma chave de texto: `len`, `sum` | 78 | 8.2 | 9.5× | 23 | 1.6 | 14.4× |
+| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 231 | 22 | 10.4× | 27 | 10 | 2.7× |
+| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 200 | 15 | 13.5× | 29 | 8.9 | 3.3× |
+| `join` à esquerda com 265 zonas | 73 | 18 | 3.9× | 43 | 6.0 | 7.2× |
+| `join` à esquerda com 265 zonas, com o nome da zona na saída | 122 | 19 | 6.3× | 59 | 7.2 | 8.2× |
+| `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | 112 | 32 | 3.5× | 49 | 15 | 3.3× |
+| `unique` de duas colunas `int64` | 238 | 26 | 9.1× | 29 | 11 | 2.7× |
+| `value_counts` de uma coluna `int64` | 5.5 | 7.7 | 0.7× | 1.0 | 6.2 | 0.2× |
+| `sort` decrescente por uma coluna `float64` | 508 | 127 | 4.0× | 163 | 70 | 2.3× |
+| `sort` por uma coluna de texto (3 colunas) | 854 | 508 | 1.7× | 319 | 81 | 3.9× |
+| `filter` por igualdade de texto (3 colunas) | 59 | 3.7 | 15.7× | 52 | 2.0 | 25.6× |
+| `concat` do frame com ele mesmo | 50 | 23 | 2.2× | 22 | 22 | 1.0× |
+| `str.len_chars` | 211 | 5.5 | 38.3× | 204 | 5.4 | 37.7× |
+| `dt.hour` | 410 | 28 | 14.9× | 414 | 27 | 15.3× |
+| `cum_sum().over(...)` por zona | 32 | 30 | 1.1× | 19 | 22 | 0.9× |
+| `shift(1).over(...)` por zona | 110 | 28 | 4.0× | 93 | 26 | 3.6× |
+| `rank` (`min`) de uma coluna `float64` | 458 | 60 | 7.6× | 171 | 40 | 4.3× |
+| `rank` (`min`) com `over(...)` por zona | 603 | 57 | 10.5× | 210 | 36 | 5.9× |
 
 ## Como foi medido
 
@@ -41,3 +50,5 @@ Para repetir:
 lake build api-bench
 python -I scripts/bench.py run yellow_tripdata_2023-01.parquet --saida docs/desempenho.md
 ```
+
+Com `--rodadas 3`, mede tudo três vezes e fica com o melhor tempo. Com `--so rank rank_over`, mede só essas linhas e troca só elas na tabela.

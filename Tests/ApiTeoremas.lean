@@ -96,6 +96,7 @@ example (df : DataFrame Taxi) :
 #print axioms planoTaxi_otimizado
 #print axioms Tabulean.Plan.denote_optimize
 #print axioms Tabulean.Expr.get_evalCol
+#print axioms Tabulean.Expr.get_evalColT
 #print axioms Tabulean.DataFrame.filterE_eq_filter
 
 /-! ## Níveis 2 e 3: um dataset concreto checado, e a evidência propagada -/
