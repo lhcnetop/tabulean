@@ -932,7 +932,9 @@ def testaDatas (p : IO.Ref Placar) : IO Unit := do
       let c : Column .timestamp xs.size := Column.ofFn xs.size (fun i => if mistura i.val 9 1 == 0 then none else some ⟨Int64.ofInt xs[i]⟩) h
       let d : DataFrame [("t", .timestamp)] := ⟨xs.size, .cons "t" c .nil, h⟩
       let t : Expr [("t", .timestamp)] .timestamp := col "t"
-      for (op, e) in [("hour", t.dt.hour), ("weekday", t.dt.weekday), ("day", t.dt.day), ("month", t.dt.month), ("year", t.dt.year)] do
+      for (op, e) in [("hour", t.dt.hour), ("weekday", t.dt.weekday), ("day", t.dt.day), ("month", t.dt.month), ("year", t.dt.year),
+          ("minute", t.dt.minute), ("second", t.dt.second), ("millisecond", t.dt.millisecond), ("microsecond", t.dt.microsecond),
+          ("quarter", t.dt.quarter), ("ordinal_day", t.dt.ordinalDay)] do
         confere p s!"dt.{op} {nome}" (colIgual d e)
       for k in [0, 1, 2, 3, 5, 7, 12, 90, 1000, 12001, 10 ^ 13, 2 ^ 70] do
         for e in [Timestamp.Every.us k, .ms k, .s k, .m k, .h k, .d k, .w k, .mo k, .q k, .y k] do
