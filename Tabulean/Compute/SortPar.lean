@@ -53,13 +53,17 @@ def sortPairsSeq (keys idx : ByteArray) (m : USize) : ByteArray :=
 /-- Número de faixas. -/
 def nBuckets : Nat := 32
 
-/-- Faixa da chave `k`: quantos dos 31 cortes são `≤ k`. -/
+/-- 1 se o corte `i` é `≤ k`, senão 0. -/
+@[inline] def leCut (cuts : ByteArray) (i : USize) (k : UInt64) : USize := (decide (rd64 cuts i ≤ k)).toUInt64.toUSize
+
+/-- Faixa da chave `k`: quantos dos 31 cortes são `≤ k`. A busca binária é feita com somas, sem desvios: a
+resposta de cada comparação é imprevisível, e errar o desvio custaria mais do que a conta. -/
 @[inline] def bucketOf (cuts : ByteArray) (k : UInt64) : USize :=
-  let b : USize := if rd64 cuts 15 ≤ k then 16 else 0
-  let b := if rd64 cuts (b + 7) ≤ k then b + 8 else b
-  let b := if rd64 cuts (b + 3) ≤ k then b + 4 else b
-  let b := if rd64 cuts (b + 1) ≤ k then b + 2 else b
-  if rd64 cuts b ≤ k then b + 1 else b
+  let b := leCut cuts 15 k <<< 4
+  let b := b + leCut cuts (b + 7) k <<< 3
+  let b := b + leCut cuts (b + 3) k <<< 2
+  let b := b + leCut cuts (b + 1) k <<< 1
+  b + leCut cuts b k
 
 /-- `f` em `[i, hi)`, por índice `USize`. -/
 @[specialize] def foldU {β : Type} (f : β → USize → β) (i hi : USize) (acc : β) : β :=
