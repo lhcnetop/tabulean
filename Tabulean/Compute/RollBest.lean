@@ -556,20 +556,6 @@ theorem back_toNat {n : Nat} (k lo w1 : USize) (h : lo.toNat + k.toNat < USize.s
   rw [e] at h h1 h2 h3 hn
   rcases System.Platform.numBits_eq with hb | hb <;> simp only [hb] at h h1 h2 h3 hn ⊢ <;> split <;> omega
 
-/-- A validade das janelas das linhas `8 * q …`: pelo menos `m` valores, e não zero. Sem nulos, só depende da posição; com nulos, vem
-de duas contagens acumuladas. -/
-@[inline] def valid {n : Nat} (v : Option (Bitmap n)) (w1 : USize) (m q len : Nat) (nU : USize) (hn : nU.toNat = n) (_ : n * 8 < USize.size)
-    (hq : 8 * q + len ≤ n) (hw : w1.toNat + 1 ≤ n) : Option (Bitmap len) :=
-  match v with
-  | none => shiftValid (N := n) none (if m ≤ w1.toNat + 1 then m - 1 else n) 0 q len (by omega)
-  | some v =>
-    let d := USize.ofNat (8 * q) - w1
-    let cs := sums (len + (w1.toNat + 1)) (· + ·) (0 : UInt32) (fun k => rowAt nU hn (fun _ => (1 : UInt32)) v.get 0 (k + d))
-      (by show _ * 4 < _; omega)
-    some (Bitmap.ofFnB len (fun k =>
-      let x := cs.get ⟨k.val + (w1.toNat + 1), by omega⟩ - cs.get ⟨k.val, by omega⟩
-      x != 0 && decide (m ≤ x.toNat)) (by omega))
-
 theorem count_eq {V : Type} (l : List (Option V)) (h : l.length < 2 ^ 32) :
     (l.map fun o => if o.isSome then (1 : UInt32) else 0).foldl (· + ·) 0 = UInt32.ofNat (l.filterMap id).length := by
   have key : ∀ (l : List (Option V)) (s : Nat), (l.map fun o => if o.isSome then (1 : UInt32) else 0).foldl (· + ·) (UInt32.ofNat s) = UInt32.ofNat (s + (l.filterMap id).length) := by
@@ -589,61 +575,93 @@ theorem count_eq {V : Type} (l : List (Option V)) (h : l.length < 2 ^ 32) :
         exact this
   simpa using key l 0
 
-theorem vget_valid {V : Type} {n : Nat} (c : Fin n → Option V) (v : Option (Bitmap n)) (hc : ∀ i, (c i).isSome = vget v i) (w1 : USize) (m q len : Nat)
+/-- Com nulos: os não nulos antes de cada posição das janelas das linhas `8 * q …`. -/
+@[inline] def counts {n : Nat} (v : Bitmap n) (w1 : USize) (q len : Nat) (nU : USize) (hn : nU.toNat = n) (_ : n * 8 < USize.size)
+    (hq : 8 * q + len ≤ n) (hw : w1.toNat + 1 ≤ n) : Buf UInt32 (len + (w1.toNat + 1)) :=
+  let d := USize.ofNat (8 * q) - w1
+  sums (len + (w1.toNat + 1)) (· + ·) (0 : UInt32) (fun k => rowAt nU hn (fun _ => (1 : UInt32)) v.get 0 (k + d)) (by show _ * 4 < _; omega)
+
+/-- Os não nulos da janela são a diferença de duas contagens. -/
+theorem counts_sub {V : Type} {n : Nat} (c : Fin n → Option V) (v : Bitmap n) (hc : ∀ i, (c i).isSome = v.get i) (w1 : USize) (q len : Nat)
+    (nU : USize) (hn : nU.toNat = n) (h : n * 8 < USize.size) (hq : 8 * q + len ≤ n) (hw : w1.toNat + 1 ≤ n) (h32 : n + 1 < 2 ^ 32) (k : Fin len) (h1 h2) :
+    ((counts v w1 q len nU hn h hq hw).get ⟨k.val + (w1.toNat + 1), h1⟩ - (counts v w1 q len nU hn h hq hw).get ⟨k.val, h2⟩).toNat =
+      (((List.range' (k.val + 1) (w1.toNat + 1)).map (item c (8 * q) (w1.toNat + 1))).filterMap id).length := by
+  have hk := k.isLt
+  have hlo : (USize.ofNat (8 * q)).toNat = 8 * q := toNat_ofNat_lt (by omega)
+  have hs : ∀ j : USize, j.toNat < len + (w1.toNat + 1) → rowAt nU hn (fun _ => (1 : UInt32)) v.get 0 (j + (USize.ofNat (8 * q) - w1)) =
+      (fun o : Option V => if o.isSome then (1 : UInt32) else 0) (item c (8 * q) (w1.toNat + 1) (j.toNat + 1)) := by
+    intro j hj
+    obtain ⟨b1, b2⟩ := back_toNat (n := n) j (USize.ofNat (8 * q)) w1 (by rw [hlo]; omega) (by omega) (by omega)
+    rw [hlo] at b1 b2
+    have := rowAt_eq nU hn (fun _ => (1 : UInt32)) v.get 0 id _ (fun i => if v.get i then some (1 : UInt32) else none) (fun _ => rfl) (8 * q) (w1.toNat + 1) (j.toNat + 1) b1 b2
+    simp only [id] at this
+    rw [this]
+    unfold item
+    split
+    · simp only [hc]; split <;> rfl
+    · rfl
+  unfold counts
+  simp only [get_sums (· + ·) (0 : UInt32) _ _ (fun j => (fun o : Option V => if o.isSome then (1 : UInt32) else 0) (item c (8 * q) (w1.toNat + 1) j)) hs]
+  have := sums_sub (· + ·) (· - ·) (0 : UInt32) UInt32.add_assoc (fun a => UInt32.add_zero a) (fun a => UInt32.zero_add a) (fun a b => by rw [UInt32.add_comm, UInt32.add_sub_cancel])
+    (fun j => (fun o : Option V => if o.isSome then (1 : UInt32) else 0) (item c (8 * q) (w1.toNat + 1) j)) k.val (w1.toNat + 1)
+  rw [this]
+  have hcnt := count_eq ((List.range' (k.val + 1) (w1.toNat + 1)).map (item c (8 * q) (w1.toNat + 1))) (by simp; omega)
+  rw [List.map_map] at hcnt
+  simp only [Function.comp_def] at hcnt
+  rw [hcnt]
+  apply UInt32.toNat_ofNat_of_lt'
+  show _ < 2 ^ 32
+  refine Nat.lt_of_le_of_lt (List.length_filterMap_le ..) ?_; simp; omega
+
+/-- Sem nulos, a janela tem todas as linhas que existem. -/
+theorem count_dense {V : Type} {n : Nat} (c : Fin n → Option V) (hc : ∀ i, (c i).isSome = true) (w q len : Nat) (hq : 8 * q + len ≤ n) (k : Fin len) :
+    (((List.range' (k.val + 1) w).map (item c (8 * q) w)).filterMap id).length = min w (8 * q + k.val + 1) := by
+  have hk := k.isLt
+  rw [← window_eq c (8 * q) w k.val (8 * q + k.val) rfl (by omega)]
+  have all : ∀ l : List (Fin n), ((l.map c).filterMap id).length = l.length := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons x l ih =>
+      have := hc x
+      cases e : c x with
+      | none => rw [e] at this; cases this
+      | some y => simp only [List.map_cons, e, List.filterMap_cons, id, List.length_cons]; exact congrArg (· + 1) ih
+  rw [← List.map_take, ← List.map_reverse, ← List.map_take, List.length_reverse, all]
+  simp only [List.length_take, List.length_reverse, List.length_finRange]
+  omega
+
+/-- A validade das janelas das linhas `8 * q …`: pelo menos `m` valores, e não zero, a não ser que `z`. Sem nulos, só depende da
+posição; com nulos, vem de duas contagens acumuladas. -/
+@[inline] def valid {n : Nat} (v : Option (Bitmap n)) (z : Bool) (w1 : USize) (m q len : Nat) (nU : USize) (hn : nU.toNat = n) (h : n * 8 < USize.size)
+    (hq : 8 * q + len ≤ n) (hw : w1.toNat + 1 ≤ n) : Option (Bitmap len) :=
+  match v with
+  | none => shiftValid (N := n) none (if m ≤ w1.toNat + 1 then m - 1 else n) 0 q len (by omega)
+  | some v =>
+    let cs := counts v w1 q len nU hn h hq hw
+    some (Bitmap.ofFnB len (fun k =>
+      let x := (cs.get ⟨k.val + (w1.toNat + 1), by omega⟩ - cs.get ⟨k.val, by omega⟩).toNat
+      (z || x != 0) && decide (m ≤ x)) (by omega))
+
+theorem vget_valid {V : Type} {n : Nat} (c : Fin n → Option V) (v : Option (Bitmap n)) (z : Bool) (hc : ∀ i, (c i).isSome = vget v i) (w1 : USize) (m q len : Nat)
     (nU : USize) (hn : nU.toNat = n) (h : n * 8 < USize.size) (hq : 8 * q + len ≤ n) (hw : w1.toNat + 1 ≤ n) (h32 : n + 1 < 2 ^ 32) (k : Fin len) :
-    vget (valid v w1 m q len nU hn h hq hw) k =
+    vget (valid v z w1 m q len nU hn h hq hw) k =
       let l := (((List.range' (k.val + 1) (w1.toNat + 1)).map (item c (8 * q) (w1.toNat + 1))).filterMap id).length
-      (l != 0 && decide (m ≤ l)) := by
+      ((z || l != 0) && decide (m ≤ l)) := by
   have hk := k.isLt
   cases v with
   | none =>
     simp only [valid]
-    rw [vget_shiftValid, ← window_eq c (8 * q) (w1.toNat + 1) k.val (8 * q + k.val) rfl (by omega)]
-    have all : ∀ l : List (Fin n), ((l.map c).filterMap id).length = l.length := by
-      intro l
-      induction l with
-      | nil => rfl
-      | cons x l ih =>
-        have := hc x
-        cases e : c x with
-        | none => rw [e] at this; cases this
-        | some y => simp only [List.map_cons, e, List.filterMap_cons, id, List.length_cons]; exact congrArg (· + 1) ih
-    rw [← List.map_take, ← List.map_reverse, ← List.map_take, List.length_reverse, all]
-    simp only [List.length_take, List.length_reverse, List.length_finRange, vget]
+    rw [vget_shiftValid, count_dense c (fun i => by rw [hc]; rfl) _ q len hq k]
+    simp only [vget]
     rw [Bool.eq_iff_iff]
-    simp only [dite_eq_ite, Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq]
+    simp only [dite_eq_ite, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, decide_eq_true_eq]
     by_cases h2 : m ≤ w1.toNat + 1 <;> simp only [h2, ite_true, ite_false] <;> split <;> simp <;> omega
   | some v =>
-    have hlo : (USize.ofNat (8 * q)).toNat = 8 * q := toNat_ofNat_lt (by omega)
     simp only [valid]
     show Bitmap.get _ k = _
     rw [Bitmap.ofFnB_eq, Bitmap.get_ofFn]
-    have hs : ∀ j : USize, j.toNat < len + (w1.toNat + 1) → rowAt nU hn (fun _ => (1 : UInt32)) v.get 0 (j + (USize.ofNat (8 * q) - w1)) =
-        (fun o : Option V => if o.isSome then (1 : UInt32) else 0) (item c (8 * q) (w1.toNat + 1) (j.toNat + 1)) := by
-      intro j hj
-      obtain ⟨b1, b2⟩ := back_toNat (n := n) j (USize.ofNat (8 * q)) w1 (by rw [hlo]; omega) (by omega) (by omega)
-      rw [hlo] at b1 b2
-      have := rowAt_eq nU hn (fun _ => (1 : UInt32)) v.get 0 id _ (fun i => if v.get i then some (1 : UInt32) else none) (fun _ => rfl) (8 * q) (w1.toNat + 1) (j.toNat + 1) b1 b2
-      simp only [id] at this
-      rw [this]
-      unfold item
-      split
-      · simp only [hc, vget]; split <;> rfl
-      · rfl
-    simp only [get_sums (· + ·) (0 : UInt32) _ _ (fun j => (fun o : Option V => if o.isSome then (1 : UInt32) else 0) (item c (8 * q) (w1.toNat + 1) j)) hs]
-    have := sums_sub (· + ·) (· - ·) (0 : UInt32) UInt32.add_assoc (fun a => UInt32.add_zero a) (fun a => UInt32.zero_add a) (fun a b => by rw [UInt32.add_comm, UInt32.add_sub_cancel])
-      (fun j => (fun o : Option V => if o.isSome then (1 : UInt32) else 0) (item c (8 * q) (w1.toNat + 1) j)) k.val (w1.toNat + 1)
-    rw [this]
-    have hcnt := count_eq ((List.range' (k.val + 1) (w1.toNat + 1)).map (item c (8 * q) (w1.toNat + 1))) (by simp; omega)
-    rw [List.map_map] at hcnt
-    simp only [Function.comp_def] at hcnt
-    rw [hcnt]
-    have hl : (((List.range' (k.val + 1) (w1.toNat + 1)).map (item c (8 * q) (w1.toNat + 1))).filterMap id).length < 2 ^ 32 := by
-      refine Nat.lt_of_le_of_lt (List.length_filterMap_le ..) ?_; simp; omega
-    generalize (((List.range' (k.val + 1) (w1.toNat + 1)).map (item c (8 * q) (w1.toNat + 1))).filterMap id).length = l at hl
-    have ht : (UInt32.ofNat l).toNat = l := UInt32.toNat_ofNat_of_lt' hl
-    rw [ht]; congr 1
-    rw [Bool.eq_iff_iff, bne_iff_ne, bne_iff_ne, ne_eq, ne_eq, ← UInt32.toNat_inj, ht]; rfl
+    simp only [counts_sub c v hc w1 q len nU hn h hq hw h32 k]
 
 end Roll
 end Tabulean

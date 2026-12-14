@@ -663,7 +663,7 @@ def testaDesloca (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO U
             let quer := if hj : up ≤ 8 * q + i.val + down ∧ j < n then c.get ⟨j, hj.2⟩ else none
             (r.get i).map (bits t) == quer.map (bits t))
 
-/-- `rollingMax` e `rollingMin` sem `over`, com valores que empatam e extremos (zeros com sinal, `NaN`, infinitos, o menor e o maior inteiro),
+/-- `rollingMax`, `rollingMin`, `rollingSum` e `rollingMean` sem `over`, com valores que empatam e extremos (zeros com sinal, `NaN`, infinitos, o menor e o maior inteiro),
 contra a definição: janelas de 1 a mais que a coluna, com e sem nulos. -/
 def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -673,9 +673,11 @@ def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO 
     let pos (seed : Nat) (i : Nat) : Nat := let r := mistura i 1000 seed; if r < 6 then 7 else if r < 12 then 4 else r % 4
     let gera {t : DType} (f : Nat → t.Val) (seed : Nat) : Column t n :=
       if nulos then Column.ofFn n (fun i => if mistura i.val 3 (seed + 1) == 0 then none else some (f i.val)) h else Column.ofFnDense n (fun i => f i.val) h
-    let df : DataFrame [("f", .float64), ("g", .float32), ("i", .int64), ("j", .int32)] :=
+    let df : DataFrame [("f", .float64), ("g", .float32), ("i", .int64), ("j", .int32), ("h", .float64)] :=
       ⟨n, .cons "f" (gera (fun i => fs[pos 1 i]!) 3) (.cons "g" (gera (fun i => (fs[pos 2 i]!).toFloat32) 4)
-        (.cons "i" (gera (fun i => is[mistura i 10 5]!) 5) (.cons "j" (gera (fun i => (is[mistura i 10 6]!).toInt32) 6) .nil))), h⟩
+        (.cons "i" (gera (fun i => is[mistura i 10 5]!) 5) (.cons "j" (gera (fun i => (is[mistura i 10 6]!).toInt32) 6)
+        -- ordens de grandeza diferentes: a soma muda com a ordem das parcelas
+        (.cons "h" (gera (fun i => ((mistura i 2001 8).toFloat - 1000.0) * [0.1, 1e16, 1e-9, 3.7].getD (mistura i 4 9) 1.0) 7) .nil)))), h⟩
     for w in ws do
       for m in [w, 1, 0, w / 2 + 1, w + 1] do
         let nome := s!"rola w={w} m={m} n={n} nulos={nulos}"
@@ -687,6 +689,13 @@ def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO 
         testaJanela p s!"{nome} min i" df ((col "i").rollingMin w (minSamples := m))
         testaJanela p s!"{nome} max j" df ((col "j").rollingMax w (minSamples := m))
         testaJanela p s!"{nome} min j" df ((col "j").rollingMin w (minSamples := m))
+        testaJanela p s!"{nome} soma f" df ((col "f").rollingSum w (minSamples := m))
+        testaJanela p s!"{nome} soma h" df ((col "h").rollingSum w (minSamples := m))
+        testaJanela p s!"{nome} soma i" df ((col "i").rollingSum w (minSamples := m))
+        testaJanela p s!"{nome} soma j" df ((col "j").rollingSum w (minSamples := m))
+        testaJanela p s!"{nome} média f" df ((col "f").rollingMean w (minSamples := m))
+        testaJanela p s!"{nome} média h" df ((col "h").rollingMean w (minSamples := m))
+        testaJanela p s!"{nome} média i" df ((col "i").rollingMean w (minSamples := m))
 
 /-- `min`/`max` de `float64` com o 1º valor do grupo e o 1º de um bloco posterior escolhidos entre
 `NaN`, zeros e comuns: o caso em que fundir blocos poderia mudar o resultado. -/
