@@ -94,7 +94,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
 - The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
 - `unique` and `valueCounts` also run on hash tables and return exactly the rows of their definition (`toRows_unique`, `toRows_valueCounts`). `concat` returns the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`).
-- `sort` gives the same rows, sorted: each row is at or before all the later ones, for any list of keys. Floats are ordered as in polars, with NaN above every other value (`sort_pairwise`, `sort_perm`).
+- `sort` gives the same rows, sorted: each row is at or before all the later ones, for any list of keys. Floats are ordered as in polars, with NaN above every other value (`sort_pairwise`, `sort_perm`). It runs on a radix sort whose result is checked at run time, and it is exactly the stable merge sort of the rows, for any number of threads (`toRows_sort`).
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
@@ -103,7 +103,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 **Tested only**
 - The rest of the Parquet reader and writer (the default write options, nulls, `bool` and strings, and files from other tools), and the codecs: checked against pyarrow, with edge cases and fuzzing.
 - The calendar behind `dt.year` and `Timestamp.datetime`, day by day from year 1 to 4000, and `dt.truncate` by month, quarter and year.
-- Radix sort, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
+- The low-level radix sort `sortByFast`, top-k, the older `groupIdx` kernel and the low-level joins `innerJoin` and `leftJoin`: differential tests against simple list specifications.
 
 ## Known limitations
 
@@ -111,7 +111,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - `groupBy` uses the parallel kernel only for one fixed-width key with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other keys and aggregations use single-threaded hash grouping, much slower.
 - The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - `concat` is not optimized: it copies the columns row by row, two dataframes at a time.
-- `sort` is a single-threaded merge sort. The faster radix sort kernel is not proved, so the API does not use it.
+- `sort` with a text key is a single-threaded merge sort, many times slower than with the other types. With the other types, only the check and the copy of the columns run in parallel.
 - Window expressions are single-threaded and not optimized.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are read as plain integers, with no error.** A decimal stored as an integer loses its scale (`1.50` becomes `150`), large `uint32` and `uint64` values become negative, and timestamps in milliseconds or nanoseconds lose their unit.

@@ -302,11 +302,33 @@ Mesma medição provisória da seção anterior, em ms:
 | `max` de `int64` | 125 mil | 263 | 41 | 30 |
 | `max` de `float64` (com nulos) | 125 mil | 242 | 49 | 33 |
 
+## `sort` da API: radix com a permutação conferida
+
+`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
+de `Compute/Sort.lean` e, depois, confere numa passada linear que cada linha está estritamente antes da
+seguinte, com a posição original como desempate. Nada se supõe sobre o radix: `n` posições em ordem
+estrita são distintas, logo são a permutação estável, que é única (`ofFn_eq_mergeSort`, `checkPerm_spec`).
+Se a conferência falhasse, o `sort` cairia no merge sort (`sortMerge`). O enunciado de `toRows_sort` não mudou.
+
+A conferência percorre uma chave por vez, com um bitmap dos pares ainda empatados, para cada laço ser
+especializado no tipo. Uma closure por linha custava mais com 16 tarefas do que com uma (86 contra 37 ms):
+os contadores de referência são atômicos e disputados.
+
+1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
+
+| chaves | antes | 1 tarefa | 16 tarefas | polars, 1 thread | polars, 16 |
+|---|---|---|---|---|---|
+| `float64` com nulos e NaN | 1134 | 31 | 15 | 25 | 7 |
+| `int64` | 1181 | 38 | 23 | 26 | 6 |
+| `int64` (265 valores), `float64` desc | 3490 | 88 | 36 | 128 | 18 |
+| `utf8` (ainda merge sort) | 2554 | 2532 | 2562 | 161 | 19 |
+
+Só a conferência e a cópia das colunas são paralelas; o radix é em série.
+
 ## Dívidas de prova
 
-1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. Caminho: provar que o resultado é
-   permutação ordenada e estável e usar `List.Perm.eq_of_pairwise` (unicidade da ordenação
-   estável, já no core) para igualar a `sortBy` (fora o caso NaN).
+1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
+   permutação em tempo de execução (acima).
 2. `GroupIdx` (hash/endereçamento direto, fusão paralela) e agregações por grupo ≠ teorema.
    Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
 3. Join (`innerJoin`/`leftJoin`) ≠ teorema. Especificação: `joinSpec` (compreensão de
