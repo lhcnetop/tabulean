@@ -196,10 +196,53 @@ def testaNaN (p : IO.Ref Placar) : IO Unit := do
             && (l.2.2.1.map Float.toBits == (maxVals (t := .float64) [a, b, c]).map Float.toBits)
           confere p s!"NaN entre blocos {a} {b} {c}" ok
 
+/-! ## group_by com várias chaves e com texto -/
+
+/-- `agg` do kernel com várias chaves contra a definição (`aggRows`), e se os números de grupo
+passaram nas conferências: se não passassem, o resultado sairia certo, mas pelo caminho lento. -/
+def testaChaves (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("k", t), ("f", .float64), ("s", .utf8), ("b", .bool), ("x", .float64), ("i", .int64)] :=
+      ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "f" (coluna .float64 n 9 5 true h) (.cons "s" (coluna .utf8 n 6 2 nulos h)
+        (.cons "b" (coluna .bool n 2 7 true h) (.cons "x" (coluna .float64 n 50 4 true h) (.cons "i" (coluna .int64 n 40 8 nulos h) .nil))))), h⟩
+    let as : Aggs _ [("sx", .float64), ("mi", .int64), ("l", .int64)] :=
+      .cons "sx" (col "x" : Expr _ .float64).sum (.cons "mi" (col "i" : Expr _ .int64).max (.cons "l" len .nil))
+    let nome := s!"{nomeTipo t} n={n} m={m} nulos={nulos}"
+    let um {κ ρ : Schema} (q : String) (g : GroupBy _ κ) [SAppend κ [("sx", .float64), ("mi", .int64), ("l", .int64)] ρ] : IO Unit := do
+      -- a definição é quadrática no tamanho do grupo; acima disso, o caminho por hash, em série
+      let ref := if n ≤ 10000 then g.aggRows as else (g.aggHash as).1.toRows
+      for T in [1, 3, 16] do
+        confere p s!"agg por {q} T={T} {nome}" (tudoIgual (g.agg as T).toRows ref)
+        confere p s!"números de grupo de {q} T={T} {nome}" (n == 0 || (g.keyCols.gidCol g.df.small T).isSome)
+    um "k" (d.groupBy ["k"])
+    um "k,b" (d.groupBy ["k", "b"])
+    um "s,k" (d.groupBy ["s", "k"])
+    um "f,s,k,b" (d.groupBy ["f", "s", "k", "b"])
+
+/-- As conferências recusam números de grupo errados. -/
+def testaNumeros (p : IO.Ref Placar) : IO Unit := do
+  let h : 4 * 8 < USize.size := by have := USize.le_size; omega
+  let u32 (l : List UInt32) : ByteArray := (l.zipIdx).foldl (fun a x => Raw.wr32 a (USize.ofNat x.2) x.1) (Raw.zeros32 l.length)
+  let gid (l : List UInt32) : Buf UInt32 4 := Buf.ofFn 4 (fun i => l.getD i.val 0) (by have := USize.le_size; show 4 * 4 < _; omega)
+  let c : Column .utf8 4 := Column.ofFn 4 (fun i => [some "a", some "b", none, some "a"].getD i.val none) h
+  let i : Column .int32 4 := Column.ofFn 4 (fun i => [some 7, some 8, none, some 7].getD i.val none) h
+  for (l, ok) in [([0, 1, 2, 0], true), ([0, 1, 2, 1], false), ([0, 1, 0, 0], false), ([2, 1, 2, 0], false)] do
+    for T in [1, 3] do
+      confere p s!"conferência do texto {l} T={T}" ((c.view h).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
+      confere p s!"conferência do inteiro {l} T={T}" ((i.view h).check (gid l) (u32 [0, 1, 2]) (by decide) 3 T == ok)
+  -- linhas 0 e 3 iguais em grupos diferentes: só a busca por representantes repetidas pega
+  let cs : Cols [("c", .utf8)] 4 := .cons "c" c .nil
+  confere p "representantes repetidas" ((firstRows cs h 1).size == 3)
+
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
   testaNaN p
+  testaNumeros p
   for t in tipos do
+    for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
+      testaChaves p t n m true
+      testaChaves p t n m false
+    testaChaves p t 70000 4 true
     for (n, m) in [(0, 1), (1, 1), (9, 20), (400, 12), (600, 900)] do
       testaUnique p t n m true
       testaUnique p t n m false
@@ -275,6 +318,21 @@ def benchAgg (n m : Nat) : IO Unit := do
     mede s!"max int64 {nome}" none (fun T _ => g.agg (.cons "x" (col "i" : Expr _ .int64).max .nil) T)
     mede s!"max float64 {nome}" none (fun T _ => g.agg (.cons "x" (col "f" : Expr _ .float64).max .nil) T)
 
+/-- `group_by` com duas chaves e com texto. -/
+def benchChaves (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d : DataFrame [("a", .int64), ("b", .int64), ("s", .utf8), ("u", .utf8), ("w", .int64), ("f", .float64)] :=
+      ⟨n, .cons "a" (coluna .int64 n 265 11 false h) (.cons "b" (Column.ofFnDense n (fun i => Int64.ofNat (mistura i.val 7 13)) h)
+        (.cons "s" (coluna .utf8 n 265 3 true h) (.cons "u" (coluna .utf8 n (n / 8) 4 false h) (.cons "w" (coluna .int64 n (n / 8) 6 false h)
+          (.cons "f" (coluna .float64 n 1000 5 true h) .nil))))), h⟩
+    let as : Aggs _ [("x", .float64)] := .cons "x" (col "f" : Expr _ .float64).sum .nil
+    let m := s!"{n} linhas"
+    mede s!"a,b {m}" none (fun T _ => (d.groupBy ["a", "b"]).agg as T)
+    mede s!"a,s {m}" none (fun T _ => (d.groupBy ["a", "s"]).agg as T)
+    mede s!"s {m}" none (fun T _ => (d.groupBy ["s"]).agg as T)
+    mede s!"u {m}" none (fun T _ => (d.groupBy ["u"]).agg as T)
+    mede s!"w,b {m}" none (fun T _ => (d.groupBy ["w", "b"]).agg as T)
+
 def bench (n : Nat) : IO Unit := do
   for t in [DType.int64, .utf8] do
     benchUnique t 10000 1000 true
@@ -290,5 +348,6 @@ def main (args : List String) : IO UInt32 := do
     let n := (rest.head?.bind (·.toNat?)).getD 1000000
     for m in [265, n / 8] do benchAgg n m
     return 0
+  | "--bench-chaves" :: rest => benchChaves ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | _ => testes
