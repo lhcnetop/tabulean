@@ -67,8 +67,9 @@ Em `Tabulean/IO/ParquetScan.lean`; provas em `Tabulean/Proof/ParquetSkip.lean`. 
 
 **Para o otimizador** (frente Interfaces):
 - `Safe keep p`: a decisão só pula blocos em que nenhuma linha passa em `p`. Lemas prontos: `safe_lt`, `safe_le`, `safe_gt`, `safe_ge`, `safe_eq`, `safe_isNull`, `safe_notNull`, `Safe.all`, `Safe.and`, `Safe.or`, `Safe.both`, `Safe.mono`. Cada um fixa o par (decisão, filtro), com o filtro na forma `(r.getIdx ix).any …`.
-- As comparações usam `DType.statLt`/`statLe`, iguais por definição às de `OrdT` nos tipos que a API ordena.
-- **Negação não é automática.** Em `float64`, `!(x > 5)` é verdadeiro para NaN, e a estatística não avisa que há NaN. Para o que não tiver lema, use `Safe.all` (ler tudo).
+- As comparações usam `DType.statLt`/`statLe`, definidas pela ordem da API (`ordLt`): em floats, NaN é igual a si mesmo e maior que todos os outros valores.
+- **`>` e `>=` em colunas float não pulam row groups pelo máximo.** Um NaN na coluna passa nesses filtros, e a estatística do Parquet não avisa que há NaN. `mayGe` responde sempre sim, e `mayGt`, sim para todo literal que não seja NaN. `mayLt` e `mayLe` continuam a usar o mínimo, e `mayEq`, os dois limites. Com literal NaN, `mayLt`, `mayLe`, `mayGe` e `mayEq` leem tudo; nada é maior que NaN, então `mayGt` pula tudo. Para poupar leitura, combine com um limite superior: `x > 5 && x < 100` ainda pula pelo mínimo.
+- **Negação não é automática.** Em `float64`, `!(x < 5)` é verdadeiro para NaN, e a estatística não avisa que há NaN. Para o que não tiver lema, use `Safe.all` (ler tudo).
 - `readChunksWhere_filter`: se a leitura completa dá certo, `Safe keep p` e `StatsSound σ bs dfs`, a leitura seletiva dá certo e as linhas filtradas são as mesmas, na mesma ordem. Sugestão: definir a denotação de `scanParquet` como `chunkRows` da leitura completa.
 - **`StatsSound` é hipótese sobre o arquivo** e deve aparecer no teorema público: um arquivo externo com estatísticas erradas faz qualquer leitor perder linhas. `statsCheck_sound` a troca por uma conferência em runtime.
 

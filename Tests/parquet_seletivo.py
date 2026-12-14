@@ -77,14 +77,15 @@ def sums(t, keep):
     return out
 
 def isnan(v): return isinstance(v, float) and v != v
+def lt(a, b): return not isnan(a) and (isnan(b) or a < b)    # ordem do polars: NaN é o maior
 OPS = {
     "all": lambda v, x: True,
     "isnull": lambda v, x: v is None,
     "notnull": lambda v, x: v is not None,
-    "<": lambda v, x: v is not None and v < x,
-    "<=": lambda v, x: v is not None and v <= x,
-    ">": lambda v, x: v is not None and v > x,
-    ">=": lambda v, x: v is not None and v >= x,
+    "<": lambda v, x: v is not None and lt(v, x),
+    "<=": lambda v, x: v is not None and not lt(x, v),
+    ">": lambda v, x: v is not None and lt(x, v),
+    ">=": lambda v, x: v is not None and not lt(v, x),
     "==": lambda v, x: v is not None and (v == x or (isnan(v) and isnan(x))),
 }
 key = lambda v: v.encode() if isinstance(v, str) else v    # ordem de bytes
@@ -98,14 +99,17 @@ def asphys(ty, v): return pa.scalar(v, ty).cast(pa.int64()).as_py() if pa.types.
 
 def may(op, x, st, rows, ty):
     """O bloco pode ter linha que passa, segundo as estatísticas que o pyarrow mostra?"""
+    if op == ">" and isnan(x): return False        # nada é maior que NaN, com ou sem estatística
     if op == "all" or st is None: return True
     if op == "isnull": return not (st.has_null_count and st.null_count == 0)
     if op == "notnull": return not (st.has_null_count and st.null_count == rows)
+    # float: pode haver NaN, maior que tudo, e a estatística não o mostra
+    if pa.types.is_floating(ty) and op in (">", ">="): return True
     if not st.has_min_max: return True
     lo, hi = key(asphys(ty, st.min)), key(asphys(ty, st.max))
     x = key(x)
     if isnan(lo) or isnan(hi) or lo > hi: return True
-    return {"<": lo < x, "<=": lo <= x, ">": x < hi, ">=": x <= hi, "==": isnan(x) or lo <= x <= hi}[op]
+    return {"<": lt(lo, x), "<=": not lt(x, lo), ">": x < hi, ">=": x <= hi, "==": isnan(x) or lo <= x <= hi}[op]
 
 def queries(path, cols=None, nq=3):
     f = pq.ParquetFile(path); names = cols or f.schema_arrow.names
@@ -178,7 +182,9 @@ def add(path, cols, c, op, x, full, md):
         dst = os.path.join(out, f"estragado_{len(work)}.parquet")
         spoil(path, dst, cols, groups)
         work.append(dst + "\t" + line)
-        info.append((dst, line, exp, "ilegivel" if groups != list(range(md.num_row_groups)) else "igual"))
+        # um bloco pulado sem linhas não tem o que estragar
+        perdeu = any(md.row_group(g).num_rows for g in range(md.num_row_groups) if g not in groups)
+        info.append((dst, line, exp, "ilegivel" if perdeu else "igual"))
 
 for p in files:
     f = pq.ParquetFile(p); full = f.read(); md = f.metadata

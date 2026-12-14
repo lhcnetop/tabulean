@@ -141,6 +141,62 @@ def cmpRows (ks : List (SortKey σ)) (r s : Row σ) : Ordering :=
 /-- `r ≤ s` na ordem das chaves. -/
 def leRows (ks : List (SortKey σ)) (r s : Row σ) : Bool := cmpRows ks r s != .gt
 
+/-! ### A ordem das linhas é total
+
+`cmpVals` é uma comparação orientada e transitiva para toda chave, por causa das leis de `DType.ordLt`;
+a ordem lexicográfica herda as duas propriedades. -/
+
+instance (k : SortKey σ) : Std.OrientedCmp k.cmpVals where
+  eq_swap {x y} := by
+    have := k.ord
+    cases x <;> cases y <;> simp only [cmpVals]
+    · rfl
+    · cases k.nullsLast <;> rfl
+    · cases k.nullsLast <;> rfl
+    · rename_i a b
+      have h := @OrdT.asymm k.t k.ord a b
+      cases hab : @OrdT.lt k.t k.ord a b <;> cases hba : @OrdT.lt k.t k.ord b a <;> cases k.descending <;>
+        simp_all
+
+instance (k : SortKey σ) : Std.TransCmp k.cmpVals where
+  isLE_trans {x y z} h1 h2 := by
+    rcases x with _ | a <;> rcases y with _ | b <;> rcases z with _ | c
+    case some.some.some =>
+      simp only [cmpVals] at h1 h2 ⊢
+      generalize k.descending = d at h1 h2 ⊢
+      have t1 := @OrdT.trans_false k.t k.ord a b c
+      have t2 := @OrdT.trans_false k.t k.ord c b a
+      have a1 := @OrdT.asymm k.t k.ord a b
+      have a2 := @OrdT.asymm k.t k.ord b c
+      have a3 := @OrdT.asymm k.t k.ord a c
+      cases hab : @OrdT.lt k.t k.ord a b <;> cases hba : @OrdT.lt k.t k.ord b a <;>
+        cases hbc : @OrdT.lt k.t k.ord b c <;> cases hcb : @OrdT.lt k.t k.ord c b <;>
+          cases hac : @OrdT.lt k.t k.ord a c <;> cases hca : @OrdT.lt k.t k.ord c a <;>
+            cases d <;> simp_all [Ordering.isLE]
+    all_goals revert h1 h2; simp only [cmpVals]; cases k.nullsLast <;> simp [Ordering.isLE]
+
+instance cmpRows_trans : (ks : List (SortKey σ)) → Std.TransCmp (cmpRows ks)
+  | [] => { eq_swap := rfl, isLE_trans := fun _ _ => rfl }
+  | k :: ks =>
+    have := cmpRows_trans ks
+    have : Std.TransCmp (fun r s : Row σ => k.cmpVals (k.e.eval r) (k.e.eval s)) :=
+      { eq_swap := Std.OrientedCmp.eq_swap (cmp := k.cmpVals)
+        isLE_trans := Std.TransCmp.isLE_trans (cmp := k.cmpVals) }
+    inferInstanceAs (Std.TransCmp (compareLex (fun r s : Row σ => k.cmpVals (k.e.eval r) (k.e.eval s)) (cmpRows ks)))
+
+theorem leRows_eq (ks : List (SortKey σ)) (r s : Row σ) : leRows ks r s = (cmpRows ks r s).isLE := by
+  unfold leRows; cases cmpRows ks r s <;> rfl
+
+/-- A ordem das chaves é transitiva. -/
+theorem leRows_trans (ks : List (SortKey σ)) (r s u : Row σ) (h1 : leRows ks r s = true) (h2 : leRows ks s u = true) :
+    leRows ks r u = true := by
+  rw [leRows_eq] at *; exact Std.TransCmp.isLE_trans h1 h2
+
+/-- Duas linhas são sempre comparáveis. -/
+theorem leRows_total (ks : List (SortKey σ)) (r s : Row σ) : (leRows ks r s || leRows ks s r) = true := by
+  rw [leRows_eq, leRows_eq, Std.OrientedCmp.eq_swap (cmp := cmpRows ks) (a := s)]
+  cases cmpRows ks r s <;> rfl
+
 end SortKey
 
 /-- `sort`: ordenação estável por várias chaves (merge sort). Vetorizado: compara lendo as
@@ -160,6 +216,17 @@ theorem toRows_sort (df : DataFrame σ) (ks : List (SortKey σ)) :
   apply List.map_mergeSort
   intro i _ j _
   simp only [SortKey.leRows, SortKey.cmpRows, List.foldr_map, Expr.evalFn_eq]
+
+/-- **O resultado de `sort` está ordenado**: cada linha é `≤` todas as seguintes, com qualquer lista
+de chaves, inclusive em floats com `NaN`. -/
+theorem sort_pairwise (df : DataFrame σ) (ks : List (SortKey σ)) :
+    (df.sort ks).toRows.Pairwise fun r s => SortKey.leRows ks r s = true := by
+  rw [toRows_sort]
+  exact List.pairwise_mergeSort (SortKey.leRows_trans ks) (SortKey.leRows_total ks) _
+
+/-- `sort` só muda a ordem das linhas. -/
+theorem sort_perm (df : DataFrame σ) (ks : List (SortKey σ)) : (df.sort ks).toRows.Perm df.toRows := by
+  rw [toRows_sort]; exact List.mergeSort_perm _ _
 
 /-! ## rename / drop / select por nomes -/
 
