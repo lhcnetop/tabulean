@@ -1,18 +1,6 @@
 # Interfaces das operações da API
 
-13/dez/2026. Cada linha fixa a **assinatura** e o **enunciado do teorema**. A implementação pode ser trocada por uma mais rápida sem mudar nenhum dos dois: o teorema é o contrato. A semântica foi conferida com o polars 2.2.0.
-
-Cada grupo entra por um pull request próprio, e o estado na tabela vale a partir dele:
-
-| Grupo | Branch |
-|---|---|
-| `concat` e gravação | `feat/concat-gravacao` |
-| `drop_nulls`, `with_row_index` | `feat/drop-nulls-row-index` |
-| Texto | `feat/str` |
-| Data | `feat/dt` |
-| Janelas | `feat/janelas` |
-| Leitura preguiçosa | `feat/scan-parquet` |
-| Contratos de dados | `feat/contratos-de-dados` |
+13/dez/2026, atualizado em 14/dez/2026. Cada linha fixa a **assinatura** e o **enunciado do teorema**. A implementação pode ser trocada por uma mais rápida sem mudar nenhum dos dois: o teorema é o contrato. A semântica foi conferida com o polars 2.2.0.
 
 Estados:
 - **esqueleto**: só a assinatura e o enunciado, ainda sem código;
@@ -31,10 +19,12 @@ Todos os enunciados dispensam `Row.canon`, porque `DType.canon_id` prova que ele
 | `df.drop_nulls()` | `DataFrame.dropNulls df` | `toRows_dropNulls`: `df.toRows.filter Row.noNulls` | rápida | `Api/Verbs.lean` |
 | `df.drop_nulls(subset=ks)` | `DataFrame.dropNullsIn df ks` | `toRows_dropNullsIn`: `df.toRows.filter (fun r => (P.row r).noNulls)` | rápida | `Api/Verbs.lean` |
 | `df.with_row_index(nm, offset)` | `DataFrame.withRowIndex df (name := "index") (offset := 0)` | `toRows_withRowIndex`: a linha `i` ganha `offset + i` na frente | simples | `Api/Verbs.lean` |
+| `df.top_k(k, by=x, reverse=r)`, `df.bottom_k(...)` | `df.topK k [key (col "x") (reverse := r)]`, `df.bottomK ...` | `toRows_topK`, `toRows_bottomK`: as `k` primeiras linhas da ordenação completa. No empate vêm as linhas que estavam antes; o polars não promete ordem | rápida | `Api/TopK.lean` |
+| `df.unpivot(on, index=ix, variable_name=, value_name=)` | `df.unpivot ["b", "c"] (index := ["a"]) (variableName := "variable") (valueName := "value")` | `toRows_unpivot`: se o total cabe, para cada coluna de `on`, todas as linhas de `df`, em ordem. As colunas de `on` precisam ter o mesmo tipo, senão não compila; `on` é obrigatório | rápida | `Api/Unpivot.lean` |
 
 ## Joins, em `Api/Join.lean`, `Api/JoinFull.lean` e `Api/JoinWith.lean`
 
-Em todos, chave nula não casa, `NaN` casa com `NaN`, e a ordem é a de `maintain_order="left_right"`.
+Em todos, chave nula não casa (a não ser com `nullsEqual`), `NaN` casa com `NaN`, e a ordem é a de `maintain_order="left_right"`.
 
 | polars | Lean | Teorema | Estado |
 |---|---|---|---|
@@ -42,6 +32,7 @@ Em todos, chave nula não casa, `NaN` casa com `NaN`, e a ordem é a de `maintai
 | `on=["a", "b"]` | `["a", "b"]` no lugar de `"id"` | o mesmo, para qualquer `on` | rápida |
 | `left_on="a", right_on="k"` | `leftRight (leftOn := "a") (rightOn := "k")` no lugar de `"id"`, com dois nomes ou duas listas | o mesmo | rápida |
 | `how="semi"`, `how="anti"` | `df.semiJoin o on`, `df.antiJoin o on` | `toRows_semiJoinOn`, `toRows_antiJoinOn` | rápida |
+| `how="semi"`, `how="anti"`, com `nulls_equal=True` | `df.semiJoin o on (nullsEqual := true)`, `df.antiJoin o on (nullsEqual := true)` | `toRows_semiJoinNulls`, `toRows_antiJoinNulls`: nulo casa com nulo. O valor precisa ser `true` ou `false` escrito na chamada | rápida |
 | `how="full"` | `df.fullJoin o on` | `toRows_fullJoin`: as linhas do left join e, no fim, as da direita sem par | rápida |
 | `how="cross"` | `df.crossJoin o` | `toRows_crossJoin`: cada linha da esquerda com todas as da direita | rápida |
 | `how="right"`, `suffix`, `nulls_equal`, `coalesce` | `df.joinWith o on (how := .right) (suffix := "_r") (nullsEqual := true) (coalesce := true)` | `toRows_joinWith`: `df.joinWithList o on …`, para qualquer combinação | rápida |
@@ -50,9 +41,26 @@ Em `inner` e `left`, as chaves da direita saem. Em `fullJoin` elas ficam, como n
 
 `joinWith` tem as opções `how` (`.inner`, `.left`, `.right` ou `.full`), `suffix`, `nullsEqual` e `coalesce`, com os padrões do polars; sem opções, dá o mesmo que `join`. `coalesce` é `true` (uma coluna por chave), `false` (as duas) ou `none` (as duas só em `.full`). Com `.right`, saem as chaves da esquerda. Um sufixo que leva a nomes repetidos não compila. Faltam `validate` e `maintain_order`: a ordem é a da direita em `.right` e a da esquerda nos outros.
 
-## Texto (`.str`), em `Api/Str.lean`
+## Expressões numéricas, em `Api/Expr.lean` e `Api/ExprNum.lean`
 
-Todas são elemento a elemento, e nulo dá nulo. As funções leem os bytes da coluna, sem criar uma `String` por linha; `toLowercase` só faz isso se a coluna inteira for ASCII. O teorema tem sempre a forma `eval_*`: `(e.str.op …).eval r = (e.eval r).map f`, com `f` descrita em termos de `String.toList` (a lista de caracteres).
+Elemento a elemento; nulo dá nulo. Todas têm versão por coluna, com a prova de que dá o mesmo.
+
+| polars | Lean | Teorema ou definição |
+|---|---|---|
+| `.is_between(lo, hi, closed=)` | `a.isBetween lo hi (closed := .both)` | `eval_isBetween`. `.left`, `.right` ou `.none` tira um limite ou os dois. `scanParquet` pula blocos com as quatro formas |
+| `.round(decimals, mode=)` | `a.round (decimals := 0) (mode := .halfToEven)` | `eval_round`. O meio vai para o par, como no polars: `2.5` dá `2`. `.halfAwayFromZero` dá `3` |
+| `.abs()` | `a.abs` | `abs` de `-0.0` é `0.0`, como no polars |
+| `.clip(lo, hi)` | `a.clip lo hi` | pede os dois limites; no polars cada um é opcional |
+| `.is_in([...])` | `a.isIn [1, 2]` | `vs.contains x` |
+| `.ceil()`, `.truncate()`, `.sign()`, `.cbrt()` | `a.ceil`, `a.truncate`, `a.sign`, `a.cbrt` | `eval_ceil`, `eval_truncate`, `eval_sign`, `eval_cbrt`. `sign` vale também para inteiros; as outras, só para `float64` |
+| `.is_finite()`, `.is_infinite()`, `.is_not_nan()` | `a.isFinite`, `a.isInfinite`, `a.isNotNan` | `eval_isFinite`, `eval_isInfinite`, `eval_isNotNan` |
+| `.fill_nan(v)` | `a.fillNan v` | `eval_fillNan`: troca `NaN` por um número; o nulo continua nulo |
+
+Com 23 ou 126 casas decimais, o último bit de `round` pode diferir do polars no Windows, que usa uma potência de 10 com erro de arredondamento.
+
+## Texto (`.str`), em `Api/Str.lean`, `Api/StrCut.lean` e `Api/StrReplace.lean`
+
+Todas são elemento a elemento, e nulo dá nulo. As funções leem os bytes da coluna, sem criar uma `String` por linha, a não ser em linhas com bytes inválidos. O teorema tem sempre a forma `eval_*`: `(e.str.op …).eval r = (e.eval r).map f`, com `f` descrita em termos de `String.toList` (a lista de caracteres).
 
 | polars | Lean | `f` no teorema | Estado |
 |---|---|---|---|
@@ -63,8 +71,15 @@ Todas são elemento a elemento, e nulo dá nulo. As funções leem os bytes da c
 | `.str.ends_with(p)` | `e.str.endsWith p : Expr σ .bool` | `decide (p.toList <:+ s.toList)` | rápida (`eval_endsWith`) |
 | `.str.to_lowercase()` | `e.str.toLowercase : Expr σ .utf8` | `String.ofList (s.toList.map lowerSpec)`, com `lowerSpec` a minúscula simples do Unicode 17, em `Api/Lower.lean` | rápida (`eval_toLowercase`) |
 | `.str.slice(o, n)` | `e.str.slice (offset : Int) (length : Option Nat := none) : Expr σ .utf8` | caracteres de `[i, i + n)`, com `i = o` ou, se `o < 0`, `i = len + o`. O trecho antes do início é cortado, mas conta em `n`: `"abc".slice(-10, 8) = "a"` | rápida (`eval_slice`) |
+| `.str.to_uppercase()` | `e.str.toUppercase : Expr σ .utf8` | `String.ofList (s.toList.flatMap upperSpec)`, a maiúscula completa do Unicode 17: um caractere pode virar dois ou três (`ß` vira `SS`). Dá o mesmo que o polars (testado), em `Api/Upper.lean` | rápida (`eval_toUppercase`) |
+| `.str.strip_chars(cs)`, `.strip_chars_start(cs)`, `.strip_chars_end(cs)` | `e.str.stripChars cs`, `e.str.stripCharsStart cs`, `e.str.stripCharsEnd cs` | `stripList`; sem argumento, tira os espaços em branco do Unicode. `stripList_spec` diz o que sai e o que fica | rápida (`eval_stripChars`, …) |
+| `.str.strip_prefix(p)`, `.strip_suffix(p)` | `e.str.stripPrefix p`, `e.str.stripSuffix p` | `stripPrefixList`, `stripSuffixList` | rápida (`eval_stripPrefix`, `eval_stripSuffix`) |
+| `.str.head(n)`, `.str.tail(n)` | `e.str.head n`, `e.str.tail n` | `headList`, `tailList`; `head (-2)` tira os dois últimos caracteres | rápida (`eval_head`, `eval_tail`) |
+| `.str.replace(p, v, literal=True, n=1)`, `.str.replace_all(p, v, literal=True)` | `e.str.replace p v n`, `e.str.replaceAll p v` | `replaceList`: o padrão é sempre literal, e as trocas vão da esquerda para a direita (`replaceList_first`) | rápida (`eval_replace`, `eval_replaceAll`) |
 
-## Data (`.dt`), em `Api/Dt.lean`
+Os argumentos são valores fixos, não expressões.
+
+## Data (`.dt`), em `Api/Dt.lean` e `Api/DtParts.lean`
 
 Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com teoremas `eval_*`.
 
@@ -75,10 +90,12 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.truncate("1h")` | `e.dt.truncate (.h 1) : Expr σ .timestamp` | `Timestamp.truncate_fixed`: o múltiplo da duração com `t' ≤ t < t' + len`. Vale de `us` a `w`; em `mo`, `q` e `y`, só **testado** | rápida (`eval_truncate`) |
 | `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2`; a data existe (`month_day_spec`) | rápida (`eval_month`, `eval_day`) |
 | `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | rápida (`eval_weekday`) |
+| `.dt.minute()`, `.dt.second()`, `.dt.millisecond()`, `.dt.microsecond()` | `e.dt.minute`, `e.dt.second`, `e.dt.millisecond`, `e.dt.microsecond : Expr σ .int32` | `Timestamp.time_spec`: dia, hora, minuto, segundo e microssegundo somam o instante. Os dois últimos contam desde o começo do segundo | rápida (`eval_minute`, …) |
+| `.dt.quarter()`, `.dt.ordinal_day()` | `e.dt.quarter`, `e.dt.ordinalDay : Expr σ .int32` | definidos pelo calendário provado (`civil`, `daysOf`) | rápida (`eval_quarter`, `eval_ordinalDay`) |
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 
-## Janelas, em `Api/Window.lean`
+## Janelas, em `Api/Window.lean`, `Api/WindowScan.lean` e `Api/WindowRoll.lean`
 
 Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha). É um `WinExpr σ u`, usado com o verbo `withWindows`.
 
@@ -90,6 +107,13 @@ Uma janela olha a coluna inteira, então não é uma `Expr` (que olha uma linha)
 | `.shift(n)` | `(col "x").shift (n : Int := 1)` | `getElem?_shiftList`: a posição `i` recebe a `i - n`, ou nulo | rápida |
 | `.cum_sum()` | `(col "x").cumSum` | `getElem?_cumGo`: nulo onde a entrada é nula; senão, soma dos não nulos até `i` | rápida |
 | `.rank(method, descending)` | `(col "x").rank (method : RankMethod) (descending := false) : WinExpr σ .int64` | `rank_f`, com `rankSpec`: nulo fica nulo; `.min` é 1 + quantos não nulos são menores, `.max` é quantos são menores ou iguais, `.dense` é 1 + quantos valores distintos são menores, `.ordinal` desempata pela posição | rápida, em `Api/Rank.lean` |
+| `.diff(n)`, `.pct_change(n)` | `(col "x").diff (n := 1)`, `(col "x").pctChange (n := 1) : WinExpr σ .float64` | `getElem?_diffList`: a conta entre o valor da linha e o de `n` linhas antes; nula se faltar um dos dois | rápida |
+| `.cum_max()`, `.cum_min()` | `(col "x").cumMax (reverse := false)`, `(col "x").cumMin` | `cumMax_spec`, `cumMin_spec`: um dos valores até a linha, e nenhum deles é maior (ou menor). A linha nula fica nula | rápida |
+| `.cum_count()` | `(col "x").cumCount (reverse := false) : WinExpr σ .int64` | `getElem?_countList`: quantos não nulos até a linha | rápida |
+| `.forward_fill()`, `.backward_fill()` | `(col "x").forwardFill`, `(col "x").backwardFill` | `getElem?_fill`: o último valor não nulo até a linha. Sem `limit` | rápida |
+| `.rolling_sum(w, min_samples=k)`, `.rolling_mean`, `.rolling_min`, `.rolling_max` | `(col "x").rollingSum w (minSamples := k)`, `rollingMean`, `rollingMin`, `rollingMax` | `getElem?_rollList`: a conta sobre os não nulos das últimas `w` linhas da partição; nula se forem menos que `k` (o padrão é `w`) | simples: o tempo cresce com `w` |
+
+Todas valem com e sem `over`. As rolantes são só para números, sem `center` nem `weights`. `minSamples` maior que a janela dá tudo nulo; no polars é erro.
 
 No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outros métodos. Aqui a média fica em `rankAverage (descending := false) : WinExpr σ .float64`, para o tipo de saída não depender do argumento. `rankAverage_f`: é a média entre os postos `.min` e `.max`. O método `random` do polars não existe aqui.
 
@@ -145,7 +169,7 @@ Consequência já provada: `nrows_join_inner`. Com `notNull` e `subset` na esque
 
 ## O que falta do polars
 
-Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimativa de quão comum é a operação em análises de tabela, não uma medição de uso. Nada aqui tem código ainda. As operações marcadas como esqueleto nas tabelas acima não se repetem.
+Lista de 14/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimativa de quão comum é a operação em análises de tabela, não uma medição de uso. Nada aqui tem código ainda. As operações marcadas como esqueleto nas tabelas acima não se repetem.
 
 **Alta: aparecem em quase toda análise**
 
@@ -153,9 +177,6 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 |---|---|---|
 | `.var()` | variância | `std` no `agg`, e o quadrado depois |
 | `df.unique(subset, keep)` | distintos por algumas colunas | `unique` olha a linha toda |
-| `.str.to_uppercase()`, `.str.strip_chars()` | maiúsculas; tirar espaços das pontas | maiúsculas podem mudar o tamanho (`ß` vira `SS`), o que a decisão 9 deixa de fora |
-| `.str.replace(a, b)`, `.str.replace_all(a, b)` | trocar texto | o padrão do polars é expressão regular; aqui seria literal, como em `contains` |
-| `.dt.minute()`, `.dt.second()`, `.dt.quarter()` | partes da data | mesma forma de `hour` e `month` |
 | `.str.to_datetime(fmt)`, `.str.to_integer()` | texto para data ou número | falta decidir texto inválido: erro (o padrão de lá) ou nulo |
 | `pl.read_csv`, `df.write_csv` | arquivos CSV | só Parquet |
 
@@ -163,12 +184,8 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 
 | polars | O que faz | Como fazer hoje, ou o que pesa na decisão |
 |---|---|---|
-| `df.top_k(k, by=)`, `df.bottom_k(k, by=)` | os `k` maiores ou menores | `sort` e depois `head`. Existe um kernel `topKF64`, ainda sem prova |
-| `.cum_max()`, `.cum_min()`, `.cum_count()` | acumulados | mesma forma de `cumSum` |
-| `.diff()`, `.pct_change()` | diferença para a linha anterior | `shift` e uma subtração |
-| `.forward_fill()`, `.backward_fill()` | preencher nulos com o vizinho | janela nova |
-| `.rolling_mean(n)`, `.rolling_sum(n)` | janelas móveis | janela nova; em floats, a ordem da soma muda o resultado |
-| `df.pivot(...)`, `df.unpivot(...)` | de linhas para colunas e de volta | em `pivot`, as colunas dependem dos dados, e o schema precisa estar no tipo |
+| `.str.replace`, `.str.contains` com expressão regular | trocar e procurar por padrão | só há a forma literal |
+| `df.pivot(...)` | de linhas para colunas | as colunas dependem dos dados, e o schema precisa estar no tipo |
 | `pl.any_horizontal`, `pl.sum_horizontal` | combinar colunas na mesma linha | `|||` e `+`; `sum_horizontal` ignora nulos, `+` não |
 | `pl.concat_str(...)`, `.str.split(p)` | juntar e separar textos | `split` devolve lista, que não existe em `DType` |
 | `.replace(mapa)` | trocar valores por um dicionário | `when … then … otherwise` |
@@ -184,7 +201,7 @@ Lista de 13/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 | `df.group_by_dynamic(...)` | grupos por janela de tempo | `truncate` e `group_by` cobrem janelas sem sobreposição |
 | `df.sample(n, seed=)` | amostra | o sorteio não seria o mesmo do polars |
 | `.bin_intervals(...)`, `.bin_quantiles(...)` (antes `cut` e `qcut`) | faixas de valores | devolvem categorias, que não existem em `DType` |
-| `.pow(n)`, `.sign()`, `.log10()`, `.ceil()` | contas elemento a elemento | simples de acrescentar |
+| `.pow(n)`, `.log10()` | contas elemento a elemento | simples de acrescentar |
 | `df.explode(...)`, `.implode()`, `pl.struct(...)` | listas e estruturas | exigem tipos aninhados |
 | `.dt.convert_time_zone(...)` | fusos | `timestamp` não guarda fuso |
 
@@ -212,6 +229,10 @@ Escolhidas sem consulta, em 14/dez/2026:
 14. **`left_on` e `right_on` viram um valor, `leftRight a b`**, passado no lugar de `on`. Assim os dois vêm sempre juntos, sem `on`, e servem a todos os joins. No polars, esquecer um deles ou misturar com `on` é erro ao executar.
 15. **`joinWith` é um verbo à parte de `join`.** O schema do resultado depende das opções, e pôr isso em `join` mudaria a assinatura dele e os enunciados de `toRows_join…`.
 
+16. **A direção de cada chave de `topK` é `key e (reverse := true)`**, não `asc` e `desc`: em `top_k` ela já vem do verbo.
+17. **`round` arredonda o meio para o par, e `abs` de `-0.0` dá `0.0`**, como no polars. Antes, `2.5` dava `3` e `-0.0` ficava como estava.
+
 ## Limites conhecidos
 
-1. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.
+1. **Muitas colunas novas de uma vez não compilam numa tabela larga.** `withColumns` e `withWindows` falham na instância `Upsert`. Com 19 colunas, 4 novas passam e 8 não. `set_option synthInstance.maxSize 1000` resolve, ou dividir em duas chamadas.
+2. **O fuso de uma coluna `timestamp` do Parquet se perde.** Uma coluna marcada como UTC (`isAdjustedToUTC = true`) é lida como `timestamp` sem fuso, sem aviso. O instante fica certo, mas a marca some, e o arquivo regravado sai com `isAdjustedToUTC = false`.

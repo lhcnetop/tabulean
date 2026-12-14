@@ -211,9 +211,7 @@ theorem str_limits {o : WriteOpts} {c : RawCol} {n : Nat} {offs data : ByteArray
     obtain ⟨e1, e2, e3, e4, e5, e6⟩ := encodeChunk_sdict (K := fun u z => u ≤ 64 * z) (fun h1 h2 => by omega) hT ha (Nat.le_of_lt hab) hb hd
       (page_usize_le _ _ _ (by
         simp only [pieces_size, joined, ByteArray.append_empty]
-        cases hc : o.codec with
-        | uncompressed => simp only [compressBody]; omega
-        | snappy => exact compress_ratio (by omega)))
+        exact body_ratio _ (by omega)))
       (fun x hx => by
         rw [pageBounds_eq] at hx
         obtain ⟨⟨x0, x1, x4⟩, x2, x3⟩ := hb3 x hx

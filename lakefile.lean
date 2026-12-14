@@ -2,6 +2,7 @@ import Lake
 open Lake DSL
 
 package tabulean where
+  version := v!"0.1.0"
   leanOptions := #[⟨`autoImplicit, false⟩]
 
 @[default_target]
@@ -44,6 +45,9 @@ lean_exe «kern-prof» where
 
 lean_exe «snappy-check» where
   root := `Tests.SnappyCheck
+
+lean_exe «zstd-check» where
+  root := `Tests.ZstdCheck
 
 lean_exe «parquet-copy» where
   root := `Tests.ParquetCopy
