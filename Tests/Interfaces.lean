@@ -1682,6 +1682,60 @@ def blocos : IO Bool := do
 #print axioms getElem?_rollList
 #print axioms WinKern.rollRun_ok
 
+/-! ## Muitas colunas novas numa tabela larga
+
+19 colunas e 8 novas na mesma chamada compilam sem `synthInstance.maxSize`. -/
+
+abbrev Larga : Schema := [
+  ("c00", .int64), ("c01", .float64), ("c02", .utf8), ("c03", .int64), ("c04", .float64), ("c05", .utf8), ("c06", .int64),
+  ("c07", .float64), ("c08", .utf8), ("c09", .int64), ("c10", .float64), ("c11", .utf8), ("c12", .int64), ("c13", .float64),
+  ("c14", .utf8), ("c15", .int64), ("c16", .float64), ("c17", .utf8), ("c18", .int64)]
+
+def larga : DataFrame Larga := DataFrame.ofRows _ [
+  (some 1, some 11.5, some "a2", some 4, some 14.5, some "a5", some 7, some 17.5, some "a8", some 10, some 20.5, some "a11", some 13, some 23.5, some "a14", some 16, some 26.5, some "a17", some 19, ()),
+  (none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, none, ()),
+  (some 40, some 31.5, some "é2", some 43, some 34.5, some "é5", some 46, some 37.5, some "é8", some 49, some 40.5, some "é11", some 52, some 43.5, some "é14", some 55, some 46.5, some "é17", some 58, ())]
+
+/-- `c02` e `c17` mudam de tipo no lugar, e as 8 novas vão para o fim. -/
+def largaMais : DataFrame [
+  ("c00", .int64), ("c01", .float64), ("c02", .int64), ("c03", .int64), ("c04", .float64), ("c05", .utf8), ("c06", .int64),
+  ("c07", .float64), ("c08", .utf8), ("c09", .int64), ("c10", .float64), ("c11", .utf8), ("c12", .int64), ("c13", .float64),
+  ("c14", .utf8), ("c15", .int64), ("c16", .float64), ("c17", .float64), ("c18", .int64), ("n0", .float64), ("n1", .float64),
+  ("n2", .float64), ("n3", .float64), ("n4", .int64), ("n5", .bool), ("n6", .utf8), ("n7", .int64)] :=
+  larga.withColumns sel![c02 := col "c00", c17 := col "c16", n0 := col "c01" + 0.5, n1 := col "c01" * 2.0, n2 := col "c16" - col "c01", n3 := (col "c00").cast .float64, n4 := (col "c17").str.lenChars, n5 := (col "c18").isNull, n6 := (col "c02").str.toUppercase, n7 := col "c18" + 1]
+
+/-- O mesmo, uma coluna por chamada: as trocas por último, porque as novas leem os valores de antes. -/
+def largaUma := larga
+    |>.withColumns sel![n0 := col "c01" + 0.5]
+    |>.withColumns sel![n1 := col "c01" * 2.0]
+    |>.withColumns sel![n2 := col "c16" - col "c01"]
+    |>.withColumns sel![n3 := (col "c00").cast .float64]
+    |>.withColumns sel![n4 := (col "c17").str.lenChars]
+    |>.withColumns sel![n5 := (col "c18").isNull]
+    |>.withColumns sel![n6 := (col "c02").str.toUppercase]
+    |>.withColumns sel![n7 := col "c18" + 1]
+    |>.withColumns sel![c02 := col "c00"]
+    |>.withColumns sel![c17 := col "c16"]
+
+def largaJanelas := larga.withWindows sel![w0 := (col "c00").shift 1, w1 := (col "c01").cumSum, w2 := (col "c18").cumMax, w3 := (col "c16").diff, w4 := (col "c02").forwardFill, w5 := (col "c03").rank .min, w6 := (col "c17").shift (-1), w7 := (col "c00").cumSum.over ["c03"]]
+def largaJanelasUma := larga
+    |>.withWindows sel![w0 := (col "c00").shift 1]
+    |>.withWindows sel![w1 := (col "c01").cumSum]
+    |>.withWindows sel![w2 := (col "c18").cumMax]
+    |>.withWindows sel![w3 := (col "c16").diff]
+    |>.withWindows sel![w4 := (col "c02").forwardFill]
+    |>.withWindows sel![w5 := (col "c03").rank .min]
+    |>.withWindows sel![w6 := (col "c17").shift (-1)]
+    |>.withWindows sel![w7 := (col "c00").cumSum.over ["c03"]]
+
+def colunasNovas : IO Bool := do
+  let mut ok := true
+  ok := (← check "19 colunas, 8 novas e 2 trocadas" (rows largaMais == rows largaUma && (rows largaMais).length == 3)) && ok
+  ok := (← check "19 colunas e 8 janelas novas" (rows largaJanelas == rows largaJanelasUma)) && ok
+  ok := (← check "19 colunas e 8 novas no plano" (rows (larga.lazy.withColumns sel![n0 := col "c01" + 0.5, n1 := col "c01" * 2.0, n2 := col "c16" - col "c01", n3 := (col "c00").cast .float64, n4 := (col "c17").str.lenChars, n5 := (col "c18").isNull, n6 := (col "c02").str.toUppercase, n7 := col "c18" + 1]).collect ==
+    rows (larga.withColumns sel![n0 := col "c01" + 0.5, n1 := col "c01" * 2.0, n2 := col "c16" - col "c01", n3 := (col "c00").cast .float64, n4 := (col "c17").str.lenChars, n5 := (col "c18").isNull, n6 := (col "c02").str.toUppercase, n7 := col "c18" + 1]))) && ok
+  return ok
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
@@ -1706,5 +1760,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← numericas) && ok
   ok := (← postos) && ok
   ok := (← pertinencia) && ok
+  ok := (← colunasNovas) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
