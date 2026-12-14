@@ -1183,7 +1183,6 @@ def testes : IO UInt32 := do
   testaNaN p
   testaExprs p
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
-  testaEscolha p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
@@ -1192,6 +1191,7 @@ def testes : IO UInt32 := do
   testaChave32 p
   testaInteiroFloat p
   testaDatas p
+  testaEscolha p
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
