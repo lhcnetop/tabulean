@@ -26,7 +26,7 @@ First public version.
 - Parquet reader and writer for flat tables. Snappy, GZIP and ZSTD decompression in Lean.
 - `Parquet.readWhere` and `readChunksWhere` read only the columns of the schema and skip row groups rejected by a test on the footer statistics. ([#5](https://github.com/lhcnetop/tabulean/pull/5))
 - The Parquet reader accepts `DELTA_BINARY_PACKED` integer and timestamp columns, written by other tools. Truncated data gives an error. **Tested only:** against pyarrow, with fuzzing. ([#81](https://github.com/lhcnetop/tabulean/pull/81))
-- The Parquet reader accepts `BYTE_STREAM_SPLIT` for `float32`, `float64`, `int32`, `int64` and `timestamp` columns. **Tested only:** against pyarrow, with fuzzing. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
+- The Parquet reader accepts `BYTE_STREAM_SPLIT` for `float32`, `float64`, `int32`, `int64` and `timestamp` columns. **Tested only:** against pyarrow, with fuzzing. ([#83](https://github.com/lhcnetop/tabulean/pull/83))
 - `parquet_schema%` reads a file's schema at compile time.
 - Data contracts: `Contract σ` is a list of rules (`notNull`, `between`, `unique`, `subset`, `expr`). `check` returns the rows that break them, or the dataframe with a proof that it follows them. ([#16](https://github.com/lhcnetop/tabulean/pull/16))
 - Parallel kernels for filter, aggregation, radix sort, hash group-by and hash join.
