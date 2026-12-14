@@ -702,6 +702,35 @@ def juncoesNovas : IO Bool := do
     (fe.fullJoin (fd.head 0) "a").nrows == 5 && ((fe.head 0).fullJoin fd "a").nrows == 4)) && ok
   return ok
 
+/-! ## `unpivot`, conferido com o polars 2.2.0 -/
+
+def fu : DataFrame [("i", .utf8), ("x", .float64), ("y", .float64), ("z", .float64)] :=
+  { nrows := 3, small := by frame_small, cols :=
+      .cons "i" (colOf .utf8 [some "p", some "é", none]) (.cons "x" (colOf .float64 [some 1, none, some 3])
+      (.cons "y" (colOf .float64 [some 4, some 5, some 6]) (.cons "z" (colOf .float64 [some 7, some 8, none]) .nil))) }
+
+example : DataFrame [("b", .utf8), ("variable", .utf8), ("value", .int64)] := fe.unpivot ["a", "v"] (index := ["b"])
+-- tipos diferentes, coluna que não existe e nome que já está em `index` não compilam
+#guard_msgs (drop error) in
+example := fe.unpivot ["a", "b"]
+#guard_msgs (drop error) in
+example := fe.unpivot ["a", "c"]
+#guard_msgs (drop error) in
+example := fe.unpivot ["a"] (index := ["b"]) (valueName := "b")
+
+def despivota : IO Bool := do
+  let mut ok := true
+  let casos : List (String × List String × List (List String) × List String × List (List String)) := [
+    ("unpivot 2 colunas", ["b", "variable", "value"], rows (fe.unpivot ["a", "v"] (index := ["b"])), ((fe.unpivot ["a", "v"] (index := ["b"])).columnNames), [["x", "a", "1"], ["y", "a", "1"], ["x", "a", "2"], ["x", "a", "null"], ["null", "a", "3"], ["x", "v", "10"], ["y", "v", "20"], ["x", "v", "30"], ["x", "v", "40"], ["null", "v", "50"]]),
+    ("unpivot sem index", ["variable", "value"], rows (fe.unpivot ["v", "a"]), ((fe.unpivot ["v", "a"]).columnNames), [["v", "10"], ["v", "20"], ["v", "30"], ["v", "40"], ["v", "50"], ["a", "1"], ["a", "1"], ["a", "2"], ["a", "null"], ["a", "3"]]),
+    ("unpivot texto e nomes", ["v", "a", "col", "txt"], rows (fe.unpivot ["b"] (index := ["v", "a"]) (variableName := "col") (valueName := "txt")), ((fe.unpivot ["b"] (index := ["v", "a"]) (variableName := "col") (valueName := "txt")).columnNames), [["10", "1", "b", "x"], ["20", "1", "b", "y"], ["30", "2", "b", "x"], ["40", "null", "b", "x"], ["50", "3", "b", "null"]]),
+    ("unpivot float", ["i", "variable", "value"], rows (fu.unpivot ["x", "y", "z"] (index := ["i"])), ((fu.unpivot ["x", "y", "z"] (index := ["i"])).columnNames), [["p", "x", "1.000000"], ["é", "x", "null"], ["null", "x", "3.000000"], ["p", "y", "4.000000"], ["é", "y", "5.000000"], ["null", "y", "6.000000"], ["p", "z", "7.000000"], ["é", "z", "8.000000"], ["null", "z", "null"]]),
+    ("unpivot vazio", ["i", "variable", "value"], rows ((fu.head 0).unpivot ["x", "y", "z"] (index := ["i"])), (((fu.head 0).unpivot ["x", "y", "z"] (index := ["i"])).columnNames), [])]
+  for (nome, nomes, veio, vieram, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado && nomes == vieram)) && ok
+  return ok
+
 /-! ## `joinWith`: `how`, `suffix`, `nullsEqual` e `coalesce`, conferidos com o polars 2.2.0 -/
 
 def fg : DataFrame FD :=
@@ -905,6 +934,7 @@ def juncoesOpcoes : IO Bool := do
 #print axioms DataFrame.toRows_semiJoinNulls
 #print axioms DataFrame.toRows_antiJoinNulls
 #print axioms DataFrame.toRows_fullJoin
+#print axioms DataFrame.toRows_unpivot
 #print axioms DataFrame.toRows_crossJoin
 #print axioms DataFrame.nrows_crossJoin
 #print axioms DataFrame.toRows_joinOn
@@ -1009,6 +1039,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← contratos) && ok
   ok := (← blocos) && ok
   ok := (← juncoesNovas) && ok
+  ok := (← despivota) && ok
   ok := (← juncoesOpcoes) && ok
   ok := (← semiNulos) && ok
   ok := (← arquivo ".lake/interfaces") && ok
