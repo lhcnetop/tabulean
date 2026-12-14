@@ -1,7 +1,7 @@
 import Tabulean
 open Tabulean DataFrame
 
-/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas.
+/-! Testes da frente Interfaces: `concat`, gravação, `drop_nulls`, `with_row_index`, `.str`, `.dt`, janelas, `scanParquet`.
 Os valores esperados foram calculados com o polars 2.2.0.
 
 `lake build interfaces && .lake/build/bin/interfaces` grava `interfaces.parquet` na pasta
@@ -268,11 +268,40 @@ def janelas : IO Bool := do
     IO.eprintln s!"janelas, 200 mil linhas: {(← IO.monoMsNow) - t0} ms"
   return ok
 
+/-! ## Plano sobre arquivo -/
+
+def plano {O : Schema → Type} (p : PlanOf O A) :=
+  p |>.withColumns sel![y := col "x" * 2.0]
+    |>.filter (col "a" >. 1)
+    |>.select sel![col "a", col "y"]
+    |>.sort [desc (col "a")]
+    |>.head 4
+
+def falha {α : Type} (parte : String) (x : IO α) : IO Bool := do
+  match ← x.toBaseIO with
+  | .ok _ => return false
+  | .error e => return (toString e).contains parte
+
+def arquivo (dir : System.FilePath) : IO Bool := do
+  let mut ok := true
+  let p := dir / "interfaces.parquet"
+  let df := concat [d1, d1, d1]
+  df.writeParquet p
+  for opt in [false, true] do
+    ok := (← checkRows s!"scanParquet = ler e aplicar, opt={opt}" (← (plano (scanParquet A p)).collectIO opt)
+      (rows ((plano df.lazy).run opt))) && ok
+  ok := (← check "explain mostra o arquivo" ((plano (scanParquet A p)).optimize.explain.contains "PARQUET SCAN")) && ok
+  ok := (← check "arquivo inexistente é erro" (← falha "nao-existe" (scanParquet A (dir / "nao-existe.parquet")).collectIO)) && ok
+  ok := (← check "coluna ausente é erro" (← falha "zzz" (scanParquet [("zzz", .int64)] p).collectIO)) && ok
+  return ok
+
 #print axioms DataFrame.toRows_withWindows
 #print axioms AggExpr.evalAt_over
 #print axioms StrExpr.eval_contains
 #print axioms StrExpr.eval_toLowercase
 #print axioms Timestamp.truncate_fixed
+#print axioms ScanPlan.denote_optimize
+#print axioms ScanPlan.runWith_implements
 #print axioms Timestamp.days_hour_datetime
 
 def main (_ : List String) : IO UInt32 := do
@@ -280,5 +309,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← texto) && ok
   ok := (← datas) && ok
   ok := (← janelas) && ok
+  ok := (← arquivo ".lake/interfaces") && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
