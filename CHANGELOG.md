@@ -21,7 +21,7 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 
 #### Performance
 
-"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time, and `docs/desempenho.md` has a new table of 59 operations against polars, with the times of 0.1.0 in the last column. With one thread, `sort` by a `float64` column, `filterE` with `isIn` and `rank` are slower than in 0.1.0: 7% to 13%, 5% to 6% and 3% to 6%.
+"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time, and `docs/desempenho.md` has a new table of 60 operations against polars, with the times of 0.1.0 in the last column. With one thread, `sort` by a `float64` column, `filterE` with `isIn` and `rank` are slower than in 0.1.0: 7% to 13%, 5% to 6% and 3% to 6%.
 
 - `rank` and `rankAverage` with `over` sort each group of partitions by itself, in pieces that fit in the cache: about 3 times faster on 3 million rows, with 1 and with 16 threads. `rank_f` and `rankAverage_f` did not change. ([#116](https://github.com/lhcnetop/tabulean/pull/116))
 - Comparing a text column with a literal (`==.`, `!=.`, and `isIn` with up to 3 texts) checks the length and the first 8 bytes of each row in one step, and no longer validates the UTF-8 of the column (`textEqLitK`, `lossyGo_exact`). ([#117](https://github.com/lhcnetop/tabulean/pull/117))
@@ -38,7 +38,9 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `groupBy` with one key of short texts takes about half the time, with 1 and with 16 threads. Texts of up to 3 bytes become 32-bit codes, and a sum stays in registers while the key repeats. ([#140](https://github.com/lhcnetop/tabulean/pull/140))
 - `cumMax`, `cumMin`, `forwardFill` and `backwardFill` without `over` run in parallel, except on text columns. On 3 million rows, `cumMax` and `forwardFill` are about 4 times faster with 16 threads, and take 35% and 45% less time with one. ([#141](https://github.com/lhcnetop/tabulean/pull/141))
 - `quantile` and `median`, per group and over groups, are 5 to 6 times as fast with one thread, and about 3 times with 16, on 3 million rows in 265 groups. Window functions over one integer key in a small range are faster too: `cumSum` takes about a third less time, and `shift` about a quarter less with one thread and a fifth less with 16. ([#143](https://github.com/lhcnetop/tabulean/pull/143))
-- `nUnique` of integers in a small range, per group and over groups, is 7 to 8 times as fast with one thread, and about 4 times with 16, on the same data. With 150,000 groups, it takes 7% to 10% longer per group than before. ([#144](https://github.com/lhcnetop/tabulean/pull/144))
+- `nUnique` of integers in a small range, per group and over groups, is 7 to 8 times as fast with one thread, and about 4 times with 16, on the same data. With 150,000 groups, it takes 3% to 4% longer per group than before. ([#144](https://github.com/lhcnetop/tabulean/pull/144), [#146](https://github.com/lhcnetop/tabulean/pull/146))
+- `unique` on integer columns in a small range is 6 times as fast with one thread, and about twice with 16, on 3 million rows. Other columns with many repeated rows also gain: 3 to 4 times with one thread, and about a third less time with 16. ([#146](https://github.com/lhcnetop/tabulean/pull/146))
+- `std` per group and over groups is about 2.5 times as fast with one thread, and takes about a quarter less time with 16. `mean` of integers per group is about twice as fast with one thread, and takes about 10% less time with 16. Both still give, bit for bit, the sum in row order. With 20,000 groups and 16 threads, they take 3% to 4% longer. ([#147](https://github.com/lhcnetop/tabulean/pull/147))
 
 ### Proved
 

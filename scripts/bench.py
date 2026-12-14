@@ -42,6 +42,7 @@ CONSULTAS = {
     "group_by_str": "`group_by` de uma chave de texto: `len`, `sum`",
     "group_by_nunique": "`group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`",
     "group_by_quantile": "`group_by` de uma chave `int64`: `quantile(0.9)` de `float64`",
+    "group_by_std": "`group_by` de uma chave `int64`: `std` de `float64`",
     "group_by_min_max_str": "`group_by` de uma chave `int64`: `min`, `max` de texto",
     "agg_min_max_str": "`min` e `max` de texto no frame todo",
     "join_left": "`join` à esquerda com 265 zonas",
@@ -140,6 +141,7 @@ def motor_polars(trips, zonas, reps, so):
         "group_by_str": (lambda: df.group_by("store_and_fwd_flag").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
         "group_by_nunique": (lambda: df.group_by("PULocationID").agg(k=c("DOLocationID").n_unique()), soma("k")),
         "group_by_quantile": (lambda: df.group_by("PULocationID").agg(q=c("fare_amount").quantile(0.9)), soma("q")),
+        "group_by_std": (lambda: df.group_by("PULocationID").agg(d=c("fare_amount").std()), soma("d")),
         "group_by_min_max_str": (lambda: df.group_by("PULocationID").agg(
             mn=c("store_and_fwd_flag").min(), mx=c("store_and_fwd_flag").max()), conta("mx", "Y")),
         "agg_min_max_str": (lambda: por_nome.select(mn=c("zone").min(), mx=c("zone").max()), conta("mx", "Zone 265")),

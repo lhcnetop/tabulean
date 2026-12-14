@@ -101,6 +101,8 @@ def main (args : List String) : IO UInt32 := do
     aggs![k := (col "DOLocationID").nUnique]) (somaI "k")
   medir "group_by_quantile" reps (fun _ => (df.groupBy ["PULocationID"]).agg
     aggs![q := (col "fare_amount").quantile 0.9]) (somaF "q")
+  medir "group_by_std" reps (fun _ => (df.groupBy ["PULocationID"]).agg
+    aggs![d := (col "fare_amount").std]) (somaF "d")
   medir "group_by_min_max_str" reps (fun _ => (df.groupBy ["PULocationID"]).agg
     aggs![mn := (col "store_and_fwd_flag").min, mx := (col "store_and_fwd_flag").max]) (contaMx "Y")
   medir "agg_min_max_str" reps (fun _ => porNome.agg aggs![mn := (col "zone").min, mx := (col "zone").max])

@@ -10,7 +10,8 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 - `agg` no frame todo: redução por blocos de cada coluna (`toRows_agg'`);
 - `join`, `joinWith`, `fullJoin`, `semiJoin` e `antiJoin`: tabela hash (`toRows_join` e os outros);
 - `sort`: radix em paralelo, com a permutação conferida (`toRows_sort`);
-- `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`);
+- `unique`: tabela, se as colunas são inteiras e de faixa pequena, ou hash em paralelo (`toRows_unique`);
+- `valueCounts`: hash em paralelo (`toRows_valueCounts`);
 - `concat`, `vstack` e `unpivot`: cópia dos buffers em bloco (`toRows_concat`, `toRows_vstack`, `toRows_unpivot`);
 - `topK` e `bottomK`: só ordenam as linhas que passam por um corte tirado de uma amostra (`toRows_topK`).
 
