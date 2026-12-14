@@ -500,6 +500,60 @@ def testaQuantisGrandes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit
       | some g => confere p s!"quantil {n} {forma}: conferência" (g.whole (x.evalCol d) h h31 4).isSome
       | none => confere p "median sem cálculo por grupo" false
 
+/-- A numeração direta de uma chave inteira: os números saem na ordem da primeira linha, e o caminho tem de servir quando a faixa é pequena. -/
+def testaDireta (p : IO.Ref Placar) : IO Unit := do
+  let um (t : DType) (rot : String) (n : Nat) (v : Nat → Option t.Val) (serve : Bool) : IO Unit := do
+    if h : n * 8 < USize.size then
+      let c : Column t n := Column.ofFn n (fun i => v i.val) h
+      let mut vistos : List (Option (UInt64 ⊕ String)) := []
+      let mut ref : Array Nat := #[]
+      for i in List.finRange n do
+        let k := (c.get i).map t.enc
+        match vistos.findIdx? (· == k) with
+        | some j => ref := ref.push j
+        | none => ref := ref.push vistos.length; vistos := vistos ++ [k]
+      for T in [1, 3, 16, 40] do
+        confere p s!"numeração direta {nomeTipo t} {rot} n={n} T={T}" <| match Parts.ofCol? c h T with
+          | none => !serve
+          | some r => serve && (n == 0 || r.1.ng == vistos.length) && (List.finRange n).all fun i => r.1.g i == ref[i.val]!
+  for n in [0, 15, 16, 400, 5000, 70000] do
+    let nulo (i : Nat) := mistura i 5 2 == 0
+    for m in [1, 2, 24, 300] do
+      let serve := 16 * (m + 1) ≤ n
+      if serve || n < 16 then
+        for (rot, base) in [("do zero", (0 : Int64)), ("negativas", -150), ("menor", Int64.minValue), ("maior", Int64.maxValue - 299)] do
+          let x (i : Nat) : Int64 := base + Int64.ofNat (if i < m then m - 1 - i else mistura i m 9)
+          um .int64 s!"{rot} m={m}" n (fun i => some (x i)) serve
+          um .int64 s!"{rot} m={m} com nulos" n (fun i => if nulo i then none else some (x i)) serve
+          um .timestamp s!"{rot} m={m}" n (fun i => some ⟨x i⟩) serve
+        if serve then
+          um .int32 s!"m={m}" n (fun i => if nulo i then none else some (Int32.ofNat (mistura i m 9) - 7)) serve
+    if 400 ≤ n then
+      um .bool "com nulos" n (fun i => if nulo i then none else some (mistura i 2 4 == 0)) true
+      um .int64 "tudo nulo" n (fun _ => none) true
+      um .int64 "faixa enorme" n (fun i => some (if i == 3 then Int64.maxValue else Int64.minValue)) false
+      um .int64 "dois distantes" n (fun i => some (Int64.ofNat (mistura i 2 4 * n))) false
+
+/-- Quantis por blocos de linhas e pelo caminho de muitas partições, contra a definição. As conferências têm de passar. -/
+def testaQuantisPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size ∧ n < 2 ^ 31 then
+    -- um grupo com quase todas as linhas, e os outros pequenos
+    let g (i : Nat) : Nat := if mistura i 4 1 == 0 then mistura i m 8 else 0
+    let k : Column .int64 n := Column.ofFnDense n (fun i => Int64.ofNat (g i.val)) h.1
+    let d : Column .float64 n := Column.ofFn n (fun i => if nulos && (mistura i.val 4 5 == 0 || g i.val == 2) then none else some (valor .float64 (mistura i.val 60 3))) h.1
+    match partsOfCol k h.1 4 with
+    | none => confere p "partes dos quantis" false
+    | some ⟨q, _⟩ =>
+      let mut vs : Array (Array Float) := Array.replicate q.ng #[]
+      for i in List.finRange n do
+        if let some x := d.get i then vs := vs.modify (q.g i) (·.push x)
+      for (qt, mt) in [(0.5, QuantileMethod.linear), (0.9, .nearest), (0, .lower), (1, .higher), (0.37, .midpoint)] do
+        let ref := vs.map fun ys => Quant.quantL qt mt ys.toList
+        for T in [1, 3, 16, 40] do
+          confere p s!"quantil em partes n={n} m={m} nulos={nulos} {qt} {repr mt} T={T}" <| match q.quantCol qt mt d h.1 h.2 T with
+            | none => false
+            | some r => (List.finRange q.ng).all fun x => (r.1.get x).map Float.toBits == ref[x.val]!.map Float.toBits
+
 /-- `first`, `last` e `nUnique` de valores de qualquer tipo, por uma e por duas chaves, contra a definição. -/
 def testaPorGrupo (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -1538,6 +1592,10 @@ def testes : IO UInt32 := do
     testaQuantisGrandes p n m true
     testaQuantisGrandes p n m false
   testaQuantisGrandes p 70000 1000 true
+  testaDireta p
+  for (n, m) in [(1, 3), (50, 7), (3000, 5), (3000, 900), (70000, 3), (70000, 265), (70000, 20000)] do
+    testaQuantisPartes p n m true
+    testaQuantisPartes p n m false
   testaSemiTexto p
   testaAbsClip p
   testaNaN p

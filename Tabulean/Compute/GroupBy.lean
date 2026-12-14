@@ -225,7 +225,11 @@ decreasing_by
     (h32 : n < 2 ^ 32) : GroupIdx n :=
   let nU := USize.ofNat n
   have hn : nU.toNat = n := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le h32 USize.le_size)
-  let (mn, mx) := keyRange key valid 0 nU (Nat.le_of_eq hn) 0xFFFFFFFFFFFFFFFF 0
+  let (mn, mx) := if T ≤ 1 || n < 2 * blockSize then keyRange key valid 0 nU (Nat.le_of_eq hn) 0xFFFFFFFFFFFFFFFF 0 else
+    parCombine T (fun b =>
+        let hi := USize.ofNat (cut n T (b.val + 1))
+        if hhi : hi.toNat ≤ n then keyRange key valid (USize.ofNat (cut n T b.val)) hi hhi 0xFFFFFFFFFFFFFFFF 0 else (0xFFFFFFFFFFFFFFFF, 0))
+      (fun a r => (if r.1 < a.1 then r.1 else a.1, if r.2 > a.2 then r.2 else a.2)) (0xFFFFFFFFFFFFFFFF, 0) T
   let direct := mn ≤ mx && mx - mn < 1048576
   let (keys, first, ngU, gids) :=
     if T ≤ 1 || n < 2 * blockSize then
@@ -245,7 +249,7 @@ decreasing_by
         Task.spawn fun _ =>
           let len := cuts[t + 1]! - cuts[t]!
           remap (locs[t]!).gids (maps[t]!) 0 len 0 (zeros32 len.toNat)
-      let gids := parts.foldl (fun acc tk => acc ++ tk.get) ByteArray.empty
+      let gids := parts.foldl (fun acc tk => acc ++ tk.get) (ByteArray.emptyWithCapacity (n * 4))
       (keys, first, ng, gids)
   let _ := keys
   if hs : ngU.toNat * 8 < USize.size ∧ ngU.toNat ≤ n then

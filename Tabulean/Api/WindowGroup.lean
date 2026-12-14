@@ -21,14 +21,14 @@ variable {n : Nat}
 /-- Uma coluna com um valor por partição, copiada para as linhas. Texto é copiado em bytes. -/
 def spread (p : Parts n) {u : DType} (vs : Column u p.ng) (h : n * 8 < USize.size) (T : Nat) : Column u n :=
   if u = .utf8 then vs.takeIx (Array.ofFn fun i : Fin n => (⟨p.g i, p.lt i⟩ : Fin p.ng)) Array.size_ofFn h T
-  else vs.gather (fun i => ⟨p.g i, p.lt i⟩) h
+  else vs.gatherT (fun i => ⟨p.g i, p.lt i⟩) h T
 
 theorem get_spread (p : Parts n) {u : DType} (vs : Column u p.ng) (h : n * 8 < USize.size) (T : Nat) (i : Fin n) :
     (p.spread vs h T).get i = vs.get ⟨p.g i, p.lt i⟩ := by
   unfold spread
   split
   · rw [Column.get_takeIx, Array.getElem_ofFn]
-  · rw [Column.get_gather]
+  · rw [Column.get_gatherT]
 
 theorem rowsOf_g (p : Parts n) (i : Fin n) : p.rowsOf (p.g i) = p.rows i := rfl
 

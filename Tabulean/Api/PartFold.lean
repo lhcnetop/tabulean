@@ -1,4 +1,5 @@
 import Tabulean.Api.Partition
+import Tabulean.Compute.Cells
 
 /-! # Dobra por partição, em paralelo e na ordem das linhas
 
@@ -6,7 +7,9 @@ import Tabulean.Api.Partition
 acumular em ponto flutuante quando a definição é uma soma em sequência (`mean` de inteiros, `std`):
 dividir as linhas em blocos mudaria o arredondamento. O trabalho se divide pelas partições: com `2^k`
 tarefas, cada uma lê o número de todas as linhas e acumula só as das partições que são suas, as de
-resto `t` por `2^k`. -/
+resto `t` por `2^k`.
+
+`Parts.sumVals` é para somas de inteiros, que não dependem da ordem: cada tarefa lê um bloco de linhas (`Cells.fold`). -/
 
 namespace Tabulean
 namespace Parts
@@ -209,6 +212,47 @@ theorem get_foldVals_count (p : Parts n) (d : Column .float64 n) (h : n * 8 < US
   have e := p.foldVals_eq d (fun a _ _ => a + 1) h T (fun a => a) (fun a _ => a + 1) x (fun _ _ _ _ => rfl)
   rw [show (p.foldVals d (fun a _ _ => a + 1) h T).get x = _ from e, show (0 : UInt64) = UInt64.ofNat 0 from rfl, foldl_count64, Nat.zero_add]
   exact UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
+
+/-! ## Somas de inteiros -/
+
+omit [Word α] in
+/-- Soma de `f` dos valores não nulos de `d`, por partição. Por blocos de linhas, se as tabelas das tarefas couberem no número de linhas. -/
+@[inline] def sumVals (p : Parts n) (d : Column .float64 n) (f : UInt64 → Fin n → UInt64) (h : n * 8 < USize.size) (T : Nat) : Buf UInt64 p.ng :=
+  if T * p.ng ≤ n then
+    match d.valid with
+    | none => Cells.fold (fun i => (p.gid.get i).toUSize) (fun i => by rw [UInt32.toNat_toUSize]; exact p.lt i) (· + ·) 0
+        (fun i => f (Buf.get d.data i) i) p.small (by omega) T
+    | some b => Cells.fold (fun i => (p.gid.get i).toUSize) (fun i => by rw [UInt32.toNat_toUSize]; exact p.lt i) (· + ·) 0
+        (fun i => if b.get i then f (Buf.get d.data i) i else 0) p.small (by omega) T
+  else p.foldVals d (fun a w i => a + f w i) h T
+
+omit [Word α] in
+/-- **É a dobra das linhas em sequência.** -/
+theorem get_sumVals (p : Parts n) (d : Column .float64 n) (f : UInt64 → Fin n → UInt64) (h : n * 8 < USize.size) (T : Nat) (x : Fin p.ng) :
+    (p.sumVals d f h T).get x = (p.foldVals d (fun a w i => a + f w i) h T).get x := by
+  have hr : ∀ c : Nat, ((List.finRange n).filter fun i => (p.gid.get i).toUSize.toNat == c) = p.rowsOf c := by
+    intro c; unfold rowsOf g; simp only [UInt32.toNat_toUSize]
+  unfold sumVals
+  split
+  · unfold foldVals
+    cases d.valid with
+    | none =>
+      simp only
+      rw [Cells.get_fold _ _ _ _ _ _ _ _ UInt64.add_assoc UInt64.zero_add UInt64.add_zero, p.get_foldP, hr]
+    | some b =>
+      simp only
+      rw [Cells.get_fold _ _ _ _ _ _ _ _ UInt64.add_assoc UInt64.zero_add UInt64.add_zero, p.get_foldP, hr]
+      congr 1; funext a i
+      split
+      · rfl
+      · exact UInt64.add_zero a
+  · rfl
+
+omit [Word α] in
+/-- Quantos valores não nulos há em cada partição. -/
+theorem get_sumVals_count (p : Parts n) (d : Column .float64 n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
+    ((p.sumVals d (fun _ _ => 1) h T).get x).toNat = ((p.rowsOf x.val).filterMap d.get).length := by
+  rw [get_sumVals]; exact p.get_foldVals_count d h hn T x
 
 end Parts
 end Tabulean
