@@ -1,4 +1,5 @@
 import Tabulean.Api.Window
+import Tabulean.Compute.ScanPar
 
 /-! # Mais janelas: `diff`, `pct_change`, `cum_max`, `cum_min`, `cum_count`, `forward_fill`, `backward_fill`
 
@@ -223,6 +224,17 @@ def rev {t u : DType} {g : List (Option t.Val) → List (Option u.Val)} (hg : �
     rw [Column.get_revd, K.ok _ _ _ _ _ ho i.rev]
     rw [hv, p.length_before_rev, List.getElem?_reverse (by rw [hg]; simpa using hb), hg]
     simp
+  one {n} c h T := (K.one (fun _ => (c ()).revd h (tasks n T)) h T).map (·.revd h (tasks n T))
+  oneOk {n} c h T out e i := by
+    obtain ⟨o, ho, rfl⟩ := Option.map_eq_some_iff.mp e
+    have hv : ((List.finRange n).map fun r => (((c ()).revd h (tasks n T)).get r, r.val)).map (·.1) =
+        (((List.finRange n).map fun r => ((c ()).get r, r.val)).map (·.1)).reverse := by
+      rw [List.map_map, List.map_map, ← List.map_reverse, List.finRange_reverse, List.map_map]
+      congr 1; funext r
+      simp [Column.get_revd]
+    rw [Column.get_revd, K.oneOk _ _ _ _ ho i.rev, hv, List.getElem?_reverse (by rw [hg]; simp), hg]
+    simp only [List.length_reverse, List.length_map, List.length_finRange, Fin.val_rev]
+    congr 2; omega
 
 /-! ## `diff` -/
 
@@ -262,16 +274,20 @@ theorem foldl_dec {A S ι : Type} (dec : A → S) (f : A → ι → A) (g : S �
   | nil => rfl
   | cons x l ih => rw [List.foldl_cons, List.foldl_cons, ih, h]
 
-/-- O estado `s` é a linha `s - 1` (`0`: nenhuma ainda). -/
-@[inline] def pickStep {t : DType} {n : Nat} (c : Column t n) (better : t.Val → t.Val → Bool) (s : UInt32) (i : Fin n) : UInt32 :=
+/-- O estado `s` é a linha `s - 1` (`0`: nenhuma ainda). `cmp k i`: a linha `i` toma o lugar da linha `k`? -/
+@[inline] def pickStepC {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (s : UInt32) (i : Fin n) : UInt32 :=
   if c.validAt i then
     let k := s.toNat - 1
     if h : s ≠ 0 ∧ k < n then
       if c.validAt ⟨k, h.2⟩ then
-        if better (t.load c.data ⟨k, h.2⟩) (t.load c.data i) then UInt32.ofNat (i.val + 1) else s
+        if cmp ⟨k, h.2⟩ i then UInt32.ofNat (i.val + 1) else s
       else UInt32.ofNat (i.val + 1)
     else UInt32.ofNat (i.val + 1)
   else s
+
+/-- `pickStepC` que compara os valores. -/
+@[inline] def pickStep {t : DType} {n : Nat} (c : Column t n) (better : t.Val → t.Val → Bool) (s : UInt32) (i : Fin n) : UInt32 :=
+  pickStepC c (fun k i => better (t.load c.data k) (t.load c.data i)) s i
 
 /-- O valor do estado. -/
 def pickDec {t : DType} {n : Nat} (c : Column t n) (s : UInt32) : Option t.Val :=
@@ -285,7 +301,7 @@ theorem pickDec_step {t : DType} {n : Nat} (hn : n < 2 ^ 32) (c : Column t n) (b
     have : UInt32.ofNat (i.val + 1) ≠ 0 := fun h => by rw [h] at hi; cases hi
     simp only [hi, Nat.add_sub_cancel]
     rw [dite_eq_left ⟨this, i.isLt⟩]
-  unfold pickStep
+  unfold pickStep pickStepC
   rw [Column.get_eq_validAt (i := i)] at new ⊢
   cases hv : c.validAt i
   · simp only [Bool.false_eq_true, ite_false]; cases pickDec c s <;> rfl
@@ -303,11 +319,37 @@ theorem pickDec_step {t : DType} {n : Nat} (hn : n < 2 ^ 32) (c : Column t n) (b
         · exact ds
     · rw [dite_eq_right h, new, show pickDec c s = none from dite_eq_right h]; rfl
 
+theorem pickDec_stepC {t : DType} {n : Nat} (hn : n < 2 ^ 32) (c : Column t n) (better : t.Val → t.Val → Bool) (cmp : Fin n → Fin n → Bool)
+    (hc : ∀ k i, cmp k i = better (t.load c.data k) (t.load c.data i)) (s : UInt32) (i : Fin n) :
+    pickDec c (pickStepC c cmp s i) = pick better (pickDec c s) (c.get i) := by
+  obtain rfl : cmp = fun k i => better (t.load c.data k) (t.load c.data i) := funext fun k => funext fun i => hc k i
+  exact pickDec_step hn c better s i
+
+/-- As linhas escolhidas `src`, copiadas. -/
+@[inline] def pickTake {t : DType} (keep : Bool) {n : Nat} (c : Column t n) (src : Buf UInt32 n) (h : n * 8 < USize.size) (T : Nat) : Column t n :=
+  takeBy c (fun i => let s := src.get i; if s == 0 || (keep && !c.validAt i) then n else s.toNat - 1) h T
+
+theorem get_pickTake {t : DType} (keep : Bool) {n : Nat} (c : Column t n) (src : Buf UInt32 n) (h) (T : Nat) (i : Fin n) :
+    (pickTake keep c src h T).get i = if keep && (c.get i).isNone then none else pickDec c (src.get i) := by
+  unfold pickTake
+  rw [get_takeBy]
+  generalize src.get i = s
+  have hnull : (c.get i).isNone = !c.validAt i := by rw [Column.get_eq_validAt]; cases c.validAt i <;> rfl
+  rw [hnull]
+  cases hk : (keep && !c.validAt i)
+  · simp only [Bool.or_false, Bool.false_eq_true, ite_false]
+    unfold pickDec
+    by_cases h0 : s = 0
+    · subst h0; simp
+    · have : (s == 0) = false := by simpa using h0
+      simp only [this, Bool.false_eq_true, ite_false, ne_eq, h0, not_false_eq_true, true_and]
+  · simp
+
 @[inline] def pickRun {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size)
     (T : Nat) : Option (Column t n) :=
   if n < 2 ^ 32 then
     let src := (p.scan (pickStep c better) 0 (by decide : 4 ≤ 8) h).2
-    some (takeBy c (fun i => let s := src.get i; if s == 0 || (keep && !c.validAt i) then n else s.toNat - 1) h (tasks n T))
+    some (pickTake keep c src h (tasks n T))
   else none
 
 theorem pickRun_ok {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size)
@@ -320,27 +362,164 @@ theorem pickRun_ok {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool)
   cases e
   unfold pickList
   rw [scan_at, ← show pickDec c 0 = none from dite_eq_right (by simp), ← foldl_dec (pickDec c) _ _ (pickDec_step hn c better), ← p.get_scan _ _ (by decide : 4 ≤ 8) h,
-    get_takeBy]
-  have key : ∀ s : UInt32, (if hv : (if s == 0 || (keep && !c.validAt i) then n else s.toNat - 1) < n then c.get ⟨_, hv⟩ else none) =
-      if keep && (c.get i).isNone then none else pickDec c s := by
-    intro s
-    have hnull : (c.get i).isNone = !c.validAt i := by rw [Column.get_eq_validAt]; cases c.validAt i <;> rfl
-    rw [hnull]
-    cases hk : (keep && !c.validAt i)
-    · simp only [Bool.or_false, Bool.false_eq_true, ite_false]
-      unfold pickDec
-      by_cases h0 : s = 0
-      · subst h0; simp
-      · have : (s == 0) = false := by simpa using h0
-        simp only [this, Bool.false_eq_true, ite_false, ne_eq, h0, not_false_eq_true, true_and]
-    · simp
-  rw [← show pickDec c 0 = none from dite_eq_right (by simp)] at key
-  exact key _
+    get_pickTake, show pickDec c 0 = none from dite_eq_right (by simp)]
 
-/-- `cum_max`, `cum_min` e `forward_fill`. -/
-@[inline] def pickK {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) : WinKern (t := t) (u := t) (fun vs => pickList better keep (vs.map (·.1))) where
+/-! ### Sem partições: em paralelo, e direto para a saída -/
+
+/-- A última linha com valor antes de `k`, a partir de `lo`, mais um. -/
+def ultimo {n : Nat} (valid : Fin n → Bool) (lo : Nat) : (k : Nat) → k ≤ n → UInt32
+  | 0, _ => 0
+  | k + 1, h => if k < lo then 0 else if valid ⟨k, h⟩ then UInt32.ofNat (k + 1) else ultimo valid lo k (by omega)
+
+/-- O estado depois da linha `r - 1`, se `r` não é zero. -/
+@[inline] def pickJunta {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (s r : UInt32) : UInt32 :=
+  if h : r ≠ 0 ∧ r.toNat - 1 < n then pickStepC c cmp s ⟨r.toNat - 1, h.2⟩ else s
+
+/-- O resumo de um bloco: com `fim`, a última linha com valor; sem, a passada que começa vazia. Só serve de palpite (`Buf.scanT`). -/
+@[inline] def pickResumo {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (b : Fin (nBlocks n)) : UInt32 :=
+  if fim then ultimo c.validAt (b.val * blockSize) (min n ((b.val + 1) * blockSize)) (Nat.min_le_left ..)
+  else foldR (pickStepC c cmp) (b.val * blockSize) ((b.val + 1) * blockSize) 0
+
+/-- A palavra da linha escolhida. Sem escolhida, uma palavra qualquer. -/
+@[inline] def pickWord {α : Type} [Word α] {n : Nat} (b : Buf α n) (s : UInt32) (i : Fin n) : α :=
+  if h : s.toNat - 1 < n then b.get ⟨s.toNat - 1, h⟩ else b.get i
+
+/-- As palavras escolhidas, escritas na própria passada. -/
+@[inline] def pickBuf {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h : n * 8 < USize.size) (T : Nat)
+    {α : Type} [Word α] [Cat.WordAppend α] (hw : Word.width α ≤ 8) (b : Buf α n) : Buf α n :=
+  Buf.scanT (pickStepC c cmp) (pickWord b) 0 (pickResumo c cmp fim) (pickJunta c cmp) (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ hw) h) T
+
+/-- `pickBuf` para os tipos que são palavras; `none` para os outros. -/
+@[inline] def pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h : n * 8 < USize.size) (T : Nat) :
+    Option (t.Store n) :=
+  match t, c with
+  | .int32, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
+  | .int64, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
+  | .float64, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
+  | .float32, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
+  | .timestamp, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
+  | _, _ => none
+
+theorem load_pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h) (T : Nat) (d : t.Store n)
+    (e : pickData c cmp fim h T = some d) (i : Fin n) (hk : (foldR (pickStepC c cmp) 0 (i.val + 1) 0).toNat - 1 < n) :
+    t.load d i = t.load c.data ⟨_, hk⟩ := by
+  have key : ∀ {α : Type} [Word α] [Cat.WordAppend α] (b : Buf α n) (hw : n * Word.width α < USize.size),
+      (Buf.scanT (pickStepC c cmp) (pickWord b) 0 (pickResumo c cmp fim) (pickJunta c cmp) hw T).get i = b.get ⟨_, hk⟩ := by
+    intro α _ _ b hw
+    rw [Buf.get_scanT]; exact dite_eq_left hk
+  unfold pickData at e
+  cases t <;> simp only [Option.some.injEq, reduceCtorEq] at e <;> subst e
+  · exact congrArg UInt32.toInt32 (key (α := UInt32) c.data _)
+  · exact congrArg UInt64.toInt64 (key (α := UInt64) c.data _)
+  · exact congrArg Float.ofBits (key (α := UInt64) c.data _)
+  · exact congrArg Float32.ofBits (key (α := UInt32) c.data _)
+  · exact congrArg (fun w => (⟨UInt64.toInt64 w⟩ : Timestamp)) (key (α := UInt64) c.data _)
+
+/-- A primeira linha tem valor? -/
+@[inline] def comeca {t : DType} {n : Nat} (c : Column t n) : Bool := if h0 : 0 < n then c.validAt ⟨0, h0⟩ else false
+
+/-- A janela sobre a tabela inteira. Se cada linha com resultado tem de onde tirar o valor, uma passada só; senão, as linhas e depois a cópia. -/
+@[inline] def pickOne {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (keep fim : Bool) (h : n * 8 < USize.size)
+    (T : Nat) : Option (Column t n) :=
+  if n < 2 ^ 32 then
+    let T := tasks n T
+    match if keep || comeca c then pickData c cmp fim h T else none with
+    | some d => some ⟨d, if keep then c.valid else none⟩
+    | none => some (pickTake keep c (Buf.scanT (pickStepC c cmp) (fun s _ => s) 0 (pickResumo c cmp fim) (pickJunta c cmp) (by show _ * 4 < _; omega) T) h T)
+  else none
+
+theorem foldR_take {β : Type} {n : Nat} (f : β → Fin n → β) (m : Nat) (hm : m ≤ n) (a : β) : foldR f 0 m a = ((List.finRange n).take m).foldl f a := by
+  induction m with
+  | zero => rw [foldR_stop _ _ _ _ (by omega)]; simp
+  | succ m ih =>
+    rw [foldR_split f 0 m (m + 1) a (Nat.zero_le _) (by omega), ih (by omega), foldR_step f m _ _ (by omega) (by omega), foldR_stop _ _ _ _ (by omega),
+      List.take_add_one, List.foldl_append, List.getElem?_eq_getElem (by rw [List.length_finRange]; omega)]
+    simp
+
+theorem pickOne_ok {t : DType} {n : Nat} (c : Column t n) (better : t.Val → t.Val → Bool) (cmp : Fin n → Fin n → Bool)
+    (hc : ∀ k i, cmp k i = better (t.load c.data k) (t.load c.data i)) (keep fim : Bool) (h : n * 8 < USize.size)
+    (T : Nat) (out : Column t n) (e : pickOne c cmp keep fim h T = some out) (i : Fin n) :
+    out.get i = ((pickList better keep (((List.finRange n).map fun r => (c.get r, r.val)).map (·.1)))[i.val]?).join := by
+  unfold pickOne at e
+  split at e
+  case isFalse => cases e
+  rename_i hn
+  have d0 : pickDec c 0 = none := dite_eq_right (by simp)
+  have dec : ∀ m ≤ n, pickDec c (foldR (pickStepC c cmp) 0 m 0) = ((List.finRange n).take m).foldl (fun s r => pick better s (c.get r)) none := by
+    intro m hm
+    rw [foldR_take _ _ hm, foldl_dec (pickDec c) (pickStepC c cmp) (fun s r => pick better s (c.get r)) (pickDec_stepC hn c better cmp hc), d0]
+  have rhs : ((pickList better keep (((List.finRange n).map fun r => (c.get r, r.val)).map (·.1)))[i.val]?).join =
+      if keep && (c.get i).isNone then none else pickDec c (foldR (pickStepC c cmp) 0 (i.val + 1) 0) := by
+    unfold pickList
+    rw [getElem?_scanList, List.map_map, List.getElem?_map, List.getElem?_eq_getElem (by simp), ← List.map_take, List.foldl_map, dec _ i.isLt]
+    simp
+  rw [rhs]
+  simp only at e
+  split at e
+  · rename_i d hd
+    split at hd
+    case isFalse => cases hd
+    rename_i hk
+    cases e
+    -- onde há resultado, o estado é uma linha
+    have done : ∀ s, (foldR (pickStepC c cmp) 0 (i.val + 1) 0) = s → (pickDec c s).isSome = true → some (t.load d i) = pickDec c s := by
+      intro s hs hsome
+      have e1 : s ≠ 0 ∧ s.toNat - 1 < n := by
+        by_cases h1 : s ≠ 0 ∧ s.toNat - 1 < n
+        · exact h1
+        · rw [show pickDec c s = none from dite_eq_right h1] at hsome; cases hsome
+      have e2 : pickDec c s = c.get ⟨s.toNat - 1, e1.2⟩ := dite_eq_left e1
+      rw [load_pickData c cmp fim h _ d hd i (by rw [hs]; exact e1.2)]
+      subst hs
+      rw [e2] at hsome ⊢
+      rw [Column.get_eq_validAt] at hsome ⊢
+      split at hsome
+      · rename_i hv; rw [ite_eq_left hv]
+      · cases hsome
+    have hlast : pickDec c (foldR (pickStepC c cmp) 0 (i.val + 1) 0) = pick better (pickDec c (foldR (pickStepC c cmp) 0 i.val 0)) (c.get i) := by
+      rw [foldR_split _ 0 i.val (i.val + 1) 0 (Nat.zero_le _) (by omega), foldR_step _ i.val _ _ (by omega) i.isLt, foldR_stop _ _ _ _ (by omega), pickDec_stepC hn c better cmp hc]
+    have psome : ∀ (a : Option t.Val) x, (pick better a x).isSome = (a.isSome || x.isSome) := by
+      intro a x; cases a <;> cases x <;> simp only [pick] <;> first | rfl | (split <;> rfl)
+    cases keep with
+    | true =>
+      simp only [Bool.true_and, ite_true]
+      rw [Column.get_eq_validAt]
+      have hv : (Column.mk d c.valid).validAt i = c.validAt i := rfl
+      rw [hv]
+      cases hc : c.validAt i with
+      | false => rw [Column.get_eq_validAt, hc]; rfl
+      | true =>
+        have hg : (c.get i).isSome = true := by rw [Column.get_eq_validAt, hc]; rfl
+        rw [ite_eq_left rfl, ite_eq_right (by cases hx : c.get i <;> simp_all)]
+        exact done _ rfl (by rw [hlast, psome, hg, Bool.or_true])
+    | false =>
+      simp only [Bool.false_and, Bool.false_eq_true, ite_false]
+      simp only [Bool.false_or, comeca] at hk
+      split at hk
+      case isFalse => cases hk
+      rename_i h0
+      have hall : ∀ m, m < n → (pickDec c (foldR (pickStepC c cmp) 0 (m + 1) 0)).isSome = true := by
+        intro m
+        induction m with
+        | zero =>
+          intro _
+          rw [foldR_step _ 0 _ _ (by omega) h0, foldR_stop _ _ _ _ (by omega), pickDec_stepC hn c better cmp hc, psome, Column.get_eq_validAt, hk]; simp
+        | succ m ih =>
+          intro hm
+          rw [foldR_split _ 0 (m + 1) (m + 2) 0 (Nat.zero_le _) (by omega), foldR_step _ (m + 1) _ _ (by omega) hm, foldR_stop _ _ _ _ (by omega),
+            pickDec_stepC hn c better cmp hc, psome, ih (by omega)]; rfl
+      exact done _ rfl (hall _ i.isLt)
+  · cases e
+    rw [get_pickTake, Buf.get_scanT]
+
+/-- `cum_max`, `cum_min` e `forward_fill`. `cmp` compara duas linhas como `better` compara os valores delas, e só é usado sem partições. -/
+@[inline] def pickK {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) (fim : Bool := false)
+    (cmp : {n : Nat} → Column t n → Fin n → Fin n → Bool := fun c k i => better (t.load c.data k) (t.load c.data i))
+    (hc : ∀ {n : Nat} (c : Column t n) (k i : Fin n), cmp c k i = better (t.load c.data k) (t.load c.data i) := by intros; rfl) : WinKern (t := t) (u := t) (fun vs => pickList better keep (vs.map (·.1))) where
   run c p h T := pickRun better keep (c ()) p h T
   ok c p h T out e i := pickRun_ok better keep (c ()) p h T out e i
+  one c h T := let c := c (); pickOne c (cmp c) keep fim h T
+  oneOk c h T out e i := pickOne_ok (c ()) better (cmp (c ())) (hc (c ())) keep fim h T out e i
 
 /-- `cum_count`. -/
 def countK {t : DType} : WinKern (t := t) (u := .int64) (fun vs => countList (vs.map (·.1))) where
@@ -437,8 +616,16 @@ class CumPickT (t : DType) [OrdT t] where
 instance : CumPickT .bool := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .int32 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .int64 := ⟨.pickK _ _, .pickK _ _⟩
-instance : CumPickT .float64 := ⟨.pickK _ _, .pickK _ _⟩
-instance : CumPickT .float32 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .float64 where
+  maxK := .pickK _ _ (cmp := fun c k i => decide (Float64Key.okey 0 (Buf.get c.data k) ≤ Float64Key.okey 0 (Buf.get c.data i)))
+    (hc := fun _ _ _ => Float64Key.okey_max _ _)
+  minK := .pickK _ _ (cmp := fun c k i => decide (Float64Key.okey 0xFFFFFFFFFFFFFFFF (Buf.get c.data i) ≤ Float64Key.okey 0xFFFFFFFFFFFFFFFF (Buf.get c.data k)))
+    (hc := fun _ _ _ => Float64Key.okey_min _ _)
+instance : CumPickT .float32 where
+  maxK := .pickK _ _ (cmp := fun c k i => decide (Float32Key.okey 0 (Buf.get c.data k) ≤ Float32Key.okey 0 (Buf.get c.data i)))
+    (hc := fun _ _ _ => Float32Key.okey_max _ _)
+  minK := .pickK _ _ (cmp := fun c k i => decide (Float32Key.okey 0xFFFFFFFF (Buf.get c.data i) ≤ Float32Key.okey 0xFFFFFFFF (Buf.get c.data k)))
+    (hc := fun _ _ _ => Float32Key.okey_min _ _)
 instance : CumPickT .utf8 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .timestamp := ⟨.pickK _ _, .pickK _ _⟩
 
@@ -475,10 +662,10 @@ def cumCount (e : Expr σ t) (reverse : Bool := false) : WinExpr σ .int64 :=
   e.scanWin "cum_count" countList (fun _ => length_scanList ..) .countK reverse
 /-- `.forward_fill()`: cada nulo recebe o último valor não nulo antes dele. -/
 def forwardFill (e : Expr σ t) : WinExpr σ t :=
-  e.scanWin "forward_fill" (pickList (fun _ _ => true) false) (fun _ => length_scanList ..) (.pickK _ _) false
+  e.scanWin "forward_fill" (pickList (fun _ _ => true) false) (fun _ => length_scanList ..) (.pickK _ _ true) false
 /-- `.backward_fill()`: cada nulo recebe o próximo valor não nulo. -/
 def backwardFill (e : Expr σ t) : WinExpr σ t :=
-  e.scanWin "backward_fill" (pickList (fun _ _ => true) false) (fun _ => length_scanList ..) (.pickK _ _) true
+  e.scanWin "backward_fill" (pickList (fun _ _ => true) false) (fun _ => length_scanList ..) (.pickK _ _ true) true
 
 end Expr
 end Tabulean
