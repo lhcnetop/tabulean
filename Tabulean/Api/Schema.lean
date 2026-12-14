@@ -23,6 +23,10 @@ class Upsert1 (σ : Schema) (nm : String) (t : DType) (ρ : outParam Schema) whe
   back : {u : DType} → Idx ρ u → Option (Idx σ u)
   back_spec : ∀ {u : DType} (ix : Idx ρ u) (jx : Idx σ u), back ix = some jx →
     ∀ (r : Row σ) (v : Option t.Val), (row r v).getIdx ix = r.getIdx jx
+  /-- De onde vem cada coluna de `ρ`: de `σ`, ou é a nova. -/
+  src : {u : DType} → Idx ρ u → Idx σ u ⊕ Idx [(nm, t)] u
+  src_spec : ∀ {u : DType} (ix : Idx ρ u) (r : Row σ) (v : Option t.Val), (row r v).getIdx ix =
+    match src ix with | .inl jx => r.getIdx jx | .inr kx => Row.getIdx (σ := [(nm, t)]) (v, ()) kx
 
 instance (priority := high) Upsert1.replace {nm : String} {t u : DType} {σ : Schema} :
     Upsert1 ((nm, u) :: σ) nm t ((nm, t) :: σ) where
@@ -34,6 +38,8 @@ instance (priority := high) Upsert1.replace {nm : String} {t u : DType} {σ : Sc
     cases ix with
     | here => cases h
     | there ix => cases h; rfl
+  src := fun | .here => .inr .here | .there ix => .inl (.there ix)
+  src_spec ix r v := by cases ix <;> rfl
 
 instance Upsert1.skip {nm k : String} {t u : DType} {σ ρ : Schema} [U : Upsert1 σ nm t ρ] :
     Upsert1 ((k, u) :: σ) nm t ((k, u) :: ρ) where
@@ -48,6 +54,13 @@ instance Upsert1.skip {nm k : String} {t u : DType} {σ ρ : Schema} [U : Upsert
       simp only [Option.map_eq_some_iff] at h
       obtain ⟨jx', hj, rfl⟩ := h
       exact U.back_spec ix jx' hj r.2 v
+  src := fun | .here => .inl .here | .there ix => (U.src ix).map .there id
+  src_spec ix r v := by
+    cases ix with
+    | here => rfl
+    | there ix =>
+      refine (U.src_spec ix r.2 v).trans ?_
+      cases h : U.src ix <;> simp only [h, Sum.map] <;> rfl
 
 instance Upsert1.nil {nm : String} {t : DType} : Upsert1 [] nm t [(nm, t)] where
   cols := fun | .nil, c => .cons nm c .nil
@@ -55,6 +68,8 @@ instance Upsert1.nil {nm : String} {t : DType} : Upsert1 [] nm t [(nm, t)] where
   row_cols cs c i := by cases cs; rfl
   back := fun _ => none
   back_spec _ _ h := by cases h
+  src := .inr
+  src_spec _ _ _ := rfl
 
 /-! ## `Upsert σ τ ρ`: `with_columns` (todas as colunas de `τ`, em ordem) -/
 
@@ -65,6 +80,10 @@ class Upsert (σ τ : Schema) (ρ : outParam Schema) where
   back : {u : DType} → Idx ρ u → Option (Idx σ u)
   back_spec : ∀ {u : DType} (ix : Idx ρ u) (jx : Idx σ u), back ix = some jx →
     ∀ (r : Row σ) (s : Row τ), (row r s).getIdx ix = r.getIdx jx
+  /-- De onde vem cada coluna de `ρ`: de `σ` ou de `τ`. -/
+  src : {u : DType} → Idx ρ u → Idx σ u ⊕ Idx τ u
+  src_spec : ∀ {u : DType} (ix : Idx ρ u) (r : Row σ) (s : Row τ), (row r s).getIdx ix =
+    match src ix with | .inl jx => r.getIdx jx | .inr kx => s.getIdx kx
 
 instance Upsert.nil {σ : Schema} : Upsert σ [] σ where
   cols cs _ := cs
@@ -72,6 +91,8 @@ instance Upsert.nil {σ : Schema} : Upsert σ [] σ where
   row_cols _ _ _ := rfl
   back ix := some ix
   back_spec _ _ h _ _ := by cases h; rfl
+  src := .inl
+  src_spec _ _ _ := rfl
 
 instance Upsert.cons {σ σ₁ τ ρ : Schema} {nm : String} {t : DType} [U₁ : Upsert1 σ nm t σ₁] [U : Upsert σ₁ τ ρ] :
     Upsert σ ((nm, t) :: τ) ρ where
@@ -85,6 +106,21 @@ instance Upsert.cons {σ σ₁ τ ρ : Schema} {nm : String} {t : DType} [U₁ :
     simp only [Option.bind_eq_some_iff] at h
     obtain ⟨kx, hk, hj⟩ := h
     rw [U.back_spec ix kx hk, U₁.back_spec kx jx hj]
+  src ix := match U.src ix with
+    | .inr kx => .inr (.there kx)
+    | .inl kx => match U₁.src kx with
+      | .inl jx => .inl jx
+      | .inr .here => .inr .here
+  src_spec ix r s := by
+    refine (U.src_spec ix (U₁.row r s.1) s.2).trans ?_
+    cases U.src ix with
+    | inr kx => rfl
+    | inl kx =>
+      refine (U₁.src_spec kx r s.1).trans ?_
+      dsimp only
+      cases U₁.src kx with
+      | inl jx => rfl
+      | inr kx => cases kx with | here => rfl | there k => cases k
 
 /-! ## `Rename σ old new ρ` -/
 

@@ -1,15 +1,25 @@
 # API: o que enriquecer além do polars
 
-10/dez/2026. A decisão de seguir o modelo do polars está em [API-decisao.md](API-decisao.md). Este documento lista o que falta e o que vale acrescentar, em ordem de prioridade.
+10/dez/2026, com o estado atualizado em 13/dez/2026. A decisão de seguir o modelo do polars está em [API-decisao.md](API-decisao.md). Este documento lista o que falta e o que vale acrescentar, em ordem de prioridade.
 
 ## 1. Ligar a API aos kernels rápidos (prioridade alta)
 
-Hoje a API (`Tabulean/Api`) é a **especificação executável**. `filterE`, `select` e `withColumns` já são vetorizados. `group_by().agg()` passou a usar o kernel provado em 13/dez/2026 (`Tabulean/Api/AggFast.lean`). Mas `join` e `unique` ainda montam listas de linhas. No benchmark, os kernels de `Tabulean/Compute` (`groupAgg`, `cntSumWhere`, `topKF64`, hash join) ficam no nível do duckdb. Falta a ponte.
+A API começou como **especificação executável**. Já foram ligados a caminhos rápidos, cada um com a prova de que o resultado não muda:
+- `group_by(k).agg(...)` com qualquer número de chaves e só `len`, `count`, `null_count`, `sum`, `min`, `max` e `mean` de `float64`: kernel paralelo `groupAgg` (`toRows_agg`);
+- `agg` no frame todo: redução por blocos de cada coluna (`toRows_agg'`);
+- `join`, `semiJoin` e `antiJoin`: tabela hash (`toRows_join` e os outros);
+- `unique` e `valueCounts`: hash em paralelo (`toRows_unique`, `toRows_valueCounts`);
+- `concat` e `vstack`: cópia dos buffers em bloco (`toRows_concat`, `toRows_vstack`).
 
-**Proposta.** A API escolhe o kernel rápido quando a forma da consulta permite e cai na referência no resto:
-- **feito:** `group_by(k).agg(len, count, null_count, sum e mean de float64)` com uma chave de largura fixa vai para `groupAgg`; o resto vai para grupos por hash. Falta levar ao kernel `sum` de inteiros, `min`, `max`, várias chaves e `utf8`;
-- `filter(p).agg(sum/count/mean)` vai para `cntSumWhere`;
-- `sort(e).head(k)` vai para `topK`.
+O resto do `agg` (`std`, `nUnique`, …) agrupa por hash em série. `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em série (`get_evalCol`).
+
+**O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
+- janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes; `rank` de texto: cerca de trinta;
+- `sort` com chave `utf8`: cerca de vinte vezes, quase tudo na cópia da coluna de texto;
+- `filterE`, `withColumns` e `select`: cerca de dez vezes;
+- `join`, `rank` e `sort` com as outras chaves: de duas a sete vezes.
+
+Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 
 **Questão de semântica a decidir.** Para trocar a referência pelo kernel com `@[csimp]`, é preciso uma prova `rápido = referência`. Em `Int64` e nas contagens isso é viável. Já a soma de `Float` do kernel é feita **em blocos** (como no polars, que também não soma em ordem sequencial), enquanto a especificação da API soma sequencialmente. Há três caminhos:
 1. A especificação da API passa a usar a soma em blocos (`sumF64Spec`), que é determinística e independente do número de threads. Os teoremas de `Int64` não mudam. **Adotado em 10/dez** (`blockSumF` em `Tabulean/Api/Agg.lean`; `mem-check` confere API = `groupAgg`/`sumF64` bit a bit). `groupAgg = spec` está provado (`build_spec`) e a troca foi feita sem `@[csimp]`: `agg` escolhe o caminho e `toRows_agg` garante as mesmas linhas.
@@ -18,16 +28,18 @@ Hoje a API (`Tabulean/Api`) é a **especificação executável**. `filterE`, `se
 
 ## 2. Leitura preguiçosa com pushdown (prioridade alta)
 
+**Feito:** `Parquet.readWhere` pula row groups pelas estatísticas, com prova (`readChunksWhere_filter`). Falta ligar isso ao plano.
+
 Hoje o `Plan σ` começa de um `DataFrame` já em memória. A proposta é acrescentar uma origem `scanParquet σ path` ao plano, com reescritas provadas sobre `denote`:
 - **projeção:** ler só as colunas usadas, o que já ganha Q0 → Q0s no benchmark (3×);
-- **filtro com estatísticas:** pular row groups cujo min/max não satisfaz o filtro. O leitor já tem as estatísticas que o escritor grava; falta lê-las no footer;
+- **filtro com estatísticas:** pular row groups cujo min/max não satisfaz o filtro. O leitor já faz isso quando chamado direto;
 - **leitura em pedaços** (já feita, `readChunks`), alimentando os kernels por row group sem concatenar.
 
 A regra do otimizador fica provada contra a semântica de `scanParquet` = "ler tudo e depois filtrar".
 
 ## 3. Diferenciais que só o Lean dá (prioridade média-alta)
 
-1. **Schema lido do arquivo em tempo de compilação.** Por exemplo, `abbrev Taxi := parquet_schema% "data/taxi.parquet"`. O elaborador lê o footer e produz o `Schema`. Hoje é preciso escrever as 19 colunas à mão (ou copiar de `Parquet.schemaOf`). Custo baixo.
+1. **Schema lido do arquivo em tempo de compilação.** Por exemplo, `abbrev Taxi := parquet_schema% "data/taxi.parquet"`. O elaborador lê o footer e produz o `Schema`. **Feito** (`Tabulean/ParquetSchema.lean`).
 2. **Contratos de dados como tipos.** Por exemplo, `Contract σ := [notNull "fare", between "fare" 0 1000, unique "id", subset "zone" zones "id"]`. `check` roda uma vez e devolve `Checked df contract`, e a evidência entra nos teoremas: "o left join preserva o número de linhas" já exige `KeyUnique`. É o pandera/great_expectations do Python, mas com consequência lógica. `AllRows`/`Checked` já são a base.
 3. **Hipóteses sobre os dados, em dois sentidos:**
    - *lógicas*: uma proposição decidível sobre as linhas, checada em runtime, vira evidência. Ex.: "toda corrida com `fare > 0` tem `trip_distance ≥ 0`". Isso já é possível com `Checked.expr?`; falta um açúcar `hypothesis!` com relatório de contraexemplos (primeiras k linhas que violam);
@@ -36,19 +48,16 @@ A regra do otimizador fica provada contra a semântica de `scanParquet` = "ler t
 
 ## 4. Lacunas de paridade com o polars (prioridade média)
 
-Estas são as lacunas do mapa de nomes, agora destravadas porque `utf8` e `timestamp` já existem no leitor:
-- `.str.*`: `len_bytes`, `contains`, `starts_with`, `to_lowercase`, `slice`;
-- `.dt.*`: `year`, `month`, `day`, `hour`, `weekday`, `truncate`;
-- `is_in`, `fill_null`, `drop_nulls` em todas as colunas, `with_row_index`;
-- `concat` vertical. É a mesma operação de juntar os pedaços de `readChunks`, com o teorema `toRows (concat a b) = toRows a ++ toRows b`;
-- janelas: `over`, `cum_sum`, `shift`, `rank`;
-- `quantile`/`median`, `top_k`/`bottom_k` (o kernel já existe), `sample`;
-- joins `outer`, `cross` e `asof`; `pivot`/`unpivot`;
-- `write_parquet` exposto na API (o escritor já existe).
+**Feito:** `.str.lenChars` e `.str.contains`; `.dt.year`, `.dt.hour` e `.dt.truncate`; `dropNulls`, `withRowIndex`, `isIn` e `fillNull`; `concat`; `shift`, `cumSum` e `over`; `writeParquet`.
+
+Falta:
+- o resto de `.str.*` (`len_bytes`, `starts_with`, `ends_with`, `to_lowercase`, `slice`), de `.dt.*` (`month`, `day`, `weekday`) e `rank`: as assinaturas estão em [interfaces.md](interfaces.md);
+- `quantile`/`median`, `top_k`/`bottom_k` (o kernel existe, sem prova), `sample`;
+- joins `outer`, `cross` e `asof`; `pivot`/`unpivot`.
 
 ## Ordem sugerida
 
-1. Item 1 (com a decisão 1.1) e o item 2: a API fica no desempenho do benchmark.
-2. Itens 3.1 e 3.2: baratos e únicos.
-3. `.str`/`.dt`, `concat` e janelas.
+1. O que falta nos itens 1 e 2: a API se aproxima do desempenho dos kernels.
+2. Item 3.2.
+3. O resto de `.str` e `.dt`, e `rank`.
 4. Testes estatísticos (3.3).
