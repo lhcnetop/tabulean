@@ -16,9 +16,11 @@ O resto do `agg` (`min` e `max` de texto, `float32` e timestamp) agrupa por hash
 
 **O que falta**, do mais lento para o menos em relação ao polars (medições provisórias, 3 milhões de linhas e 16 threads):
 - janelas `first`, `last`, `std` e `nUnique` com `over`: cerca de cem vezes;
-- `sort` com chave `utf8`: cerca de vinte vezes, quase tudo na cópia da coluna de texto;
-- `filterE`, `withColumns` e `select`: cerca de dez vezes;
-- `join`, `rank` e `sort` com as outras chaves: de duas a sete vezes.
+- `str.lenChars`: cerca de quarenta vezes; filtro por igualdade de texto: de 25 a 30;
+- `dt.hour` e `group_by` com chave de texto: cerca de quinze vezes;
+- `withColumns` com uma conta e `join` com uma chave: de sete a oito vezes;
+- `rank`, `sort` (também com chave de texto), `shift` com `over` e `join` com duas chaves: de duas a seis vezes;
+- `filterE` com números, `group_by` de duas chaves, `unique`, `nUnique` e `quantile` no `agg`: cerca de três vezes.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `topK`, que ainda não tem prova.
 

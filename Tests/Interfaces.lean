@@ -654,6 +654,176 @@ def juncoesNovas : IO Bool := do
     (fe.fullJoin (fd.head 0) "a").nrows == 5 && ((fe.head 0).fullJoin fd "a").nrows == 4)) && ok
   return ok
 
+/-! ## `joinWith`: `how`, `suffix`, `nullsEqual` e `coalesce`, conferidos com o polars 2.2.0 -/
+
+def fg : DataFrame FD :=
+  { nrows := 6, small := by frame_small, cols :=
+      .cons "a" (colOf .int64 [some 2, some 1, none, some 4, some 3, some 2])
+      (.cons "b" (colOf .utf8 [some "x", some "y", some "x", some "z", none, some "x"])
+      (.cons "v" (colOf .int64 [some 7, some 8, some 9, some 11, some 12, some 13])
+      (.cons "w" (colOf .int64 [some 1, some 2, some 3, some 4, some 5, some 6]) .nil))) }
+def fh : DataFrame FQ := (fg.rename "a" "k").rename "b" "c"
+
+/-- Confere os nomes das colunas e as linhas. -/
+def confereJoin {σ : Schema} (nome : String) (df : DataFrame σ) (nomes : List String) (linhas : List (List String)) : IO Bool :=
+  check s!"joinWith {nome}" (σ.map (·.1) == nomes && rows df == linhas)
+
+-- os tipos também saem certos, e as opções por omissão são as do polars
+example : DataFrame [("b", .utf8), ("v", .int64), ("a", .int64), ("b_right", .utf8), ("v_right", .int64), ("w", .int64)] :=
+  fe.joinWith fd "a" (how := .right)
+example : fe.joinWith fd "a" = fe.joinWith fd "a" (how := .inner) (suffix := "_right") (nullsEqual := false) (coalesce := none) := rfl
+-- a chave `k` da esquerda saiu, então a coluna `k` da direita fica sem sufixo
+example : DataFrame [("v", .int64), ("a", .int64), ("k", .utf8), ("v_right", .int64), ("w", .int64)] :=
+  ((fe.drop "b").rename "a" "k").joinWith (fd.rename "b" "k") (leftRight "k" "a") (how := .right)
+
+-- nomes repetidos não compilam: sem sufixo, ou com um que leva a um nome que já existe
+#guard_msgs (drop error) in
+example := fe.joinWith fd "a" (suffix := "")
+#guard_msgs (drop error) in
+example := (fe.rename "b" "v_r").joinWith fd "a" (suffix := "_r")
+#guard_msgs (drop error) in
+example := fe.joinWith fd ["a", "c"] (how := .right)
+
+def juncoesOpcoes : IO Bool := do
+  let mut ok := true
+  let n := "null"
+  ok := (← confereJoin "fg 'a'" (fe.joinWith fg "a")
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (coalesce := true)" (fe.joinWith fg "a" (coalesce := true))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (coalesce := false)" (fe.joinWith fg "a" (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (nullsEqual := true) (coalesce := true)" (fe.joinWith fg "a" (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", "x", "9", "3"], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (nullsEqual := true) (coalesce := false)" (fe.joinWith fg "a" (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, "x", "9", "3"], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (nullsEqual := true) (coalesce := true)" (fe.joinWith fg ["a", "b"] (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", "9", "3"], ["3", n, "50", "12", "5"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (nullsEqual := true) (coalesce := false)" (fe.joinWith fg ["a", "b"] (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, "x", "9", "3"], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b']" (fe.joinWith fg ["a", "b"])
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"]]) && ok
+  ok := (← confereJoin "fh (leftRight 'a' 'k')" (fe.joinWith fh (leftRight "a" "k"))
+    ["a", "b", "v", "c", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fh (leftRight ['a', 'b'] ['k', 'c']) (nullsEqual := true) (coalesce := true)" (fe.joinWith fh (leftRight ["a", "b"] ["k", "c"]) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", "9", "3"], ["3", n, "50", "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (suffix := '_r') (coalesce := false)" (fe.joinWith fg "a" (suffix := "_r") (coalesce := false))
+    ["a", "b", "v", "a_r", "b_r", "v_r", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .left)" (fe.joinWith fg "a" (how := .left))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", n, n, n], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .left) (coalesce := true)" (fe.joinWith fg "a" (how := .left) (coalesce := true))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", n, n, n], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .left) (coalesce := false)" (fe.joinWith fg "a" (how := .left) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .left) (nullsEqual := true) (coalesce := true)" (fe.joinWith fg "a" (how := .left) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", "x", "9", "3"], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .left) (nullsEqual := true) (coalesce := false)" (fe.joinWith fg "a" (how := .left) (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, "x", "9", "3"], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .left) (nullsEqual := true) (coalesce := true)" (fe.joinWith fg ["a", "b"] (how := .left) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", "9", "3"], ["3", n, "50", "12", "5"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .left) (nullsEqual := true) (coalesce := false)" (fe.joinWith fg ["a", "b"] (how := .left) (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", n, n, n, n], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, "x", "9", "3"], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .left)" (fe.joinWith fg ["a", "b"] (how := .left))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", n, n], ["3", n, "50", n, n]]) && ok
+  ok := (← confereJoin "fh (leftRight 'a' 'k') (how := .left)" (fe.joinWith fh (leftRight "a" "k") (how := .left))
+    ["a", "b", "v", "c", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", n, n, n], ["3", n, "50", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fh (leftRight ['a', 'b'] ['k', 'c']) (how := .left) (nullsEqual := true) (coalesce := true)" (fe.joinWith fh (leftRight ["a", "b"] ["k", "c"]) (how := .left) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", "9", "3"], ["3", n, "50", "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .left) (suffix := '_r') (coalesce := false)" (fe.joinWith fg "a" (how := .left) (suffix := "_r") (coalesce := false))
+    ["a", "b", "v", "a_r", "b_r", "v_r", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .right)" (fe.joinWith fg "a" (how := .right))
+    ["b", "v", "a", "b_right", "v_right", "w"]
+    [["x", "30", "2", "x", "7", "1"], ["x", "10", "1", "y", "8", "2"], ["y", "20", "1", "y", "8", "2"], [n, n, n, "x", "9", "3"], [n, n, "4", "z", "11", "4"], [n, "50", "3", n, "12", "5"], ["x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .right) (coalesce := true)" (fe.joinWith fg "a" (how := .right) (coalesce := true))
+    ["b", "v", "a", "b_right", "v_right", "w"]
+    [["x", "30", "2", "x", "7", "1"], ["x", "10", "1", "y", "8", "2"], ["y", "20", "1", "y", "8", "2"], [n, n, n, "x", "9", "3"], [n, n, "4", "z", "11", "4"], [n, "50", "3", n, "12", "5"], ["x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .right) (coalesce := false)" (fe.joinWith fg "a" (how := .right) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["2", "x", "30", "2", "x", "7", "1"], ["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"], ["3", n, "50", "3", n, "12", "5"], ["2", "x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .right) (nullsEqual := true) (coalesce := true)" (fe.joinWith fg "a" (how := .right) (nullsEqual := true) (coalesce := true))
+    ["b", "v", "a", "b_right", "v_right", "w"]
+    [["x", "30", "2", "x", "7", "1"], ["x", "10", "1", "y", "8", "2"], ["y", "20", "1", "y", "8", "2"], ["x", "40", n, "x", "9", "3"], [n, n, "4", "z", "11", "4"], [n, "50", "3", n, "12", "5"], ["x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .right) (nullsEqual := true) (coalesce := false)" (fe.joinWith fg "a" (how := .right) (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["2", "x", "30", "2", "x", "7", "1"], ["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], [n, "x", "40", n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"], ["3", n, "50", "3", n, "12", "5"], ["2", "x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .right) (nullsEqual := true) (coalesce := true)" (fe.joinWith fg ["a", "b"] (how := .right) (nullsEqual := true) (coalesce := true))
+    ["v", "a", "b", "v_right", "w"]
+    [["30", "2", "x", "7", "1"], ["20", "1", "y", "8", "2"], ["40", n, "x", "9", "3"], [n, "4", "z", "11", "4"], ["50", "3", n, "12", "5"], ["30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .right) (nullsEqual := true) (coalesce := false)" (fe.joinWith fg ["a", "b"] (how := .right) (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["2", "x", "30", "2", "x", "7", "1"], ["1", "y", "20", "1", "y", "8", "2"], [n, "x", "40", n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"], ["3", n, "50", "3", n, "12", "5"], ["2", "x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .right)" (fe.joinWith fg ["a", "b"] (how := .right))
+    ["v", "a", "b", "v_right", "w"]
+    [["30", "2", "x", "7", "1"], ["20", "1", "y", "8", "2"], [n, n, "x", "9", "3"], [n, "4", "z", "11", "4"], [n, "3", n, "12", "5"], ["30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fh (leftRight 'a' 'k') (how := .right)" (fe.joinWith fh (leftRight "a" "k") (how := .right))
+    ["b", "v", "k", "c", "v_right", "w"]
+    [["x", "30", "2", "x", "7", "1"], ["x", "10", "1", "y", "8", "2"], ["y", "20", "1", "y", "8", "2"], [n, n, n, "x", "9", "3"], [n, n, "4", "z", "11", "4"], [n, "50", "3", n, "12", "5"], ["x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fh (leftRight ['a', 'b'] ['k', 'c']) (how := .right) (nullsEqual := true) (coalesce := true)" (fe.joinWith fh (leftRight ["a", "b"] ["k", "c"]) (how := .right) (nullsEqual := true) (coalesce := true))
+    ["v", "k", "c", "v_right", "w"]
+    [["30", "2", "x", "7", "1"], ["20", "1", "y", "8", "2"], ["40", n, "x", "9", "3"], [n, "4", "z", "11", "4"], ["50", "3", n, "12", "5"], ["30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .right) (suffix := '_r') (coalesce := false)" (fe.joinWith fg "a" (how := .right) (suffix := "_r") (coalesce := false))
+    ["a", "b", "v", "a_r", "b_r", "v_r", "w"]
+    [["2", "x", "30", "2", "x", "7", "1"], ["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"], ["3", n, "50", "3", n, "12", "5"], ["2", "x", "30", "2", "x", "13", "6"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .full)" (fe.joinWith fg "a" (how := .full))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", "3", n, "12", "5"], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .full) (coalesce := true)" (fe.joinWith fg "a" (how := .full) (coalesce := true))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", n, n, n], ["3", n, "50", n, "12", "5"], [n, n, n, "x", "9", "3"], ["4", n, n, "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .full) (coalesce := false)" (fe.joinWith fg "a" (how := .full) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", "3", n, "12", "5"], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .full) (nullsEqual := true) (coalesce := true)" (fe.joinWith fg "a" (how := .full) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "b_right", "v_right", "w"]
+    [["1", "x", "10", "y", "8", "2"], ["1", "y", "20", "y", "8", "2"], ["2", "x", "30", "x", "7", "1"], ["2", "x", "30", "x", "13", "6"], [n, "x", "40", "x", "9", "3"], ["3", n, "50", n, "12", "5"], ["4", n, n, "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .full) (nullsEqual := true) (coalesce := false)" (fe.joinWith fg "a" (how := .full) (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, "x", "9", "3"], ["3", n, "50", "3", n, "12", "5"], [n, n, n, "4", "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .full) (nullsEqual := true) (coalesce := true)" (fe.joinWith fg ["a", "b"] (how := .full) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", "9", "3"], ["3", n, "50", "12", "5"], ["4", "z", n, "11", "4"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .full) (nullsEqual := true) (coalesce := false)" (fe.joinWith fg ["a", "b"] (how := .full) (nullsEqual := true) (coalesce := false))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", n, n, n, n], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, "x", "9", "3"], ["3", n, "50", "3", n, "12", "5"], [n, n, n, "4", "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fg ['a', 'b'] (how := .full)" (fe.joinWith fg ["a", "b"] (how := .full))
+    ["a", "b", "v", "a_right", "b_right", "v_right", "w"]
+    [["1", "x", "10", n, n, n, n], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", n, n, n, n], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"], [n, n, n, "3", n, "12", "5"]]) && ok
+  ok := (← confereJoin "fh (leftRight 'a' 'k') (how := .full)" (fe.joinWith fh (leftRight "a" "k") (how := .full))
+    ["a", "b", "v", "k", "c", "v_right", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", "3", n, "12", "5"], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"]]) && ok
+  ok := (← confereJoin "fh (leftRight ['a', 'b'] ['k', 'c']) (how := .full) (nullsEqual := true) (coalesce := true)" (fe.joinWith fh (leftRight ["a", "b"] ["k", "c"]) (how := .full) (nullsEqual := true) (coalesce := true))
+    ["a", "b", "v", "v_right", "w"]
+    [["1", "x", "10", n, n], ["1", "y", "20", "8", "2"], ["2", "x", "30", "7", "1"], ["2", "x", "30", "13", "6"], [n, "x", "40", "9", "3"], ["3", n, "50", "12", "5"], ["4", "z", n, "11", "4"]]) && ok
+  ok := (← confereJoin "fg 'a' (how := .full) (suffix := '_r') (coalesce := false)" (fe.joinWith fg "a" (how := .full) (suffix := "_r") (coalesce := false))
+    ["a", "b", "v", "a_r", "b_r", "v_r", "w"]
+    [["1", "x", "10", "1", "y", "8", "2"], ["1", "y", "20", "1", "y", "8", "2"], ["2", "x", "30", "2", "x", "7", "1"], ["2", "x", "30", "2", "x", "13", "6"], [n, "x", "40", n, n, n, n], ["3", n, "50", "3", n, "12", "5"], [n, n, n, n, "x", "9", "3"], [n, n, n, "4", "z", "11", "4"]]) && ok
+  ok := (← check "joinWith com vazio" ((fe.joinWith (fd.head 0) "a" (how := .right)).nrows == 0 &&
+    ((fe.head 0).joinWith fd "a" (how := .right)).nrows == 4 && ((fe.head 0).joinWith fd "a" (how := .full) (coalesce := true)).nrows == 4)) && ok
+  return ok
+
+#print axioms DataFrame.toRows_joinWith
 #print axioms DataFrame.toRows_fullJoin
 #print axioms DataFrame.toRows_crossJoin
 #print axioms DataFrame.nrows_crossJoin
@@ -756,6 +926,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← contratos) && ok
   ok := (← blocos) && ok
   ok := (← juncoesNovas) && ok
+  ok := (← juncoesOpcoes) && ok
   ok := (← arquivo ".lake/interfaces") && ok
   ok := (← postos) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
