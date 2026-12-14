@@ -108,9 +108,10 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 ## Known limitations
 
 - **Many API operations are slower than polars.** In provisional measurements on 3 million rows, `groupBy` with one integer key, `agg` on a whole dataframe, `valueCounts`, `cumSum` over groups and writing Parquet are close or faster with 16 threads, and reading Parquet takes about twice as long. `join`, `sort`, `rank`, `withColumns` and `filterE` take from 2 to about 20 times as long. The [provisional table](docs/desempenho.md) is older than most of these numbers.
-- In `groupBy`, `min` and `max` of text, `float32` and timestamp columns have no kernel. One of them in an `agg` sends the whole `agg` to single-threaded hash grouping, several times slower.
+- `groupBy` uses the parallel kernel only with `len`, `count`, `nullCount`, `sum`, `min`, `max`, and `mean` of `float64`. Other aggregations use single-threaded hash grouping, several times slower.
+- The `nUnique` aggregation still runs its simple reference version, which compares each row with every distinct value found so far in the group.
 - In `sort`, only the check and the copy of the columns run in parallel. Copying a text column takes most of the time.
-- As windows, the aggregations outside the kernel (`first`, `last`, `std`, `nUnique`) and `rank` of a text column build one list per group and are single-threaded, about a hundred times slower than polars for the aggregations and about thirty for `rank`. `shift` without `over`, which is free in polars, takes tens of milliseconds on 3 million rows.
+- As windows, the aggregations outside the kernel (`first`, `last`, `std`, `nUnique`) build one list per group and are single-threaded, about a hundred times slower than polars. `shift` without `over`, which is free in polars, takes tens of milliseconds on 3 million rows.
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimal, date, time, `uint32`, `uint64`, and timestamps in milliseconds or nanoseconds. The other columns of the same file can still be read. `int8`, `int16`, `uint8` and `uint16` are read as `int32`.
 - The time zone of a Parquet timestamp is dropped, without a warning. The values stay in UTC, and so do `.dt.hour` and the other date expressions.

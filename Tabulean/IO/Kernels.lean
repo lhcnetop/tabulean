@@ -21,6 +21,11 @@ where
       let acc := acc ||| ((x &&& 0x7f).toNat <<< sh)
       if x &&& 0x80 == 0 then (acc, q + 1) else go (q + 1) acc (sh + 7) f
 
+/-- `uleb` com atalho para cabeçalhos de um byte, o caso comum em runs curtos (`ulebF_eq`). -/
+@[inline] def ulebF (b : ByteArray) (p : Nat) : Nat × Nat :=
+  let x := gb b p
+  if x < 128 then (x.toNat, p + 1) else uleb b p
+
 /-! ## Bits -/
 
 @[inline] def bitAt (b : ByteArray) (i : Nat) : Bool := (gb b (i / 8) >>> (i % 8).toUInt8) &&& 1 != 0
@@ -109,7 +114,7 @@ def hybU32 (b : ByteArray) (stop bw : Nat) (mask : UInt64) : (fuel p k n : Nat) 
     if k ≥ n then .ok out
     else if p ≥ stop then .error "híbrido RLE: dados acabaram"
     else
-      let (h, q) := uleb b p
+      let (h, q) := ulebF b p
       if h &&& 1 == 0 then
         let c := min (h >>> 1) (n - k)
         let byteW := (bw + 7) / 8
@@ -146,6 +151,70 @@ def bpGather (b : ByteArray) (bw mask : UInt64) (d : ByteArray) (dn : UInt64) (w
     if ix < dn then bpGather b bw mask d dn w (putVal out w o (dictVal d w ix.toUSize)) (bit + bw) (o + w) f
     else .error "índice de dicionário fora do intervalo"
 
+theorem lit8 (n : Nat) (hn : n ≤ 56) : (OfNat.ofNat n : USize).toNat ≤ 56 := by
+  rw [USize.toNat_ofNat]; exact Nat.le_trans (Nat.mod_le _ _) hn
+
+theorem fits8 {a : ByteArray} {o : USize} (h : o + 64 ≤ a.usize ∧ o ≤ o + 64) (k : USize) (hk : k.toNat ≤ 56) : (o + k).toNat + 8 ≤ a.size := by
+  have hu := usize_le_size a
+  have e : (64 : USize).toNat = 64 := by
+    rw [USize.toNat_ofNat]; apply Nat.mod_eq_of_lt
+    rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+  have h1 := USize.le_iff_toNat_le.1 h.1
+  have h2 := USize.le_iff_toNat_le.1 h.2
+  rw [USize.toNat_add, e] at h1 h2
+  rw [USize.toNat_add]
+  have hb : 64 < 2 ^ System.Platform.numBits := by rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+  have ho : o.toNat < 2 ^ System.Platform.numBits := o.toNat_lt_size
+  by_cases c : o.toNat + 64 < 2 ^ System.Platform.numBits
+  · rw [Nat.mod_eq_of_lt c] at h1; rw [Nat.mod_eq_of_lt (by omega)]; omega
+  · rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)] at h2; omega
+
+/-- Oito palavras seguidas a partir do byte `o`, com uma só checagem de limite (`wr8x64_eq`). -/
+@[inline] def wr8x64 (a : ByteArray) (o : USize) (v0 v1 v2 v3 v4 v5 v6 v7 : UInt64) : ByteArray :=
+  if h : o + 64 ≤ a.usize ∧ o ≤ o + 64 then
+    let a0 := a.usetUInt64LE (o + 0) v0 (fits8 h 0 (by simp))
+    let a1 := a0.usetUInt64LE (o + 8) v1 (by simp only [a0, W64.size_uset]; exact fits8 h 8 (lit8 _ (by decide)))
+    let a2 := a1.usetUInt64LE (o + 16) v2 (by simp only [a0, a1, W64.size_uset]; exact fits8 h 16 (lit8 _ (by decide)))
+    let a3 := a2.usetUInt64LE (o + 24) v3 (by simp only [a0, a1, a2, W64.size_uset]; exact fits8 h 24 (lit8 _ (by decide)))
+    let a4 := a3.usetUInt64LE (o + 32) v4 (by simp only [a0, a1, a2, a3, W64.size_uset]; exact fits8 h 32 (lit8 _ (by decide)))
+    let a5 := a4.usetUInt64LE (o + 40) v5 (by simp only [a0, a1, a2, a3, a4, W64.size_uset]; exact fits8 h 40 (lit8 _ (by decide)))
+    let a6 := a5.usetUInt64LE (o + 48) v6 (by simp only [a0, a1, a2, a3, a4, a5, W64.size_uset]; exact fits8 h 48 (lit8 _ (by decide)))
+    a6.usetUInt64LE (o + 56) v7 (by simp only [a0, a1, a2, a3, a4, a5, a6, W64.size_uset]; exact fits8 h 56 (lit8 _ (by decide)))
+  else wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 a (o + 0) v0) (o + 8) v1) (o + 16) v2) (o + 24) v3) (o + 32) v4) (o + 40) v5) (o + 48) v6) (o + 56) v7
+
+/-- Como `bpGather`, com 8 valores por volta: `bw ≤ 16`, valores de 8 bytes. Um grupo de 8 ocupa `bw` bytes; `x` traz os
+quatro primeiros e `y`, lido `h = bw / 2` bytes adiante (e `s = 4` bits, se `bw` é ímpar), os outros. -/
+def bp8 (b : ByteArray) (bw : UInt64) (h : USize) (s mask : UInt64) (d : ByteArray) (dn : UInt64) (out : ByteArray) (p o : USize) :
+    Nat → Except String ByteArray
+  | 0 => .ok out
+  | f + 1 =>
+    let x := rdu64 b p
+    let y := rdu64 b (p + h) >>> s
+    let i0 := x &&& mask
+    let i1 := (x >>> bw) &&& mask
+    let i2 := (x >>> (2 * bw)) &&& mask
+    let i3 := (x >>> (3 * bw)) &&& mask
+    let i4 := y &&& mask
+    let i5 := (y >>> bw) &&& mask
+    let i6 := (y >>> (2 * bw)) &&& mask
+    let i7 := (y >>> (3 * bw)) &&& mask
+    if i0 < dn && i1 < dn && i2 < dn && i3 < dn && i4 < dn && i5 < dn && i6 < dn && i7 < dn then
+      bp8 b bw h s mask d dn (wr8x64 out o (rdu64 d (i0.toUSize <<< 3)) (rdu64 d (i1.toUSize <<< 3)) (rdu64 d (i2.toUSize <<< 3))
+        (rdu64 d (i3.toUSize <<< 3)) (rdu64 d (i4.toUSize <<< 3)) (rdu64 d (i5.toUSize <<< 3)) (rdu64 d (i6.toUSize <<< 3))
+        (rdu64 d (i7.toUSize <<< 3))) (p + bw.toUSize) (o + 64) f
+    else .error "índice de dicionário fora do intervalo"
+
+/-- Um run bit-packed que começa no byte `q`: `bp8` nos grupos de 8 quando dá, `bpGather` no resto. É sempre igual a
+`bpGather` (`bpRun_eq`). -/
+def bpRun (b : ByteArray) (bw mask : UInt64) (d : ByteArray) (dn : UInt64) (w : USize) (out : ByteArray) (q : Nat) (o : USize) (c : Nat) :
+    Except String ByteArray :=
+  let z := q + c * bw.toNat + 8
+  if w == 8 && bw ≤ 16 && mask == ((1 : UInt64) <<< bw) - 1 && z < 2 ^ 60 && z.toUSize.toNat == z then
+    match bp8 b bw (bw >>> 1).toUSize ((bw &&& 1) <<< 2) mask d dn out q.toUSize o (c / 8) with
+    | .ok out => bpGather b bw mask d dn w out (8 * (q + c / 8 * bw.toNat)).toUInt64 (o + 64 * (c / 8).toUSize) (c % 8)
+    | .error e => .error e
+  else bpGather b bw mask d dn w out (8 * q).toUInt64 o c
+
 def rleFill (out : ByteArray) (w : USize) (v : UInt64) (o stop : USize) : Nat → ByteArray
   | 0 => out
   | f + 1 => if o < stop then rleFill (putVal out w o v) w v (o + w) stop f else out
@@ -157,7 +226,7 @@ def hybGather (b : ByteArray) (stop bw : Nat) (mask : UInt64) (d : ByteArray) (d
     if k ≥ n then .ok out
     else if p ≥ stop then .error "híbrido RLE: dados acabaram"
     else
-      let (h, q) := uleb b p
+      let (h, q) := ulebF b p
       if h &&& 1 == 0 then
         let c := min (h >>> 1) (n - k)
         let byteW := (bw + 7) / 8
@@ -172,7 +241,7 @@ def hybGather (b : ByteArray) (stop bw : Nat) (mask : UInt64) (d : ByteArray) (d
         let groups := h >>> 1
         let c := min (groups * 8) (n - k)
         if q + (c * bw + 7) / 8 > stop then .error "híbrido RLE: run bit-packed truncado" else
-        match bpGather b bw.toUInt64 mask d dn.toUInt64 w.toUSize out (8 * q).toUInt64 (w * k).toUSize c with
+        match bpRun b bw.toUInt64 mask d dn.toUInt64 w.toUSize out q (w * k).toUSize c with
         | .ok out => hybGather b stop bw mask d dn w fuel (q + groups * bw) (k + c) n out
         | .error e => .error e
 

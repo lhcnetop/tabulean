@@ -577,6 +577,20 @@ def lists {t u : DType} (f : List (Option t.Val × Nat) → List (Option u.Val))
     rw [Column.get_ofFn, show u.canon = id from funext u.canon_id, Option.map_id, counts_pos p h h32, Array.getElem?_map, e]
     simp [Parts.rows]
 
+/-- Um kernel que pode recusar, com `lists` no lugar dele quando recusa. -/
+def orLists {t u : DType} {f : List (Option t.Val × Nat) → List (Option u.Val)}
+    (run : {n : Nat} → Column t n → Parts n → n * 8 < USize.size → Nat → Option (Column u n))
+    (ok : ∀ {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) (out : Column u n), run c p h T = some out →
+      ∀ i, out.get i = ((f ((p.rows i).map fun r => (c.get r, r.val)))[(p.before i).length]?).join) : WinKern f where
+  run c p h T := let c := c (); match run c p h T with
+    | some out => some out
+    | none => (lists f).run (fun _ => c) p h T
+  ok c p h T out e i := by
+    simp only at e
+    split at e
+    · rename_i hr; cases e; exact ok _ p h T _ hr i
+    · exact (lists f).ok (fun _ => c ()) p h T out e i
+
 end WinKern
 
 /-- Tipos cuja soma acumulada tem kernel. Todo tipo numérico tem a instância; a de prioridade baixa diz

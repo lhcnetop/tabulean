@@ -31,7 +31,7 @@ lake build api-teoremas && .lake/build/bin/api-teoremas testdata/taxi.parquet te
 | `Tabulean/Api/Syntax.lean` | Elaborador de `col "x"`, que adia até o schema ser conhecido e dá erro com sugestão; `inSchema%`/`binSchema%`; comparações `==. !=. <. <=. >. >=.`; `when … then … otherwise`; `sel![…]`/`aggs![…]`. |
 | `Tabulean/Api/Schema.lean` | Schemas de saída calculados por instâncias: `Upsert1`/`Upsert` (with_columns), `Rename`, `DropCol(s)`, `Project` (select por nomes, chaves), `SAppend`. |
 | `Tabulean/Api/Verbs.lean` | `select`, `withColumns`, `filterE`, `slice`/`head'`/`tail`, `sort` multi-chave, `rename`, `drop(Many)`, `selectCols`, `shape`, `eval`. |
-| `Tabulean/Api/Agg.lean` | `AggExpr` (sum, mean, std, min, max, count, null_count, n_unique, first, last, median, quantile, `len`), `Aggs`, `groupList`, `GroupBy.agg`, `DataFrame.agg`, `unique`, `valueCounts`, `nullCounts`, `describe`/`describeStats`. |
+| `Tabulean/Api/Agg.lean` | `AggExpr` (sum, mean, std, min, max, count, null_count, n_unique, first, last, `len`), `Aggs`, `groupList`, `GroupBy.agg`, `DataFrame.agg`, `unique`, `valueCounts`, `nullCounts`, `describe`/`describeStats`. |
 | `Tabulean/Api/Join.lean` | `join` inner/left, `semiJoin`, `antiJoin`, `KeyUnique` (decidível com `LawfulBEq`). |
 | `Tabulean/Api/Lazy.lean` | `Plan σ`, `denote`, `collect`, `pushFilter`, `optimize`, `run`, `explain`. |
 | `Tabulean/Api/Checked.lean` | `AllRows`, `Checked`, `Checked.allRows?/expr?/keyUnique?`, lemas de propagação. |

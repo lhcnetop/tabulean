@@ -107,6 +107,47 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
     confere p s!"pares T=1 e T=5 {nome}" (a.1 == b.1 && a.2 == b.2)
 
+abbrev Esq2 (t : DType) : Schema := [("k", t), ("i", .int64), ("s", .utf8), ("j", .int32), ("v", .int64)]
+abbrev Dir2 (t : DType) : Schema := [("w", .float64), ("s", .utf8), ("k", t), ("i", .int64), ("j", .int32)]
+
+/-- Join por várias chaves contra a definição: duas e três sem texto (laços próprios), e com texto. -/
+def testaJoinVarias (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let l : DataFrame (Esq2 t) := ⟨nl, .cons "k" (coluna t nl m 11 nulosL h.1) (.cons "i" (coluna .int64 nl 6 3 nulosL h.1)
+      (.cons "s" (coluna .utf8 nl 6 2 nulosL h.1) (.cons "j" (coluna .int32 nl 3 4 false h.1)
+      (.cons "v" (coluna .int64 nl nl 1 false h.1) .nil)))), h.1⟩
+    let r : DataFrame (Dir2 t) := ⟨nr, .cons "w" (coluna .float64 nr 20 5 true h.2) (.cons "s" (coluna .utf8 nr 6 8 nulosR h.2)
+      (.cons "k" (coluna t nr m 5 nulosR h.2) (.cons "i" (coluna .int64 nr 6 9 false h.2)
+      (.cons "j" (coluna .int32 nr 3 1 nulosR h.2) .nil)))), h.2⟩
+    let ls := l.toRows
+    let rs := r.toRows
+    let um {K : Type} (nm : String) (on : K) [J : JoinOn (Esq2 t) (Dir2 t) on] : IO Unit := do
+      let nome := s!"{nm} {nomeTipo t} {nl}x{nr} m={m} nulos={nulosL},{nulosR}"
+      let ms := ls.map fun x => rs.filter (J.rel x)
+      let idx := ((List.range nl).zip ms)
+      for T in [1, 5] do
+        let a := J.inner l.cols r.cols h.1 h.2 T
+        let b := J.left l.cols r.cols h.1 h.2 T
+        -- a linha da esquerda em cada par, e o valor da linha da direita
+        confere p s!"inner {nome} T={T}" (a.1.toList.map (·.val) == idx.flatMap (fun (i, m) => m.map fun _ => i) &&
+          tudoIgual (a.2.toList.map r.row) ms.flatten)
+        confere p s!"left {nome} T={T}" (b.1.toList.map (·.val) == idx.flatMap (fun (i, m) => if m.isEmpty then [i] else m.map fun _ => i) &&
+          tudoIgual (b.2.toList.map fun q => if hq : q < nr then r.row ⟨q, hq⟩ else Row.nulls _) (ms.flatMap fun m => if m.isEmpty then [Row.nulls _] else m))
+        let com := (idx.filter fun x => !x.2.isEmpty).map (·.1)
+        let sem := (idx.filter fun x => x.2.isEmpty).map (·.1)
+        confere p s!"semi {nome} T={T}" ((J.idx l.cols r.cols true h.1 h.2 T).toList.map (·.val) == com)
+        confere p s!"anti {nome} T={T}" ((J.idx l.cols r.cols false h.1 h.2 T).toList.map (·.val) == sem)
+    um "k,i" ["k", "i"]
+    um "j,i,k" ["j", "i", "k"]
+    um "k,s" ["k", "s"]
+    um "s,j,k,i" ["s", "j", "k", "i"]
+    um "[k]" ["k"]
+    for how in [JoinHow.inner, .left] do
+      confere p s!"join k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinT r ["k", "i"] how 5).toRows (l.joinListOn r ["k", "i"] how))
+      confere p s!"join k,s {nomeTipo t} {nl}x{nr}" (tudoIgual (l.joinT r ["k", "s"] how 5).toRows (l.joinListOn r ["k", "s"] how))
+    confere p s!"semiJoin k,i {nomeTipo t} {nl}x{nr}" (tudoIgual (l.semiJoin r ["k", "i"]).toRows
+      (ls.filter fun x => rs.any (JoinOn.rel ["k", "i"] x)))
+
 /-! ## unique e value_counts -/
 
 /-- Três frames com repetições: a chave só, a chave com uma coluna de texto com nulos, e a chave no fim. -/
@@ -309,6 +350,31 @@ def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (d
     | some c => confere p s!"{nome} T={T}" (igual c)
     | none => confere p s!"{nome} T={T}: sem caminho rápido" (df.nrows == 0)
     confere p s!"{nome} T={T}, coluna" (igual (w.evalColT df T))
+
+/-- `rank` contra a versão em listas, e o caminho ordenado só pode recusar a tabela vazia. -/
+def testaRank (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let df : DataFrame (Jan t) := ⟨n, .cons "k" (coluna t n m 11 nulos h) (.cons "s" (coluna .utf8 n 9 2 nulos h)
+      (.cons "i" (coluna .int64 n 50 1 nulos h) (.cons "j" (coluna .int32 n 50 4 nulos h)
+      (.cons "f" (coluna .float64 n 40 5 nulos h) (.cons "b" (coluna .bool n 2 7 nulos h) .nil))))), h⟩
+    let k : Expr (Jan t) t := col "k"
+    let um {u : DType} (nm : String) (w : WinExpr (Jan t) u) : IO Unit := do
+      let nome := s!"rank {nm} {nomeTipo t} n={n} m={m} nulos={nulos}"
+      testaJanela p nome df w
+      testaJanela p s!"{nome} over b" df (w.over ["b"])
+      testaJanela p s!"{nome} over j,s" df (w.over ["j", "s"])
+    let c : Column t n := coluna t n m 11 nulos h
+    for d in [false, true] do
+      for (nm, me) in [("min", RankMethod.min), ("max", .max), ("dense", .dense), ("ordinal", .ordinal)] do
+        um s!"{nm} desc={d}" (k.rank me (descending := d))
+      um s!"average desc={d}" (k.rankAverage (descending := d))
+      match partsOf (df.selectCols ["b", "j"]).cols df.small 1 with
+      | none => confere p s!"rank {nomeTipo t} n={n}: sem partições" (n == 0)
+      | some pt =>
+        let direto := n > 0
+        for T in [1, 4] do
+          confere p s!"rank {nomeTipo t} n={n} T={T}: caminho ordenado"
+            ((RankKern.run .dense d c pt h T).isSome == direto && (RankKern.runAvg d c pt h T).isSome == direto)
 
 def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -549,6 +615,42 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
     for T in [1, 3, 16] do
       confere p s!"filter 70000 T={T}" (tudoIgual (d.filterE (a.lt b ||| b.isNull) T).toRows (d.toRows.filter (a.lt b ||| b.isNull).holds))
 
+/-- Comparação de textos pelos bytes contra a definição: prefixos comuns de vários tamanhos, textos vazios,
+bytes fora de UTF-8 e linhas que cortam um caractere ao meio (nessas, o valor é o texto decodificado). -/
+def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+  if h4 : (n + 1) * Word.width UInt32 < USize.size then
+    let letras := #['a', '\x00', 'b', 'é', '😀', '\x7f']
+    let texto (ascii : Bool) (i : Nat) : String :=
+      String.ofList ((List.range (mistura i 27 3)).map fun k =>
+        if k < mistura i 20 5 then 'a' else letras[mistura (i * 31 + k) (if ascii then 3 else 6) 9]!)
+    let coluna (ascii : Bool) (s : Nat) : Column .utf8 n :=
+      Column.ofFn n (fun i => if mistura i.val 7 s == 0 then none else some (texto ascii (i.val / 2 * 2 + s * (i.val % 2)))) h
+    let estraga (c : Column .utf8 n) : Column .utf8 n :=
+      let sb : StrBuf n := c.data
+      let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
+      ⟨(⟨sb.offsets, bytes, none⟩ : StrBuf n), c.valid⟩
+    -- buffer válido, mas com linhas de tamanho fixo que não respeitam os caracteres
+    let corta (c : Column .utf8 n) : Column .utf8 n :=
+      let sb : StrBuf n := c.data
+      ⟨(⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (min (3 * i.val) sb.data.size)) h4, sb.data, none⟩ : StrBuf n), c.valid⟩
+    let caixa (c : Column .utf8 n) : Column .utf8 n :=
+      let sb : StrBuf n := c.data
+      ⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), c.valid⟩
+    let x := coluna false 0
+    let y := coluna false 1
+    let pares := [("ascii", coluna true 0, coluna true 1), ("válido", x, y), ("inválido", estraga x, estraga y), ("misto", x, estraga y),
+      ("cortado", corta x, corta y), ("caixas", caixa x, y)]
+    for (nome, a, b) in pares do
+      let d : DataFrame (Exp .utf8) := ⟨n, .cons "a" a (.cons "b" b
+        (.cons "p" (Column.ofFn n (fun _ => none) h) (.cons "q" (Column.ofFn n (fun _ => none) h) .nil))), h⟩
+      let ea : Expr (Exp .utf8) .utf8 := col "a"
+      let eb : Expr (Exp .utf8) .utf8 := col "b"
+      let lits : List (Expr (Exp .utf8) .utf8) := ["", "a", "aaaaaaaa", "aaaaaaaaaaaaaaaaé", "é", "\uFFFD"].map fun t => .lit (some t)
+      for (u, v) in [(ea, eb), (eb, ea), (ea, ea)] ++ lits.flatMap (fun l => [(ea, l), (l, eb)]) do
+        for (op, e) in [("==", u.eq v), ("!=", u.ne v), ("<", u.lt v), ("<=", u.le v), (">", u.gt v), (">=", u.ge v)] do
+          confere p s!"texto {op} {nome} n={n}" (colIgual d e)
+
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
@@ -626,6 +728,7 @@ def testes : IO UInt32 := do
   testaQuantisGrandes p 70000 1000 true
   testaNaN p
   testaExprs p
+  for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
@@ -644,6 +747,15 @@ def testes : IO UInt32 := do
       testaSort p .float32 n m nulos
       testaSort p .timestamp n m nulos
       testaSort p .utf8 n m nulos
+  for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
+    for nulos in (if n < 70000 then [true, false] else [true]) do
+      testaRank p .bool n m nulos
+      testaRank p .int32 n m nulos
+      testaRank p .int64 n m nulos
+      testaRank p .float64 n m nulos
+      testaRank p .float32 n m nulos
+      testaRank p .timestamp n m nulos
+      if n < 70000 then testaRank p .utf8 n m nulos
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaChaves p t n m true
@@ -672,8 +784,12 @@ def testes : IO UInt32 := do
     for (nl, nr, m) in [(0, 0, 4), (0, 5, 4), (5, 0, 4), (1, 1, 1), (60, 50, 12), (90, 300, 400), (300, 70, 100)] do
       testaJoin p t nl nr m true true
       testaJoin p t nl nr m false false
+      testaJoinVarias p t nl nr m true true
+      testaJoinVarias p t nl nr m false false
+      testaJoinVarias p t nl nr m false true
     -- acima do limite de paralelismo e com vários blocos
     testaJoin p t 70000 12 40 true false
+    testaJoinVarias p t 70000 12 4 true false
   let s ← p.get
   IO.println s!"casos={s.casos} falhas={s.falhas}"
   return if s.falhas == 0 then 0 else 1
@@ -747,6 +863,7 @@ def benchExpr (n : Nat) : IO Unit := do
       um "cast f int64" (f.cast .int64) false
       um "s == chave-7" (s.eq (.lit (some "chave-7")))
       um "s < chave-7" (s.lt (.lit (some "chave-7")))
+      um "s < s" (s.lt s)
       let e2 : DataFrame [("f", .float64), ("i", .int64)] := d.selectCols ["f", "i"]
       let e3 : Expr [("f", .float64), ("i", .int64)] .bool := (col "f" : Expr _ .float64).lt (.lit (some 100000.0)) &&& (col "i" : Expr _ .int64).gt (.lit (some 1000))
       mede s!"filter f < 100000 && i > 1000 {nome}" (some fun _ => e2.filterIdx (fun i => e3.evalFn e2 i == some true)) (fun T _ => e2.filterE e3 T)
