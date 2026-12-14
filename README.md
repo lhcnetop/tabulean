@@ -94,6 +94,7 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - The API's `groupBy(...).agg(...)` returns exactly the rows of its row-by-row definition on every execution path (parallel kernel or hash grouping), for every key type and any number of threads. Float keys follow polars: all `NaN`s are one group and `-0.0 = 0.0`. See `toRows_agg` in [`Tabulean/Api/Agg.lean`](Tabulean/Api/Agg.lean).
 - The API's `join` (inner and left), `semiJoin` and `antiJoin` run on a parallel hash table and return exactly the rows of their definition, for every key type and any number of threads, as long as the result fits in a dataframe. See `toRows_join` in [`Tabulean/Api/Join.lean`](Tabulean/Api/Join.lean).
 - `unique` and `valueCounts` also run on hash tables and return exactly the rows of their definition (`toRows_unique`, `toRows_valueCounts`). `concat` returns the rows of its inputs in order, as long as the total fits in a dataframe (`toRows_concat`).
+- `sort` gives the same rows, sorted: each row is at or before all the later ones, for any list of keys. Floats are ordered as in polars, with NaN above every other value (`sort_pairwise`, `sort_perm`).
 - `dropNulls`, `withRowIndex` and the window expressions give the rows of their definition (`toRows_dropNulls`, `toRows_withRowIndex`, `toRows_withWindows`). `str.lenChars` counts characters, `str.contains` means "is a contiguous piece of the text", and `dt.hour` and `dt.truncate` up to weeks are exact (`eval_lenChars`, `eval_contains`, `hour_spec`, `truncate_fixed`).
 - Skipping row groups by their statistics loses no row that the filter keeps, if the statistics in the file are correct. See `readChunksWhere_filter` in [`Tabulean/Proof/ParquetSkip.lean`](Tabulean/Proof/ParquetSkip.lean).
 - Parquet metadata: page headers and the file footer, as written here, are read back unchanged by the Thrift decoder, within the format's size limits. See [`Tabulean/Proof/ParquetHeaders.lean`](Tabulean/Proof/ParquetHeaders.lean).
@@ -115,7 +116,6 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 - Nested columns, `DELTA_*` and `BYTE_STREAM_SPLIT` encodings, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing uses Snappy or no compression.
 - **Some Parquet types are read as plain integers, with no error.** A decimal stored as an integer loses its scale (`1.50` becomes `150`), large `uint32` and `uint64` values become negative, and timestamps in milliseconds or nanoseconds lose their unit.
 - The time zone of a Parquet timestamp is dropped. The values stay in UTC.
-- **Sorting a float column that contains NaN gives a wrong order**, and `min` and `max` then depend on the order of the rows. NaN follows polars in equality (`NaN == NaN`), but not yet in `<` and `>`.
 - Error messages are in Portuguese.
 
 ## Build and test

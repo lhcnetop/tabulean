@@ -1,4 +1,5 @@
 import Tabulean.Api.Core
+import Tabulean.Proof.FloatOrder
 
 /-! # Expressões tipadas (modelo polars)
 
@@ -73,39 +74,101 @@ instance : IntT .int64 where
   div x y := if y == 0 then none else some (x / y)
   mod x y := if y == 0 then none else some (x % y)
 
-/-- Tipos ordenados. `lt`/`le` booleanos; em `Float` seguem o IEEE (NaN incomparável). -/
+/-- Tipos ordenados, com as leis de uma ordem total a menos da igualdade da API (`==`).
+
+Em floats a ordem é a do polars: `NaN` é igual a si mesmo e maior que todos os outros valores;
+`-0.0` e `0.0` são iguais. Vale em `<`, `<=`, `>`, `>=`, `isBetween` e `sort`. `min` e `max` só dão
+`NaN` quando não há outro valor (`isNaN`). -/
 class OrdT (t : DType) where
   lt : t.Val → t.Val → Bool
   le : t.Val → t.Val → Bool
+  isNaN : t.Val → Bool := fun _ => false
+  le_eq : ∀ a b, le a b = !lt b a
+  asymm : ∀ {a b}, lt a b = true → lt b a = false
+  /-- Transitividade de `≤`, na forma `¬ a < b → ¬ b < c → ¬ a < c`. -/
+  trans_false : ∀ {a b c}, lt a b = false → lt b c = false → lt a c = false
+  /-- Nem menor nem maior é igual. -/
+  eq_eq : ∀ a b, (a == b) = (!lt a b && !lt b a)
 
 instance : OrdT .bool where
   lt a b := !a && b
   le a b := !a || b
+  le_eq := by decide
+  asymm := by decide
+  trans_false := by decide
+  eq_eq := by decide
 
 instance : OrdT .int32 where
   lt a b := a < b
   le a b := a ≤ b
+  le_eq a b := by rw [← decide_not, decide_eq_decide, Int32.not_lt]
+  asymm h := by simp only [decide_eq_true_eq, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  trans_false h1 h2 := by simp only [decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  eq_eq a b := by
+    show decide (a = b) = _
+    rw [Bool.eq_iff_iff]
+    simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int32.lt_iff_toInt_lt,
+      ← Int32.toInt_inj]
+    omega
 
 instance : OrdT .int64 where
   lt a b := a < b
   le a b := a ≤ b
+  le_eq a b := by rw [← decide_not, decide_eq_decide, Int64.not_lt]
+  asymm h := by simp only [decide_eq_true_eq, decide_eq_false_iff_not, Int64.lt_iff_toInt_lt] at *; omega
+  trans_false h1 h2 := by simp only [decide_eq_false_iff_not, Int64.lt_iff_toInt_lt] at *; omega
+  eq_eq a b := by
+    show decide (a = b) = _
+    rw [Bool.eq_iff_iff]
+    simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int64.lt_iff_toInt_lt,
+      ← Int64.toInt_inj]
+    omega
 
 instance : OrdT .float64 where
-  lt a b := a < b
-  le a b := a ≤ b
+  lt := DType.floatLt
+  le := DType.floatLe
+  isNaN x := Float.isNaN x
+  le_eq := DType.floatLe_eq
+  asymm := DType.floatLt_asymm
+  trans_false := DType.floatLt_trans_false
+  eq_eq := DType.floatEq_eq
 
 instance : OrdT .float32 where
-  lt a b := a < b
-  le a b := a ≤ b
+  lt := DType.float32Lt
+  le := DType.float32Le
+  isNaN x := Float32.isNaN x
+  le_eq := DType.float32Le_eq
+  asymm := DType.float32Lt_asymm
+  trans_false := DType.float32Lt_trans_false
+  eq_eq := DType.float32Eq_eq
 
 /-- Ordem lexicográfica por código Unicode (= ordem dos bytes UTF-8, a do polars). -/
 instance : OrdT .utf8 where
-  lt a b := a < b
-  le a b := !(decide (b < a))
+  lt a b := decide ((a : String) < b)
+  le a b := !(decide ((b : String) < a))
+  le_eq _ _ := rfl
+  asymm h := by
+    simp only [decide_eq_true_eq, decide_eq_false_iff_not] at *; exact Std.not_lt.mpr (Std.le_of_lt h)
+  trans_false h1 h2 := by
+    simp only [decide_eq_false_iff_not] at *
+    exact Std.not_lt.mpr (Std.le_trans (Std.not_lt.mp h2) (Std.not_lt.mp h1))
+  eq_eq a b := by
+    show decide ((a : String) = b) = _
+    rw [Bool.eq_iff_iff]
+    simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not]
+    constructor
+    · rintro rfl; exact ⟨Std.lt_irrefl, Std.lt_irrefl⟩
+    · intro h; exact Std.le_antisymm (Std.not_lt.mp h.2) (Std.not_lt.mp h.1)
 
 instance : OrdT .timestamp where
   lt a b := a < b
   le a b := a ≤ b
+  le_eq a b := (inferInstance : OrdT .int64).le_eq a.micros b.micros
+  asymm h := OrdT.asymm (t := .int64) h
+  trans_false h1 h2 := OrdT.trans_false (t := .int64) h1 h2
+  eq_eq a b := by
+    refine Eq.trans ?_ (OrdT.eq_eq (t := .int64) a.micros b.micros)
+    cases a; cases b; rfl
 
 /-- Conversão de tipo (não estrita, como `cast(strict=False)` do polars: falha ↦ nulo). -/
 class CastT (t u : DType) where
@@ -335,9 +398,9 @@ def truediv [NumT t] (a b : Expr σ t) : Expr σ .float64 :=
 def floordiv [IntT t] (a b : Expr σ t) : Expr σ t := .zip "//" IntT.div a b
 def abs [NumT t] [OrdT t] (a : Expr σ t) : Expr σ t :=
   .map "abs" (fun x => some (if OrdT.lt x NumT.zero then NumT.neg x else x)) a
-/-- `clip(lo, hi)`. -/
+/-- `clip(lo, hi)`. Como no polars, um valor `NaN` fica como está e um limite `NaN` não limita. -/
 def clip [OrdT t] (a : Expr σ t) (lo hi : t.Val) : Expr σ t :=
-  .map "clip" (fun x => some (if OrdT.lt x lo then lo else if OrdT.lt hi x then hi else x)) a
+  .map "clip" (fun x => some (if OrdT.lt x lo && !OrdT.isNaN lo then lo else if OrdT.lt hi x && !OrdT.isNaN x then hi else x)) a
 def sqrt (a : Expr σ .float64) : Expr σ .float64 := .map "sqrt" (fun x => some (Float.sqrt x)) a
 def log (a : Expr σ .float64) : Expr σ .float64 := .map "log" (fun x => some (Float.log x)) a
 def exp (a : Expr σ .float64) : Expr σ .float64 := .map "exp" (fun x => some (Float.exp x)) a

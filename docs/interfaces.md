@@ -119,6 +119,10 @@ Aprovadas pelo usuário em 13/dez/2026:
 9. **`toLowercase` segue o Unicode simples**, com uma tabela em Lean: cada caractere vira um caractere. Ficam de fora os casos que dependem do contexto (`Σ` no fim da palavra) ou mudam o tamanho (`İ`); neles, o resultado difere do polars.
 10. **`rank` devolve `int64`, e `rankAverage` devolve `float64`.** No polars é uma função só, e o tipo depende do método.
 
+Escolhida sem consulta, em 14/dez/2026:
+
+11. **`min` e `max` entre `0.0` e `-0.0` ficam com o primeiro.** Os dois são iguais (`==`), e o polars não fixa qual sai: para `[0.0, -0.0]` em `float64`, o motor comum devolve `-0.0` e o de streaming, `0.0`.
+
 ## Pendências de decisão
 
 1. **Data inválida em `Timestamp.datetime`.** Hoje `Timestamp.datetime 2023 13 40` é aceito e dá outro instante; o polars dá erro. Recomendação: exigir a prova de que a data existe, resolvida sozinha na compilação para literais (`datetime 2023 13 1` deixa de compilar), e acrescentar `datetime? : Option Timestamp` para valores que só se conhecem em execução.
