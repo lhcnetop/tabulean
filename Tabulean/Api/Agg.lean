@@ -177,7 +177,7 @@ def aggWith {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend 
       if 512 ≤ df.nrows && as.allKern then
         match c.shortKey? df.small (if df.nrows < 4 * minParRows then 1 else T) with
         | none => none
-        | some ⟨k, hk⟩ => aggKernel (κ := [(nm, .utf8)]) ⟨df, key, .cons nm c .nil, ok⟩ k (fun i j => by
+        | some ⟨_, _, k, hk⟩ => aggKernel (κ := [(nm, .utf8)]) ⟨df, key, .cons nm c .nil, ok⟩ k (fun i j => by
             show _ = (c.get i == c.get j && true)
             rw [Bool.and_true, hk]) (partsOfCol k df.small) as (A := A) T
       else none
