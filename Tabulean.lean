@@ -93,6 +93,7 @@ import Tabulean.Proof.ParquetStrOffs
 import Tabulean.Proof.ParquetStrFast
 import Tabulean.Proof.ParquetFrags
 import Tabulean.Proof.ParquetAssemble
+import Tabulean.Proof.ConcGain
 import Tabulean.Proof.ParquetGroupsCol
 import Tabulean.Proof.ParquetGroupsRows
 import Tabulean.Proof.ParquetConcat
