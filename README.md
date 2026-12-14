@@ -134,6 +134,8 @@ bash scripts/check.sh --sem-taxi        # what CI runs
 
 Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
 
+`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The current table, with provisional numbers, is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
+
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 
 ## Contributing
