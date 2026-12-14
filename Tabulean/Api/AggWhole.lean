@@ -1,5 +1,6 @@
 import Tabulean.Api.TextBest
 import Tabulean.Api.AggGroup
+import Tabulean.Api.FirstDirect
 import Tabulean.Compute.WholeAgg
 
 /-! # `agg` no frame todo, com prova
@@ -93,7 +94,8 @@ def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) 
         subst this; rfl⟩
   | _, _, .nUnique =>
     let cs : Cols [("v", t)] n := .cons "v" v .nil
-    some ⟨some (Int64.ofNat (firstRows cs h T).size), by
+    some ⟨some (Int64.ofNat (firstRowsD cs h T).size), by
+      rw [firstRowsD_eq cs h (by omega)]
       have e := congrArg List.length (distinct_firstRows cs h (by omega) T)
       rw [List.length_map, Array.length_toList] at e
       have h1 : (List.finRange n).map cs.row = ((List.finRange n).map v.get).map oneRow := by rw [List.map_map]; rfl
