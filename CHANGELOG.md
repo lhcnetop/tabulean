@@ -24,6 +24,7 @@ First public version.
 - `(col "t").dt.month`, `.dt.day` and `.dt.weekday` (1 is Monday, 7 is Sunday). ([#35](https://github.com/lhcnetop/tabulean/pull/35))
 - Window expressions, with their own verb: `df.withWindows sel![prev := (col "x").shift 1, total := (col "x").sum.over ["g"]]`. There are `shift`, `cumSum`, any aggregation as a window, and `over`. Windows do not mix with arithmetic in the same expression. ([#14](https://github.com/lhcnetop/tabulean/pull/14))
 - More window functions for `withWindows`: `diff`, `pctChange`, `cumMax`, `cumMin`, `cumCount`, `forwardFill` and `backwardFill`. The `cum…` ones take `(reverse := true)`, and all of them work with `over`. `shift` without `over` is about 3 times faster. ([#99](https://github.com/lhcnetop/tabulean/pull/99))
+- Rolling windows for `withWindows`: `rollingSum`, `rollingMean`, `rollingMin` and `rollingMax`, with the window size and `(minSamples := k)`. They work with `over`. (PR-NUM)
 - A lazy plan can start from a file: `(scanParquet σ "x.parquet" |>.filter …).collectIO`. ([#15](https://github.com/lhcnetop/tabulean/pull/15))
 - `collectIO` decompresses and decodes only the columns the plan uses. The whole file still comes from disk, and every declared column is still checked against the file. ([#42](https://github.com/lhcnetop/tabulean/pull/42))
 - `collectIO` also skips the row groups that the filter rules out by the footer statistics. `scanParquet σ path (useStatistics := false)` turns this off, as `use_statistics` does in polars. ([#68](https://github.com/lhcnetop/tabulean/pull/68))

@@ -387,6 +387,88 @@ def janelasScan : IO Bool := do
     ok := (← check nome (veio == esperado)) && ok
   return ok
 
+/-- As janelas rolantes contra o polars. -/
+def janelasRoll : IO Bool := do
+  let mut ok := true
+  let w1 := fun {u : DType} (w : WinExpr WS u) => col1 ((dws.withWindows sel![x := w]).selectCols ["x"])
+  let casos : List (String × List String × List String) := [
+    ("a.rollingSum 2 None", w1 (((col "a" : Expr WS .int64).rollingSum 2)), ["null", "null", "null", "11", "null", "null", "8"]),
+    ("a.rollingSum 2 None over", w1 (((col "a" : Expr WS .int64).rollingSum 2).over ["g"]), ["null", "null", "null", "11", "null", "9", "null"]),
+    ("a.rollingSum 3 1", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 1))), ["5", "5", "8", "11", "11", "9", "8"]),
+    ("a.rollingSum 3 1 over", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 1)).over ["g"]), ["5", "5", "3", "11", "5", "12", "7"]),
+    ("a.rollingSum 3 2", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 2))), ["null", "null", "8", "11", "11", "9", "8"]),
+    ("a.rollingSum 3 2 over", w1 (((col "a" : Expr WS .int64).rollingSum 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "11", "null", "12", "null"]),
+    ("a.rollingSum 2 0", w1 (((col "a" : Expr WS .int64).rollingSum 2 (minSamples := 0))), ["5", "5", "3", "11", "8", "1", "8"]),
+    ("a.rollingSum 2 0 over", w1 (((col "a" : Expr WS .int64).rollingSum 2 (minSamples := 0)).over ["g"]), ["5", "5", "3", "11", "0", "9", "7"]),
+    ("a.rollingSum 10 2", w1 (((col "a" : Expr WS .int64).rollingSum 10 (minSamples := 2))), ["null", "null", "8", "16", "16", "17", "24"]),
+    ("a.rollingSum 10 2 over", w1 (((col "a" : Expr WS .int64).rollingSum 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "11", "null", "12", "12"]),
+    ("a.rollingSum 1 None", w1 (((col "a" : Expr WS .int64).rollingSum 1)), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingSum 1 None over", w1 (((col "a" : Expr WS .int64).rollingSum 1).over ["g"]), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMean 2 None", w1 (((col "a" : Expr WS .int64).rollingMean 2)), ["null", "null", "null", "5.500000", "null", "null", "4.000000"]),
+    ("a.rollingMean 2 None over", w1 (((col "a" : Expr WS .int64).rollingMean 2).over ["g"]), ["null", "null", "null", "5.500000", "null", "4.500000", "null"]),
+    ("a.rollingMean 3 1", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 1))), ["5.000000", "5.000000", "4.000000", "5.500000", "5.500000", "4.500000", "4.000000"]),
+    ("a.rollingMean 3 1 over", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 1)).over ["g"]), ["5.000000", "5.000000", "3.000000", "5.500000", "5.000000", "4.000000", "7.000000"]),
+    ("a.rollingMean 3 2", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 2))), ["null", "null", "4.000000", "5.500000", "5.500000", "4.500000", "4.000000"]),
+    ("a.rollingMean 3 2 over", w1 (((col "a" : Expr WS .int64).rollingMean 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "5.500000", "null", "4.000000", "null"]),
+    ("a.rollingMean 2 0", w1 (((col "a" : Expr WS .int64).rollingMean 2 (minSamples := 0))), ["5.000000", "5.000000", "3.000000", "5.500000", "8.000000", "1.000000", "4.000000"]),
+    ("a.rollingMean 2 0 over", w1 (((col "a" : Expr WS .int64).rollingMean 2 (minSamples := 0)).over ["g"]), ["5.000000", "5.000000", "3.000000", "5.500000", "null", "4.500000", "7.000000"]),
+    ("a.rollingMean 10 2", w1 (((col "a" : Expr WS .int64).rollingMean 10 (minSamples := 2))), ["null", "null", "4.000000", "5.333333", "5.333333", "4.250000", "4.800000"]),
+    ("a.rollingMean 10 2 over", w1 (((col "a" : Expr WS .int64).rollingMean 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "5.500000", "null", "4.000000", "6.000000"]),
+    ("a.rollingMean 1 None", w1 (((col "a" : Expr WS .int64).rollingMean 1)), ["5.000000", "null", "3.000000", "8.000000", "null", "1.000000", "7.000000"]),
+    ("a.rollingMean 1 None over", w1 (((col "a" : Expr WS .int64).rollingMean 1).over ["g"]), ["5.000000", "null", "3.000000", "8.000000", "null", "1.000000", "7.000000"]),
+    ("a.rollingMin 2 None", w1 (((col "a" : Expr WS .int64).rollingMin 2)), ["null", "null", "null", "3", "null", "null", "1"]),
+    ("a.rollingMin 2 None over", w1 (((col "a" : Expr WS .int64).rollingMin 2).over ["g"]), ["null", "null", "null", "3", "null", "1", "null"]),
+    ("a.rollingMin 3 1", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 1))), ["5", "5", "3", "3", "3", "1", "1"]),
+    ("a.rollingMin 3 1 over", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 1)).over ["g"]), ["5", "5", "3", "3", "5", "1", "7"]),
+    ("a.rollingMin 3 2", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 2))), ["null", "null", "3", "3", "3", "1", "1"]),
+    ("a.rollingMin 3 2 over", w1 (((col "a" : Expr WS .int64).rollingMin 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "3", "null", "1", "null"]),
+    ("a.rollingMin 2 0", w1 (((col "a" : Expr WS .int64).rollingMin 2 (minSamples := 0))), ["5", "5", "3", "3", "8", "1", "1"]),
+    ("a.rollingMin 2 0 over", w1 (((col "a" : Expr WS .int64).rollingMin 2 (minSamples := 0)).over ["g"]), ["5", "5", "3", "3", "null", "1", "7"]),
+    ("a.rollingMin 10 2", w1 (((col "a" : Expr WS .int64).rollingMin 10 (minSamples := 2))), ["null", "null", "3", "3", "3", "1", "1"]),
+    ("a.rollingMin 10 2 over", w1 (((col "a" : Expr WS .int64).rollingMin 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "3", "null", "1", "5"]),
+    ("a.rollingMin 1 None", w1 (((col "a" : Expr WS .int64).rollingMin 1)), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMin 1 None over", w1 (((col "a" : Expr WS .int64).rollingMin 1).over ["g"]), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMax 2 None", w1 (((col "a" : Expr WS .int64).rollingMax 2)), ["null", "null", "null", "8", "null", "null", "7"]),
+    ("a.rollingMax 2 None over", w1 (((col "a" : Expr WS .int64).rollingMax 2).over ["g"]), ["null", "null", "null", "8", "null", "8", "null"]),
+    ("a.rollingMax 3 1", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 1))), ["5", "5", "5", "8", "8", "8", "7"]),
+    ("a.rollingMax 3 1 over", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 1)).over ["g"]), ["5", "5", "3", "8", "5", "8", "7"]),
+    ("a.rollingMax 3 2", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 2))), ["null", "null", "5", "8", "8", "8", "7"]),
+    ("a.rollingMax 3 2 over", w1 (((col "a" : Expr WS .int64).rollingMax 3 (minSamples := 2)).over ["g"]), ["null", "null", "null", "8", "null", "8", "null"]),
+    ("a.rollingMax 2 0", w1 (((col "a" : Expr WS .int64).rollingMax 2 (minSamples := 0))), ["5", "5", "3", "8", "8", "1", "7"]),
+    ("a.rollingMax 2 0 over", w1 (((col "a" : Expr WS .int64).rollingMax 2 (minSamples := 0)).over ["g"]), ["5", "5", "3", "8", "null", "8", "7"]),
+    ("a.rollingMax 10 2", w1 (((col "a" : Expr WS .int64).rollingMax 10 (minSamples := 2))), ["null", "null", "5", "8", "8", "8", "8"]),
+    ("a.rollingMax 10 2 over", w1 (((col "a" : Expr WS .int64).rollingMax 10 (minSamples := 2)).over ["g"]), ["null", "null", "null", "8", "null", "8", "7"]),
+    ("a.rollingMax 1 None", w1 (((col "a" : Expr WS .int64).rollingMax 1)), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("a.rollingMax 1 None over", w1 (((col "a" : Expr WS .int64).rollingMax 1).over ["g"]), ["5", "null", "3", "8", "null", "1", "7"]),
+    ("f.rollingMin 2 None", w1 (((col "f" : Expr WS .float64).rollingMin 2)), ["null", "NaN", "null", "null", "-2.000000", "0.500000", "0.000000"]),
+    ("f.rollingMin 2 None over", w1 (((col "f" : Expr WS .float64).rollingMin 2).over ["g"]), ["null", "NaN", "null", "null", "1.500000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 1", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 1))), ["NaN", "NaN", "NaN", "-2.000000", "-2.000000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 1 over", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 1)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "NaN", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 2", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 2))), ["null", "NaN", "NaN", "-2.000000", "-2.000000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 3 2 over", w1 (((col "f" : Expr WS .float64).rollingMin 3 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "-2.000000", "0.000000"]),
+    ("f.rollingMin 2 0", w1 (((col "f" : Expr WS .float64).rollingMin 2 (minSamples := 0))), ["NaN", "NaN", "1.500000", "-2.000000", "-2.000000", "0.500000", "0.000000"]),
+    ("f.rollingMin 2 0 over", w1 (((col "f" : Expr WS .float64).rollingMin 2 (minSamples := 0)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "1.500000", "-2.000000", "0.000000"]),
+    ("f.rollingMin 10 2", w1 (((col "f" : Expr WS .float64).rollingMin 10 (minSamples := 2))), ["null", "NaN", "NaN", "NaN", "NaN", "NaN", "NaN"]),
+    ("f.rollingMin 10 2 over", w1 (((col "f" : Expr WS .float64).rollingMin 10 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "-2.000000", "NaN"]),
+    ("f.rollingMin 1 None", w1 (((col "f" : Expr WS .float64).rollingMin 1)), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.rollingMin 1 None over", w1 (((col "f" : Expr WS .float64).rollingMin 1).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.rollingMax 2 None", w1 (((col "f" : Expr WS .float64).rollingMax 2)), ["null", "NaN", "null", "null", "4.000000", "4.000000", "0.500000"]),
+    ("f.rollingMax 2 None over", w1 (((col "f" : Expr WS .float64).rollingMax 2).over ["g"]), ["null", "NaN", "null", "null", "4.000000", "0.500000", "4.000000"]),
+    ("f.rollingMax 3 1", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 1))), ["NaN", "NaN", "NaN", "1.500000", "4.000000", "4.000000", "4.000000"]),
+    ("f.rollingMax 3 1 over", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 1)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "NaN", "0.500000", "4.000000"]),
+    ("f.rollingMax 3 2", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 2))), ["null", "NaN", "NaN", "1.500000", "4.000000", "4.000000", "4.000000"]),
+    ("f.rollingMax 3 2 over", w1 (((col "f" : Expr WS .float64).rollingMax 3 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "0.500000", "4.000000"]),
+    ("f.rollingMax 2 0", w1 (((col "f" : Expr WS .float64).rollingMax 2 (minSamples := 0))), ["NaN", "NaN", "1.500000", "-2.000000", "4.000000", "4.000000", "0.500000"]),
+    ("f.rollingMax 2 0 over", w1 (((col "f" : Expr WS .float64).rollingMax 2 (minSamples := 0)).over ["g"]), ["NaN", "NaN", "null", "-2.000000", "4.000000", "0.500000", "4.000000"]),
+    ("f.rollingMax 10 2", w1 (((col "f" : Expr WS .float64).rollingMax 10 (minSamples := 2))), ["null", "NaN", "NaN", "NaN", "NaN", "NaN", "NaN"]),
+    ("f.rollingMax 10 2 over", w1 (((col "f" : Expr WS .float64).rollingMax 10 (minSamples := 2)).over ["g"]), ["null", "NaN", "null", "null", "NaN", "0.500000", "NaN"]),
+    ("f.rollingMax 1 None", w1 (((col "f" : Expr WS .float64).rollingMax 1)), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"]),
+    ("f.rollingMax 1 None over", w1 (((col "f" : Expr WS .float64).rollingMax 1).over ["g"]), ["NaN", "1.500000", "null", "-2.000000", "4.000000", "0.500000", "0.000000"])]
+  for (nome, veio, esperado) in casos do
+    unless veio == esperado do IO.println s!"       veio {veio}"
+    ok := (← check nome (veio == esperado)) && ok
+  return ok
+
 /-! ## Escolha de linhas: texto copiado em bytes -/
 
 /-- `n` textos de 0 a 4 bytes quaisquer, inclusive UTF-8 inválido e cortado no meio. -/
@@ -1007,6 +1089,8 @@ def blocos : IO Bool := do
 #print axioms ScanPlan.exec_spec
 #print axioms Timestamp.days_hour_datetime
 #print axioms cumMax_spec
+#print axioms getElem?_rollList
+#print axioms WinKern.rollRun_ok
 #print axioms getElem?_diffList
 #print axioms getElem?_fill
 
@@ -1017,6 +1101,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← variasChaves) && ok
   ok := (← janelas) && ok
   ok := (← janelasScan) && ok
+  ok := (← janelasRoll) && ok
   ok := (← escolha) && ok
   ok := (← contratos) && ok
   ok := (← blocos) && ok

@@ -468,6 +468,9 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
     um "cumSum j" j.cumSum
     um "shift 1" (k.shift 1)
     um "diff i" i.diff
+    um "rollingSum f 7" (f.rollingSum 7)
+    um "rollingMean i 5 1" (i.rollingMean 5 (minSamples := 1))
+    um "rollingMax f 4 2" (f.rollingMax 4 (minSamples := 2))
     um "pctChange f" f.pctChange
     um "cumCount k" k.cumCount
     um "forwardFill k" k.forwardFill
@@ -510,6 +513,12 @@ def testaJanelas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO
     if n < 70000 then
       um "cumSum de conta" (i + i).cumSum
       um "diff j -2" (j.diff (-2))
+      um "rollingSum i 3 0" (i.rollingSum 3 (minSamples := 0))
+      um "rollingSum j 0" (j.rollingSum 0)
+      um "rollingMin f 6 1" (f.rollingMin 6 (minSamples := 1))
+      um "rollingMin j 1" (j.rollingMin 1)
+      um "rollingMax i 9 3" (i.rollingMax 9 (minSamples := 3))
+      um "rollingMean f 2 3" (f.rollingMean 2 (minSamples := 3))
       um "diff f 3" (f.diff 3)
       um "pctChange i 0" (i.pctChange 0)
       um "cumCount s reverse" (s.cumCount (reverse := true))
