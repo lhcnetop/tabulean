@@ -997,6 +997,52 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
         confere p "strip pelos bytes" ((StrKern.strip StrExpr.spaces true true).col? a.data h).isSome
         confere p "slice pelos bytes" (StrKern.slice? (-4) (some 2) a.data h).isSome
 
+/-- `coluna == literal` pelos bytes (`textEqLitK`) contra a definição: literais de 1 a 20 bytes e textos que diferem deles em um
+byte só, no tamanho ou num zero no fim; bytes que não são UTF-8; linhas no fim do buffer; posições fora dele ou em
+ordem trocada; e a forma em caixas. -/
+def testaTextoLiteral (p : IO.Ref Placar) : IO Unit := do
+  let base := "abcdefghijklmnopqrst"
+  let pre (k : Nat) : String := String.ofList (base.toList.take k)
+  let lits := ((List.range 21).map pre) ++ ["\x00", "a\x00", "abcdefgh\x00", "é", "abcdefgé", "\uFFFD", "abc\uFFFD", "😀", "abcdefg😀h"]
+  let troca (s : String) (k : Nat) : String := String.ofList (s.toList.set k 'Z')
+  let textos := (lits ++ (List.range 21).flatMap (fun k => (List.range k).map (troca (pre k))) ++ lits.map (· ++ "\x00") ++ lits.map ("\x00" ++ ·)).toArray
+  let n := textos.size
+  if h : n * 8 < USize.size then
+  if h4 : (n + 1) * Word.width UInt32 < USize.size then
+    let c : Column .utf8 n := Column.ofFn n (fun i => if i.val % 11 == 10 then none else some textos[i]) h
+    let sb : StrBuf n := c.data
+    let sz := sb.data.size
+    let ruim (k : Nat) (v : UInt8) : ByteArray := (List.range sz).foldl (fun (b : ByteArray) i => if i % k == 0 then b.set! i v else b) sb.data
+    let com (f : Fin (n + 1) → Nat) (b : ByteArray) : Column .utf8 n := ⟨(⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, b, none⟩ : StrBuf n), c.valid⟩
+    let o (i : Fin (n + 1)) : Nat := (sb.offsets.get i).toNat
+    let cols : List (String × Bool × Column .utf8 n) := [("normal", true, c), ("inválido F0", true, com o (ruim 5 0xF0)), ("inválido 80", true, com o (ruim 9 0x80)),
+      ("sequência cortada", true, com o (ruim 7 0xC3)), ("além do fim", true, com (fun i => 2 * o i) sb.data),
+      ("fora de ordem", true, com (fun i => if i.val % 3 == 0 then o i + 9 else o i) sb.data),
+      ("uma posição", true, com (fun _ => 3) sb.data), ("buffer curto", false, com o (sb.data.extract 0 5)), ("buffer vazio", false, com o .empty),
+      ("caixas", false, ⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), c.valid⟩)]
+    for (nome, rapido, x) in cols do
+      let d : DataFrame (Exp .utf8) := ⟨n, .cons "a" x (.cons "b" c
+        (.cons "p" (Column.ofFn n (fun _ => none) h) (.cons "q" (Column.ofFn n (fun _ => none) h) .nil))), h⟩
+      let a : Expr (Exp .utf8) .utf8 := col "a"
+      for t in lits do
+        let l : Expr (Exp .utf8) .utf8 := .lit (some t)
+        confere p s!"literal {nome} a == {t.length}" (colIgual d (a.eq l))
+        confere p s!"literal {nome} {t.length} == a" (colIgual d (l.eq a))
+        confere p s!"literal {nome} a != {t.length}" (colIgual d (a.ne l))
+        confere p s!"literal {nome} isIn {t.length}" (colIgual d (a.isIn [t, "abcdefghi", "é"]))
+        -- o literal vazio e o que tem U+FFFD ficam no caminho geral
+        confere p s!"literal {nome} caminho {t.length}" ((litCol h x t).isSome == (rapido && t != "" && !t.toList.contains '\uFFFD'))
+  -- vários blocos e trechos que começam no meio da coluna
+  let m := 140003
+  if h : m * 8 < USize.size then
+    let c : Column .utf8 m := Column.ofFn m (fun i => if mistura i.val 13 1 == 0 then none else some (pre (mistura i.val 21 4))) h
+    let d : DataFrame [("s", .utf8)] := ⟨m, .cons "s" c .nil, h⟩
+    let s : Expr [("s", .utf8)] .utf8 := col "s"
+    for t in ["a", pre 8, pre 9, pre 16, pre 20, "zzz"] do
+      confere p s!"literal 140003 {t.length}" (colIgual d (s.eq (.lit (some t))))
+      for T in [1, 3, 16] do
+        confere p s!"filtro literal 140003 {t.length} T={T}" (tudoIgual (d.filterE (s.eq (.lit (some t))) T).toRows (d.toRows.filter (s.eq (.lit (some t))).holds))
+
 /-- `.dt` por coluna contra a definição: um dia de cada mês e as viradas de ano e de século, datas antes de
 1970, os extremos de `Int64` e os limites a partir dos quais `truncate` volta ao cálculo valor a valor. -/
 def testaDatas (p : IO.Ref Placar) : IO Unit := do
@@ -1146,6 +1192,7 @@ def testes : IO UInt32 := do
   testaNaN p
   testaExprs p
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
+  testaTextoLiteral p
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
