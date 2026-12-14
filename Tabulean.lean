@@ -67,3 +67,11 @@ import Tabulean.Proof.ParquetBool
 import Tabulean.Proof.ParquetPages
 import Tabulean.Proof.ParquetBoolCol
 import Tabulean.Proof.ParquetEach
+import Tabulean.Proof.ParquetStr
+import Tabulean.Proof.ParquetStrRead
+import Tabulean.Proof.ParquetStrPage
+import Tabulean.Proof.ParquetStrDict
+import Tabulean.Proof.ParquetStrFrags
+import Tabulean.Proof.ParquetStrChunk
+import Tabulean.Proof.ParquetStrCol
+import Tabulean.Proof.ParquetAll

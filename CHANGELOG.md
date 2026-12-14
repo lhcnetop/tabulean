@@ -61,6 +61,7 @@ First public version.
 - The dictionary the Parquet writer builds for a fixed-width column holds the value of every non-null row (`dictFixed_spec`), and a page written with it decodes to those rows (`decodeInto_dict`). ([#51](https://github.com/lhcnetop/tabulean/pull/51))
 - The same Parquet round trip now covers every write option, the default ones included: dictionary or not, Snappy or not, page format V1 or V2 (`read_write_default`, `read_write_opts`). It is still only for fixed-width columns: not `bool` or strings. ([#52](https://github.com/lhcnetop/tabulean/pull/52))
 - `bool` columns are now covered by the Parquet round trip too, with every write option (`read_write_notext`). Only strings are left. ([#56](https://github.com/lhcnetop/tabulean/pull/56))
+- String columns complete the Parquet round trip: for every column type and every write option, writing a dataframe and reading it back gives the same rows (`read_write_all`). Strings must be valid UTF-8, with less than 2 GiB per column and at most 512 MiB per page of rows. ([#NN](https://github.com/lhcnetop/tabulean/pull/NN))
 - Reading a whole Parquet file gives the rows of its row groups, in order (`readBytes_chunks`), and the same holds when row groups are skipped (`readWhereBytes_chunks`). This covers every column type and any file that `readBytes` accepts, whoever wrote it. ([#55](https://github.com/lhcnetop/tabulean/pull/55))
 
 ### Tested only
