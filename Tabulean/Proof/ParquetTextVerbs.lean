@@ -289,7 +289,12 @@ theorem dfWF_joinOne (hd : DfWF df) {τ' ρ : Schema} {nr : Nat} {right : Cols �
   have h := WA.wf hd (colsWF_takeLook b (Chain.allT (fun j => (b.get j - 1).toNat < nr) T) df.small T hr)
   split
   · exact h
-  · exact dfWF_filterSel (df := ⟨_, _, _⟩) h ..
+  · unfold DataFrame.innerOne
+    simp only
+    repeat' split
+    all_goals first
+      | exact WA.wf (colsWF_takeFn _ _ _ hd) (colsWF_takeFn _ _ _ hr)
+      | exact dfWF_filterSel (df := ⟨_, _, _⟩) h ..
 
 theorem dfWF_join (hd : DfWF df) (ho : DfWF other) {τ₁ τ' ρ : Schema} {K : Type} (on : K) (how : JoinHow) [J : JoinOn σ τ on] [D : DropOn τ on τ₁]
     [S : Suffixed σ τ₁ τ'] [A : SAppend σ τ' ρ] [WD : DropOnWF D] [WS : SuffixedWF S] [WA : SAppendWF A] (h : ρ.Distinct) : DfWF (df.join other on how h) := by
