@@ -9,7 +9,8 @@ Estas agregações não cabem no kernel `groupAgg`. O `group_by` as calcula por 
 * `std`, `mean` de inteiros, `median` e `quantile` (`momentsCol`, `Parts.quantCol`) já dão uma coluna com
   um valor por partição;
 * `min` e `max` de texto e de `float32` (`Parts.bestRows`) dão a linha do melhor valor de cada partição;
-* `first`, `last` e `n_unique` (`PerGroup.run`) leem tabelas do kernel, numeradas pela ordem da primeira
+* `n_unique` de inteiros de faixa pequena usa uma tabela de presença (`Parts.nUniq`);
+* `first`, `last` e os outros `n_unique` (`PerGroup.run`) leem tabelas do kernel, numeradas pela ordem da primeira
   linha. A conferência de que o grupo `j` é a partição `j` é a mesma de `WinKern.over`.
 
 Depois o valor de cada partição é copiado para as linhas dela (`Parts.spread`). -/
@@ -93,6 +94,11 @@ def perRun {t : DType} (c : Unit → Column t n) (p : Parts n) (h : n * 8 < USiz
       let c := c ()
       let m := p.bestRows c mx h T
       some (p.spread (Column.ofFn p.ng (fun j => bestVal c (m.get j)) p.small) h T)
+    | .nUnique =>
+      let c := c ()
+      match (Parts.ofCol? c h T).bind (p.nUniq c · h T) with
+      | some r => some (p.spread (Column.ofFnDense p.ng (fun j => (r.1.get j).toInt64) p.small) h T)
+      | none => (PerGroup.nUnique.run (gidCol p) hn h (ctx p hn T) T c).bind (perTab c p h T)
     | pg =>
       let c := c ()
       (pg.run (gidCol p) hn h (ctx p hn T) T c).bind (perTab c p h T)
@@ -120,6 +126,14 @@ theorem perRun_ok {t : DType} (c : Unit → Column t n) (p : Parts n) (h : n * 8
     rw [p.get_spread, Column.get_ofFn, show t.canon = id from funext t.canon_id, Option.map_id, id, p.bestRows_eq _ hn.2, hf]
     refine congrArg (GAgg.best (betterOf t mx) none) ?_
     rw [List.filterMap_map]; rfl
+  · split at e
+    · rename_i r _
+      cases e
+      rw [p.get_spread, Column.get_ofFnDense, show DType.canon .int64 = id from funext (DType.canon_id .int64), id, r.2]
+      show _ = some (Int64.ofNat (distinct (((p.rows i).map fun r => ((c ()).get r, r.val)).map (·.1))).length)
+      rw [List.map_map]; rfl
+    · obtain ⟨r, _, e⟩ := Option.bind_eq_some_iff.mp e
+      exact perTab_ok _ _ hn _ _ _ _ e i
   · obtain ⟨r, _, e⟩ := Option.bind_eq_some_iff.mp e
     exact perTab_ok _ _ hn _ _ _ _ e i
 
