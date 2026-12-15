@@ -1095,6 +1095,31 @@ def testaMuitosGrupos (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit :
       um "s,k" (d.groupBy ["s", "k"])
       if forma == "bytes" then um "k,i,f" (d.groupBy ["k", "i", "f"])
 
+/-- Média de inteiros com as somas em `Int64`: vale até o limite em que a soma em `Float` é exata, e recusa acima dele. -/
+def testaMediaInteira (p : IO.Ref Placar) (n m : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let B : Int := ((2 ^ 53 - 1) / n : Nat)
+    let g : Column .int32 n := Column.ofFn n (fun i => some (Int32.ofNat (i.val % m))) h
+    for (nome, alto, cabe) in [("pequenos", (50 : Int), true), ("no limite", B, true), ("um acima", B + 1, false), ("Int64", 2 ^ 63 - 1, false)] do
+      for nulos in [false, true] do
+        let v : Column .int64 n := Column.ofFn n (fun i => if nulos && i.val % 3 == 1 then none else
+          some (Int64.ofInt (if i.val % 5 == 0 then alto else if i.val % 5 == 1 then -alto else alto / 3 + i.val % 7))) h
+        let v32 : Column .int32 n := Column.ofFn n (fun i => (v.get i).map (·.toInt32)) h
+        let d : DataFrame [("g", .int32), ("v", .int64), ("w", .int32)] := ⟨n, .cons "g" g (.cons "v" v (.cons "w" v32 .nil)), h⟩
+        let a : Expr _ .int64 := col "v"
+        let b : Expr _ .int32 := col "w"
+        let as : Aggs _ [("a", .float64), ("b", .float64)] := aggs![a := a.mean, b := b.mean]
+        let ref := ((d.groupBy ["g"]).aggHash as).1.toRows
+        for T in [1, 3, 16] do
+          confere p s!"média de inteiros {nome} n={n} m={m} nulos={nulos} T={T}" (tudoIgual ((d.groupBy ["g"]).agg as T).toRows ref)
+          match Parts.ofCol? g h T with
+          | none => pure ()
+          | some ⟨q, _⟩ =>
+            let r := match v.valid with
+              | none => q.meanInt (fun _ => true) (fun i => (Buf.get v.data i : UInt64).toInt64) h T
+              | some ok => q.meanInt ok.get (fun i => (Buf.get v.data i : UInt64).toInt64) h T
+            confere p s!"média de inteiros {nome} n={n} m={m} nulos={nulos} T={T}: em Int64" (r.isSome == (cabe && min T q.ng * q.ng ≤ n))
+
 /-- Textos curtos como inteiros: todos os pares contra a igualdade dos textos, e o que tem de ser recusado. -/
 def testaCurtos (p : IO.Ref Placar) : IO Unit := do
   let ts : Array (Option String) := #[some "", none, some "a", some "a\x00", some "\x00", some "\x00\x00", some "b", some "ab", some "ba",
@@ -2012,6 +2037,7 @@ def testes : IO UInt32 := do
   testaCurtos p
   testaCurtos32 p
   testaSequencias p
+  for (n, m) in [(1, 1), (100, 3), (70000, 100), (70000, 30000)] do testaMediaInteira p n m
   for (n, m) in [(0, 1), (1, 1), (700, 1), (5000, 4999), (70000, 12), (150000, 140000)] do testaGroupFind p n m
   for (n, m) in [(600, 500), (9000, 9000), (150000, 140000)] do
     testaMuitosGrupos p n m true
