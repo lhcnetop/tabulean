@@ -32,6 +32,7 @@ variable {n : Nat} {t : DType}
   | .int32, _, s, i => (Buf.get s i).toInt32.toInt64.toUInt64 + 0x8000000000000000
   | .int64, _, s, i => Buf.get s i + 0x8000000000000000
   | .timestamp, _, s, i => Buf.get s i + 0x8000000000000000
+  | .date, _, s, i => (Buf.get s i).toInt32.toInt64.toUInt64 + 0x8000000000000000
   | .float64, _, s, i => Float64Key.okey 0xFFFFFFFFFFFFFFFF (Buf.get s i)
   | .float32, _, s, i => (Float32Key.okey 0xFFFFFFFF (Buf.get s i)).toUInt64
   | .utf8, _, _, _ => 0
@@ -49,6 +50,7 @@ theorem ordLt_code (ht : t ≠ .utf8) (s : t.Store n) (i j : Fin n) :
   | int32 => exact decide_eq_decide.mpr (off32_lt _ _).symm
   | int64 => exact h64 _ _
   | timestamp => exact h64 _ _
+  | date => exact decide_eq_decide.mpr (off32_lt _ _).symm
   | float64 => exact (Float64Key.okey_lt _ _).symm
   | float32 =>
     refine (Float32Key.okey_lt _ _).symm.trans (decide_eq_decide.mpr ?_)

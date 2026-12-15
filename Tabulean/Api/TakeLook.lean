@@ -129,6 +129,7 @@ variable {t : DType} {n m : Nat}
   | .float64, c => c.gather idx h
   | .float32, c => c.gather idx h
   | .timestamp, c => c.gather idx h
+  | .date, c => c.gather idx h
 
 theorem get_lookBase (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h) (j : Fin m)
     (hv : ∀ s, span s j = (s.start (idx j), s.stop (idx j))) :

@@ -123,6 +123,7 @@ def DType.ordLt : (t : DType) → t.Val → t.Val → Bool
   | .float32, a, b => DType.float32Lt a b
   | .utf8, a, b => decide ((a : String) < b)
   | .timestamp, a, b => decide (a < b)
+  | .date, a, b => decide (a < b)
 
 /-- É `NaN`? (só floats) -/
 def DType.ordNaN : (t : DType) → t.Val → Bool
@@ -134,8 +135,10 @@ namespace DType
 
 theorem ordLt_asymm : (t : DType) → {a b : t.Val} → t.ordLt a b = true → t.ordLt b a = false
   | .bool, a, b, h => by revert a b; decide
-  | .int32, _, _, h => by
-    simp only [ordLt, decide_eq_true_eq, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  | .int32, _, _, h | .date, ⟨_⟩, ⟨_⟩, h => by
+    simp only [ordLt, decide_eq_true_eq, decide_eq_false_iff_not] at *
+    have h := Int32.lt_iff_toInt_lt.mp h
+    intro k; have k := Int32.lt_iff_toInt_lt.mp k; omega
   | .int64, _, _, h | .timestamp, ⟨_⟩, ⟨_⟩, h => by
     simp only [ordLt, decide_eq_true_eq, decide_eq_false_iff_not] at *
     have h := Int64.lt_iff_toInt_lt.mp h
@@ -148,7 +151,11 @@ theorem ordLt_asymm : (t : DType) → {a b : t.Val} → t.ordLt a b = true → t
 /-- Transitividade de `≤`, na forma `¬ a < b → ¬ b < c → ¬ a < c`. -/
 theorem ordLt_trans_false : (t : DType) → {a b c : t.Val} → t.ordLt a b = false → t.ordLt b c = false → t.ordLt a c = false
   | .bool, a, b, c, h1, h2 => by revert a b c; decide
-  | .int32, _, _, _, h1, h2 => by simp only [ordLt, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  | .int32, _, _, _, h1, h2 | .date, ⟨_⟩, ⟨_⟩, ⟨_⟩, h1, h2 => by
+    simp only [ordLt, decide_eq_false_iff_not] at *
+    have h1 := mt Int32.lt_iff_toInt_lt.mpr h1
+    have h2 := mt Int32.lt_iff_toInt_lt.mpr h2
+    intro k; have k := Int32.lt_iff_toInt_lt.mp k; omega
   | .int64, _, _, _, h1, h2 | .timestamp, ⟨_⟩, ⟨_⟩, ⟨_⟩, h1, h2 => by
     simp only [ordLt, decide_eq_false_iff_not] at *
     have h1 := mt Int64.lt_iff_toInt_lt.mpr h1
@@ -163,12 +170,7 @@ theorem ordLt_trans_false : (t : DType) → {a b c : t.Val} → t.ordLt a b = fa
 /-- **A ordem é total a menos da igualdade da API**: nem menor nem maior é igual. -/
 theorem beq_eq_ordLt : (t : DType) → (a b : t.Val) → (a == b) = (!t.ordLt a b && !t.ordLt b a)
   | .bool, a, b => by revert a b; decide
-  | .int32, a, b => by
-    show decide (a = b) = _
-    rw [Bool.eq_iff_iff]
-    simp only [ordLt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int32.lt_iff_toInt_lt,
-      ← Int32.toInt_inj]
-    omega
+  | .int32, a, b => int32 a b
   | .int64, a, b => int64 a b
   | .float64, a, b => floatEq_eq a b
   | .float32, a, b => float32Eq_eq a b
@@ -180,7 +182,13 @@ theorem beq_eq_ordLt : (t : DType) → (a b : t.Val) → (a == b) = (!t.ordLt a 
     · rintro rfl; exact ⟨Std.lt_irrefl, Std.lt_irrefl⟩
     · intro h; exact Std.le_antisymm (Std.not_lt.mp h.2) (Std.not_lt.mp h.1)
   | .timestamp, ⟨a⟩, ⟨b⟩ => int64 a b
+  | .date, ⟨a⟩, ⟨b⟩ => int32 a b
 where
+  int32 (a b : Int32) : decide (a = b) = (!decide (a < b) && !decide (b < a)) := by
+    rw [Bool.eq_iff_iff]
+    simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int32.lt_iff_toInt_lt,
+      ← Int32.toInt_inj]
+    omega
   int64 (a b : Int64) : decide (a = b) = (!decide (a < b) && !decide (b < a)) := by
     rw [Bool.eq_iff_iff]
     simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int64.lt_iff_toInt_lt,
@@ -244,6 +252,11 @@ instance : OrdT .timestamp where
   le a b := a ≤ b
   le_eq a b := OrdT.le_eq (t := .int64) a.micros b.micros
 
+instance : OrdT .date where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := OrdT.le_eq (t := .int32) a.days b.days
+
 /-- `2^63` e `-2^63`. São constantes com nome porque um literal dentro do laço é recalculado a cada linha. -/
 @[noinline] def two63 : Float := 9.2233720368547758e18
 @[noinline] def negTwo63 : Float := -9.2233720368547758e18
@@ -296,6 +309,7 @@ instance : LitT Float .float64 := ⟨id⟩
 instance : LitT String .utf8 := ⟨id⟩
 instance : LitT Float32 .float32 := ⟨id⟩
 instance : LitT Timestamp .timestamp := ⟨id⟩
+instance : LitT Date .date := ⟨id⟩
 
 /-- Tipos com valor absoluto. -/
 class AbsT (t : DType) where
@@ -336,6 +350,8 @@ def clipK : (t : DType) → (lo hi : t.Val) → Kern1 (t := t) (u := t) (fun x =
     .bits32 (Float32Key.clipB l h kl kh) (DType.clip .float32 lo hi) (Float32Key.ofBits_clipB lo hi)
   | .timestamp, lo, hi => (Kern1.total (t := .timestamp) (u := .timestamp) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .date, lo, hi => (Kern1.total (t := .date) (u := .date) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .bool, lo, hi => .total (DType.clip .bool lo hi)
   | .utf8, lo, hi => .total (DType.clip .utf8 lo hi)
 
@@ -365,6 +381,7 @@ def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Lt a b
   | .utf8 => textLtK
   | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => decide (a < b)
+  | .date => .test (t := .date) (u := .date) fun a b => decide (a < b)
 
 /-- `==` por coluna, com um laço por tipo. -/
 def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
@@ -375,6 +392,7 @@ def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Eq a b
   | .utf8 => textEqColsK
   | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => a == b
+  | .date => .test (t := .date) (u := .date) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/
 def CmpOp.kern (op : CmpOp) (t : DType) : Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (op.run t a b)) :=

@@ -47,6 +47,8 @@ inductive Annot where
   | text
   | int (bits : Nat) (signed : Bool)
   | tsMicros
+  /-- Dias desde 1970-01-01. -/
+  | date
   /-- Coluna só de nulos, sem tipo. -/
   | unknown
   /-- Tipo que a biblioteca não representa, com o nome para a mensagem de erro. -/
@@ -59,7 +61,7 @@ def convAnnot : Nat → Annot
   | 10 => .tsMicros
   | 11 => .int 8 false | 12 => .int 16 false | 13 => .int 32 false | 14 => .int 64 false
   | 15 => .int 8 true | 16 => .int 16 true | 17 => .int 32 true | 18 => .int 64 true
-  | 1 | 2 => .other "MAP" | 3 => .other "LIST" | 5 => .other "DECIMAL" | 6 => .other "DATE"
+  | 1 | 2 => .other "MAP" | 3 => .other "LIST" | 5 => .other "DECIMAL" | 6 => .date
   | 7 => .other "TIME em milissegundos" | 8 => .other "TIME em microssegundos"
   | 9 => .other "TIMESTAMP em milissegundos"
   | 20 => .other "BSON" | 21 => .other "INTERVAL"
@@ -84,7 +86,7 @@ def logicalAnnot (v : Val) : Annot :=
     | _, _ => .other "INTEGER incompleto"
   else if has 11 then .unknown
   else if let some d := v.field 5 then .other s!"DECIMAL({(d.getNat 2).getD 0}, {(d.getNat 1).getD 0})"
-  else if has 6 then .other "DATE"
+  else if has 6 then .date
   else if let some t := v.field 7 then .other s!"TIME em {unitName t}"
   else if has 2 then .other "MAP" else if has 3 then .other "LIST" else if has 13 then .other "BSON"
   else if has 14 then .other "UUID" else if has 15 then .other "FLOAT16"
@@ -100,13 +102,14 @@ def Leaf.annot (l : Leaf) : Annot :=
 
 /-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
 valor lido é o valor gravado. Inteiros sem sinal entram se todo valor cabe no tipo com sinal. O resto
-(DECIMAL, DATE, TIME, `uint32` em INT32, TIMESTAMP em outra unidade, …) é `none`, e o leitor recusa a
+(DECIMAL, TIME, `uint32` em INT32, TIMESTAMP em outra unidade, …) é `none`, e o leitor recusa a
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
   | 0, .none | 0, .unknown => some .bool
   | 1, .none | 1, .unknown => some .int32
   | 1, .int b s => if s || b < 32 then some .int32 else none
+  | 1, .date => some .date
   | 2, .none | 2, .unknown => some .int64
   | 2, .int b s => if s || b < 64 then some .int64 else none
   | 2, .tsMicros => some .timestamp
@@ -122,6 +125,7 @@ def Leaf.typeName (l : Leaf) : String :=
     | .text => " com texto"
     | .int b s => s!" com inteiro {if s then "com" else "sem"} sinal de {b} bits"
     | .tsMicros => " com TIMESTAMP em microssegundos"
+    | .date => " com DATE"
     | .unknown => " com tipo nulo"
     | .other n => s!" com {n}"
 
@@ -285,7 +289,7 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
 
 /-- Largura em bytes do valor físico (0 = bits ou variável). -/
 def width : DType → Nat
-  | .int32 | .float32 => 4
+  | .int32 | .float32 | .date => 4
   | .int64 | .float64 | .timestamp => 8
   | _ => 0
 
@@ -365,11 +369,11 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
 (`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
 def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
   match enc, t with
-  | 5, .int32 | 5, .int64 | 5, .timestamp =>
+  | 5, .int32 | 5, .int64 | 5, .timestamp | 5, .date =>
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
-  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 | 9, .timestamp =>
+  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 | 9, .timestamp | 9, .date =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | _, _ => .ok (enc, b, s, e)
 
@@ -497,7 +501,7 @@ def mkStore : (t : DType) → (n : Nat) → ColBufs → Except String (t.Store n
   | .bool, n, c =>
     if hv : c.vals.size = (n + 7) / 8 * 1 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer bool com tamanho errado"
-  | .int32, n, c | .float32, n, c =>
+  | .int32, n, c | .float32, n, c | .date, n, c =>
     if hv : c.vals.size = n * 4 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer de 32 bits com tamanho errado"
   | .int64, n, c | .float64, n, c | .timestamp, n, c =>

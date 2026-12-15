@@ -185,6 +185,7 @@ def loadAt : (t : DType) → ByteArray → Nat → t.Val
   | .float64, a, i => Float.ofBits (rd64 a (i * 8))
   | .float32, a, i => Float32.ofBits (rd32 a (i * 4))
   | .timestamp, a, i => ⟨(rd64 a (i * 8)).toInt64⟩
+  | .date, a, i => ⟨(rd32 a (i * 4)).toInt32⟩
   | .utf8, _, _ => ""
 
 theorem loadAt_congr {t : DType} {a b : ByteArray} {i j : Nat} (h : RowEq t a i b j) : loadAt t a i = loadAt t b j := by

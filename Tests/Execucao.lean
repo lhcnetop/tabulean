@@ -34,6 +34,8 @@ def valor : (t : DType) → Nat → t.Val
     | 7 => Float32.ofBits 0x7F800001
     | k => k.toFloat.toFloat32 / 8
   | .timestamp, k => ⟨Int64.ofNat (k * 86400000000) - 5⟩
+  | .date, k => match k with
+    | 0 => ⟨-2147483648⟩ | 1 => ⟨2147483647⟩ | 2 => ⟨-1⟩ | k => ⟨Int32.ofNat k⟩
   | .utf8, k => match k with
     | 0 => "" | 1 => "a" | 2 => "aa" | 3 => "ação €😀" | 4 => String.ofList (List.replicate 300 'x')
     | k => s!"chave-{k}"
@@ -79,7 +81,7 @@ def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
   p.modify fun s => { casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
   unless ok do IO.println s!"FALHOU: {nome}"
 
-def tipos : List DType := [.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8]
+def tipos : List DType := [.bool, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8]
 
 /-! ## Textos pelos bytes -/
 
@@ -1307,7 +1309,7 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
   testaSelBuf p
   for nulos in [false, true] do
     for n in [1, 8, 29] do
-      for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8] do testaTrecho p t n nulos
+      for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8] do testaTrecho p t n nulos
   for (n, na, nb) in [(0, true, true), (65537, false, false), (65536 + 77, true, true)] do
     testaBlocos p .bool n na nb
     testaBlocos p .int32 n na nb
@@ -1315,6 +1317,7 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
     testaBlocos p .float64 n na nb
     testaBlocos p .float32 n na nb
     testaBlocos p .timestamp n na nb
+    testaBlocos p .date n na nb
     testaBlocos p .utf8 n na nb
   for (n, m) in [(0, 1), (1, 1), (7, 9), (8, 9), (9, 9), (65, 3), (600, 40)] do
     for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
@@ -1324,6 +1327,7 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
       testaExpr p .float64 n m na nb
       testaExpr p .float32 n m na nb
       testaExpr p .timestamp n m na nb
+      testaExpr p .date n m na nb
       testaExpr p .utf8 n m na nb
       testaNumExpr p .int32 n m na nb
       testaNumExpr p .int64 n m na nb
@@ -1466,7 +1470,7 @@ def testaEscolha (p : IO.Ref Placar) : IO Unit := do
       for nulos in [false, true] do
         for (nome, idx) in [("misturadas", fun i => mistura i n 5), ("em ordem", fun i => i * n / (m + 1)), ("a última", fun _ => n - 1)] do
           let ix : Fin m → Fin n := fun i => ⟨idx i.val % n, Nat.mod_lt _ hn⟩
-          for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .utf8] do
+          for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8] do
             let c := coluna t n 300 3 nulos h
             for T in (if grande then [16] else [1, 2, 16]) do
               let r := c.takeFn ix hm T
@@ -1680,6 +1684,23 @@ def testaDatas (p : IO.Ref Placar) : IO Unit := do
       for k in [0, 1, 2, 3, 5, 7, 12, 90, 1000, 12001, 10 ^ 13, 2 ^ 70] do
         for e in [Timestamp.Every.us k, .ms k, .s k, .m k, .h k, .d k, .w k, .mo k, .q k, .y k] do
           confere p s!"dt.truncate {e.toStr} {nome}" (colIgual d (t.dt.truncate e))
+      confere p s!"dt.date {nome}" (colIgual d t.dt.date)
+      confere p s!"cast[date] {nome}" (colIgual d (t.cast .date))
+  -- datas: os dias dessas viradas, os extremos de `Int32` e os limites da conta rápida
+  let dias := ((perto limites ++ perto viradas ++ meses).map (· / dia) ++
+    [2 ^ 31 - 1, -(2 ^ 31), 100000000, 100000001, -100000000, -100000001, 106751991, 106751992, -106751992, -106751993]).filter
+      fun x => -(2 ^ 31) ≤ x && x < 2 ^ 31
+  for (nome, xs) in [("todas", dias.toArray), ("nenhuma", #[])] do
+    if h : xs.size * 8 < USize.size then
+      let c : Column .date xs.size := Column.ofFn xs.size (fun i => if mistura i.val 9 1 == 0 then none else some ⟨Int32.ofInt xs[i]⟩) h
+      let d : DataFrame [("d", .date)] := ⟨xs.size, .cons "d" c .nil, h⟩
+      let t : Expr [("d", .date)] .date := col "d"
+      for (op, e) in [("year", t.dt.year), ("month", t.dt.month), ("day", t.dt.day), ("weekday", t.dt.weekday), ("quarter", t.dt.quarter),
+          ("ordinal_day", t.dt.ordinalDay)] do
+        confere p s!"date.{op} {nome}" (colIgual d e)
+      confere p s!"cast[timestamp] {nome}" (colIgual d (t.cast .timestamp))
+      for e in [Timestamp.Every.h 1, .d 1, .d 10, .w 1, .mo 1, .q 1, .y 1, .y 100] do
+        confere p s!"date.truncate {e.toStr} {nome}" (colIgual d (t.dt.truncate e))
 
 /-! ## sort -/
 
@@ -1960,6 +1981,7 @@ def testes : IO UInt32 := do
   testaPassadas p .float64
   testaPassadas p .float32
   testaPassadas p .timestamp
+  testaPassadas p .date
   testaPassadas p .utf8
   testaEscolha p
   testaRestoDivisao p .int32 Int32.ofInt (-2147483648) 2147483647
@@ -1985,6 +2007,7 @@ def testes : IO UInt32 := do
     testaRadixPar p .float64 n
     testaRadixPar p .float32 n
     testaRadixPar p .timestamp n
+    testaRadixPar p .date n
     testaRadixPar p .utf8 n
   for (n, m, v) in [(0, 1, 1), (1, 1, 1), (2, 1, 2), (300, 7, 9), (300, 1, 300), (4000, 1500, 12), (70000, 40, 9), (140000, 3000, 50000)] do
     for nulos in [false, true] do
@@ -1994,6 +2017,7 @@ def testes : IO UInt32 := do
       testaMinMax p .float64 n m v nulos
       testaMinMax p .float32 n m v nulos
       testaMinMax p .timestamp n m v nulos
+      testaMinMax p .date n m v nulos
       testaMinMax p .utf8 n m v nulos
       testaMinMax p .utf8 n m v nulos (sujo := true)
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
@@ -2016,6 +2040,7 @@ def testes : IO UInt32 := do
       testaUnpivot p .float64 n nulos
       testaUnpivot p .float32 n nulos
       testaUnpivot p .timestamp n nulos
+      testaUnpivot p .date n nulos
       testaUnpivot p .utf8 n nulos
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do
@@ -2025,6 +2050,7 @@ def testes : IO UInt32 := do
       testaSort p .float64 n m nulos
       testaSort p .float32 n m nulos
       testaSort p .timestamp n m nulos
+      testaSort p .date n m nulos
       testaSort p .utf8 n m nulos
   for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 4), (400, 12), (600, 900), (70000, 300)] do
     for nulos in (if n < 70000 then [true, false] else [true]) do
@@ -2034,6 +2060,7 @@ def testes : IO UInt32 := do
       testaRank p .float64 n m nulos
       testaRank p .float32 n m nulos
       testaRank p .timestamp n m nulos
+      testaRank p .date n m nulos
       if n < 70000 then testaRank p .utf8 n m nulos
   testaBytes p
   for t in tipos do

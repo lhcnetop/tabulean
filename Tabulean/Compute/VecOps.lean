@@ -512,6 +512,7 @@ def pickCol (h : n * 8 < USize.size) (m : Bitmap n) : {t : DType} → (a b : Col
   | .float64, a, b => ⟨pickData .float64 h m a.data b.data, vs a.valid b.valid⟩
   | .float32, a, b => ⟨pickData .float32 h m a.data b.data, vs a.valid b.valid⟩
   | .timestamp, a, b => ⟨pickData .timestamp h m a.data b.data, vs a.valid b.valid⟩
+  | .date, a, b => ⟨pickData .date h m a.data b.data, vs a.valid b.valid⟩
   | .utf8, a, b => ⟨pickData .utf8 h m a.data b.data, vs a.valid b.valid⟩
 where
   vs : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)
