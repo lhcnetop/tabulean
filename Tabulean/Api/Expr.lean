@@ -54,9 +54,9 @@ instance : NumT .int32 where
   zero := 0
   ofNat n := Int32.ofNat n
   toFloat x := Float.ofInt x.toInt
-  addK := .total (t := .int32) (u := .int32) (v := .int32) (· + ·)
-  subK := .total (t := .int32) (u := .int32) (v := .int32) (· - ·)
-  mulK := .total (t := .int32) (u := .int32) (v := .int32) (· * ·)
+  addK := (Kern2.total (t := .int32) (u := .int32) (v := .int32) (· + ·)).tagged .add32
+  subK := (Kern2.total (t := .int32) (u := .int32) (v := .int32) (· - ·)).tagged .sub32
+  mulK := (Kern2.total (t := .int32) (u := .int32) (v := .int32) (· * ·)).tagged .mul32
   divK := (Kern2.total (t := .int32) (u := .int32) (v := .float64) (fun x y => f64OfI64 x.toInt64 / f64OfI64 y.toInt64)).congr
     (fun x y => by rw [f64OfI32_eq, f64OfI32_eq])
   negK := .total (t := .int32) (u := .int32) (fun x => -x)
@@ -69,9 +69,9 @@ instance : NumT .int64 where
   zero := 0
   ofNat n := Int64.ofNat n
   toFloat x := Float.ofInt x.toInt
-  addK := .total (t := .int64) (u := .int64) (v := .int64) (· + ·)
-  subK := .total (t := .int64) (u := .int64) (v := .int64) (· - ·)
-  mulK := .total (t := .int64) (u := .int64) (v := .int64) (· * ·)
+  addK := (Kern2.total (t := .int64) (u := .int64) (v := .int64) (· + ·)).tagged .add64
+  subK := (Kern2.total (t := .int64) (u := .int64) (v := .int64) (· - ·)).tagged .sub64
+  mulK := (Kern2.total (t := .int64) (u := .int64) (v := .int64) (· * ·)).tagged .mul64
   divK := (Kern2.total (t := .int64) (u := .int64) (v := .float64) (fun x y => f64OfI64 x / f64OfI64 y)).congr
     (fun x y => by rw [f64OfI64_eq, f64OfI64_eq])
   negK := .total (t := .int64) (u := .int64) (fun x => -x)
