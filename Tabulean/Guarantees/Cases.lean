@@ -310,7 +310,7 @@ def handled : {t : DType} → Expr σ t → Bool
   | _, .isNull a => handled a
   | _, .cond c a b => handled c && handled a && handled b
   | _, .map (t := t) _ _ a => handled a && decide (t = .bool)
-  | _, .mapK (t := t) _ _ K a => handled a && (decide (t = .bool) || match K.tag with | some (.isIn _) | some .isNaN => true | _ => false)
+  | _, .mapK (t := t) _ _ K a => handled a && (decide (t = .bool) || match K.tag with | some (.isIn _) | some .isNaN | some .isNotNaN => true | _ => false)
   | _, .zip .. | _, .zipK .. => false
 
 /-- Each possible value has at most one unknown. -/
@@ -412,6 +412,11 @@ theorem onBool_plain {u : DType} {f : DType.Val .bool → Option u.Val} {A : Cas
   · exact plain_const p.1 _ _ (List.mem_singleton.mpr rfl) l e
   · exact plain_const p.2 _ _ (List.mem_singleton.mpr rfl) l e
 
+theorem isNotNaN_plain {A : Cases} (hA : Plain A) : ∃ C, known1 .isNotNaN A = some C ∧ Plain C := by
+  obtain ⟨B, hB, h⟩ := isNaN_plain hA
+  obtain ⟨C, hC, h⟩ := onBool_plain (u := .bool) (f := fun b => some (!b)) h
+  exact ⟨C, by simp only [known1, hB]; exact hC, h⟩
+
 theorem plain_of {o : Option Cases} {C : Cases} (h : ∃ C, o = some C ∧ Plain C) (e : o = some C) : Plain C := by
   obtain ⟨_, e', hp⟩ := h; cases e'.symm.trans e; exact hp
 theorem not_none_of {o : Option Cases} (h : ∃ C, o = some C ∧ Plain C) (e : o = none) : False := by
@@ -439,6 +444,7 @@ theorem handled_ok {t : DType} (e : Expr σ t) (h : handled e = true) (u : Table
         cases T <;> simp only [known1] at hT
         case isIn => exact plain_of (isIn_plain h2 _) hT
         case isNaN => exact plain_of (isNaN_plain h2) hT
+        case isNotNaN => exact plain_of (isNotNaN_plain h2) hT
         all_goals cases hT
       | none =>
         rcases (Bool.or_eq_true _ _).mp h.2 with hb | ht
@@ -448,6 +454,7 @@ theorem handled_ok {t : DType} (e : Expr σ t) (h : handled e = true) (u : Table
         · split at ht
           · next e => rw [e] at hk; exact (not_none_of (isIn_plain h2 _) hk).elim
           · next e => rw [e] at hk; exact (not_none_of (isNaN_plain h2) hk).elim
+          · next e => rw [e] at hk; exact (not_none_of (isNotNaN_plain h2) hk).elim
           · cases ht
     obtain ⟨C, hC, hp⟩ := this
     simp only [comp, hC]; exact ⟨h1, hp⟩

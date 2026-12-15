@@ -168,6 +168,7 @@ dentro; a etiqueta diz qual é, e o tipo garante que não mente. Não muda a exe
 inductive Tag1 : {t u : DType} → (t.Val → Option u.Val) → Type where
   | isIn {t : DType} (vs : List t.Val) : Tag1 (t := t) (u := .bool) (fun x => some (vs.contains x))
   | isNaN : Tag1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x))
+  | isNotNaN : Tag1 (t := .float64) (u := .bool) (fun x => some (!Float.isNaN x))
   | contains (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).contains p))
   | startsWith (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).startsWith p))
   | endsWith (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).endsWith p))

@@ -31,7 +31,7 @@ passo() {
 # Testes das frentes: entram quando o arquivo existe (`Tests/X.lean`, com um `lean_exe` de raiz
 # `Tests.X`). Recebem os dois Parquets de `testdata` e falham com código de saída diferente de 0.
 EXTRAS=""
-for t in Interfaces Execucao Concat ParquetSeletivo; do
+for t in Interfaces Execucao Concat ParquetSeletivo MissingCases; do
   [ -f "Tests/$t.lean" ] || continue
   exe=$(tr -d '\r' < lakefile.lean | sed -nE "/^lean_exe/{s/^lean_exe «?([^ »]+).*/\1/;h}; /root := \`Tests\.$t\$/{x;p}")
   [ -n "$exe" ] || { echo "FALHOU: Tests/$t.lean existe, mas lakefile.lean não tem o executável"; exit 1; }

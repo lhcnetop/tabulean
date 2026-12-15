@@ -456,7 +456,7 @@ theorem sameVal_ok : (t : DType) → {a b : t.Val} → sameVal t a b = true → 
 
 /-- The same known function. -/
 def sameTag {t u t' u' : DType} {f : t.Val → Option u.Val} {g : t'.Val → Option u'.Val} : Tag1 f → Tag1 g → Bool
-  | .isNaN, .isNaN | .lenChars, .lenChars => true
+  | .isNaN, .isNaN | .isNotNaN, .isNotNaN | .lenChars, .lenChars => true
   | .contains p, .contains q | .startsWith p, .startsWith q | .endsWith p, .endsWith q => p == q
   | _, _ => false
 
@@ -764,16 +764,17 @@ end Cases
 def opaque_ {t : DType} (g : Form2) (e : Expr σ t) (u : Table σ) : Cases × Table σ :=
   ([(g, unk t (intern e u).1)], (intern e u).2)
 
-/-- What a known function does to the possible values. -/
-def known1 : {t u : DType} → {f : t.Val → Option u.Val} → Tag1 f → Cases → Option Cases
-  | _, _, _, .isIn (t := t) vs, A => A.isIn (vs.map (point t))
-  | _, _, _, .isNaN, A => A.isNaN
-  | _, _, _, _, _ => none
-
 /-- A function of a yes-or-no value has only two results. -/
 def onBool : {t u : DType} → (t.Val → Option u.Val) → Cases → Option Cases
   | .bool, u, f, A => A.parts.map fun p => [(p.1, .ofPt ((f true).map (point u))), (p.2, .ofPt ((f false).map (point u)))]
   | _, _, _, _ => none
+
+/-- What a known function does to the possible values. -/
+def known1 : {t u : DType} → {f : t.Val → Option u.Val} → Tag1 f → Cases → Option Cases
+  | _, _, _, .isIn (t := t) vs, A => A.isIn (vs.map (point t))
+  | _, _, _, .isNaN, A => A.isNaN
+  | _, _, _, .isNotNaN, A => A.isNaN.bind (onBool (t := .bool) (u := .bool) fun b => some (!b))
+  | _, _, _, _, _ => none
 
 def comp : {t : DType} → Expr σ t → Table σ → Cases × Table σ
   | t, .col i, u => opaque_ .tt (.col (t := t) i) u
@@ -825,13 +826,6 @@ theorem opaque_ok {t : DType} {g : Form2} {e : Expr σ t} {u : Table σ} {r : Ro
     (hg : pt e r ≠ none → g.ev ρ = true) : Den ρ (opaque_ g e u).1 (pt e r) :=
   ⟨fun c hc _ => by cases List.mem_singleton.mp hc; exact intern_ok e u h, fun hv => ⟨_, List.mem_singleton.mpr rfl, hg hv⟩⟩
 
-theorem known1_ok {t u : DType} {f : t.Val → Option u.Val} {T : Tag1 f} {A C : Cases} {ρ : Env2} {x : Option t.Val}
-    (h : known1 T A = some C) (hA : Den ρ A (x.map (point t))) : Den ρ C ((x.bind f).map (point u)) := by
-  cases T <;> simp only [known1] at h
-  case isIn vs => have := Cases.isIn_ok h hA; cases x <;> exact this
-  case isNaN => have := Cases.isNaN_ok h hA; cases x <;> exact this
-  all_goals cases h
-
 theorem onBool_ok {t u : DType} {f : t.Val → Option u.Val} {A C : Cases} {ρ : Env2} {x : Option t.Val}
     (h : onBool f A = some C) (hA : Den ρ A (x.map (point t))) : Den ρ C ((x.bind f).map (point u)) := by
   cases t <;> simp only [onBool] at h
@@ -849,6 +843,17 @@ theorem onBool_ok {t u : DType} {f : t.Val → Option u.Val} {A C : Cases} {ρ :
       · exact absurd rfl hv
       · exact ⟨_, List.mem_cons_of_mem _ List.mem_cons_self, k.2⟩
       · exact ⟨_, List.mem_cons_self, k.1⟩
+  all_goals cases h
+
+theorem known1_ok {t u : DType} {f : t.Val → Option u.Val} {T : Tag1 f} {A C : Cases} {ρ : Env2} {x : Option t.Val}
+    (h : known1 T A = some C) (hA : Den ρ A (x.map (point t))) : Den ρ C ((x.bind f).map (point u)) := by
+  cases T <;> simp only [known1] at h
+  case isIn vs => have := Cases.isIn_ok h hA; cases x <;> exact this
+  case isNaN => have := Cases.isNaN_ok h hA; cases x <;> exact this
+  case isNotNaN =>
+    obtain ⟨B, hB, h⟩ := Option.bind_eq_some_iff.mp h
+    have := onBool_ok (x := x.map Float.isNaN) h (Cases.isNaN_ok hB hA)
+    cases x <;> exact this
   all_goals cases h
 
 theorem comp_sub {t : DType} (e : Expr σ t) (u : Table σ) : u <+: (comp e u).2 := by

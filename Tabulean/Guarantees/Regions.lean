@@ -1,0 +1,546 @@
+import Tabulean.Guarantees.Engine
+
+/-! # Reading the gaps
+
+One example is not enough to see what was forgotten. `report` gathers the gaps into regions such as
+`amount > 0 and description is null`. A region starts as everything the conditions can tell about one example, and loses
+one condition after the other while the engine still proves that each row in it is a gap. Then the search goes on outside
+the regions found, until it proves that nothing is left.
+
+The pieces of a region are ordinary `Expr`, so the theorems are about what is printed: `Gap.sound` and
+`Report.covers`. -/
+
+namespace Tabulean.Guarantees
+
+variable {σ : Schema}
+
+/-! ## Writing conditions -/
+
+def showVal : (t : DType) → t.Val → String
+  | .utf8, s => String.quote s
+  | .timestamp, x => ((toString x).dropSuffix " 00:00:00").toString
+  | .float64, x => if x.isNaN then "NaN" else toString x
+  | .float32, x => if x.isNaN then "NaN" else toString x
+  | .bool, v | .int32, v | .int64, v => toString v
+
+/-- The condition as text. Parts that bind less tightly than what is around them go in parentheses. -/
+def pretty : {t : DType} → Expr σ t → (level : Nat) → String
+  | _, .col i, _ => i.name
+  | t, .lit (some v), _ => showVal t v
+  | _, .lit none, _ => "null"
+  | _, .cmp _ op _ _ a b, l => par l 3 s!"{pretty a 4} {sign op} {pretty b 4}"
+  | _, .and a b, l => par l 2 s!"{pretty a 2} and {pretty b 2}"
+  | _, .or a b, l => par l 1 s!"{pretty a 1} or {pretty b 1}"
+  | _, .isNull a, l => par l 3 s!"{pretty a 4} is null"
+  | _, .fillNull a b, _ => s!"fill_null({pretty a 0}, {pretty b 0})"
+  | _, .cond c a b, l => par l 0 s!"when {pretty c 1} then {pretty a 1} otherwise {pretty b 1}"
+  | _, .mapK (t := t) n _ K a, l => match K.tag with
+    | some (.isIn vs) => par l 3 s!"{pretty a 4} in [{", ".intercalate (vs.map (showVal t))}]"
+    | some .isNaN => par l 3 s!"{pretty a 4} is NaN"
+    | some .isNotNaN => par l 3 s!"{pretty a 4} is not NaN"
+    | _ => if n == "not" then par l 3 s!"not {pretty a 3}" else s!"{n}({pretty a 0})"
+  | _, .map n _ a, _ => s!"{n}({pretty a 0})"
+  | _, .zip n _ a b, l | _, .zipK n _ _ a b, l => par l 5 s!"{pretty a 5} {n} {pretty b 6}"
+where
+  par (l k : Nat) (s : String) : String := if l > k then s!"({s})" else s
+  sign : CmpOp → String
+    | .eq => "=" | .ne => "!=" | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">="
+
+def showRow : (σ : Schema) → Row σ → List String
+  | [], _ => []
+  | (n, t) :: σ, (v, r) => s!"{n}={match v with | some v => showVal t v | none => "null"}" :: showRow σ r
+
+/-- `amount=0, description="", date=2026-01-01` -/
+def rowText (r : Row σ) : String := ", ".intercalate (showRow σ r)
+
+/-! ## Pieces of a region -/
+
+/-- A value of an unknown as a constant of its type. -/
+def constOf (t : DType) : Pt → Option t.Val
+  | .int n => if t ≠ .utf8 ∧ lowest t ≤ n ∧ n ≤ highest t then some (ofNum t n) else none
+  | .str s => match t with | .utf8 => some s | _ => none
+
+def mkCmp {t : DType} (op : CmpOp) (a b : Expr σ t) : Pred σ := .cmp (pretty.sign op) op (fun x y => some (op.run t x y)) (fun _ _ => rfl) a b
+
+/-- What a region says about one unknown: null, or between two cuts (`from_ ≤ x < to`), or different from a value. -/
+structure Zone where
+  isNull : Bool := false
+  notNull : Bool := true
+  from_ : Option Pt := none
+  to : Option Pt := none
+  ne : Option Pt := none
+  deriving Repr, DecidableEq
+
+/-- What a region says about two unknowns: `x + k ≤ y`, or `x ≤ y` and `x < y` for texts. -/
+inductive Link where
+  | int (i : Nat) (k : Int) (j : Nat)
+  | str (i : Nat) (strict : Bool) (j : Nat)
+  deriving Repr, DecidableEq
+
+structure Shape where
+  zones : List (Nat × Zone)
+  links : List Link
+
+/-- The value just before a cut. Texts have none. -/
+def before : Pt → Pt
+  | .int n => .int (n - 1)
+  | .str s => .str s
+
+/-- Constants that the conditions compare with `<`, `<=`, `>` or `>=`. A region is written with them when it can. -/
+def mentions : {t : DType} → Expr σ t → List (DType × Pt)
+  | _, .cmp (t := t) _ op _ _ a b => (match op, a, b with
+      | .eq, _, _ | .ne, _, _ => []
+      | _, _, .lit (some v) | _, .lit (some v), _ => [(t, point t v)]
+      | _, _, _ => []) ++ mentions a ++ mentions b
+  | _, .and a b | _, .or a b | _, .fillNull a b | _, .zip _ _ a b | _, .zipK _ _ _ a b => mentions a ++ mentions b
+  | _, .isNull a | _, .map _ _ a | _, .mapK _ _ _ a => mentions a
+  | _, .cond c a b => mentions c ++ mentions a ++ mentions b
+  | _, _ => []
+
+/-- `s` without the character of code 0 at its end: `x ≥ s ++ "\0"` is `x > s`. -/
+def chopNul (s : String) : Option String := if s.endsWith "\x00" then some (s.dropEnd 1).toString else none
+
+/-- Types in which nobody counts by the next value. -/
+def dense : DType → Bool
+  | .float64 | .float32 | .timestamp => true
+  | _ => false
+
+/-- The conditions of a zone, about the expression `e`. -/
+def Zone.preds (ms : List (DType × Pt)) (z : Zone) {t : DType} (e : Expr σ t) : List (Pred σ) :=
+  let cmp (op : CmpOp) (p : Pt) : List (Pred σ) := match constOf t p with
+    | some v => [mkCmp op e (.lit (some v))]
+    | none => []
+  if z.isNull then [.isNull e] else
+    let nan := t == .float64 || t == .float32
+    let top := Pt.int (highest t)
+    let up (a : Pt) : List (Pred σ) := match a with
+      | .int n =>
+        if t == .bool then cmp .eq a
+        else if nan && a == top then cmp .eq a
+        else if ms.contains (t, a) || (constOf t (before a)).isNone then cmp .ge a
+        else if ms.contains (t, before a) || dense t then cmp .gt (.int (n - 1))
+        else cmp .ge a
+      | .str s => match chopNul s with
+        | some s' => cmp .gt (.str s')
+        | none => cmp .ge a
+    let down (b : Pt) : List (Pred σ) := match b with
+      | .int _ =>
+        if t == .bool then cmp .eq (before b)
+        else if nan && b == top then cmp .ne top
+        else if ms.contains (t, before b) then cmp .le (before b)
+        else if ms.contains (t, b) || dense t then cmp .lt b
+        else cmp .le (before b)
+      | .str s => match chopNul s with
+        | some s' => cmp .le (.str s')
+        | none => cmp .lt b
+    let one : Option Pt := match z.from_, z.to with
+      | some (.int a), some (.int b) => if a + 1 = b then some (.int a) else none
+      | some (.str a), some (.str b) => if b = addNul a 1 then some (.str a) else none
+      | _, _ => none
+    let body := match one with
+      | some p => cmp .eq p
+      | none => (z.from_.map up).getD [] ++ (z.to.map down).getD [] ++ (z.ne.map (cmp .ne)).getD []
+    (if z.notNull then [Expr.not (.isNull e)] else []) ++ body
+
+/-- The unknown `i`, if it has type `t`. -/
+def at? (u : Table σ) (i : Nat) (t : DType) : Option (Expr σ t) := match u[i]? with
+  | some ⟨t', e⟩ => if h : t' = t then some (h ▸ e) else none
+  | none => none
+
+def Link.preds (u : Table σ) : Link → List (Pred σ)
+  | .int i k j => match u[i]? with
+    | some ⟨t, a⟩ => match at? u j t with
+      | some b => if k = 0 then [mkCmp .le a b] else if k = 1 then [mkCmp .lt a b] else []
+      | none => []
+    | none => []
+  | .str i strict j => match at? u i .utf8, at? u j .utf8 with
+    | some a, some b => [mkCmp (if strict then .lt else .le) a b]
+    | _, _ => []
+
+def Shape.preds (u : Table σ) (ms : List (DType × Pt)) (s : Shape) : List (Pred σ) :=
+  s.zones.flatMap (fun (i, z) => match u[i]? with
+    | some ⟨_, e⟩ => z.preds ms e
+    | none => []) ++ s.links.flatMap (·.preds u)
+
+/-- The zone as a formula over the unknowns. The search for regions works on it, and `mkGap` then checks the `Expr`. -/
+def Zone.form (text : Bool) (i : Nat) (z : Zone) : Form2 :=
+  let null := if text then nullS i else nullI i
+  let ge : Pt → Form2
+    | .int n => .atom (.inl (.le (.const n) 0 (.var i)))
+    | .str s => .atom (.inr (.le (.const s) false (.var i)))
+  let lt : Pt → Form2
+    | .int n => .atom (.inl (.le (.var i) 1 (.const n)))
+    | .str s => .atom (.inr (.le (.var i) true (.const s)))
+  let gt : Pt → Form2
+    | .int n => .atom (.inl (.le (.const n) 1 (.var i)))
+    | .str s => .atom (.inr (.le (.const s) true (.var i)))
+  if z.isNull then null else
+    .all [if z.notNull then .mkNot null else .tt, (z.from_.map ge).getD .tt, (z.to.map lt).getD .tt,
+      (z.ne.map fun c => .mkOr (lt c) (gt c)).getD .tt]
+
+def Link.form : Link → Form2
+  | .int i k j => .atom (.inl (.le (.var i) k (.var j)))
+  | .str i s j => .atom (.inr (.le (.var i) s (.var j)))
+
+def Shape.form (u : Table σ) (s : Shape) : Form2 :=
+  .mkAnd (.all (s.zones.map fun (i, z) => z.form (typeAt u i == .utf8) i)) (.all (s.links.map Link.form))
+
+/-- The shape as facts, so that the search starts from them. Returns what is not a plain fact too. -/
+def Shape.facts (u : Table σ) (s : Shape) : (Facts Int Int × Facts String Nat) × Form2 :=
+  let start : (Facts Int Int × Facts String Nat) × Form2 := (({}, {}), .tt)
+  let addI (c : Con Int Int) (x : (Facts Int Int × Facts String Nat) × Form2) := ((x.1.1.addCon c, x.1.2), x.2)
+  let addS (c : Con String Nat) (x : (Facts Int Int × Facts String Nat) × Form2) := ((x.1.1, x.1.2.addCon c), x.2)
+  let x := s.zones.foldl (init := start) fun x (i, z) =>
+    let text := typeAt u i == .utf8
+    if z.isNull then
+      if text then ((x.1.1, { x.1.2 with nulls := i :: x.1.2.nulls }), x.2) else (({ x.1.1 with nulls := i :: x.1.1.nulls }, x.1.2), x.2)
+    else
+      let x := if !z.notNull then x else
+        if text then ((x.1.1, { x.1.2 with vals := i :: x.1.2.vals }), x.2) else (({ x.1.1 with vals := i :: x.1.1.vals }, x.1.2), x.2)
+      let x := match z.from_ with
+        | some (.int n) => addI (posCon (O := Int) (.const n) 0 (.var i)) x
+        | some (.str c) => addS (posCon (O := Bool) (.const c) false (.var i)) x
+        | none => x
+      let x := match z.to with
+        | some (.int n) => addI (posCon (O := Int) (.var i) 1 (.const n)) x
+        | some (.str c) => addS (posCon (O := Bool) (.var i) true (.const c)) x
+        | none => x
+      match z.ne with
+        | some c => (x.1, .mkAnd x.2 (Zone.form text i { notNull := false, ne := some c }))
+        | none => x
+  s.links.foldl (init := x) fun x l => match l with
+    | .int i k j => addI (posCon (O := Int) (.var i) k (.var j)) x
+    | .str i b j => addS (posCon (O := Bool) (.var i) b (.var j)) x
+
+def Form.atoms {A : Type} : Form A → List A
+  | .tt | .ff => []
+  | .atom a => [a]
+  | .and f g | .or f g => f.atoms ++ g.atoms
+  | .not f => f.atoms
+
+/-- Where an atom cuts the values of the unknown `i`. -/
+def cutOf (i : Nat) : Atom2 → Option Pt
+  | .inl (.le (.const c) k (.var j)) => if i = j then some (.int (c + k)) else none
+  | .inl (.le (.var j) k (.const c)) => if i = j then some (.int (c - k + 1)) else none
+  | .inr (.le (.const c) strict (.var j)) => if i = j then some (.str (if strict then addNul c 1 else c)) else none
+  | .inr (.le (.var j) strict (.const c)) => if i = j then some (.str (if strict then c else addNul c 1)) else none
+  | _ => none
+
+def leCut (a b : Pt) : Bool := lePt false (some a) (some b)
+
+def dedupe {α : Type} [BEq α] (l : List α) : List α := l.eraseDups
+
+/-- The cuts of an unknown, in order. -/
+def cutsOf (atoms : List Atom2) (i : Nat) : List Pt := (dedupe (atoms.filterMap (cutOf i))).mergeSort leCut
+
+/-- Everything the atoms can tell about the values `ρ`. -/
+def cell (u : Table σ) (atoms : List Atom2) (ρ : Env2) : Shape :=
+  let links := atoms.filterMap fun
+    | .inl (.le (.var i) k (.var j)) =>
+      if ρ.1.null i || ρ.1.null j then none
+      else some (if ρ.1.val i + k ≤ ρ.1.val j then Link.int i k j else .int j (1 - k) i)
+    | .inr (.le (.var i) s (.var j)) =>
+      if ρ.2.null i || ρ.2.null j then none
+      else some (if lePt s (some (.str (ρ.2.val i))) (some (.str (ρ.2.val j))) then Link.str i s j else .str j (!s) i)
+    | _ => none
+  { zones := (List.range u.length).map fun i =>
+      match (unk (typeAt u i) i).eval ρ with
+      | none => (i, { isNull := true })
+      | some v =>
+        let cs := cutsOf atoms i
+        (i, { from_ := (cs.filter (leCut · v)).getLast?, to := cs.find? fun c => !leCut c v })
+    links := dedupe links }
+
+/-! ## Making a region larger -/
+
+/-- Every row that meets `as` and all of `es` is out of the cases. -/
+def allGaps (as cs es : List (Pred σ)) : Bool :=
+  let A := truths (es ++ as) []
+  let C := truths cs A.2
+  -- one case at a time: each one is a small problem
+  C.1.all fun c => (find C.2 (fun _ => some ()) (.mkAnd (.all A.1) c)).isClosed
+
+theorem allGaps_ok {as cs es : List (Pred σ)} (h : allGaps as cs es = true) (r : Row σ) (m : Meets as r) (m' : Meets es r) : ¬ Covered cs r := by
+  have hc := truths_ok cs _ (agree_envOf (truths cs (truths (es ++ as) []).2).2 r)
+  have ha := truths_ok (es ++ as) [] ((agree_envOf (truths cs (truths (es ++ as) []).2).2 r).mono (truths_sub cs _))
+  rintro ⟨c, hm, hr⟩
+  have : true ∈ cs.map (·.holds r) := List.mem_map.mpr ⟨c, hm, hr⟩
+  rw [← hc] at this
+  obtain ⟨f, hf, hv⟩ := List.mem_map.mp this
+  have := find_closed (Found.eq_closed (List.all_eq_true.mp h f hf)) r
+  rw [← Bool.not_eq_true] at this
+  apply this
+  simp only [Form2.ev, Form.eval_mkAnd, Form.eval_all, Bool.and_eq_true]
+  refine ⟨?_, hv⟩
+  have k := congrArg (·.all id) ha
+  simp only [List.all_map, Function.comp_def, id] at k
+  refine k.trans ?_
+  rw [List.all_eq_true]
+  exact fun e he => (List.mem_append.mp he).elim (m' e) (m e)
+
+/-- Tries each change in turn and keeps the ones that pass. -/
+def improve {α : Type} (ok : α → Bool) (changes : List (α → Option α)) (s : α) : α :=
+  changes.foldl (fun s f => match f s with | some s' => if ok s' then s' else s | none => s) s
+
+def Shape.setZone (s : Shape) (i : Nat) (f : Zone → Option Zone) : Option Shape := do
+  let z ← s.zones.lookup i
+  let z' ← f z
+  if z' = z then none else some { s with zones := s.zones.map fun (j, y) => if j = i then (j, z') else (j, y) }
+
+/-- The largest region found around the shape. `same s s'`: with the assumptions, do both have the same rows? -/
+def widen (ok : Shape → Bool) (same : Shape → Shape → Bool) (cuts : Nat → List Pt) (s : Shape) : Shape :=
+  let is := s.zones.map (·.1)
+  let dropZone := is.map fun i (s : Shape) => some { s with zones := s.zones.filter (·.1 != i) }
+  let dropLink := s.links.map fun l (s : Shape) => some { s with links := s.links.filter (· != l) }
+  let s := improve ok (dropLink ++ dropZone) s
+  let is := s.zones.map (·.1)
+  let free := is.flatMap fun i => [
+    fun (s : Shape) => s.setZone i fun z => some { z with from_ := none },
+    fun (s : Shape) => s.setZone i fun z => some { z with to := none }]
+  let s := improve ok free s
+  -- a limit that cannot go away may still move to another cut, the farthest first
+  let move := is.flatMap fun i => match s.zones.lookup i with
+    | some z =>
+      let low := match z.from_ with
+        | some a => ((cuts i).filter fun c => leCut c a && c != a).map fun c (s : Shape) => s.setZone i fun z =>
+            match z.from_ with | some a => if leCut a c then none else some { z with from_ := some c } | none => none
+        | none => []
+      let high := match z.to with
+        | some b => ((cuts i).filter fun c => leCut b c && c != b).reverse.map fun c (s : Shape) => s.setZone i fun z =>
+            match z.to with | some b => if leCut c b then none else some { z with to := some c } | none => none
+        | none => []
+      low ++ high
+    | none => []
+  let s := improve ok move s
+  -- `x != c` instead of `x > c` or `x < c`; for numbers, only when nothing else is asked
+  let alone := s.links.isEmpty && s.zones.length == 1
+  let other := is.flatMap fun i => [
+    fun (s : Shape) => s.setZone i fun z => if !alone && isInt z then none else match z.from_, z.to with
+      | some (.int a), none => some { z with from_ := none, ne := some (.int (a - 1)) }
+      | some (.str a), none => (chopNul a).map fun c => { z with from_ := none, ne := some (.str c) }
+      | none, some b => some { z with to := none, ne := some b }
+      | _, _ => none,
+    fun (s : Shape) => s.setZone i fun z => if z.isNull then none else some { z with notNull := false }]
+  let s := improve ok other s
+  -- `x = c` instead of `x ≤ c` when the assumptions leave no other value
+  is.foldl (fun s i => match s.setZone i single with | some s' => if same s s' then s' else s | none => s) s
+where
+  isInt (z : Zone) : Bool := match z.from_, z.to with
+    | some (.int _), _ | _, some (.int _) => true
+    | _, _ => false
+  single (z : Zone) : Option Zone := match z.from_, z.to with
+    | none, some (.int b) => some { z with from_ := some (.int (b - 1)) }
+    | none, some (.str b) => (chopNul b).map fun c => { z with from_ := some (.str c) }
+    | some (.int a), none => some { z with to := some (.int (a + 1)) }
+    | _, _ => none
+
+/-! ## The report -/
+
+structure Gap (σ : Schema) where
+  region : List (Pred σ)
+  /-- A real row of the region, met by the search. `none`: the engine could not tell whether the region has one. -/
+  example_ : Option (Row σ)
+  /-- Is it proved that every row of the region is a gap? -/
+  whole : Bool
+
+def Gap.text (g : Gap σ) : String :=
+  -- "is not null" is clear from the other conditions
+  if g.region.isEmpty then "every row" else " and ".intercalate (g.region.map text1)
+where
+  text1 (e : Pred σ) : String := match e with
+    | .mapK _ _ _ (.isNull a) => s!"{pretty a 4} is not null"
+    | .cmp (t := .bool) _ .eq _ _ a (.lit (some b)) => if b then pretty a 3 else s!"not {pretty a 3}"
+    | .cmp (t := .float64) _ op _ _ a (.lit (some x)) => float op a (Float.isNaN x) (pretty e 2)
+    | .cmp (t := .float32) _ op _ _ a (.lit (some x)) => float op a (Float32.isNaN x) (pretty e 2)
+    | e => pretty e 2
+  float {t : DType} (op : CmpOp) (a : Expr σ t) (nan : Bool) (s : String) : String := match op, nan with
+    | .eq, true => s!"{pretty a 4} is NaN"
+    | .ne, true => s!"{pretty a 4} is not NaN"
+    | _, _ => s
+
+/-- The regions, with what was proved about them. -/
+structure Report {σ : Schema} (as cs : List (Pred σ)) where
+  gaps : List (Gap σ)
+  /-- Is it proved that nothing is left out of the cases and the regions? -/
+  all : Bool
+  /-- The examples meet the assumptions, fall in no case, and belong to their region. -/
+  real : ∀ g ∈ gaps, ∀ r, g.example_ = some r → Meets as r ∧ ¬ Covered cs r ∧ Meets g.region r
+  /-- In a whole region, every row that meets the assumptions is a gap. -/
+  sound : ∀ g ∈ gaps, g.whole = true → ∀ r, Meets as r → Meets g.region r → ¬ Covered cs r
+  /-- If `all`, every row that meets the assumptions falls in a case or in a region. -/
+  covers : all = true → ∀ r, Meets as r → Covered cs r ∨ ∃ g ∈ gaps, Meets g.region r
+
+/-- All of them, as one condition. -/
+def allOf : List (Pred σ) → Pred σ
+  | [] => .lit (some true)
+  | [e] => e
+  | e :: es => .and e (allOf es)
+
+theorem holds_allOf {es : List (Pred σ)} {r : Row σ} : (allOf es).holds r = true ↔ Meets es r := by
+  induction es with
+  | nil => simp [allOf, Meets, Expr.holds, Expr.eval]
+  | cons e es ih =>
+    cases es with
+    | nil => simp [allOf, Meets]
+    | cons e' es =>
+      have : (allOf (e :: e' :: es)).holds r = (e.holds r && (allOf (e' :: es)).holds r) := by
+        simp only [allOf, Expr.holds, Expr.eval]
+        rcases e.eval r with _ | _ | _ <;> rcases Expr.eval (allOf (e' :: es)) r with _ | _ | _ <;> rfl
+      rw [this, Bool.and_eq_true, ih]
+      simp only [Meets, List.mem_cons, forall_eq_or_imp]
+
+/-- Values for the unknowns that the engine cannot refute, and a real row if it found one. -/
+def seek (as cs : List (Pred σ)) : Option (Env2 × Option (Row σ)) :=
+  let G := gapForm as cs []
+  match find G.2 (fun ρ => (acceptGap as cs G.2 ρ).map fun r => (envOf G.2 r, r)) G.1 with
+  | .closed => none
+  | .hit (ρ, r) => some (ρ, some r)
+  | .maybe _ => match find G.2 some G.1 with
+    | .hit ρ => some (ρ, none)
+    | _ => some (envOf G.2 (rowOf G.2 ⟨⟨fun _ => false, fun _ => 0⟩, ⟨fun _ => false, fun _ => ""⟩⟩), none)
+
+/-- The region around some values, outside the regions `done`. -/
+def regionOf (as cs done : List (Pred σ)) (ms : List (DType × Pt)) (ρ : Env2) : List (Pred σ) :=
+  -- `seek` numbers the unknowns of the assumptions and of the cases first, so `ρ` fits this table too
+  let A := truths as []
+  let C := truths (cs ++ done) A.2
+  let u := C.2
+  let given := Form.all A.1
+  let never (s : Shape) (f : Form2) : Bool :=
+    let (facts, more) := s.facts u
+    let f : Form2 := .mkAnd (.mkAnd more given) f
+    ((theory u).search (fun _ => some ()) f.size facts f).isClosed
+  let atoms := dedupe (given.atoms ++ C.1.flatMap (·.atoms))
+  let ok (s : Shape) := C.1.all (never s)
+  let same (s s' : Shape) := never s (.mkNot (s'.form u))
+  (widen ok same (cutsOf atoms) (cell u atoms ρ)).preds u ms
+
+/-- One gap, with each claim checked. -/
+def mkGap (as cs : List (Pred σ)) (region : List (Pred σ)) (r : Option (Row σ)) : Gap σ where
+  region := region
+  example_ := r.filter fun r => isGap as cs r && region.all (·.holds r)
+  whole := allGaps as cs region
+
+/-- Regions until nothing is left. They may overlap. A region without proof ends the search: it comes from something the
+engine does not look into, so leaving it out may not lead anywhere new. -/
+def spread (as cs : List (Pred σ)) (ms : List (DType × Pt)) : (limit : Nat) → List (List (Pred σ)) → List (List (Pred σ))
+  | 0, gs => gs
+  | n + 1, gs => match seek as (cs ++ gs.map allOf) with
+    | none => gs
+    | some (ρ, _) =>
+      let g := regionOf as cs [] ms ρ
+      if allGaps as cs g then spread as cs ms n (gs ++ [g]) else gs
+
+/-- What is left between the regions. -/
+def fill (as cs : List (Pred σ)) (ms : List (DType × Pt)) : (limit : Nat) → List (Gap σ) → List (Gap σ)
+  | 0, gs => gs
+  | n + 1, gs =>
+    let done := gs.map fun g => allOf g.region
+    match seek as (cs ++ done) with
+    | none => gs
+    | some (ρ, r) =>
+      let g := mkGap as cs (regionOf as cs done ms ρ) r
+      if g.whole then fill as cs ms n (gs ++ [g]) else gs ++ [g]
+
+/-- The same gaps in regions that do not overlap, the simplest ones first. `seeds` says where to look first. -/
+def carve (as cs : List (Pred σ)) (ms : List (DType × Pt)) : (seeds : List (List (Pred σ))) → List (Gap σ) → List (Gap σ)
+  | [], gs => gs
+  | g :: seeds, gs =>
+    let done := gs.map fun g => allOf g.region
+    match seek as (cs ++ done ++ [.not (allOf g)]) with
+    | some (ρ, some r) =>
+      let g := mkGap as cs (regionOf as cs done ms ρ) (some r)
+      carve as cs ms seeds (if g.whole then gs ++ [g] else gs)
+    | _ => carve as cs ms seeds gs
+
+/-- **What was forgotten, in regions**, at most `limit` of them. -/
+def report (as cs : List (Pred σ)) (limit : Nat := 20) : Report as cs :=
+  let ms := (as ++ cs).flatMap mentions
+  let seeds := (spread as cs ms limit []).mergeSort fun a b => a.length ≤ b.length
+  let gs := carve as cs ms seeds []
+  let gs := (fill as cs ms (limit - gs.length) gs).map fun g => mkGap as cs g.region g.example_
+  { gaps := gs
+    all := allCovered as (cs ++ gs.map fun g => allOf g.region)
+    real := fun g hg r hr => by
+      obtain ⟨g', _, rfl⟩ := List.mem_map.mp hg
+      have := (Option.filter_eq_some_iff.mp hr).2
+      rw [Bool.and_eq_true] at this
+      have k := isGap_iff.mp this.1
+      exact ⟨k.1, k.2, List.all_eq_true.mp this.2⟩
+    sound := fun g hg hw r m m' => by
+      obtain ⟨g', _, rfl⟩ := List.mem_map.mp hg
+      exact allGaps_ok hw r m m'
+    covers := fun h r m => by
+      obtain ⟨c, hc, k⟩ := allCovered_ok h r m
+      rcases List.mem_append.mp hc with hc | hc
+      · exact .inl ⟨c, hc, k⟩
+      · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp hc
+        exact .inr ⟨g, hg, holds_allOf.mp k⟩ }
+
+/-- The assumption, cut at each `and`. -/
+def conjuncts : Pred σ → List (Pred σ)
+  | .and a b => conjuncts a ++ conjuncts b
+  | e => [e]
+
+/-- Why a case never happens: the assumptions that rule it out, and whether the earlier cases are needed too. -/
+structure Unreachable (σ : Schema) where
+  position : Nat
+  because : List (Pred σ)
+  /-- Earlier cases that take its rows. -/
+  earlier : List Nat
+
+/-- Leaves out what is not needed. -/
+def minimal {α : Type} (ok : List α → Bool) (l : List α) : List α :=
+  go l []
+where
+  go : List α → List α → List α
+    | [], keep => keep.reverse
+    | a :: l, keep => if ok (keep.reverse ++ l) then go l keep else go l (a :: keep)
+
+/-- The cases that never happen, given the earlier ones. -/
+def unreachables (as cs : List (Pred σ)) : List (Unreachable σ) :=
+  (List.range cs.length).filterMap fun k => match cs[k]? with
+    | none => none
+    | some c =>
+      let before := (List.range k).filterMap fun i => cs[i]?.map (i, ·)
+      if unreachable as (before.map (·.2)) c then
+        let earlier := minimal (fun b => unreachable as (b.map (·.2)) c) before
+        let because := minimal (fun a => unreachable a (earlier.map (·.2)) c) (as.flatMap conjuncts)
+        some { position := k, because, earlier := earlier.map (·.1) }
+      else none
+
+/-- The engine, with the region of the first gap it cannot show. -/
+def caseEngine : CaseEngine := caseEngineWith fun _ as cs =>
+  match seek as cs with
+  | some (ρ, _) => (mkGap as cs (regionOf as cs [] ((as ++ cs).flatMap mentions) ρ) none).text
+  | none => ""
+
+/-! ## The whole answer, as text -/
+
+def plural (n : Nat) (one many : String) : String := if n == 1 then s!"1 {one}" else s!"{n} {many}"
+
+/-- The answer for cases with names. -/
+def explainCases (as : List (Pred σ)) (cases : List (String × Pred σ)) : String :=
+  let cs := cases.map (·.2)
+  if contradictory as then
+    let why := minimal contradictory (as.flatMap conjuncts)
+    s!"✘ contradictory assumptions: no row can meet {" and ".intercalate (why.map (pretty · 2))}"
+  else
+    let R := report as cs
+    let sure := R.gaps.filter (·.example_.isSome)
+    let maybe := R.gaps.filter (·.example_.isNone)
+    let numbered (gs : List (Gap σ)) (line : Gap σ → String) := (List.range gs.length).zip gs |>.map fun (i, g) => s!"  {i + 1}. {line g}"
+    let eg (g : Gap σ) := match g.example_ with | some r => s!"    e.g. {rowText r}" | none => ""
+    let first := if R.gaps.isEmpty && R.all then ["✔ complete: every row that meets the assumptions falls in a case"] else []
+    let missing := if sure.isEmpty then [] else
+      (s!"✘ {plural sure.length "missing case" "missing cases"}{if R.all then "" else ", and there may be more"}") ::
+        numbered sure fun g => (if g.whole then g.text else s!"near {g.text}") ++ eg g
+    let suspect := if maybe.isEmpty then [] else
+      s!"? possibly missing, neither proved nor refuted" :: numbered maybe Gap.text
+    let dead := (unreachables as cs).map fun x =>
+      let why := (if x.because.isEmpty then [] else [s!"the assumptions require {" and ".intercalate (x.because.map (pretty · 2))}"]) ++
+        (if x.earlier.isEmpty then [] else [s!"its rows fall in {", ".intercalate (x.earlier.map fun i => (cases[i]?.map (·.1)).getD "")}"])
+      s!"⚠ {(cases[x.position]?.map (·.1)).getD ""} is unreachable: {if why.isEmpty then "it is never true" else " and ".intercalate why}"
+    "\n".intercalate (first ++ missing ++ suspect ++ dead)
+
+end Tabulean.Guarantees

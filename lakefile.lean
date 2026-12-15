@@ -70,6 +70,9 @@ lean_exe «execucao» where
 lean_exe «concat-teste» where
   root := `Tests.Concat
 
+lean_exe «missing-cases» where
+  root := `Tests.MissingCases
+
 -- modelo de custo do estudo de GPU (`docs/gpu.md`): só provas, fora da biblioteca
 lean_lib «gpu-custo» where
   roots := #[`Tests.GpuCusto]
