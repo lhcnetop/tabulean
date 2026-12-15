@@ -63,15 +63,20 @@ def merge (a b : Tab) : Tab :=
   fill (n := b.ng.toNat) (fun j => rd64 b.keys (USize.ofNat j.val)) (fun _ => true) (fun j => rd32 b.first j) 0 b.ng (Nat.le_refl _)
     slots mask keys first ng
 
-/-- Numa amostra de 4096 linhas, há muitas chaves repetidas? -/
-@[specialize] def few {n : Nat} (key : Fin n → UInt64) : Bool :=
-  let m := min n 4096
+/-- Numa amostra de até `size` linhas, espalhadas, cada chave aparece em média duas vezes ou mais? -/
+@[specialize] def repeated {n : Nat} (key : Fin n → UInt64) (size : Nat) : Bool :=
+  let m := min n size
   (rows (n := m) (fun j => key ⟨j.val * (n / m), by
     have h := j.isLt
     have : (j.val + 1) * (n / m) ≤ m * (n / m) := Nat.mul_le_mul_right _ h
     have h2 := Nat.mul_div_le n m
     have : 0 < n / m := Nat.div_pos (Nat.min_le_left ..) (by omega)
     rw [Nat.succ_mul] at *; omega⟩) (fun _ => true) 0 m).ng.toNat * 2 ≤ m
+
+/-- Há poucos grupos para o número de linhas? A amostra pequena decide o caso comum; a grande, que leva alguns milissegundos, acha até
+uns 150 mil grupos e só é feita com milhões de linhas. -/
+@[inline] def few {n : Nat} (key : Fin n → UInt64) : Bool :=
+  repeated key 4096 || (n ≥ 2097152 && repeated key 262144)
 
 end GroupFind
 
