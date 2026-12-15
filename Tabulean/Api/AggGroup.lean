@@ -3,6 +3,7 @@ import Tabulean.Api.PartUnique
 import Tabulean.Api.PartClass
 import Tabulean.Api.GroupBest
 import Tabulean.Api.PickPar
+import Tabulean.Api.MeanInt
 
 /-! # `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo, com prova
 
@@ -257,6 +258,79 @@ theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n *
       have ei : (⟨p.g i, p.lt i⟩ : Fin p.ng) = x := Fin.ext hi
       rw [Float.ofBits_toBits, ei, Buf.get_ofFnT, Float.ofBits_toBits, hc, hs]
 
+theorem filterMap_toF {t : DType} {tf : t.Val → Float} (conv : ToF t tf) (h : n * 8 < USize.size) (v : Column t n) (l : List (Fin n)) :
+    l.filterMap (conv.run h v).get = (nonNull ((l.map fun i => (v.get i, i.val)).map (·.1))).map tf := by
+  rw [List.map_map, nonNull]
+  induction l with
+  | nil => rfl
+  | cons i l ih =>
+    rw [List.filterMap_cons, conv.ok, List.map_cons, List.filterMap_cons]
+    simp only [Function.comp, id]
+    cases v.get i with
+    | none => exact ih
+    | some x => exact congrArg (_ :: ·) ih
+
+/-- A média de uma coluna inteira, com as somas em `Int64`. -/
+def meanKind (p : Parts n) {t : DType} {tf : t.Val → Float} (k : IntKind t tf) (v : Column t n) (h : n * 8 < USize.size) (T : Nat) :
+    Option (Column .float64 p.ng) :=
+  match k, v with
+  | .i32, ⟨d, none⟩ => p.meanInt (fun _ => true) (fun i => (Buf.get d i : UInt32).toInt32.toInt64) h T
+  | .i32, ⟨d, some b⟩ => p.meanInt b.get (fun i => (Buf.get d i : UInt32).toInt32.toInt64) h T
+  | .i64, ⟨d, none⟩ => p.meanInt (fun _ => true) (fun i => (Buf.get d i : UInt64).toInt64) h T
+  | .i64, ⟨d, some b⟩ => p.meanInt b.get (fun i => (Buf.get d i : UInt64).toInt64) h T
+
+theorem meanKind_eq (p : Parts n) {t : DType} {tf : t.Val → Float} (k : IntKind t tf) (v : Column t n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31)
+    (T : Nat) {m : Column .float64 p.ng} (e : meanKind p k v h T = some m) (x : Fin p.ng) :
+    m.get x = meanL (((p.rowsOf x.val).filterMap v.get).map tf) := by
+  have key : ∀ (ok : Fin n → Bool) (y : Fin n → Int64), p.meanInt ok y h T = some m →
+      (∀ i, (v.get i).map tf = (if ok i then some (y i).toInt else none).map Float.ofInt) → m.get x = meanL (((p.rowsOf x.val).filterMap v.get).map tf) := by
+    intro ok y e hy
+    rw [p.get_meanInt ok y h hn T e]
+    simp only [List.map_filterMap, hy]
+  have i32 : ∀ z : Int32, NumT.toFloat (t := .int32) z = Float.ofInt z.toInt64.toInt := fun z => by rw [Int32.toInt_toInt64]; rfl
+  cases k with
+  | i32 =>
+    obtain ⟨d, b⟩ := v
+    cases b with
+    | none => exact key _ _ e fun i => congrArg some (i32 _)
+    | some b =>
+      refine key _ _ e fun i => ?_
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if b.get i then _ else _) = _
+      cases b.get i with
+      | false => rfl
+      | true => exact congrArg some (i32 _)
+  | i64 =>
+    obtain ⟨d, b⟩ := v
+    cases b with
+    | none => exact key _ _ e fun i => rfl
+    | some b =>
+      refine key _ _ e fun i => ?_
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if b.get i then _ else _) = _
+      cases b.get i <;> rfl
+
+/-- `momentsCol` de uma coluna ainda não convertida. A média de inteiros sai das somas em `Int64`, se elas forem exatas em `Float`. -/
+def momentsOf (p : Parts n) (sd : Bool) {t : DType} {tf : t.Val → Float} (conv : ToF t tf) (v : Column t n) (h : n * 8 < USize.size) (T : Nat) :
+    Column .float64 p.ng :=
+  match if sd then none else conv.int.bind fun k => meanKind p k v h T with
+  | some m => m
+  | none => momentsCol p sd (conv.run h v) h T
+
+theorem momentsOf_eq (p : Parts n) (sd : Bool) {t : DType} {tf : t.Val → Float} (conv : ToF t tf) (v : Column t n) (h : n * 8 < USize.size)
+    (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
+    (momentsOf p sd conv v h T).get x = (cond sd stdL meanL) ((p.rowsOf x.val).filterMap (conv.run h v).get) := by
+  unfold momentsOf
+  split
+  · rename_i m e
+    cases sd with
+    | true => cases e
+    | false =>
+      obtain ⟨k, _, e⟩ := Option.bind_eq_some_iff.mp e
+      rw [meanKind_eq p k v h hn T e, show (conv.run h v).get = fun i => (v.get i).map tf from funext (conv.ok h v), List.map_filterMap]
+      rfl
+  · exact momentsCol_eq p sd _ h hn T x
+
 /-! ## Um cálculo por grupo -/
 
 /-- O que várias agregações do mesmo `agg` aproveitam, calculado quando a primeira precisa. -/
@@ -311,18 +385,6 @@ theorem FirstPick.at_parts {u : DType} (p : Parts n) (x : Column u p.ng) (o : Op
     show _ = if h : (p.gid.get i).toNat < p.ng then x.get ⟨_, h⟩ else none
     rw [dite_eq_left (p.lt i)]; rfl
 
-theorem filterMap_toF {t : DType} {tf : t.Val → Float} (conv : ToF t tf) (h : n * 8 < USize.size) (v : Column t n) (l : List (Fin n)) :
-    l.filterMap (conv.run h v).get = (nonNull ((l.map fun i => (v.get i, i.val)).map (·.1))).map tf := by
-  rw [List.map_map, nonNull]
-  induction l with
-  | nil => rfl
-  | cons i l ih =>
-    rw [List.filterMap_cons, conv.ok, List.map_cons, List.filterMap_cons]
-    simp only [Function.comp, id]
-    cases v.get i with
-    | none => exact ih
-    | some x => exact congrArg (_ :: ·) ih
-
 /-- As linhas da partição da primeira linha do grupo são as do grupo. -/
 theorem rowsOf_grp (c : Column k n) (p : Parts n) (hp : ∀ i j, (p.g i == p.g j) = (c.get i == c.get j)) (j : Nat) (hj : j < (grp c).length) :
     p.rowsOf (p.g (grp c)[j].1) = (grp c)[j].2 := by
@@ -374,10 +436,10 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
   | _, _, .moments sd conv hf => match X.parts.get with
     | none => none
     | some ⟨p, hp⟩ =>
-      let m := momentsCol p sd (conv.run h v) h T
+      let m := momentsOf p sd conv v h T
       some ⟨fun b j => match firstOf b j with | some i => m.get ⟨p.g i, p.lt i⟩ | none => none, fun b ⟨_, _, G⟩ j hj => by
         simp only [firstOf_eq G hn.2 j hj, m]
-        rw [momentsCol_eq p sd _ h hn.2, hf]
+        rw [momentsOf_eq p sd conv v h hn.2, hf]
         refine congrArg (cond sd stdL meanL) ?_
         show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
         rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _, some ⟨p.ng, m, some p.gid⟩, fun b j _ e => by cases e; exact FirstPick.at_parts p _ _⟩

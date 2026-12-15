@@ -27,6 +27,7 @@ import Tabulean.Parquet
 import Tabulean.Api
 import Tabulean.Api.GroupSpec
 import Tabulean.Proof.FloatBits
+import Tabulean.Proof.FloatInt
 import Tabulean.Proof.RawWords
 import Tabulean.Proof.GroupMerge
 import Tabulean.Proof.FloatOrder
