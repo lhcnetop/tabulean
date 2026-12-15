@@ -11,8 +11,22 @@ de cada partição. -/
 namespace Tabulean
 open Raw Quant
 
+/-- Coluna de `float64` a partir de uma função, com até `T` tarefas. O corpo é embutido em quem chama. -/
+@[inline] def Column.ofFnF64 (m : Nat) (f : Fin m → Option Float) (h : m * 8 < USize.size) (T : Nat) : Column .float64 m :=
+  { data := (Buf.ofFnT m (fun i => ((f i).getD default).toBits) h T : Buf UInt64 m), valid := some (Bitmap.ofFnT m (fun i => (f i).isSome) h T) }
+
+theorem Column.get_ofFnF64 (m : Nat) (f : Fin m → Option Float) (h : m * 8 < USize.size) (T : Nat) (i : Fin m) : (ofFnF64 m f h T).get i = f i := by
+  show (if Bitmap.get (Bitmap.ofFnT m (fun i => (f i).isSome) h T) i then
+    some (Float.ofBits (Buf.get (Buf.ofFnT m (fun i => ((f i).getD default).toBits) h T) i)) else none) = f i
+  rw [Bitmap.get_ofFnT, Buf.get_ofFnT, Float.ofBits_toBits]
+  cases f i <;> rfl
+
 namespace Parts
 variable {n : Nat}
+
+/-- Os pedaços de cada tarefa num só, para que as tarefas seguintes não disputem o contador de referências de cada um. -/
+def flat (rs : Array (ByteArray × ByteArray)) (f : ByteArray × ByteArray → ByteArray) (size : Nat) : ByteArray :=
+  rs.foldl (fun b r => b ++ f r) (.emptyWithCapacity size)
 
 /-- Começo da fatia de cada partição da parte `t`: a partição `s` da parte é a `s * P + t`. -/
 def startsGo (cnt : ByteArray) (ng P t : USize) (off : ByteArray) (s m : USize) (acc : UInt64) : ByteArray × UInt64 :=
@@ -130,8 +144,9 @@ def candBlocos (p : Parts n) (q : Float) (m : QuantileMethod) (d : Column .float
   let bs := (parCombine T (p.arruma d h T) (fun (a : Array (ByteArray × ByteArray)) r => a.push r) #[] T).toList
   let rs := parCombine T (fun t => selectBlocks q m bs cnt.bytes (USize.ofNat p.ng) (USize.ofNat T) (USize.ofNat t.val) .empty (zeros64 ms) (zeros64 ms) ms)
     (fun (a : Array (ByteArray × ByteArray)) r => a.push r) #[] T
-  let get (f : ByteArray × ByteArray → ByteArray) : Buf UInt64 p.ng := Buf.ofFn p.ng (fun g =>
-    rd64 (f (rs[g.val % T]?.getD (.empty, .empty))) (USize.ofNat (g.val / T))) p.small
+  let get (f : ByteArray × ByteArray → ByteArray) : Buf UInt64 p.ng :=
+    let a := flat rs f (T * ms * 8)
+    Buf.ofFnT p.ng (fun g => rd64 a (USize.ofNat (g.val % T * ms + g.val / T))) p.small T
   (get (·.1), get (·.2))
 
 /-- Chaves candidatas de cada partição nas duas posições, com `2^b` tarefas que leem todas as linhas. Para muitas partições. -/
@@ -152,8 +167,9 @@ def candidatos (p : Parts n) (q : Float) (m : QuantileMethod) (d : Column .float
       | some v => placeGo p d.data v.get mask (UInt32.ofNat t.val) sh (USize.ofNat n) hn 0 off buf
     selectGo q m cnt.bytes ngU (USize.ofNat P) tU off buf 0 (USize.ofNat ms) (zeros64 ms) (zeros64 ms)
   let rs := ts.map (·.get)
-  let get (f : ByteArray × ByteArray → ByteArray) : Buf UInt64 p.ng := Buf.ofFn p.ng (fun g =>
-    rd64 (f (rs[g.val % P]?.getD (.empty, .empty))) (USize.ofNat (g.val / P))) p.small
+  let get (f : ByteArray × ByteArray → ByteArray) : Buf UInt64 p.ng :=
+    let a := flat rs f (P * ms * 8)
+    Buf.ofFnT p.ng (fun g => rd64 a (USize.ofNat (g.val % P * ms + g.val / P))) p.small P
   (get (·.1), get (·.2))
 
 /-- Conta, por partição, os valores menores que o candidato e os iguais a ele. -/
@@ -201,9 +217,9 @@ def quantCol (p : Parts n) (q : Float) (m : QuantileMethod) (d : Column .float64
     let c := (cnt.get g).toNat
     c == 0 || !vale || (serve (K1.get g) (a1.get g) (idx q m c).1 && serve (K2.get g) (a2.get g) (idx q m c).2)
   if hok : allRows ok T = true then
-    some ⟨Column.ofFn p.ng (fun g =>
+    some ⟨Column.ofFnF64 p.ng (fun g =>
         let c := (cnt.get g).toNat
-        if c = 0 || !vale then none else some (interp q m c (Float.ofBits (unflip (K1.get g))) (Float.ofBits (unflip (K2.get g))))) p.small, by
+        if c = 0 || !vale then none else some (interp q m c (Float.ofBits (unflip (K1.get g))) (Float.ofBits (unflip (K2.get g))))) p.small T, by
       intro x
       have hx := allRows_spec _ _ hok x
       have hl := p.length_rowsOf_filterMap_lt d hn x.val
@@ -211,7 +227,7 @@ def quantCol (p : Parts n) (q : Float) (m : QuantileMethod) (d : Column .float64
       have e2 : a2 = p.contas d K2 h T := by
         simp only [a2, K2]
         split <;> rfl
-      rw [Column.get_ofFn, show DType.canon .float64 = id from funext (DType.canon_id .float64), Option.map_id]
+      rw [Column.get_ofFnF64]
       unfold quantL
       simp only [ok, hc] at hx
       simp only [hc, id]

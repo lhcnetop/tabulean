@@ -158,6 +158,15 @@ theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaEl
     · exact ⟨lt64 rfl, h1⟩
     · exact ⟨lt64 rfl, hn⟩
     · exact ⟨lt64 rfl, ht⟩
+  case date =>
+    have h6 : (W.i32 6).WF := wf_nat32 (n := 6) (by decide)
+    have hd : (W.struct #[(6, .empty)]).WF := wf_struct _ (by intro f hf; simp at hf; subst hf; exact ⟨lt64 rfl, wf_empty⟩)
+    rcases hf with rfl | rfl | rfl | rfl | rfl
+    · exact ⟨lt64 rfl, hp⟩
+    · exact ⟨lt64 rfl, h1⟩
+    · exact ⟨lt64 rfl, hn⟩
+    · exact ⟨lt64 rfl, h6⟩
+    · exact ⟨lt64 rfl, hd⟩
   all_goals
     rcases hf with rfl | rfl | rfl
     · exact ⟨lt64 rfl, hp⟩

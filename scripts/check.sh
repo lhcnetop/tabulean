@@ -45,7 +45,7 @@ passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
 passo "inventário dos usos de tarefas" lake env lean scripts/Tarefas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
-  regressoes parquet-copy schema-test taxi-example api-bench gpu-custo $EXTRAS
+  regressoes parquet-copy schema-test taxi-example api-bench gpu-custo tabulean-engine $EXTRAS
 
 passo "tabulean-tests" $B/tabulean-tests
 passo "mem-check" $B/mem-check
@@ -65,6 +65,14 @@ for exe in $EXTRAS; do passo "$exe" $B/$exe $TAXI; done
 passo "leitura seletiva contra pyarrow" "$PY" -I Tests/parquet_seletivo.py $B/parquet-seletivo "$T/seletivo"
 grep -qE "^consultas=[1-9][0-9]* .* falhas=0" "$T/log.txt" || { echo "FALHOU: leitura seletiva"; tail "$T/log.txt"; exit 1; }
 passo "encodings contra pyarrow" "$PY" -I Tests/parquet_encodings.py $B/parquet-copy "$T/encodings"
+# o executável do pacote Python: cada operação contra o polars. Com `import Lean` ele passaria de 100 MB
+passo "motor contra polars" "$PY" -I Tests/engine_diff.py $B/tabulean-engine
+[ "$(wc -c < "$(ls $B/tabulean-engine $B/tabulean-engine.exe 2>/dev/null | head -1)")" -lt 40000000 ] \
+  || { echo "FALHOU: o tabulean-engine passou de 40 MB; algum módulo importa o compilador"; exit 1; }
+
+# o pacote Python: o mesmo código no polars e no tabulean, e os erros, arquivos e conversões
+passo "pacote Python contra polars" "$PY" -I -B python/tests/test_polars.py
+passo "pacote Python" "$PY" -I -B python/tests/test_package.py
 
 # Examples/Taxi.lean: dados sintéticos sempre; os meses reais quando há arquivos de táxi
 exemplo() { # NOME ZONAS MÊS...

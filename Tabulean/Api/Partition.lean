@@ -226,6 +226,7 @@ def ofCol? {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : 
   | .int64, c => ofInts (by decide) c h T cru
   | .int32, c => ofInts (by decide) c h T cru
   | .timestamp, c => ofInts (by decide) c h T cru
+  | .date, c => ofInts (by decide) c h T cru
   | .bool, c => ofInts (by decide) c h T cru
   | _, _ => none
 
@@ -279,7 +280,7 @@ def ofCols (cru : Bool) : {κ : Schema} → {n : Nat} → (cs : Cols κ n) → n
 
 /-- A numeração das linhas de `cs` por tabelas, sem hash, se todas as colunas são de inteiros. -/
 def ofCols? {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) : Option { p : Parts n // p.For cs } :=
-  if κ.all (fun s => s.2 matches .int64 | .int32 | .timestamp | .bool) then ofCols cru cs h T else none
+  if κ.all (fun s => s.2 matches .int64 | .int32 | .timestamp | .date | .bool) then ofCols cru cs h T else none
 
 end Parts
 

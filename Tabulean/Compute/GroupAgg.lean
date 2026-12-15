@@ -417,7 +417,9 @@ variable {t : DType} {n : Nat}
   | .float32, d, none => some (GroupAgg.build op (fun i => DType.keyF32 d i) (fun _ => true) vv vx T)
   | .float32, d, some v => some (GroupAgg.build op (fun i => DType.keyF32 d i) (fun i => v.get i) vv vx T)
   | .timestamp, d, none => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
+  | .date, d, none => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun _ => true) vv vx T)
   | .timestamp, d, some v => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
+  | .date, d, some v => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun i => v.get i) vv vx T)
   | .utf8, _, _ => none
 
 /-- Agrupa por `c` somando a coluna `v`. Os bits vão ao kernel como estão no buffer: `toBits` não é

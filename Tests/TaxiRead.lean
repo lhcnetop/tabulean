@@ -36,6 +36,7 @@ def u64 : (t : DType) → t.Val → UInt64
   | .float64, x => x.toBits
   | .float32, x => x.toBits.toUInt64
   | .timestamp, x => x.micros.toUInt64
+  | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8 0 s.utf8ByteSize
 
 /-- (nulos, Σu, Σ(i+1)·u, bytes) com a linha `i` contada a partir de `base`. -/
