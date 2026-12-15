@@ -104,13 +104,6 @@ theorem rd32_wr32_ne (a : ByteArray) (i j : USize) (v : UInt32) (hs : a.size < U
   rw [rd32_eq _ _ (by simpa using hs), wr32_eq _ _ _ hs, rd32_eq _ _ hs]
   exact W32.read_write_ne a _ _ v (fun e => hij (USize.toNat_inj.mp e))
 
-/-- Leitura após escrita, numa forma só: igual se for o mesmo índice, senão a leitura antiga. -/
-theorem rd64_wr64 (a : ByteArray) (i j : USize) (v : UInt64) (hs : a.size < USize.size)
-    (hi : i.toNat * 8 + 8 ≤ a.size) : rd64 (wr64 a i v) j = if i = j then v else rd64 a j := by
-  split
-  · rename_i h; subst h; exact rd64_wr64_self a i v hs hi
-  · rename_i h; exact rd64_wr64_ne a i j v hs h
-
 theorem rd32_wr32 (a : ByteArray) (i j : USize) (v : UInt32) (hs : a.size < USize.size)
     (hi : i.toNat * 4 + 4 ≤ a.size) : rd32 (wr32 a i v) j = if i = j then v else rd32 a j := by
   split
