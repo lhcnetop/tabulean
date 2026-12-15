@@ -9,6 +9,7 @@
 - Melhorou com 1 thread: as mesmas janelas (2 a 24 vezes), `min` e `max` de `float32` (6 vezes), `join` semi por texto (4 vezes), `shift`, `diff` e `filter` por texto (3 vezes), `rank` com `over` (2 vezes), `abs` e `clip` (cerca de 40% menos tempo) e `to_lowercase` com acentos (19%).
 - Depois dessa comparação melhoraram mais cinco linhas, medidas de novo contra o polars: `min` e `max` de texto no frame todo (8 vezes mais rápido com 16 threads e 5 com 1), `cum_max` e `forward_fill` sem `over` (4 vezes com 16 threads, e cerca de 35% e 45% menos tempo com 1), `unpivot` (3 vezes) e `group_by` por texto (2 vezes).
 - Também melhoraram, nas contas por grupo e com `over` por zona: `n_unique` de inteiros de faixa pequena (7 a 8 vezes com 1 thread, e 4 a 5 com 16), `quantile` (5 a 6 vezes e 3 vezes), `median` (6 e 3 vezes) e, com `over`, `cum_sum` (um terço menos tempo), `shift` (um quarto e um quinto menos) e `rank` (5% e 13% menos).
+- `unique` de colunas inteiras de faixa pequena ficou 6 vezes mais rápido com 1 thread e 2 vezes com 16, e `std` por grupo, 2,5 vezes com 1 thread e cerca de um quarto menos tempo com 16.
 - Piorou com 1 thread: `sort` por `float64` (7% a 11%) e `filter` com `is_in` (5% a 6%), desde que as linhas de cada coluna são copiadas em blocos paralelos (PR #119), e `rank` (3% a 6%). Com 16 threads, os três ficaram mais rápidos.
 - `value_counts` com 1 thread foi de 4,9 para 5,3 ms, mas isso vem do lugar do código no executável: com os laços alinhados em 64 bytes, as duas versões levam 5,3 ms. O mesmo efeito move outros laços curtos de 6% a 13%.
 
@@ -24,6 +25,8 @@ Medidas de novo em 14/12/2026: `group_by` de uma chave de texto: `len`, `sum`; `
 
 Medidas de novo em 14/12/2026: `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`; `group_by` de uma chave `int64`: `quantile(0.9)` de `float64`; `n_unique().over(...)` de uma coluna `int64`, por zona; `median().over(...)` de uma coluna `float64`, por zona; `cum_sum().over(...)` por zona; `shift(1).over(...)` por zona; `rank` (`min`) com `over(...)` por zona.
 
+Medidas de novo em 14/12/2026: `unique` de duas colunas `int64`; `group_by` de uma chave `int64`: `std` de `float64`.
+
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão | Tabulean na v0.1 (1 e 16) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Ler 10 colunas de Parquet (da memória) | 58 | 36 | 1.6× | 25 | 15 | 1.7× | 58 e 25 |
@@ -37,13 +40,14 @@ Medidas de novo em 14/12/2026: `group_by` de uma chave `int64`: `n_unique` de ou
 | `group_by` de uma chave de texto: `len`, `sum` | 15 | 8.1 | 1.9× | 2.6 | 1.7 | 1.6× | 33 e 6.8 |
 | `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 24 | 20 | 1.2× | 7.2 | 10 | 0.7× | 173 e 25 |
 | `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 32 | 14 | 2.4× | 8.3 | 8.8 | 0.9× | 181 e 28 |
+| `group_by` de uma chave `int64`: `std` de `float64` | 67 | 21 | 3.1× | 14 | 8.4 | 1.7× | - |
 | `group_by` de uma chave `int64`: `min`, `max` de texto | 149 | 81 | 1.8× | 30 | 15 | 2.0× | 154 e 30 |
 | `min` e `max` de texto no frame todo | 14 | 24 | 0.6× | 2.1 | 3.1 | 0.7× | 65 e 16 |
 | `join` à esquerda com 265 zonas | 38 | 18 | 2.2× | 7.7 | 6.0 | 1.3× | 40 e 7.6 |
 | `join` à esquerda com 265 zonas, com o nome da zona na saída | 56 | 19 | 3.0× | 13 | 7.4 | 1.8× | 58 e 13 |
 | `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | 64 | 33 | 2.0× | 11 | 15 | 0.7× | 66 e 11 |
 | `join` cruzado com uma tabela de 3 linhas | 185 | 72 | 2.6× | 95 | 56 | 1.7× | 198 e 95 |
-| `unique` de duas colunas `int64` | 162 | 23 | 6.9× | 24 | 13 | 1.8× | 161 e 24 |
+| `unique` de duas colunas `int64` | 26 | 25 | 1.0× | 10 | 12 | 0.9× | 161 e 24 |
 | `value_counts` de uma coluna `int64` | 5.3 | 6.0 | 0.9× | 0.7 | 7.1 | 0.1× | 4.9 e 0.7 |
 | `sort` decrescente por uma coluna `float64` | 371 | 106 | 3.5× | 72 | 71 | 1.0× | 334 e 108 |
 | `sort` por uma coluna de texto (3 colunas) | 440 | 418 | 1.1× | 240 | 82 | 2.9× | 417 e 266 |
