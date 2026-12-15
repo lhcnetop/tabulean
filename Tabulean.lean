@@ -106,6 +106,7 @@ import Tabulean.Proof.ParquetConcat
 import Tabulean.Proof.ConcGraph
 import Tabulean.Proof.ConcShapes
 import Tabulean.Guarantees.Regions
+import Tabulean.Guarantees.WorldRegions
 import Tabulean.Guarantees.Split
 import Tabulean.Dyn.Json
 import Tabulean.Dyn.Schema

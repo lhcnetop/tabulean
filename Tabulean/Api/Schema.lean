@@ -248,6 +248,10 @@ class SAppend (σ τ : Schema) (ρ : outParam Schema) where
   /-- Parte direita. -/
   right : Row ρ → Row τ
   right_row : ∀ (r : Row σ) (s : Row τ), right (row r s) = s
+  /-- De onde vem cada coluna de `ρ`. -/
+  src : {t : DType} → Idx ρ t → Idx σ t ⊕ Idx τ t
+  src_spec : ∀ {t : DType} (ix : Idx ρ t) (r : Row σ) (s : Row τ), (row r s).getIdx ix =
+    match src ix with | .inl jx => r.getIdx jx | .inr kx => s.getIdx kx
 
 instance SAppend.nil {τ : Schema} : SAppend [] τ τ where
   cols _ ds := ds
@@ -256,6 +260,14 @@ instance SAppend.nil {τ : Schema} : SAppend [] τ τ where
   row_canon _ _ := rfl
   right r := r
   right_row _ _ := rfl
+  src := .inr
+  src_spec _ _ _ := rfl
+
+/-- De onde vem cada coluna, com uma coluna a mais à esquerda. -/
+def SAppend.srcCons {p : String × DType} {σ τ ρ : Schema} (f : {t : DType} → Idx ρ t → Idx σ t ⊕ Idx τ t) :
+    {t : DType} → Idx (p :: ρ) t → Idx (p :: σ) t ⊕ Idx τ t
+  | _, .here => .inl .here
+  | _, .there ix => (f ix).map .there id
 
 instance SAppend.cons {p : String × DType} {σ τ ρ : Schema} [A : SAppend σ τ ρ] : SAppend (p :: σ) τ (p :: ρ) where
   cols := fun | .cons nm c rest, ds => .cons nm c (A.cols rest ds)
@@ -264,6 +276,14 @@ instance SAppend.cons {p : String × DType} {σ τ ρ : Schema} [A : SAppend σ 
   row_canon r s := by obtain ⟨nm, t⟩ := p; exact congrArg (Prod.mk _) (A.row_canon r.2 s)
   right r := A.right r.2
   right_row r s := A.right_row r.2 s
+  src := SAppend.srcCons A.src
+  src_spec ix r s := by
+    cases ix with
+    | here => rfl
+    | there ix =>
+      refine (A.src_spec ix r.2 s).trans ?_
+      rw [show srcCons A.src (.there ix) = (A.src ix).map (.there (p := p)) id from rfl]
+      cases A.src ix <;> rfl
 
 /-! ## `Suffixed σ τ τ'`: sufixo `_right` nas colunas de `τ` que já existem em `σ`
 
