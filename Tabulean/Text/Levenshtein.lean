@@ -92,23 +92,24 @@ theorem codeAtEnd_ok {d : ByteArray} {p e n : USize} {l : List Char} (h : Span d
   simp only [Option.map_some, Option.getD_some]
   congr 2; omega
 
-/-- A distância entre `a[p, pe)`, com `m` caracteres, e `b[q, qe)`, com `n`, até o limite `k`. O primeiro é o menor. -/
+/-- A distância entre `a[p, pe)`, com `m` caracteres, e `b[q, qe)`, com `n`, até o limite `k`. O primeiro é o menor. O resultado
+fica no rascunho. -/
 def tableU (a b : ByteArray) (p pe q qe m n : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) (k : UInt64)
-    (hm : m.toNat ≤ pe.toNat ∧ m.toNat * 4 < USize.size) (hn : n.toNat ≤ qe.toNat ∧ n.toNat * 4 < USize.size) : UInt64 :=
+    (hm : m.toNat ≤ pe.toNat ∧ m.toNat * 4 < USize.size) (hn : n.toNat ≤ qe.toNat ∧ n.toNat * 4 < USize.size) (t : Tab) : Tab :=
   if pe - p = m && qe - q = n then
-    gridU m n (byteAtEnd a pe m hm.1 ha) (byteAtEnd b qe n hn.1 hb) k
+    gridU m n (byteAtEnd a pe m hm.1 ha) (byteAtEnd b qe n hn.1 hb) k t
   else
     let ca := codesU a p pe ha m
     let cb := codesU b q qe hb n
-    gridU m n (codeAtEnd ca m (size_codesU ..) hm.2) (codeAtEnd cb n (size_codesU ..) hn.2) k
+    gridU m n (codeAtEnd ca m (size_codesU ..) hm.2) (codeAtEnd cb n (size_codesU ..) hn.2) k t
 
 theorem tableU_ok {a b : ByteArray} {p pe q qe m n : USize} {l r : List Char} (hl : Span a p pe l) (hr : Span b q qe r) {k : UInt64}
     (hm : m.toNat = l.length) (hn : n.toNat = r.length) (h0 : 0 < l.length) (hk : k.toNat < 2 ^ 62) (sm : l.length < 2 ^ 62) (sn : r.length < 2 ^ 62)
-    {hm' hn'} : UpTo k.toNat (lev l r) (tableU a b p pe q qe m n hl.size hr.size k hm' hn').toNat := by
+    {hm' hn'} (t : Tab) : UpTo k.toNat (lev l r) (tableU a b p pe q qe m n hl.size hr.size k hm' hn' t).res.toNat := by
   have key : ∀ (x : (i : USize) → i < m → UInt32) (y : (j : USize) → j < n → UInt32), (∀ i h, x i h = fromEnd l i.toNat) →
-      (∀ j h, y j h = fromEnd r j.toNat) → UpTo k.toNat (lev l r) (gridU m n x y k).toNat := by
+      (∀ j h, y j h = fromEnd r j.toNat) → UpTo k.toNat (lev l r) (gridU m n x y k t).res.toNat := by
     intro x y hx hy
-    have := gridU_ok m n x y k (fromEnd l) (fromEnd r) hx hy (by omega) (by omega) (by omega) hk
+    have := gridU_ok m n x y k (fromEnd l) (fromEnd r) hx hy (by omega) (by omega) (by omega) hk t
     rwa [hm, hn, levGrid_fromEnd] at this
   have len : ∀ {d : ByteArray} {p e n : USize} {l : List Char}, Span d p e l → n.toNat = l.length → e - p = n → (enc l).length = l.length := by
     intro d p e n l h hn he
@@ -123,19 +124,29 @@ theorem tableU_ok {a b : ByteArray} {p pe q qe m n : USize} {l r : List Char} (h
 
 /-! ## A distância -/
 
-/-- O número de caracteres de `d[p, e)`; `asc` diz que o buffer é todo ASCII. -/
+/-- O número de caracteres de `d[p, e)`; `asc` diz que o buffer é todo ASCII. Num buffer que não é, quase todas as linhas ainda são, e isso
+se decide 8 bytes por vez. -/
 @[inline] def lenU (d : ByteArray) (asc : Bool) (p e : USize) (he : e.toNat ≤ d.size) : USize :=
-  if asc then e - p else (countU d p e he 0).toUSize
+  if asc || asciiGo d p e he (e - p).toNat then e - p else (countU d p e he 0).toUSize
 
 theorem lenU_ok {d : ByteArray} {asc : Bool} (ha : asc = true → asciiAll d = true) {p e : USize} {l : List Char} (h : Span d p e l)
     (hs : d.size < 2 ^ 32) : (lenU d asc p e h.size).toNat = l.length := by
   have hb := length_bs (p := p.toNat) h.size
   have hle := h.le
   have hz := h.size
+  have all : (asc || asciiGo d p e h.size (e - p).toNat) = true → ∀ x ∈ bs d p.toNat e.toNat, Utf8.first x = true := by
+    intro k x hx
+    rcases Bool.or_eq_true_iff.mp k with k | k
+    · exact first_bs (ha k) hx
+    · obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
+      have hi' : i < e.toNat - p.toNat := by omega
+      have := asciiGo_spec d p e h.size _ k (p.toNat + i) (by omega) (by omega)
+      have e1 : (bs d p.toNat e.toNat)[i] = d[p.toNat + i]'(by omega) := by simp [bs]; rfl
+      rw [e1]; exact first_of_lt this
   unfold lenU
   split
   · rename_i k
-    rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr h.le), length_eq, h.enc, List.countP_eq_length.mpr fun x hx => first_bs (ha k) hx, hb]
+    rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr h.le), length_eq, h.enc, List.countP_eq_length.mpr fun x hx => all k x hx, hb]
   · have hc := List.countP_le_length (p := Utf8.first) (l := bs d p.toNat e.toNat)
     rw [countU_eq, UInt64.zero_add, UInt64.toNat_toUSize, UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega), length_eq, h.enc]
     exact Nat.mod_eq_of_lt (small _ (by omega))
@@ -153,25 +164,25 @@ structure RowAt (d : ByteArray) (asc : Bool) (p e : USize) : Prop where
 
 /-- `lev`, sem o começo comum: o menor vai nas linhas da tabela. -/
 @[inline] def orderU (a b : ByteArray) (p pe q qe m n : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) (k : UInt64)
-    (hm : m.toNat ≤ pe.toNat ∧ m.toNat * 4 < USize.size) (hn : n.toNat ≤ qe.toNat ∧ n.toNat * 4 < USize.size) : UInt64 :=
-  if m = 0 then n.toUInt64 else if n = 0 then m.toUInt64
-  else if m ≤ n then tableU a b p pe q qe m n ha hb k hm hn else tableU b a q qe p pe n m hb ha k hn hm
+    (hm : m.toNat ≤ pe.toNat ∧ m.toNat * 4 < USize.size) (hn : n.toNat ≤ qe.toNat ∧ n.toNat * 4 < USize.size) (t : Tab) : Tab :=
+  if m = 0 then t.put n.toUInt64 else if n = 0 then t.put m.toUInt64
+  else if m ≤ n then tableU a b p pe q qe m n ha hb k hm hn t else tableU b a q qe p pe n m hb ha k hn hm t
 
 theorem orderU_ok {a b : ByteArray} {p pe q qe m n : USize} {l r : List Char} (hl : Span a p pe l) (hr : Span b q qe r) {k : UInt64}
     (hm : m.toNat = l.length) (hn : n.toNat = r.length) (hk : k.toNat < 2 ^ 62) (sm : l.length < 2 ^ 62) (sn : r.length < 2 ^ 62)
-    {hm' hn'} : UpTo k.toNat (lev l r) (orderU a b p pe q qe m n hl.size hr.size k hm' hn').toNat := by
+    {hm' hn'} (t : Tab) : UpTo k.toNat (lev l r) (orderU a b p pe q qe m n hl.size hr.size k hm' hn' t).res.toNat := by
   have z : ∀ {m : USize} {l : List Char}, m.toNat = l.length → m = 0 → l = [] := fun h e => List.eq_nil_of_length_eq_zero (by rw [← h, e]; simp)
   have nz : ∀ {m : USize} {l : List Char}, m.toNat = l.length → ¬ m = 0 → 0 < l.length := fun h e =>
     Nat.pos_of_ne_zero fun k => e (USize.toNat_inj.mp (by rw [h, k]; simp))
   unfold orderU
   split
-  · rename_i e; rw [z hm e, lev_nil_left, USize.toNat_toUInt64, hn]; exact ⟨fun _ => rfl, id⟩
+  · rename_i e; rw [z hm e, lev_nil_left, Tab.res_put, USize.toNat_toUInt64, hn]; exact ⟨fun _ => rfl, id⟩
   · split
-    · rename_i e; rw [z hn e, lev_nil_right, USize.toNat_toUInt64, hm]; exact ⟨fun _ => rfl, id⟩
+    · rename_i e; rw [z hn e, lev_nil_right, Tab.res_put, USize.toNat_toUInt64, hm]; exact ⟨fun _ => rfl, id⟩
     · rename_i e1 e2
       split
-      · exact tableU_ok hl hr hm hn (nz hm e1) hk sm sn
-      · rw [lev_comm]; exact tableU_ok hr hl hn hm (nz hn e2) hk sn sm
+      · exact tableU_ok hl hr hm hn (nz hm e1) hk sm sn t
+      · rw [lev_comm]; exact tableU_ok hr hl hn hm (nz hn e2) hk sn sm t
 
 theorem lenFits {d : ByteArray} {asc : Bool} {p e : USize} {l : List Char} (h : RowAt d asc p e) (s : Span d p e l) :
     (lenU d asc p e s.size).toNat ≤ e.toNat ∧ (lenU d asc p e s.size).toNat * 4 < USize.size := by
@@ -201,17 +212,17 @@ theorem fits_of {d : ByteArray} {asc : Bool} {p e : USize} {l : List Char} (hs :
 
 theorem size_lt {d : ByteArray} (h : d.size < 2 ^ 30) : d.size < USize.size := small _ (by omega)
 
-/-- A distância entre `a[p, pe)` e `b[q, qe)`. -/
-@[inline] def distU (a b : ByteArray) (asc : Bool) (p pe q qe : USize) (ha : RowAt a asc p pe) (hb : RowAt b asc q qe) : UInt64 :=
+/-- A distância entre `a[p, pe)` e `b[q, qe)`, guardada no rascunho. -/
+@[inline] def distU (a b : ByteArray) (asc : Bool) (p pe q qe : USize) (ha : RowAt a asc p pe) (hb : RowAt b asc q qe) (t : Tab) : Tab :=
   let i := stripU a b p pe q qe ha.le hb.le ha.size hb.size (size_lt ha.small) (size_lt hb.small)
   let m := lenU a asc (p + i) pe ha.size
   let n := lenU b asc (q + i) qe hb.size
   if h : fits pe m = true ∧ fits qe n = true then
-    orderU a b (p + i) pe (q + i) qe m n ha.size hb.size 2147483648 (fits_ok h.1) (fits_ok h.2)
-  else 0
+    orderU a b (p + i) pe (q + i) qe m n ha.size hb.size 2147483648 (fits_ok h.1) (fits_ok h.2) t
+  else t.put 0
 
 theorem distU_ok {a b : ByteArray} {asc : Bool} {p pe q qe : USize} {l r : List Char} (ha : RowAt a asc p pe) (hb : RowAt b asc q qe)
-    (hl : Span a p pe l) (hr : Span b q qe r) : (distU a b asc p pe q qe ha hb).toNat = lev l r := by
+    (hl : Span a p pe l) (hr : Span b q qe r) (t : Tab) : (distU a b asc p pe q qe ha hb t).res.toNat = lev l r := by
   obtain ⟨c, l', r', rfl, rfl, sl, sr, hne⟩ := strip_span hl hr ha.edge hb.edge (size_lt ha.small) (size_lt hb.small)
   have s1 := ha.small; have s2 := hb.small
   have l1 := sl.length_le; have l2 := sr.length_le
@@ -219,7 +230,7 @@ theorem distU_ok {a b : ByteArray} {asc : Bool} {p pe q qe : USize} {l r : List 
   unfold distU
   simp only
   rw [dite_eq_left ⟨fits_of s1 ha.ascii sl, fits_of s2 hb.ascii sr⟩, lev_append_left]
-  refine (orderU_ok sl sr (lenU_ok ha.ascii sl (by omega)) (lenU_ok hb.ascii sr (by omega)) (by decide) (by omega) (by omega)).1 ?_
+  refine (orderU_ok sl sr (lenU_ok ha.ascii sl (by omega)) (lenU_ok hb.ascii sr (by omega)) (by decide) (by omega) (by omega) t).1 ?_
   have := lev_upper l' r'
   show _ ≤ 2147483648; omega
 
@@ -310,24 +321,48 @@ theorem nearU_ok {a b : ByteArray} {pe qe : USize} {ha hb sa sb} (ea : edge a pe
         simp only [Bool.or_eq_true, decide_eq_true_eq]
         omega
 
-/-- A distância entre `a[p, pe)` e `b[q, qe)` é no máximo `k`? -/
-@[inline] def atMostU (k : Nat) (a b : ByteArray) (asc : Bool) (p pe q qe : USize) (ha : RowAt a asc p pe) (hb : RowAt b asc q qe) : Bool :=
+/-- A distância é no máximo `k`? Para `k ≤ 3`, que não usa a tabela. -/
+@[inline] def closeU (k : Nat) (a b : ByteArray) (asc : Bool) (p pe q qe : USize) (ha : RowAt a asc p pe) (hb : RowAt b asc q qe) : Bool :=
+  let d : Int := ((lenU a asc p pe ha.size).toNat : Int) - (lenU b asc q qe hb.size).toNat
+  if k < d.natAbs then false else nearU a b pe qe ha.size hb.size (size_lt ha.small) (size_lt hb.small) k p q d
+
+theorem closeU_ok {k : Nat} {a b : ByteArray} {asc : Bool} {p pe q qe : USize} {l r : List Char} (ha : RowAt a asc p pe) (hb : RowAt b asc q qe)
+    (hl : Span a p pe l) (hr : Span b q qe r) : closeU k a b asc p pe q qe ha hb = decide (lev l r ≤ k) := by
+  have s1 := ha.small; have s2 := hb.small
+  have df := diff_le l r
+  unfold closeU
+  simp only
+  rw [lenU_ok ha.ascii hl (by omega), lenU_ok hb.ascii hr (by omega)]
+  split
+  · simp; omega
+  · exact nearU_ok ha.edge hb.edge k p q _ l r hl hr rfl (by omega)
+
+/-- Guarda uma resposta. -/
+@[inline] def Tab.say (t : Tab) (b : Bool) : Tab := t.put (if b then 1 else 0)
+@[inline] def Tab.said (t : Tab) : Bool := t.res != 0
+
+@[simp] theorem Tab.said_say (t : Tab) (b : Bool) : (t.say b).said = b := by
+  unfold said say; rw [res_put]; cases b <;> rfl
+
+/-- A distância é no máximo `k`? Para qualquer `k`, com a tabela. A resposta fica no rascunho. -/
+@[inline] def atMostU (k : Nat) (a b : ByteArray) (asc : Bool) (p pe q qe : USize) (ha : RowAt a asc p pe) (hb : RowAt b asc q qe) (t : Tab) : Tab :=
   let m := lenU a asc p pe ha.size
   let n := lenU b asc q qe hb.size
   let d : Int := (m.toNat : Int) - n.toNat
-  if k < d.natAbs then false
-  else if k ≤ 3 then nearU a b pe qe ha.size hb.size (size_lt ha.small) (size_lt hb.small) k p q d
-  else if m.toNat ≤ k && n.toNat ≤ k then true
+  if k < d.natAbs then t.say false
+  else if m.toNat ≤ k && n.toNat ≤ k then t.say true
   else
     let i := stripU a b p pe q qe ha.le hb.le ha.size hb.size (size_lt ha.small) (size_lt hb.small)
     let m := lenU a asc (p + i) pe ha.size
     let n := lenU b asc (q + i) qe hb.size
     if h : fits pe m = true ∧ fits qe n = true then
-      orderU a b (p + i) pe (q + i) qe m n ha.size hb.size (UInt64.ofNat (min k 2147483648)) (fits_ok h.1) (fits_ok h.2) ≤ UInt64.ofNat (min k 2147483648)
-    else false
+      let t := orderU a b (p + i) pe (q + i) qe m n ha.size hb.size (UInt64.ofNat (min k 2147483648)) (fits_ok h.1) (fits_ok h.2) t
+      let d := t.res
+      t.say (d ≤ UInt64.ofNat (min k 2147483648))
+    else t.say false
 
 theorem atMostU_ok {k : Nat} {a b : ByteArray} {asc : Bool} {p pe q qe : USize} {l r : List Char} (ha : RowAt a asc p pe) (hb : RowAt b asc q qe)
-    (hl : Span a p pe l) (hr : Span b q qe r) : atMostU k a b asc p pe q qe ha hb = decide (lev l r ≤ k) := by
+    (hl : Span a p pe l) (hr : Span b q qe r) (t : Tab) : (atMostU k a b asc p pe q qe ha hb t).said = decide (lev l r ≤ k) := by
   have s1 := ha.small; have s2 := hb.small
   have e1 := lenU_ok ha.ascii hl (by omega)
   have e2 := lenU_ok hb.ascii hr (by omega)
@@ -336,30 +371,28 @@ theorem atMostU_ok {k : Nat} {a b : ByteArray} {asc : Bool} {p pe q qe : USize} 
   simp only
   rw [e1, e2]
   split
-  · simp; omega
+  · rw [Tab.said_say]; simp; omega
   · rename_i h1
     split
-    · exact nearU_ok ha.edge hb.edge k p q _ l r hl hr rfl (by omega)
-    · split
-      · rename_i h3
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at h3
-        have := lev_upper l r
-        simp; omega
-      · obtain ⟨c, l', r', rfl, rfl, sl, sr, _⟩ := strip_span hl hr ha.edge hb.edge (size_lt ha.small) (size_lt hb.small)
-        have l1 := sl.length_le; have l2 := sr.length_le
-        have z1 := sl.size; have z2 := sr.size
-        rw [dite_eq_left ⟨fits_of s1 ha.ascii sl, fits_of s2 hb.ascii sr⟩, lev_append_left]
-        have ek : (UInt64.ofNat (min k 2147483648)).toNat = min k 2147483648 := UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
-        have u := orderU_ok sl sr (k := UInt64.ofNat (min k 2147483648)) (lenU_ok ha.ascii sl (by omega)) (lenU_ok hb.ascii sr (by omega))
-          (by omega) (by omega) (by omega) (hm' := fits_ok (fits_of s1 ha.ascii sl)) (hn' := fits_ok (fits_of s2 hb.ascii sr))
-        rw [ek] at u
-        have up := lev_upper l' r'
-        rw [decide_eq_decide, UInt64.le_iff_toNat_le, ek]
-        obtain ⟨u1, u2⟩ := u
-        constructor
-        · intro h; refine Classical.byContradiction fun h' => ?_
-          have := u2 (by omega); omega
-        · intro h; rw [u1 (by omega)]; omega
+    · rename_i h3
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h3
+      have := lev_upper l r
+      rw [Tab.said_say]; simp; omega
+    · obtain ⟨c, l', r', rfl, rfl, sl, sr, _⟩ := strip_span hl hr ha.edge hb.edge (size_lt ha.small) (size_lt hb.small)
+      have l1 := sl.length_le; have l2 := sr.length_le
+      have z1 := sl.size; have z2 := sr.size
+      rw [dite_eq_left ⟨fits_of s1 ha.ascii sl, fits_of s2 hb.ascii sr⟩, lev_append_left, Tab.said_say]
+      have ek : (UInt64.ofNat (min k 2147483648)).toNat = min k 2147483648 := UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
+      have u := orderU_ok sl sr (k := UInt64.ofNat (min k 2147483648)) (lenU_ok ha.ascii sl (by omega)) (lenU_ok hb.ascii sr (by omega))
+        (by omega) (by omega) (by omega) (hm' := fits_ok (fits_of s1 ha.ascii sl)) (hn' := fits_ok (fits_of s2 hb.ascii sr)) t
+      rw [ek] at u
+      have up := lev_upper l' r'
+      rw [decide_eq_decide, UInt64.le_iff_toNat_le, ek]
+      obtain ⟨u1, u2⟩ := u
+      constructor
+      · intro h; refine Classical.byContradiction fun h' => ?_
+        have := u2 (by omega); omega
+      · intro h; rw [u1 (by omega)]; omega
 
 /-! ## Textos soltos -/
 
@@ -378,27 +411,35 @@ theorem span_string (s : String) (h : s.toByteArray.size < 2 ^ 30) : Span s.toBy
 Com textos de 1 GiB ou mais, usa a própria definição, que nesse tamanho não termina em tempo útil. -/
 def levenshtein (a b : String) : Nat :=
   if h : a.toByteArray.size < 2 ^ 30 ∧ b.toByteArray.size < 2 ^ 30 then
-    (distU a.toByteArray b.toByteArray false 0 (USize.ofNat a.toByteArray.size) 0 (USize.ofNat b.toByteArray.size) (rowAt_string a h.1) (rowAt_string b h.2)).toNat
+    (distU a.toByteArray b.toByteArray false 0 (USize.ofNat a.toByteArray.size) 0 (USize.ofNat b.toByteArray.size) (rowAt_string a h.1) (rowAt_string b h.2)
+      ⟨tab0, tab0_clean⟩).res.toNat
   else lev a.toList b.toList
 
 /-- **Especificação de `levenshtein`**: é a definição. -/
 theorem levenshtein_spec (a b : String) : levenshtein a b = lev a.toList b.toList := by
   unfold levenshtein
   split
-  · rename_i h; exact distU_ok _ _ (span_string a h.1) (span_string b h.2)
+  · rename_i h; exact distU_ok _ _ (span_string a h.1) (span_string b h.2) _
   · rfl
 
 /-- `levenshtein a b ≤ k`, sem calcular a distância toda. -/
 def levenshteinAtMost (k : Nat) (a b : String) : Bool :=
   if h : a.toByteArray.size < 2 ^ 30 ∧ b.toByteArray.size < 2 ^ 30 then
-    atMostU k a.toByteArray b.toByteArray false 0 (USize.ofNat a.toByteArray.size) 0 (USize.ofNat b.toByteArray.size) (rowAt_string a h.1) (rowAt_string b h.2)
+    if k ≤ 3 then
+      closeU k a.toByteArray b.toByteArray false 0 (USize.ofNat a.toByteArray.size) 0 (USize.ofNat b.toByteArray.size) (rowAt_string a h.1) (rowAt_string b h.2)
+    else
+      (atMostU k a.toByteArray b.toByteArray false 0 (USize.ofNat a.toByteArray.size) 0 (USize.ofNat b.toByteArray.size) (rowAt_string a h.1) (rowAt_string b h.2)
+        ⟨tab0, tab0_clean⟩).said
   else decide (lev a.toList b.toList ≤ k)
 
 /-- **Especificação de `levenshteinAtMost`**. -/
 theorem levenshteinAtMost_spec (k : Nat) (a b : String) : levenshteinAtMost k a b = decide (lev a.toList b.toList ≤ k) := by
   unfold levenshteinAtMost
   split
-  · rename_i h; exact atMostU_ok _ _ (span_string a h.1) (span_string b h.2)
+  · rename_i h
+    split
+    · exact closeU_ok _ _ (span_string a h.1) (span_string b h.2)
+    · exact atMostU_ok _ _ (span_string a h.1) (span_string b h.2) _
   · rfl
 
 #guard levenshtein "kitten" "sitting" = 3
