@@ -1598,6 +1598,36 @@ def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
           confere p s!"topK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.topK q ks).toRows (ref true))
           confere p s!"bottomK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.bottomK q ks).toRows (ref false))
 
+/-- A conferência do `sort` pelos códigos (`SortCol.withPairs`), contra a comparação das linhas: a ordem do radix passa, e trocas e repetições
+são recusadas, com uma, duas e três chaves. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+def testaConfereCodigos (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
+    let esp32 : Array UInt32 := #[0, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00001, 0x7F800001, 1]
+    let base : Column t n := coluna t n m 11 nulos h
+    let c : Column t n := match t, base with
+      | .float64, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp64[mistura i.val 8 3]! else Buf.get c.data i) h, c.valid⟩
+      | .float32, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp32[mistura i.val 8 3]! else Buf.get c.data i) (by show n * 4 < _; omega), c.valid⟩
+      | _, c => c
+    let g : Column .int32 n := coluna .int32 n 3 7 nulos h
+    let x : Column .float64 n := coluna .float64 n 5 5 true h
+    for d in [false, true] do
+      for l in [false, true] do
+        let k : SortCol n := ⟨c, d, l⟩
+        for (rot, ks) in [("uma", [k]), ("grupo e valor", [⟨g, false, l⟩, k]), ("três", [⟨g, true, !l⟩, k, ⟨x, d, true⟩])] do
+          let nome := s!"conferência por códigos {nomeTipo t} n={n} m={m} nulos={nulos} desc={d} nulosNoFim={l} {rot}"
+          let cmp := lexCmp (ks.map (·.cmp))
+          let certo (a : ByteArray) : Bool := n == 0 || (List.range (n - 1)).all fun q =>
+            if hq : q + 1 < n then before cmp (permAt (n := n) a ⟨q, by omega⟩) (permAt a ⟨q + 1, hq⟩) else true
+          let bom := (sortPerm ks 1).getD .empty
+          let troca (a : ByteArray) (x y : Nat) : ByteArray := Raw.wr32 (Raw.wr32 a (USize.ofNat x) (Raw.rd32 a (USize.ofNat y))) (USize.ofNat y) (Raw.rd32 a (USize.ofNat x))
+          let perms := [bom, troca bom 0 (n - 1), troca bom (n / 2 - 1) (n / 2), troca bom (n / 3) (n / 3 + 1),
+            Raw.wr32 bom (USize.ofNat (n / 2)) (Raw.rd32 bom (USize.ofNat (n / 2 - 1)))]
+          confere p s!"{nome} sort" (n < 2 || certo bom)
+          for a in perms do
+            let ref := certo a
+            for T in [1, 3, 16] do confere p s!"{nome} T={T}" (checkPerm ks a T == ref)
+
 /-- `topK` acima do tamanho em que há corte: o resultado é o do `sort`, e o corte deixa passar ao menos `k` linhas e poucas a mais. -/
 def testaTopK (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos muitos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -1847,6 +1877,9 @@ def testes : IO UInt32 := do
     testaTopK p .float64 140000 130000 nulos true
     testaTopK p .int32 140000 3 nulos false
     testaTopK p .utf8 100000 70000 nulos false
+  for t in tipos do
+    for nulos in [true, false] do
+      for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 3), (700, 40), (70003, 900)] do testaConfereCodigos p t n m nulos
   for n in [0, 1, 2, 300, 70000] do
     for nulos in [false, true] do
       testaUnpivot p .bool n nulos

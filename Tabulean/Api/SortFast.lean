@@ -1,4 +1,4 @@
-import Tabulean.Api.Expr
+import Tabulean.Api.SortCode
 import Tabulean.Compute.Par
 import Tabulean.Compute.SortText
 import Tabulean.Compute.TextCmp
@@ -185,6 +185,14 @@ theorem cmp_eq (k : SortCol n) (i j : Fin n) :
   | none => cases t <;> exact h1 _ s
   | some v => cases t <;> exact h2 _ s v
 
+/-- **`ccmp` é a comparação das linhas.** -/
+theorem ccmp_eq (k : SortCol n) (ht : k.t ≠ .utf8) (i j : Fin n) :
+    ccmp k.descending k.nullsLast (k.col.validAt i) (k.col.validAt j) (code k.t k.col.data i) (code k.t k.col.data j) = k.cmp i j := by
+  rw [cmp_eq, k.col.get_eq_validAt, k.col.get_eq_validAt]
+  cases k.col.validAt i <;> cases k.col.validAt j <;>
+    simp only [ccmp, cmpOpt, ite_true, ite_false, Bool.false_eq_true, ordLt_code ht]
+  cases k.descending <;> simp
+
 /-- O texto da chave pode ser comparado pelos bytes? (`true` nos outros tipos.) Percorre a coluna toda. -/
 def clean (k : SortCol n) : Bool :=
   match k.t, k.col.data with
@@ -279,31 +287,97 @@ theorem allFrom_spec (p : Fin n → Bool) (hi k : Nat) (h : allFrom p hi k = tru
   | none, _ => true
   | some b, j => b.get j
 
-/-- Última chave, nos pares `(lo + j, lo + j + 1)`: os ainda empatados estão em ordem estrita. -/
-@[specialize] def lastKey (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (tie : Option (Bitmap m))
-    (c : Fin n → Fin n → Ordering) : Bool :=
+/-- Aplica `f` à comparação das linhas das posições `lo + j` e `lo + j + 1`. Lê antes os códigos do trecho, um por linha; textos são
+comparados nas linhas de origem. -/
+@[inline] def SortCol.withPairs {β : Type} (k : SortCol n) (cl : Bool) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : (m + 1) * 8 < USize.size)
+    (f : (Fin m → Ordering) → β) : β :=
+  let d := k.descending
+  let l := k.nullsLast
+  match k.t, k.col.data, k.col.valid with
+  | .bool, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .bool s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .bool, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .bool s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .int32, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .int32 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .int32, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .int32 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .int64, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .int64 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .int64, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .int64 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .timestamp, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .timestamp s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .timestamp, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .timestamp s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .float64, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .float64 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .float64, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .float64 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .float32, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .float32 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .float32, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .float32 s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .utf8, s, none =>
+    if cl then f fun j => cmpText s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+    else f fun j => cmpAt .utf8 s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+  | .utf8, s, some v =>
+    if cl then f fun j => cmpText s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+    else f fun j => cmpAt .utf8 s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+
+theorem SortCol.withPairs_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = true → k.clean = true) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat)
+    (hm : (m + 1) * 8 < USize.size) (f : (Fin m → Ordering) → β) :
+    k.withPairs cl perm h0 lo m hm f = f fun j => k.cmp (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) := by
+  by_cases ht : k.t = .utf8
+  · obtain ⟨⟨s, v⟩, d, l⟩ := k
+    cases ht
+    have e := withCmpT_eq ⟨⟨s, v⟩, d, l⟩ cl h fun c => f fun j => c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+    cases v <;> cases cl <;> exact e
+  · have key := k.ccmp_eq ht
+    obtain ⟨⟨s, v⟩, d, l⟩ := k
+    rename_i t
+    cases t <;> first
+      | exact absurd rfl ht
+      | (cases v <;> (refine congrArg f (funext fun j => ?_); rw [← key]; simp only [Buf.get_ofFn]; rfl))
+
+/-- Última chave: os pares ainda empatados estão em ordem estrita. `c` compara as linhas do par `j`. -/
+@[specialize] def lastKey (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (tie : Option (Bitmap m)) (c : Fin m → Ordering) : Bool :=
+  let ok (j : Fin m) : Bool := match c j with
+    | .lt => true
+    | .eq => (permN perm h0 (lo + j.val)).val < (permN perm h0 (lo + j.val + 1)).val
+    | .gt => false
   match tie with
-  | none => allFrom (n := m) (fun j => before c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))) m 0
-  | some b => allFrom (n := m) (fun j => !b.get j || before c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))) m 0
+  | none => allFrom (n := m) (fun j => ok j) m 0
+  | some b => allFrom (n := m) (fun j => !b.get j || ok j) m 0
 
 /-- Outra chave: `none` se algum par empatado está fora de ordem; senão, os que continuam empatados. -/
-@[specialize] def midKey (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) (tie : Option (Bitmap m))
-    (c : Fin n → Fin n → Ordering) : Option (Bitmap m) :=
-  if allFrom (n := m) (fun j => !tied tie j || c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) != .gt) m 0 then
-    some (Bitmap.ofFn m (fun j => tied tie j && c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) == .eq) hm)
+@[specialize] def midKey (m : Nat) (hm : m * 8 < USize.size) (tie : Option (Bitmap m)) (c : Fin m → Ordering) : Option (Bitmap m) :=
+  if allFrom (n := m) (fun j => !tied tie j || c j != .gt) m 0 then some (Bitmap.ofFn m (fun j => tied tie j && c j == .eq) hm)
   else none
 
 /-- Confere um trecho de `m` pares consecutivos a partir de `lo`, uma chave por vez. Com `cl`, os textos
 são comparados pelos bytes. -/
-def checkRange {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) :
+def checkRange {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : (m + 1) * 8 < USize.size) :
     (ks : List (SortCol n)) → Option (Bitmap m) → (hcl : cl = true → ∀ k ∈ ks, k.clean = true) → Bool
   | [], _, _ => false
-  | [k], tie, _ => k.withCmpT cl (lastKey perm h0 lo m tie)
-  | k :: k' :: ks, tie, hcl => match k.withCmpT cl (midKey perm h0 lo m hm tie) with
+  | [k], tie, _ => k.withPairs cl perm h0 lo m hm (lastKey perm h0 lo m tie)
+  | k :: k' :: ks, tie, hcl => match k.withPairs cl perm h0 lo m hm (midKey m (by omega) tie) with
     | none => false
     | some b => checkRange perm h0 lo m hm (k' :: ks) (some b) fun h k hk => hcl h k (List.mem_cons_of_mem _ hk)
 
-theorem checkRange_spec {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : m * 8 < USize.size) (ks : List (SortCol n))
+theorem checkRange_spec {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : (m + 1) * 8 < USize.size) (ks : List (SortCol n))
     (tie : Option (Bitmap m)) {hcl : cl = true → ∀ k ∈ ks, k.clean = true} (h : checkRange perm h0 lo m hm ks tie hcl = true) (j : Fin m) (hj : tied tie j = true) :
     before (lexCmp (ks.map (·.cmp))) (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) = true := by
   induction ks generalizing tie with
@@ -311,21 +385,22 @@ theorem checkRange_spec {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat)
   | cons k ks ih =>
     cases ks with
     | nil =>
-      rw [checkRange, SortCol.withCmpT_eq _ _ fun e => hcl e k List.mem_cons_self] at h
+      rw [checkRange, SortCol.withPairs_eq _ _ fun e => hcl e k List.mem_cons_self] at h
       have h1 : before k.cmp (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)) = true := by
         cases tie with
-        | none => exact allFrom_spec _ m 0 h j (Nat.zero_le _) j.isLt
+        | none => have := allFrom_spec _ m 0 h j (Nat.zero_le _) j.isLt; unfold before; exact this
         | some b =>
           have := allFrom_spec _ m 0 h j (Nat.zero_le _) j.isLt
           have hj : b.get j = true := hj
-          simpa [hj] using this
+          simp only [hj, Bool.not_true, Bool.false_or] at this
+          unfold before; exact this
       rw [before_iff] at h1 ⊢
       simp only [List.map_cons, List.map_nil, lexCmp]
       rcases h1 with h1 | ⟨h1, h2⟩
       · left; rw [h1]
       · right; rw [h1]; exact ⟨rfl, h2⟩
     | cons k' ks =>
-      rw [checkRange, SortCol.withCmpT_eq _ _ fun e => hcl e k List.mem_cons_self] at h
+      rw [checkRange, SortCol.withPairs_eq _ _ fun e => hcl e k List.mem_cons_self] at h
       unfold midKey at h
       split at h
       · cases h
@@ -341,7 +416,7 @@ theorem checkRange_spec {cl : Bool} (perm : ByteArray) (h0 : 0 < n) (lo m : Nat)
           | gt => exact absurd hc h1
           | lt => left; rfl
           | eq =>
-            have := ih _ h (by show Bitmap.get _ j = true; rw [Bitmap.get_ofFn, hj, hc]; rfl)
+            have := ih _ h (by show Bitmap.get _ j = true; rw [Bitmap.get_ofFn, hj]; show (true && k.cmp _ _ == .eq) = true; rw [hc]; rfl)
             rw [before_iff] at this
             simpa only [List.map_cons, lexCmp] using this
         · cases hb
@@ -376,7 +451,7 @@ def checkPerm (ks : List (SortCol n)) (perm : ByteArray) (T : Nat) : Bool :=
   if h0 : 0 < n then
     let cl := ks.all (·.clean)
     allT (n - 1) T fun lo hi =>
-      if hm : (hi - lo) * 8 < USize.size then
+      if hm : (hi - lo + 1) * 8 < USize.size then
         checkRange (cl := cl) perm h0 lo (hi - lo) hm ks none (fun h => List.all_eq_true.mp h)
       else false
   else true
