@@ -143,7 +143,7 @@ def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.d
         let ix : Fin b.g.ng → Fin g.df.nrows := fun j =>
           ⟨(b.g.raw j 1).toNat, by rw [hfst j (hb ▸ j.isLt)]; exact (grp c)[j.val].1.isLt⟩
         some ⟨{ nrows := b.g.ng, small := hm
-                cols := A.cols (g.keyCols.pickT ix hm T) (r.1 b b.g.ng hm) }, by
+                cols := A.cols (g.keyCols.pickT ix hm (Nat.lt_trans hn.2 (by decide)) T) (r.1 b b.g.ng hm) }, by
           rw [aggRows_eq]
           have hk : grpK g.keyCols = grp c := by
             have : g.keyCols.rel = ⟨fun i j => c.get i == c.get j⟩ := by
