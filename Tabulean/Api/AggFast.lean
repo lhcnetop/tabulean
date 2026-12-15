@@ -98,6 +98,11 @@ theorem grp_size_le (c : Column t n) : ∀ p ∈ grp c, p.2.length ≤ n := by
 /-- Palavra `f` do grupo `j`. -/
 @[inline] def GroupAgg.raw (g : GroupAgg n) (j f : Nat) : UInt64 := rd64 g.acc (USize.ofNat (j * 5 + f))
 
+/-- Primeira linha do grupo `j`. -/
+@[inline] def firstOf (g : GroupAgg n) (j : Nat) : Option (Fin n) :=
+  let r := (g.raw j 1).toNat
+  if h : r < n then some ⟨r, h⟩ else none
+
 /-- A tabela `g` descreve os grupos de `c` com os valores codificados `w` acumulados por `op`. -/
 structure GroupOf (c : Column t n) (op : Op) (w : Fin n → Option UInt64) (g : GroupAgg n) : Prop where
   ng : g.ng = (grp c).length
@@ -327,14 +332,31 @@ structure Words (u : DType) (n : Nat) where
   let g := w.g.getD b
   if w.full then w.out (g.raw j 2) (g.raw j 3) (g.raw j 4) else w.out (g.raw j 2) 0 0
 
+/-- Resultado de um grupo pela primeira linha dele: um valor de `x`, na posição da linha ou, se há `ids`, no número que ela tem lá. -/
+structure FirstPick (u : DType) (n : Nat) where
+  k : Nat
+  x : Column u k
+  ids : Option (Buf UInt32 n)
+
+def FirstPick.idx {u : DType} {n : Nat} (s : FirstPick u n) (i : Fin n) : UInt32 :=
+  match s.ids with
+  | none => UInt32.ofNat i.val
+  | some g => g.get i
+
+def FirstPick.at {u : DType} {n : Nat} (s : FirstPick u n) : Option (Fin n) → Option u.Val
+  | none => none
+  | some i => if h : (s.idx i).toNat < s.k then s.x.get ⟨_, h⟩ else none
+
 /-- Leitor de uma agregação: do grupo `j` ao resultado. O 1º argumento é uma tabela qualquer,
-para quem só precisa do número de linhas. Se o resultado só depende das palavras da tabela, `words` diz como: assim a coluna sai em
-paralelo (`Reader.col`). -/
+para quem só precisa do número de linhas. Se o resultado só depende das palavras da tabela, ou da primeira linha do
+grupo, `words` ou `pick` dizem como: assim a coluna sai em paralelo (`Reader.col`). -/
 structure Reader {u : DType} (ev : List (Row σ × Nat) → Option u.Val) where
   r : Tab df c → Nat → Option u.Val
   ok : ∀ b j (h : j < (grp c).length), r b j = ev (grpRows df c j h)
   words : Option (Words u df.nrows) := none
   wok : ∀ b j w, words = some w → r b j = w.at b.g j := by intro _ _ _ h; cases h
+  pick : Option (FirstPick u df.nrows) := none
+  pok : ∀ b j s, pick = some s → r b j = s.at (firstOf b.g j) := by intro _ _ _ h; cases h
 
 /-- O que uma tabela feita para `kd'` diz sobre as linhas de um grupo. -/
 theorem sees_of {t : DType} (kd kd' : KernIn t) (hs : kd'.serves kd = true) (e : Expr σ t)
@@ -362,7 +384,7 @@ def readTab (hn : KernelFits df.nrows) {u : DType} (a : AggExpr σ u) (kr : Kern
     obtain ⟨kd', S, G⟩ := h
     show kr.out (g.raw j 2) _ _ = a.f _
     rw [kr.ok _ (by simpa using len_grpRows_lt df c hn j hj) _ _ (sees_of df c kr.kind kd' S a.e G j hj), G.len j hj]
-    simp [grpRows], some ⟨kr.out, kr.piece, kr.piece_eq, some g, true⟩, fun _ _ _ e => by cases e; rfl⟩
+    simp [grpRows], some ⟨kr.out, kr.piece, kr.piece_eq, some g, true⟩, fun _ _ _ e => by cases e; rfl, none, fun _ _ _ e => by cases e⟩
 
 /-- Leitor de quem só usa o número de linhas. -/
 def readLen (hn : KernelFits df.nrows) {u : DType} (a : AggExpr σ u) (kr : Kern a.f) (hk : kr.kind = .none) :
@@ -371,7 +393,7 @@ def readLen (hn : KernelFits df.nrows) {u : DType} (a : AggExpr σ u) (kr : Kern
     obtain ⟨⟨_, _, G⟩, _⟩ := b.ok
     show kr.out (b.g.raw j 2) 0 0 = a.f _
     rw [kr.ok _ (by simpa using len_grpRows_lt df c hn j hj) 0 0 (by rw [hk]; exact trivial), G.len j hj]
-    simp [grpRows], some ⟨kr.out, kr.piece, kr.piece_eq, none, false⟩, fun _ _ _ e => by cases e; rfl⟩
+    simp [grpRows], some ⟨kr.out, kr.piece, kr.piece_eq, none, false⟩, fun _ _ _ e => by cases e; rfl, none, fun _ _ _ e => by cases e⟩
 
 /-- A coluna dos resultados dos `m` primeiros grupos, em blocos. -/
 def wordsCol {u : DType} {n : Nat} (w : Words u n) (b : GroupAgg n) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : Column u m :=
@@ -389,20 +411,6 @@ theorem get_wordsCol {u : DType} {n : Nat} (w : Words u n) (b : GroupAgg n) (m :
   unfold wordsCol
   simp only
   rw [Column.get_blocks h _ _ _ fun q len hq i => by rw [key, key]; simp, key]; simp
-
-/-- A coluna dos `m` primeiros grupos. -/
-def Reader.col {u : DType} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev) (b : Tab df c) (m : Nat) (h : m * 8 < USize.size) (T : Nat) :
-    Column u m :=
-  match r.words with
-  | some w => wordsCol w b.g m h T
-  | none => Column.ofFn m (fun j => r.r b j) h
-
-theorem Reader.get_col {u : DType} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev) (b : Tab df c) (m : Nat) (h : m * 8 < USize.size)
-    (T : Nat) (j : Fin m) : (r.col df c b m h T).get j = r.r b j.val := by
-  unfold col
-  split
-  · rename_i w hw; rw [get_wordsCol, r.wok b j.val w hw]
-  · rw [Column.get_ofFn, show u.canon = id from funext u.canon_id, Option.map_id]; rfl
 
 /-- Tabela já feita para a mesma coluna e que serve para `kd`. -/
 def findTab {t : DType} (ix : Idx σ t) (kd : KernIn t) : (tabs : List (Tab df c)) →

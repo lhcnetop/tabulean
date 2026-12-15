@@ -510,6 +510,14 @@ theorem colWF_reader {df : DataFrame σ} {t u : DType} {c : Column t df.nrows} {
   · rename_i w _
     unfold wordsCol
     exact colWF_blocks h (fun _ _ _ => key w _ _ _ _) (key w _ _ _ _)
+  split
+  · rename_i x hx
+    obtain ⟨s, _, hx⟩ := Option.bind_eq_some_iff.mp hx
+    unfold FirstPick.col at hx
+    simp only at hx
+    split at hx
+    · cases hx; exact colWF_pickB ..
+    · cases hx
   · exact colWF_ofFn _ h
 
 theorem colsWF_fast {df : DataFrame σ} {t : DType} {c : Column t df.nrows} (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α)
