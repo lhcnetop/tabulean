@@ -4,7 +4,7 @@ import Tabulean.Api.ExprNum
 import Tabulean.Api.Str
 import Tabulean.Api.StrCut
 import Tabulean.Api.StrReplace
-import Tabulean.Api.DtParts
+import Tabulean.Api.DtDate
 
 /-! # Expressões que chegam em JSON
 
@@ -15,7 +15,7 @@ nomes e tipos contra um schema e devolve uma `Expr` da API. O que roda, e o que 
 tomam o tipo do outro lado, como no polars. Números vão como texto, e `float` pelos bits, para não perder nada.
 
 **Conversões.** Só as que não perdem valores são feitas sem pedir: `int32` para `int64`, e inteiros e `float32` para
-`float64`. O resto pede `cast`. Um operador desconhecido é erro. -/
+`float64`. Um literal `date` vira `timestamp` (a meia-noite) ao lado de um `timestamp`. O resto pede `cast`. Um operador desconhecido é erro. -/
 
 set_option linter.unusedVariables false
 
@@ -39,6 +39,7 @@ def num? : (t : DType) → Option (NumT t)
 @[instance_reducible] def ord : (t : DType) → OrdT t
   | .bool => inferInstance | .int32 => inferInstance | .int64 => inferInstance | .float64 => inferInstance
   | .float32 => inferInstance | .utf8 => inferInstance | .timestamp => inferInstance
+  | .date => inferInstance
 
 def abs? : (t : DType) → Option (AbsT t)
   | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance | _ => none
@@ -46,7 +47,7 @@ def abs? : (t : DType) → Option (AbsT t)
 def sign? : (t : DType) → Option (SignT t)
   | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance | _ => none
 
-def allTypes : List DType := [.bool, .int32, .int64, .float32, .float64, .utf8, .timestamp]
+def allTypes : List DType := [.bool, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date]
 
 def typeOf? (s : String) : Option DType := allTypes.find? fun t => typeName t == s
 
@@ -69,6 +70,7 @@ def widen {σ : Schema} : (t u : DType) → Expr σ t → Option (Expr σ u)
   | .int64, .float64, e => some (e.cast .float64)
   | .float32, .float64, e => some (.mapK (t := .float32) (u := .float64) "cast[float64]" (fun x => some (Float32.toFloat x))
       (.total (t := .float32) (u := .float64) Float32.toFloat) e)
+  | .date, .timestamp, .lit (some d) => d.toTimestamp.map fun t => .lit (t := .timestamp) (some t)
   | t, u, e => if h : t = u then some (h ▸ e) else none
 
 def fitsI32 (n : Int) : Bool := -2147483648 ≤ n && n ≤ 2147483647
@@ -83,6 +85,7 @@ def join2 (t u : DType) : Option DType :=
   | .int32, .int64 | .int64, .int32 => some .int64
   | .float64, .int32 | .float64, .int64 | .float64, .float32 | .int32, .float64 | .int64, .float64 | .float32, .float64
   | .float32, .int32 | .float32, .int64 | .int32, .float32 | .int64, .float32 => some .float64
+  | .date, .timestamp | .timestamp, .date => some .timestamp
   | _, _ => none
 
 namespace Term
@@ -207,6 +210,9 @@ def conv : (t u : DType) → Expr σ t → (Expr σ u → Res (Term σ)) → Res
   | .int32, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .int32) (u := .utf8) "cast[utf8]" (fun x => some (toString x)) e))
   | .int64, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .int64) (u := .utf8) "cast[utf8]" (fun x => some (toString x)) e))
   | .bool, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .bool) (u := .utf8) "cast[utf8]" (fun x => some (if x then "true" else "false")) e))
+  | .timestamp, .date, e, _ => .ok (.typed (e.cast .date))
+  -- só as datas além do ano ±290 000, que não cabem em `timestamp`, dão nulo
+  | .date, .timestamp, e, _ => .ok (.typed (e.cast .timestamp))
   | t, u, _, _ => fail "unsupported" s!"cast from {typeName t} to {typeName u} is not available"
 
 /-- `cast`. `strict`: um valor que não cabe deveria ser erro; aqui ele vira nulo, então a conversão é recusada. -/
@@ -275,6 +281,10 @@ def literal {σ : Schema} (ty : String) (v : Json) : Res (Term σ) := do
     let n ← parseInt (← strArg "lit" v)
     if !fitsI64 n then fail "invalid_argument" s!"{n} does not fit in a timestamp"
     .ok (.typed (.lit (t := .timestamp) (some ⟨Int64.ofInt n⟩)))
+  | "date" =>
+    let n ← parseInt (← strArg "lit" v)
+    if !fitsI32 n then fail "invalid_argument" s!"{n} does not fit in a date"
+    .ok (.typed (.lit (t := .date) (some ⟨Int32.ofInt n⟩)))
   | _ => fail "unsupported_type" s!"unsupported literal type: {ty}"
 
 /-! ## A tradução -/
@@ -324,15 +334,27 @@ def textFn (op : String) (a : Term σ) (x y z : Json) : Res (Term σ) := do
   | "str.strip_suffix" => .ok (.typed (s.stripSuffix (← strArg op x)))
   | _ => fail "unknown_operator" s!"unknown operator: {op}"
 
+/-- `.dt` de uma coluna `date`. As partes da hora não existem. -/
+def dayFn (op : String) (e : Expr σ .date) (x : Json) : Res (Term σ) := do
+  let d := e.dt
+  match op with
+  | "dt.year" => .ok (.typed d.year) | "dt.month" => .ok (.typed d.month) | "dt.day" => .ok (.typed d.day)
+  | "dt.weekday" => .ok (.typed d.weekday) | "dt.quarter" => .ok (.typed d.quarter)
+  | "dt.ordinal_day" => .ok (.typed d.ordinalDay) | "dt.date" => .ok (.typed e)
+  | "dt.truncate" => .ok (.typed (d.truncate (← parseEvery (← strArg op x))))
+  | "dt.hour" | "dt.minute" | "dt.second" | "dt.millisecond" | "dt.microsecond" => mismatch s!"'{op}' needs timestamp, got date"
+  | _ => fail "unknown_operator" s!"unknown operator: {op}"
+
 def dateFn (op : String) (a : Term σ) (x : Json) : Res (Term σ) := do
-  let .typed (t := .timestamp) e := a | mismatch s!"'{op}' needs timestamp, got {a.describe}"
+  if let .typed (t := .date) e := a then return ← dayFn op e x
+  let .typed (t := .timestamp) e := a | mismatch s!"'{op}' needs timestamp or date, got {a.describe}"
   let d := e.dt
   match op with
   | "dt.year" => .ok (.typed d.year) | "dt.month" => .ok (.typed d.month) | "dt.day" => .ok (.typed d.day)
   | "dt.weekday" => .ok (.typed d.weekday) | "dt.hour" => .ok (.typed d.hour) | "dt.minute" => .ok (.typed d.minute)
   | "dt.second" => .ok (.typed d.second) | "dt.millisecond" => .ok (.typed d.millisecond)
   | "dt.microsecond" => .ok (.typed d.microsecond) | "dt.quarter" => .ok (.typed d.quarter)
-  | "dt.ordinal_day" => .ok (.typed d.ordinalDay)
+  | "dt.ordinal_day" => .ok (.typed d.ordinalDay) | "dt.date" => .ok (.typed d.date)
   | "dt.truncate" => .ok (.typed (d.truncate (← parseEvery (← strArg op x))))
   | _ => fail "unknown_operator" s!"unknown operator: {op}"
 

@@ -79,6 +79,7 @@ def rawOf {t : DType} {n : Nat} (name : String) (c : Column t n) : RawCol :=
     | .int64, d => .fixed 8 d.bytes
     | .float64, d => .fixed 8 d.bytes
     | .timestamp, d => .fixed 8 d.bytes
+    | .date, d => .fixed 4 d.bytes
     | .utf8, d => match d.boxed with
       | some a => let (o, x) := boxedToArrow a; .str o x
       | none => .str d.offsets.bytes d.data
@@ -92,17 +93,19 @@ def rawCols : {σ : Schema} → {n : Nat} → Cols σ n → Array RawCol → Arr
 
 def physOf : DType → Nat
   | .bool => 0 | .int32 => 1 | .int64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6 | .timestamp => 2
+  | .date => 1
 
 def schemaElem (c : RawCol) : W :=
   let base : Array (Nat × W) := #[(1, .i32 (physOf c.t)), (3, .i32 1), (4, .str c.name)]
   .struct <| match c.t with
     | .utf8 => base ++ #[(6, .i32 0), (10, .struct #[(1, .empty)])]
     | .timestamp => base ++ #[(10, .struct #[(8, .struct #[(1, .bool false), (2, .struct #[(2, .empty)])])])]
+    | .date => base ++ #[(6, .i32 6), (10, .struct #[(6, .empty)])]
     | _ => base
 
 /-- `kind` de `E.statsFixed`. -/
 def statKind : DType → Nat
-  | .int32 => 0 | .float32 => 2 | .float64 => 3 | _ => 1
+  | .int32 | .date => 0 | .float32 => 2 | .float64 => 3 | _ => 1
 
 /-! ## Páginas -/
 

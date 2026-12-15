@@ -144,6 +144,7 @@ inductive KernIn : DType → Type where
   | ext32 (mx : Bool) : KernIn .int32
   | ext64 (mx : Bool) : KernIn .int64
   | extT (mx : Bool) : KernIn .timestamp
+  | extD (mx : Bool) : KernIn .date
   | extF (mx : Bool) : KernIn .float64
   /-- Só a validade. -/
   | valid {t : DType} : KernIn t
@@ -156,7 +157,7 @@ variable {t : DType}
 def op : {t : DType} → KernIn t → Op
   | _, .sumF => .sumF
   | _, .sum64 | _, .sum32 => .sumI
-  | _, .extB mx | _, .ext32 mx | _, .ext64 mx | _, .extT mx => .extU mx
+  | _, .extB mx | _, .ext32 mx | _, .ext64 mx | _, .extT mx | _, .extD mx => .extU mx
   | _, .extF mx => .extF mx
   | _, .valid | _, .none => .count
 
@@ -169,6 +170,7 @@ def enc : {t : DType} → KernIn t → t.Val → UInt64
   | _, .ext32 _, x => (Int32.toInt64 x).toUInt64 + 0x8000000000000000
   | _, .ext64 _, x => Int64.toUInt64 x + 0x8000000000000000
   | _, .extT _, x => (Timestamp.micros x).toUInt64 + 0x8000000000000000
+  | _, .extD _, x => (Int32.toInt64 (Date.days x)).toUInt64 + 0x8000000000000000
   | _, .extF _, x => Float.toBits x
   | _, .valid, _ | _, .none, _ => 0
 
@@ -187,7 +189,7 @@ def serves : {t : DType} → (a b : KernIn t) → Bool
   | _, _, .none | _, _, .valid => true
   | _, .sumF, .sumF | _, .sum64, .sum64 | _, .sum32, .sum32 => true
   | _, .extB a, .extB b | _, .ext32 a, .ext32 b | _, .ext64 a, .ext64 b
-  | _, .extT a, .extT b | _, .extF a, .extF b => a == b
+  | _, .extT a, .extT b | _, .extD a, .extD b | _, .extF a, .extF b => a == b
   | _, _, _ => false
 
 /-- Passe feito quando nenhuma tabela pronta serve: para contar uma coluna `float64` já soma. -/
@@ -218,7 +220,7 @@ theorem KernIn.sees_of_serves {t : DType} (a b : KernIn t) (h : a.serves b = tru
 theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true := by
   cases a with
   | valid | none => cases t <;> rfl
-  | extB mx | ext32 mx | ext64 mx | extT mx | extF mx => cases mx <;> rfl
+  | extB mx | ext32 mx | ext64 mx | extT mx | extD mx | extF mx => cases mx <;> rfl
   | _ => rfl
 
 /-- `Column.ofFn` com o corpo embutido em quem chama. Com tarefas, é preciso: uma função guardada que lê um objeto compartilhado mexe no
@@ -408,6 +410,7 @@ def decB (w : UInt64) : Bool := w != 0
 def dec32 (w : UInt64) : Int32 := (w - 0x8000000000000000).toInt64.toInt32
 def dec64 (w : UInt64) : Int64 := (w - 0x8000000000000000).toInt64
 def decT (w : UInt64) : Timestamp := ⟨(w - 0x8000000000000000).toInt64⟩
+def decD (w : UInt64) : Date := ⟨dec32 w⟩
 
 theorem extB_spec (mx : Bool) (better : Bool → Bool → Bool) (hb : ∀ a b, better a b = if mx then !a && b else !b && a)
     (vs : List (Option Bool × Nat)) (hl : vs.length < 2 ^ 31) :
@@ -427,6 +430,17 @@ theorem ext64_spec (mx : Bool) (better : Int64 → Int64 → Bool) (hb : ∀ a b
     GAgg.best better none (vs.filterMap (·.1)) = outU mx dec64 ((KernIn.ext64 mx).pair vs).1 ((KernIn.ext64 mx).pair vs).2 :=
   GAgg.extU_spec mx (KernIn.ext64 mx).enc dec64 better off64_dec
     (fun a b => by rw [hb]; cases mx <;> simp [KernIn.enc, off64_lt]) vs hl
+
+theorem extD_spec (mx : Bool) (better : Date → Date → Bool) (hb : ∀ a b, better a b = decide (if mx then a < b else b < a))
+    (vs : List (Option Date × Nat)) (hl : vs.length < 2 ^ 31) :
+    GAgg.best better none (vs.filterMap (·.1)) = outU mx decD ((KernIn.extD mx).pair vs).1 ((KernIn.extD mx).pair vs).2 :=
+  GAgg.extU_spec mx (KernIn.extD mx).enc decD better
+    (fun x => congrArg Date.mk (by
+      show (x.days.toInt64.toUInt64 + 0x8000000000000000 - 0x8000000000000000).toInt64.toInt32 = x.days
+      rw [off64_dec, Int32.toInt32_toInt64]))
+    (fun a b => by
+      have e : ∀ a b : Date, a < b ↔ a.days < b.days := fun _ _ => Iff.rfl
+      rw [hb]; cases mx <;> simp [KernIn.enc, off32_lt, e]) vs hl
 
 theorem extT_spec (mx : Bool) (better : Timestamp → Timestamp → Bool) (hb : ∀ a b, better a b = decide (if mx then a < b else b < a))
     (vs : List (Option Timestamp × Nat)) (hl : vs.length < 2 ^ 31) :
@@ -477,6 +491,11 @@ def Kern.min : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun 
       ok := fun vs hl s c h => by
         rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
         exact extT_spec false _ (fun _ _ => by simp [DType.ordLt]) vs hl }
+  | .date, _ => some
+    { kind := .extD false, out := fun _ s c => outU false decD s c
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, minVals_ord]
+        exact extD_spec false _ (fun _ _ => by simp [DType.ordLt]) vs hl }
   | _, _ => none
 
 def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun vs => maxVals (vs.map (·.1))))
@@ -506,6 +525,11 @@ def Kern.max : (t : DType) → [OrdT t] → Option (Kern (t := t) (u := t) (fun 
       ok := fun vs hl s c h => by
         rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
         exact extT_spec true _ (fun _ _ => by simp [DType.ordLt, DType.ordNaN]) vs hl }
+  | .date, _ => some
+    { kind := .extD true, out := fun _ s c => outU true decD s c
+      ok := fun vs hl s c h => by
+        rw [show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h, maxVals_ord]
+        exact extD_spec true _ (fun _ _ => by simp [DType.ordLt, DType.ordNaN]) vs hl }
   | _, _ => none
 
 /-! ### `mean` de inteiros e `std` numa coluna inteira

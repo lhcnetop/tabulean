@@ -64,6 +64,9 @@ def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf
   | .timestamp => (KernOpt.pick (t := .timestamp) fun a b => ⟨selI64 (decide (a.micros < b.micros)) a.micros b.micros⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI64_eq]; exact apply_ite Timestamp.mk _ a b)) x) y
+  | .date => (KernOpt.pick (t := .date) fun a b => ⟨selI32 (decide (a.days < b.days)) a.days b.days⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI32_eq]; exact apply_ite Date.mk _ a b)) x) y
 
 /-- `maxOf` por coluna, com um laço por tipo. -/
 def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf)
@@ -78,6 +81,9 @@ def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf
   | .timestamp => (KernOpt.pick (t := .timestamp) fun a b => ⟨selI64 (decide (b.micros < a.micros)) a.micros b.micros⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI64_eq]; exact apply_ite Timestamp.mk _ a b)) x) y
+  | .date => (KernOpt.pick (t := .date) fun a b => ⟨selI32 (decide (b.days < a.days)) a.days b.days⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI32_eq]; exact apply_ite Date.mk _ a b)) x) y
 
 end DType
 

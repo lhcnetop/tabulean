@@ -136,6 +136,8 @@ def KernIn.wholeS : {t : DType} → KernIn t → Column t n → Nat → UInt64
   | _, .ext64 false, v, T => v.wholeWith .minU (fun i => (DType.load .int64 v.data i).toUInt64 + 0x8000000000000000) T
   | _, .extT true, v, T => v.wholeWith .maxU (fun i => (DType.load .timestamp v.data i).micros.toUInt64 + 0x8000000000000000) T
   | _, .extT false, v, T => v.wholeWith .minU (fun i => (DType.load .timestamp v.data i).micros.toUInt64 + 0x8000000000000000) T
+  | _, .extD true, v, T => v.wholeWith .maxU (fun i => (DType.load .date v.data i).days.toInt64.toUInt64 + 0x8000000000000000) T
+  | _, .extD false, v, T => v.wholeWith .minU (fun i => (DType.load .date v.data i).days.toInt64.toUInt64 + 0x8000000000000000) T
   | _, .extF true, v, T => v.wholeWith .maxF (fun i => Buf.get v.data i) T
   | _, .extF false, v, T => v.wholeWith .minF (fun i => Buf.get v.data i) T
   | _, .valid, _, _ | _, .none, _, _ => 0
@@ -163,6 +165,7 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
   | ext32 mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
   | ext64 mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
   | extT mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
+  | extD mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
   | extF mx =>
     cases mx with
     | false => exact go _ _ _ fun _ p => extF_add_bits false p _
