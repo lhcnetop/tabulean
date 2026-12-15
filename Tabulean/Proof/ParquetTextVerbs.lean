@@ -747,6 +747,9 @@ macro_rules | `(tactic| text_wf) => `(tactic| repeat' first
   | with_reducible exact kernWF_slice _ _
   | with_reducible exact kernWF_lower
   | with_reducible exact kernWF_upper
+  | with_reducible exact kernWF_unaccent
+  | with_reducible exact kernWF_collapse
+  | with_reducible exact kernWF_normalize
   | with_reducible exact kernWF_cut _
   | with_reducible exact kernWF_replace _ _ _ _
   | exact kernWF_other (by decide) _
