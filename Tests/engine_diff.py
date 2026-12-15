@@ -15,7 +15,7 @@ import polars as pl
 from polars.testing import assert_frame_equal
 
 TYPES = {"bool": pl.Boolean, "int32": pl.Int32, "int64": pl.Int64, "float32": pl.Float32, "float64": pl.Float64,
-         "utf8": pl.String, "timestamp": pl.Datetime("us")}
+         "utf8": pl.String, "timestamp": pl.Datetime("us"), "date": pl.Date}
 
 
 class Engine:
@@ -52,6 +52,7 @@ def un(op, **kw):
 
 
 NULL = ["lit", "null"]
+DAY = ["lit", "date", "19724"]   # 2024-01-02
 D = dt.datetime
 nan, inf = math.nan, math.inf
 
@@ -65,6 +66,7 @@ A = pl.DataFrame({
     "b": [True, False, None, True, False, True, None, False],
     "t": [D(2024, 2, 29, 23, 59, 59, 123456), D(1969, 12, 31, 1, 2, 3), None, D(2023, 1, 1), D(2000, 12, 31, 12),
           D(2024, 2, 1), D(1900, 3, 1), D(2023, 1, 2, 5)],
+    "d": [dt.date(2024, 2, 29), dt.date(1969, 12, 31), None, dt.date(1, 1, 1), dt.date(9999, 12, 31), dt.date(2023, 1, 2), dt.date(2023, 1, 1), dt.date(1900, 3, 1)],
 }, schema_overrides={"t": pl.Datetime("us")})
 B = pl.DataFrame({
     "k": ["a", "b", None, "zzz", "a"],
@@ -130,13 +132,22 @@ def cases():
     yield "dt", *sel(*[([f"dt.{o}", c("t")], getattr(p("t").dt, o)()) for o in
                        ("year", "month", "day", "weekday", "hour", "minute", "second", "millisecond", "microsecond", "quarter", "ordinal_day")],
                      *[(["dt.truncate", c("t"), e], p("t").dt.truncate(e)) for e in ("1h", "1d", "1w", "1mo", "15m")])
+    day = dt.date(2024, 1, 2)
+    yield "date", *sel(*[([f"dt.{o}", c("d")], getattr(p("d").dt, o)()) for o in ("year", "month", "day", "weekday", "quarter", "ordinal_day")],
+                       *[(["dt.truncate", c("d"), e], p("d").dt.truncate(e)) for e in ("1d", "1w", "1mo", "1q", "1y")],
+                       (["dt.date", c("t")], p("t").dt.date()), (["cast", c("t"), "date", True], p("t").cast(pl.Date)),
+                       (["cast", c("d"), "timestamp", True], p("d").cast(pl.Datetime("us"))))
+    yield "date ops", *sel((["<", c("d"), DAY], p("d") < day), (["==", c("d"), c("d")], p("d") == p("d")), ([">=", c("t"), DAY], p("t") >= day),
+                           (["is_between", c("d"), DAY, DAY, "both"], p("d").is_between(day, day)), (["is_in", c("d"), [DAY, ["lit", "date", "-1"]]], p("d").is_in([day, dt.date(1969, 12, 31)])),
+                           (["fill_null", c("d"), DAY], p("d").fill_null(day)), (["cond", c("b"), c("d"), DAY], pl.when(p("b")).then(p("d")).otherwise(day)),
+                           (["clip", c("d"), DAY, None], p("d").clip(day)), (["lit", "date", "19724"], pl.lit(day)))
     yield "filter", un("filter", predicate=["and", c("b"), [">", c("i"), i(-5)]]), lambda a, b: a.filter(p("b") & (p("i") > -5))
     yield "filter none", un("filter", predicate=["is_in", c("k"), []]), lambda a, b: a.filter(pl.lit(False))
     yield "with_columns", un("with_columns", exprs=[["i", ["*", c("i"), i(2)]], ["n", c("k")], ["x", i(1)]]), \
         lambda a, b: a.with_columns(i=p("i") * 2, n=p("k"), x=pl.lit(1, pl.Int64))
     for desc in (False, True):
         for last in (False, True):
-            for key in ("k", "i", "f", "g", "b", "t", "s"):
+            for key in ("k", "i", "f", "g", "b", "t", "s", "d"):
                 yield f"sort {key} {desc} {last}", un("sort", by=[{"expr": c(key), "descending": desc, "nulls_last": last}, {"expr": c("j")}]), \
                     lambda a, b, key=key, desc=desc, last=last: a.sort(key, "j", descending=[desc, False], nulls_last=[last, False])
     yield "slice", un("slice", offset=2, length=3), lambda a, b: a.slice(2, 3)
@@ -145,14 +156,15 @@ def cases():
     aggs = [[f"a_{o}", [o, c("i")]] for o in ("sum", "mean", "min", "max", "count", "n_unique", "first", "last", "std", "median", "null_count")]
     pa = [getattr(p("i"), o)().alias(f"a_{o}") for o in ("sum", "mean", "min", "max", "count", "n_unique", "first", "last", "std", "median", "null_count")]
     more = [["n", ["len"]], ["r", ["/", ["sum", c("i")], ["len"]]], ["m", ["max", c("s")]], ["fm", ["min", c("f")]], ["fs", ["sum", ["*", c("g"), i(2)]]],
-            ["q", ["quantile", c("i"), "4598175219545276416", "linear"]], ["bs", ["sum", c("b")]]]
+            ["q", ["quantile", c("i"), "4598175219545276416", "linear"]], ["bs", ["sum", c("b")]], *[["d_" + o, [o, c("d")]] for o in ("min", "max", "first", "last", "count", "n_unique")]]
     pm = [pl.len().alias("n"), (p("i").sum() / pl.len()).alias("r"), p("s").max().alias("m"), p("f").min().alias("fm"), (p("g") * 2).sum().alias("fs"),
-          p("i").quantile(0.25, "linear").alias("q"), p("b").sum().alias("bs")]
+          p("i").quantile(0.25, "linear").alias("q"), p("b").sum().alias("bs"), *[getattr(p("d"), o)().alias("d_" + o) for o in ("min", "max", "first", "last", "count", "n_unique")]]
     more[4][1][1] = ["*", ["cast", c("g"), "float64", True], i(2)]
     pm[4] = (p("g").cast(pl.Float64) * 2).sum().alias("fs")
     yield "group_by", un("group_by", keys=["k"], aggs=aggs + more), lambda a, b: a.group_by("k", maintain_order=True).agg(pa + pm)
     yield "group_by 2", un("group_by", keys=["b", "k"], aggs=aggs), lambda a, b: a.group_by("b", "k", maintain_order=True).agg(pa)
     yield "select agg", un("select", exprs=aggs + more), lambda a, b: a.select(pa + pm)
+    yield "group_by date", un("group_by", keys=["d"], aggs=aggs), lambda a, b: a.group_by("d", maintain_order=True).agg(pa)
     yield "unique", un("select", exprs=[["k", c("k")], ["b", c("b")]]) + [{"op": "unique", "input": 2, "subset": None}], \
         lambda a, b: a.select("k", "b").unique(maintain_order=True)
     yield "unique subset", un("unique", subset=["k"]), lambda a, b: a.unique("k", keep="first", maintain_order=True)
@@ -199,6 +211,9 @@ ERRORS = [
     ("type_mismatch", un("select", exprs=[["x", ["str.len_chars", c("i")]]])),
     ("type_mismatch", un("select", exprs=[["x", ["dt.year", c("i")]]])),
     ("type_mismatch", un("select", exprs=[["x", ["sum", c("s")]]])),
+    ("type_mismatch", un("select", exprs=[["x", ["dt.hour", c("d")]]])),
+    ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), i(1)]]])),
+    ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), c("t")]]])),
     ("type_mismatch", [{"op": "join", "left": 0, "right": 1, "how": "left", "left_on": ["k"], "right_on": ["i"]}]),
     ("duplicate_column", un("select", exprs=[["x", c("i")], ["x", c("j")]])),
     ("duplicate_column", un("rename", mapping=[["i", "j"]])),
