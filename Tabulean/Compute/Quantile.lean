@@ -144,6 +144,19 @@ theorem sorted_of_counts (ys : List Float) (v : Float) (k : Nat)
 /-- Menores na metade baixa, iguais na alta. -/
 @[inline] def cntStep (v : UInt64) (a x : UInt64) : UInt64 := if x < v then a + 1 else if x == v then a + 0x100000000 else a
 
+/-- O que `cntStep` soma, sem desvio: perto da mediana, metade das linhas cairia em cada lado dele. -/
+@[inline] def cntVal (v x : UInt64) : UInt64 := (decide (x < v)).toUInt64 + (x == v).toUInt64 <<< 32
+
+theorem add_cntVal (v a x : UInt64) : a + cntVal v x = cntStep v a x := by
+  unfold cntVal cntStep
+  by_cases h : x < v
+  · have h2 : (x == v) = false := by rw [beq_eq_false_iff_ne]; intro e; rw [e] at h; exact UInt64.lt_irrefl _ h
+    rw [ite_eq_left h, decide_eq_true h, h2]; rfl
+  · rw [ite_eq_right h, decide_eq_false h]
+    cases x == v
+    · exact UInt64.add_zero a
+    · rfl
+
 /-- A posição `k` está entre os iguais ao candidato. -/
 @[inline] def cntOk (a : UInt64) (k : Nat) : Bool :=
   let lt := (a &&& 0xFFFFFFFF).toNat

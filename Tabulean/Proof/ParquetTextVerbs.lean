@@ -657,7 +657,8 @@ theorem colWF_spread {n : Nat} (p : Parts n) {u : DType} {vs : Column u p.ng} (h
   unfold Parts.spread
   split
   · exact colWF_takeIx hv ..
-  · exact colWF_gather ..
+  · rename_i hu
+    cases u <;> first | exact trivial | exact absurd rfl hu
 
 theorem colWF_perRun {t u : DType} {n : Nat} {c : Unit → Column t n} {p : Parts n} {h : n * 8 < USize.size} {T : Nat}
     {f : List (Option t.Val × Nat) → Option u.Val} (pg : PerGroup f) {out : Column u n} (hr : WinKern.perRun c p h T pg = some out) : ColWF u n out := by
