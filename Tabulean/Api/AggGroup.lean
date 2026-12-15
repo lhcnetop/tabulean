@@ -1,5 +1,6 @@
 import Tabulean.Api.PartQuantile
 import Tabulean.Api.PartUnique
+import Tabulean.Api.PartClass
 import Tabulean.Api.GroupBest
 
 /-! # `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo, com prova
@@ -13,8 +14,8 @@ montar a lista de valores de cada grupo, `PerGroup.run` calcula cada uma assim:
   par (chave, valor) no frame. `firstRows` acha essas linhas e o kernel as conta por grupo. Se os valores são inteiros
   de faixa pequena, uma tabela de presença responde antes (`Parts.nUniq`).
 * `mean` de inteiros e `std`: a soma da definição é em sequência, então as linhas não podem ser
-  divididas em blocos. Cada linha recebe o número do grupo (`Parts`) e `Parts.foldP` divide o trabalho
-  pelos grupos.
+  divididas em blocos. Cada linha recebe o número do grupo (`Parts`), as linhas são separadas por classe de
+  grupo sem sair da ordem (`Parts.classes`), e cada tarefa soma as de uma classe.
 * `min` e `max` de texto e de `float32`: do mesmo jeito, guardando a linha do melhor valor (`GroupBest`).
 
 `Aggs.fast` junta estas e as do kernel num `agg` só. -/
@@ -219,21 +220,25 @@ def uniqueTab (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) {t :
 
 /-- `mean` ou `std` de cada partição. Uma coluna, e não uma função: a função refaria as somas a cada grupo. -/
 def momentsCol (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < USize.size) (T : Nat) : Column .float64 p.ng :=
-  let cnt := p.foldVals d (fun a _ _ => a + 1) h T
-  let sum := p.foldVals d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T
+  -- uma tarefa por partição basta; com até 4, reler as linhas custa menos do que separá-las
+  let T := min T p.ng
+  let cl := if T ≤ 4 then none else some (p.classes T)
+  let cnt := p.contaVals cl d h T
+  let sum := p.foldCols cl d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T
   if sd then
     let ms : Buf UInt64 p.ng := Buf.ofFn p.ng (fun g => (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat).toBits) p.small
-    let sq := p.foldVals d (fun a w i => let e := Float.ofBits w - Float.ofBits (ms.get ⟨p.g i, p.lt i⟩); (Float.ofBits a + e * e).toBits) h T
+    let sq := p.foldCols cl d (fun a w i => let e := Float.ofBits w - Float.ofBits (ms.get ⟨p.g i, p.lt i⟩); (Float.ofBits a + e * e).toBits) h T
     Column.ofFn p.ng (fun g => if (cnt.get g).toNat < 2 then none else
       some (Float.sqrt (Float.ofBits (sq.get g) / ((cnt.get g).toNat - 1).toFloat))) p.small
   else Column.ofFn p.ng (fun g => if (cnt.get g).toNat = 0 then none else some (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat)) p.small
 
 theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
     (momentsCol p sd d h T).get x = (cond sd stdL meanL) ((p.rowsOf x.val).filterMap d.get) := by
-  have hc := p.get_foldVals_count d h hn T x
-  have hs : Float.ofBits ((p.foldVals d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T).get x) =
-      ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 :=
-    p.foldVals_eq d _ h T Float.ofBits (· + ·) x (fun _ _ _ _ => Float.ofBits_toBits _)
+  have hc := fun cl T => p.get_contaVals cl d h hn T x
+  have hs : ∀ cl T, Float.ofBits ((p.foldCols cl d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T).get x) =
+      ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 := fun cl T => by
+    rw [p.get_foldCols]
+    exact p.foldVals_eq d _ h T Float.ofBits (· + ·) x (fun _ _ _ _ => Float.ofBits_toBits _)
   have hid : DType.canon .float64 = id := funext (DType.canon_id .float64)
   unfold momentsCol
   cases sd with
@@ -250,7 +255,8 @@ theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n *
     · rfl
     · simp only
       congr 4
-      refine p.foldVals_eq d _ h T Float.ofBits
+      rw [p.get_foldCols]
+      refine p.foldVals_eq d _ h _ Float.ofBits
         (fun a y => a + (y - ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 / ((p.rowsOf x.val).filterMap d.get).length.toFloat) *
           (y - ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 / ((p.rowsOf x.val).filterMap d.get).length.toFloat)) x (fun a w i hi => ?_)
       have ei : (⟨p.g i, p.lt i⟩ : Fin p.ng) = x := Fin.ext hi
@@ -284,20 +290,15 @@ def partsOfCol (c : Column k n) (h : n * 8 < USize.size) (T : Nat) :
       show (c.get i == c.get j && true) = _
       rw [Bool.and_true])⟩
 
-/-- Quase todas as linhas de uma amostra têm chaves diferentes? Então há grupos demais para uma tabela de presença, e numerar as
-chaves custaria mais do que o hash dos pares. Só escolhe o caminho: o resultado é o mesmo. -/
-def muitasChaves (c : Column k n) (h : n * 8 < USize.size) : Bool :=
+/-- Há grupos demais para uma tabela de presença com `nv` valores? Então numerar as chaves custaria mais do que o hash dos pares.
+O número de grupos sai das repetições numa amostra: `m` linhas de `g` grupos repetem cerca de `m² / 2g` vezes. Só escolhe o caminho:
+o resultado é o mesmo. -/
+def muitasChaves (c : Column k n) (h : n * 8 < USize.size) (nv : Nat) : Bool :=
   let m := min n 4096
   have hm : m ≤ n := Nat.min_le_left ..
-  let passo := n / m
   have hs : m * 8 < USize.size := by omega
-  match partsOfCol (c.gather (fun i : Fin m => ⟨i.val * passo, by
-      have h1 : (i.val + 1) * passo ≤ m * (n / m) := Nat.mul_le_mul_right _ i.isLt
-      have h2 := Nat.mul_div_le n m
-      rw [Nat.succ_mul] at h1
-      have : 0 < passo := Nat.div_pos hm (by have := i.isLt; omega)
-      omega⟩) hs) hs 1 with
-  | some p => decide (9 * m < 10 * p.1.ng)
+  match partsOfCol (c.gather (Chain.sampleRow hm) hs) hs 1 with
+  | some p => decide (8 * n < m * m / (2 * (m - p.1.ng) + 1) * max nv 16)
   | none => false
 
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
@@ -343,7 +344,7 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
   | _, _, .nUnique =>
     let presenca : Option (GroupReader c _ v) := match Parts.ofCol? v h T with
       | none => none
-      | some q => match if muitasChaves c h then none else X.parts.get with
+      | some q => match if muitasChaves c h q.1.ng then none else X.parts.get with
         | none => none
         | some ⟨p, hp⟩ => match p.nUniq v q h T with
           | none => none

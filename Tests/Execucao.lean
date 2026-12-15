@@ -365,6 +365,33 @@ def testaUnique (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO 
       let cs := r1.map fun v => (v.1, some (Int64.ofNat (d1.toRows.countP fun r => r.1 == v.1)), ())
       confere p s!"contagem direta {nome}" (tudoIgual (σ := [("k", t), ("count", .int64)]) (d1.countFrame "k" 16).toRows cs)
 
+/-- Os caminhos da 1ª ocorrência, um contra o outro e contra a definição: em série, uma tarefa por parte dos hashes, por blocos de
+linhas (`Chain.locals`) e pela tabela de números (`Parts.firsts`), que tem de servir se as colunas são inteiras de faixa pequena. -/
+def testaPrimeiras (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let nulo (i s : Nat) := nulos && mistura i 6 s == 0
+    let a : Column .int64 n := Column.ofFn n (fun i => if nulo i 1 then none else some (Int64.minValue + Int64.ofNat (mistura i m 3))) h
+    let b : Column .int32 n := Column.ofFn n (fun i => if nulo i 2 then none else some (Int32.ofNat (mistura i 4 9) - 2)) h
+    let t : Column .timestamp n := Column.ofFn n (fun i => if nulo i 5 then none else some ⟨Int64.ofNat (mistura i 3 7)⟩) h
+    let nome := s!"primeiras n={n} m={m} nulos={nulos}"
+    let confereCols {κ : Schema} (rot : String) (cs : Cols κ n) (combina : Nat) : IO Unit := do
+      let r := firstRows cs h 1
+      if n ≤ 5000 then confere p s!"{nome} {rot} definição" (r == DataFrame.selIdx n (Chain.isFirst fun i j => cs.eqRow i j))
+      let x := cs.mixCodes h 1 (Buf.ofFn n (fun _ => 0) h)
+      let same (i j : Fin n) : Bool := x.get i == x.get j && cs.eqRow i j
+      for T in [1, 2, 3, 16, 40] do
+        confere p s!"{nome} {rot} T={T}" (firstRows cs h T == r && firstRowsD cs h T == r)
+        if T ≤ 1024 then
+          let c := Chain.locals (fun i => x.get i) same T
+          confere p s!"{nome} {rot} blocos T={T}" (Chain.firstsOf (fun i => x.get i) same c.size (fun k => c[k]) == r)
+        if hn : n < USize.size then confere p s!"{nome} {rot} partes T={T}" (Chain.firsts (fun i => x.get i) same hn T == r)
+        match Parts.ofCols? cs h T with
+        | some q => confere p s!"{nome} {rot} tabela T={T}" (q.1.firsts h T == r)
+        | none => confere p s!"{nome} {rot} tabela T={T}: não serviu" (n < 16 * combina)
+    confereCols "a" (.cons "a" a .nil) (m + 2)
+    confereCols "a, b" (.cons "a" a (.cons "b" b .nil)) ((m + 2) * 6)
+    confereCols "t, b, a" (.cons "t" t (.cons "b" b (.cons "a" a .nil))) ((m + 2) * 6 * 5)
+
 /-! ## group_by com as agregações do kernel -/
 
 abbrev Agr (t : DType) : Schema := [("k", t), ("i", .int64), ("j", .int32), ("f", .float64)]
@@ -941,6 +968,32 @@ def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO 
         testaJanela p s!"{nome} média f" df ((col "f").rollingMean w (minSamples := m))
         testaJanela p s!"{nome} média h" df ((col "h").rollingMean w (minSamples := m))
         testaJanela p s!"{nome} média i" df ((col "i").rollingMean w (minSamples := m))
+
+/-- `std` e `mean` por partição, bit a bit contra a soma em sequência. Os valores vão de 1e-3 a 1e16, com sinais trocados: em outra ordem
+o arredondamento muda, e o teste confere que muda mesmo. -/
+def testaMomentos (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let k : Column .int64 n := Column.ofFnDense n (fun i => Int64.ofNat (mistura i m 3)) h
+    let x (i : Nat) : Float := (if i % 2 == 0 then 1.0 else -1.0) * (mistura i 9973 5).toFloat * Float.pow 10.0 ((mistura i 17 8).toFloat - 3.0)
+    let d : Column .float64 n := Column.ofFn n (fun i => if nulos && mistura i 6 2 == 0 then none else some (x i)) h
+    let nome := s!"momentos n={n} m={m} nulos={nulos}"
+    match partsOfCol k h 1 with
+    | none => confere p s!"{nome}: numeração" (n == 0)
+    | some ⟨q, _⟩ =>
+      -- os valores de cada partição, em ordem
+      let vs : Array (Array Float) := (List.finRange n).foldl (fun a i => match d.get i with
+        | some y => a.modify (q.g i) (·.push y)
+        | none => a) (Array.replicate q.ng #[])
+      let igual (sd : Bool) (c : Column .float64 q.ng) (vs : Array (Array Float)) : Bool :=
+        (List.finRange q.ng).all fun g => (c.get g).map (bits .float64) == ((cond sd stdL meanL) (vs.getD g.val #[]).toList).map (bits .float64)
+      for T in [1, 2, 3, 16, 40] do
+        confere p s!"{nome} std T={T}" (igual true (momentsCol q true d h T) vs)
+        confere p s!"{nome} mean T={T}" (igual false (momentsCol q false d h T) vs)
+        let c := q.classes T
+        confere p s!"{nome} classes T={T}" (c.rows.size == T && c.rows.all (·.size == 2 ^ c.b) &&
+          (c.rows.foldl (fun s a => a.foldl (fun s l => s + l.size) s) 0) == n)
+      if n ≥ 5000 && m ≤ 20 then
+        confere p s!"{nome} a ordem importa" (!igual false (momentsCol q false d h 16) (vs.map (·.reverse)))
 
 /-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
 passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
@@ -1630,6 +1683,9 @@ def testes : IO UInt32 := do
     testaPresenca p n m v false
   testaMelhor32 p
   testaExprs p
+  for (n, m) in [(0, 1), (1, 1), (7, 3), (600, 1), (600, 9), (5000, 12), (5000, 4999), (70000, 20), (70000, 800), (70000, 60000)] do
+    testaPrimeiras p n m true
+    testaPrimeiras p n m false
   for t in tipos do
     for n in [0, 1, 7, 8, 9, 17, 64, 100, 1003] do
       testaDesloca p t n true
@@ -1642,6 +1698,9 @@ def testes : IO UInt32 := do
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
+  for (n, m) in [(0, 1), (1, 1), (2, 1), (50, 7), (5000, 1), (5000, 17), (5000, 4000), (70000, 20), (70000, 3000), (70000, 50000)] do
+    testaMomentos p n m true
+    testaMomentos p n m false
   for nulos in [false, true] do
     for (rot, g, ped) in [("265 partições", fun i => Int64.ofNat (mistura i 265 3), (true, true)),
         ("5 partições", fun i => Int64.ofNat (mistura i 5 3), (true, true)),
