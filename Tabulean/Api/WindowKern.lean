@@ -460,27 +460,27 @@ theorem counts_size {n : Nat} (p : Parts n) (h) (h32 : n < 2 ^ 32) (i : Fin n) :
   unfold counts
   rw [p.get_scan_last, foldl_count h32 _ (p.length_rows_le i)]
 
-/-- As linhas em ordem de partição (contagem), e para cada linha a que está `k` antes na partição
-(`n` se não houver). Sem prova: `shiftOk` confere. -/
-def shiftSrc {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 n) (k : Int) : Array Nat := Id.run do
-  if p.ng == 1 then  -- uma partição só: a linha vizinha
-    let up := k.toNat
-    let down := (-k).toNat
-    return Array.ofFn fun i : Fin n => if up ≤ i.val + down then min (i.val + down - up) n else n
-  let mut start : Array Nat := Array.emptyWithCapacity p.ng
-  let mut s := 0
-  for h : g in [0:p.ng] do
-    start := start.push s
-    s := s + (size.get ⟨g, h.2.1⟩).toNat
-  let mut perm := Array.replicate n 0
-  for h : i in [0:n] do
-    let i : Fin n := ⟨i, h.2.1⟩
-    perm := perm.set! (start.getD (p.g i) 0 + (pos.get i).toNat - 1) i.val
+/-- Para cada linha, a que está `k` antes na sua partição (`n` se não houver). As linhas são postas em ordem de partição
+(contagem) num buffer de 4 bytes por linha, e as origens são lidas dele em `T` tarefas. Sem prova: `shiftOk` confere. -/
+def shiftSrc {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 n) (k : Int) (h : n * 8 < USize.size) (T : Nat) :
+    Buf UInt32 n := Id.run do
+  let mut start := Raw.zeros32 p.ng
+  let mut s : UInt32 := 0
+  for hg : g in [0:p.ng] do
+    start := Raw.wr32 start (USize.ofNat g) s
+    s := s + size.get ⟨g, hg.2.1⟩
+  let mut perm := Raw.zeros32 n
+  for hi : i in [0:n] do
+    let i : Fin n := ⟨i, hi.2.1⟩
+    perm := Raw.wr32 perm (Raw.rd32 start (p.gid.get i).toUSize + pos.get i - 1).toUSize i.val.toUInt32
   let up := k.toNat
   let down := (-k).toNat
-  return Array.ofFn fun i : Fin n =>
+  let none := n.toUInt32
+  return Buf.ofFnT n (fun i =>
     let q := (pos.get i).toNat + down
-    if up < q && q - up ≤ (size.get ⟨p.g i, p.lt i⟩).toNat then perm.getD (start.getD (p.g i) 0 + q - up - 1) n else n
+    if up < q && q - up ≤ (size.get ⟨p.g i, p.lt i⟩).toNat then
+      Raw.rd32 perm (Raw.rd32 start (p.gid.get i).toUSize + (q - up - 1).toUInt32).toUSize
+    else none) (by show n * 4 < _; omega) T
 
 /-- A origem `s` da linha `i` está certa? -/
 @[inline] def shiftOk {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 n) (up down : Nat) (i : Fin n) (s : Nat) : Bool :=
@@ -519,12 +519,10 @@ def shiftRun {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts n) (h :
     let cs := counts p h
     let size := cs.1
     let pos := cs.2
-    let src := shiftSrc p size pos k
-    if hs : src.size = n then
-      let up := k.toNat
-      let down := (-k).toNat
-      if allRows (n := n) (fun i => shiftOk p size pos up down i (src[i.val]'(Nat.lt_of_lt_of_eq i.isLt hs.symm))) T then some (c.takeOpt src hs h T) else none
-    else none
+    let src := shiftSrc p size pos k h T
+    let up := k.toNat
+    let down := (-k).toNat
+    if allRows (n := n) (fun i => shiftOk p size pos up down i (src.get i).toNat) T then some (takeBy c (fun i => (src.get i).toNat) h T) else none
   else none
 
 theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) (out : Column t n)
@@ -552,14 +550,11 @@ theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts 
   simp only at e
   split at e
   case isFalse => cases e
-  rename_i hs
-  split at e
-  case isFalse => cases e
   rename_i hall
   cases e
   have H := allRows_spec _ _ hall i
-  rw [Column.get_takeOpt]
-  generalize (shiftSrc p (counts p h).1 (counts p h).2 k)[i.val]'(Nat.lt_of_lt_of_eq i.isLt hs.symm) = s at H ⊢
+  rw [get_takeBy]
+  generalize ((shiftSrc p (counts p h).1 (counts p h).2 k h (tasks n T)).get i).toNat = s at H ⊢
   unfold shiftOk at H
   rw [counts_pos p h h32, counts_size p h h32] at H
   show _ = if 0 ≤ ((p.before i).length : Int) - k then _ else none

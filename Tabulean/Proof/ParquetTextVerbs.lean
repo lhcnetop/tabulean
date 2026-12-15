@@ -620,9 +620,7 @@ theorem winWF_shift {t : DType} (e : Expr σ t) (k : Int) : WinWF (e.shift k) :=
   case isFalse => cases hr
   simp only at hr
   split at hr
-  case isFalse => cases hr
-  split at hr
-  · cases hr; exact colWF_takeOpt hc ..
+  · cases hr; exact colWF_takeBy hc ..
   · cases hr
 
 theorem winKernWF_pick {t : DType} (better : t.Val → t.Val → Bool) (keep : Bool) (fim : Bool := false) : WinKernWF (WinKern.pickK (t := t) better keep fim) := by
