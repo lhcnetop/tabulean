@@ -138,6 +138,7 @@ def take {t : DType} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.
   | .float64, c => c.gather ix h
   | .float32, c => c.gather ix h
   | .timestamp, c => c.gather ix h
+  | .date, c => c.gather ix h
   | .utf8, c => c.gather ix h
 
 theorem get_take {t : DType} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.size) (l : Fin m) : (take c ix h).get l = c.get (ix l) := by

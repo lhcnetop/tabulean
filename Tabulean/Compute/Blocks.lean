@@ -127,6 +127,7 @@ def DType.slice : (t : DType) → {n : Nat} → t.Store n → (q len : Nat) → 
   | .utf8, _, s, q, len, h => StrBuf.sub s (8 * q) len h
   | .float32, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .timestamp, _, s, q, len, h => Buf.slice s (8 * q) len h
+  | .date, _, s, q, len, h => Buf.slice s (8 * q) len h
 
 theorem DType.load_slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h : 8 * q + len ≤ n) (i : Fin len) :
     t.load (t.slice s q len h) i = t.load s ⟨8 * q + i.val, by omega⟩ := by
@@ -138,6 +139,7 @@ theorem DType.load_slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h 
   case float64 => exact congrArg Float.ofBits (Buf.get_slice (α := UInt64) s _ len h i)
   case float32 => exact congrArg Float32.ofBits (Buf.get_slice (α := UInt32) s _ len h i)
   case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_slice (α := UInt64) s _ len h i)
+  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_slice (α := UInt32) s _ len h i)
 
 namespace Column
 variable {t : DType} {n : Nat}
