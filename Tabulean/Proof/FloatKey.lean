@@ -470,6 +470,10 @@ def enc : (t : DType) → t.Val → UInt64 ⊕ String
   | .date, x => .inl x.days.toInt64.toUInt64
   | .utf8, x => .inr x
 
+/-- O hash das chaves de `enc`. Quem agrupa por hash o liga com `attribute [local instance]`. -/
+@[instance_reducible] def encHash : Hashable (UInt64 ⊕ String) where
+  hash | .inl a => mixHash 11 (hash a) | .inr b => mixHash 13 (hash b)
+
 theorem enc_spec (t : DType) (a b : t.Val) : (a == b) = (t.enc a == t.enc b) := by
   have U : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by
     simpa using congrArg UInt64.toInt64 h
