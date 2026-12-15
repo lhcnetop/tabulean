@@ -87,13 +87,13 @@ theorem toRows_filterE_filterE (df : DataFrame σ) (a b : Expr σ .bool) :
 
 /-- `slice(offset, length)`. -/
 def slice (df : DataFrame σ) (offset len : Nat) : DataFrame σ :=
-  df.take (m := min len (df.nrows - offset)) (fun j => ⟨offset + j.val, by have := j.isLt; omega⟩)
+  df.takeFn (m := min len (df.nrows - offset)) (fun j => ⟨offset + j.val, by have := j.isLt; omega⟩)
     (by have := df.small; have : min len (df.nrows - offset) ≤ df.nrows := by omega
-        omega)
+        omega) 1
 
 theorem toRows_slice (df : DataFrame σ) (offset len : Nat) :
     (df.slice offset len).toRows = (df.toRows.drop offset).take len := by
-  rw [slice, toRows_take]
+  rw [slice, toRows_takeFn]
   apply List.ext_getElem
   · simp [length_toRows]
   · intro i h1 h2; simp [toRows, row]

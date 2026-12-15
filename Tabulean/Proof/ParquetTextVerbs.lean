@@ -139,9 +139,9 @@ theorem dfWF_withColumns (hd : DfWF df) {τ ρ : Schema} {es : Exprs σ τ} (h :
 
 theorem dfWF_filterE (hd : DfWF df) (e : Expr σ .bool) (threads : Nat) : DfWF (df.filterE e threads) := dfWF_filterSel hd ..
 
-theorem dfWF_slice (offset len : Nat) : DfWF (df.slice offset len) := dfWF_take ..
-theorem dfWF_head' (k : Nat) : DfWF (df.head' k) := dfWF_slice ..
-theorem dfWF_tail (k : Nat) : DfWF (df.tail k) := dfWF_slice ..
+theorem dfWF_slice (hd : DfWF df) (offset len : Nat) : DfWF (df.slice offset len) := dfWF_takeFn hd ..
+theorem dfWF_head' (hd : DfWF df) (k : Nat) : DfWF (df.head' k) := dfWF_slice hd ..
+theorem dfWF_tail (hd : DfWF df) (k : Nat) : DfWF (df.tail k) := dfWF_slice hd ..
 
 theorem dfWF_sort (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (threads : Nat) : DfWF (df.sort ks threads) := by
   unfold DataFrame.sort
@@ -156,12 +156,14 @@ theorem dfWF_sort (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (threads : N
 theorem dfWF_sortHead (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (k threads : Nat) : DfWF (df.sortHead ks k threads) := by
   unfold DataFrame.sortHead
   split
-  · exact dfWF_head' _
+  · exact dfWF_head' hd _
   · split
     · split
-      · simp only; split <;> exact dfWF_head' _
-      · exact dfWF_head' _
-    · exact dfWF_head' _
+      · simp only; split
+        · exact dfWF_head' (dfWF_sort (dfWF_filterE hd ..) ..) _
+        · exact dfWF_head' (dfWF_sort hd ..) _
+      · exact dfWF_head' (dfWF_sort hd ..) _
+    · exact dfWF_head' (dfWF_sort hd ..) _
 
 theorem dfWF_topK (hd : DfWF df) (k : Nat) (ks : List (DataFrame.TopKey σ)) (threads : Nat) : DfWF (df.topK k ks threads) := dfWF_sortHead hd ..
 theorem dfWF_bottomK (hd : DfWF df) (k : Nat) (ks : List (DataFrame.TopKey σ)) (threads : Nat) : DfWF (df.bottomK k ks threads) := dfWF_sortHead hd ..
@@ -771,7 +773,7 @@ theorem dfWF_collect : ∀ {σ : Schema} (p : Plan σ), PlanWF p → DfWF p.coll
   | _, .scan _, h => h
   | _, .filter p _, h => dfWF_filterE (dfWF_collect p h) ..
   | _, .sort p _, h => dfWF_sort (dfWF_collect p h) ..
-  | _, .slice _ _ _, _ => dfWF_slice ..
+  | _, .slice p _ _, h => dfWF_slice (dfWF_collect p h) ..
   | _, .select p _, h => dfWF_select (dfWF_collect p h.1) h.2
   | _, .withCols p _ U, h => @dfWF_withColumns _ _ (dfWF_collect p h.1) _ _ _ h.2.1 16 U h.2.2
 
