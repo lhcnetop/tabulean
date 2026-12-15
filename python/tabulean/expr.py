@@ -154,6 +154,12 @@ class Expr:
     def sign(self): return self._op("sign")
     def floor(self): return self._op("floor")
     def ceil(self): return self._op("ceil")
+
+    def truncate(self, decimals=0):
+        if decimals != 0:
+            raise UnsupportedError("truncate is only available with decimals=0")
+        return self._op("truncate")
+
     def sqrt(self): return self._op("sqrt")
     def cbrt(self): return self._op("cbrt")
     def exp(self): return self._op("exp")

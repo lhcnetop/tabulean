@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import tabulean as tb
-from tabulean import _engine, _parquet
+from tabulean import _engine, _parquet, expr as _expr
 
 try:
     import polars as pl
@@ -213,6 +213,52 @@ class Files(unittest.TestCase):
         self.assertEqual(df.filter(tb.col("a") > 1).select("a").rows(), [(2,)])
         self.assertEqual(len(df), 2)
         self.assertRaises(tb.ParquetError, df.to_dict)
+
+
+class Expressions(unittest.TestCase):
+    def test_functions_of_the_engine(self):
+        # the table of the engine (Tabulean/Dyn/Functions.lean) and the methods here have the same functions
+        table = set(_engine.engine.ask("functions")["functions"])
+        for name in table:
+            space, _, method = name.rpartition(".")
+            self.assertTrue(hasattr({"": tb.Expr, "str": _expr._Str, "dt": _expr._Dt}[space], method), name)
+        for space, cls in (("str", _expr._Str), ("dt", _expr._Dt)):
+            for method in vars(cls):
+                if not method.startswith("_"):
+                    self.assertIn(f"{space}.{method}", table)
+
+    def test_nested_calls(self):
+        e = tb.col("s")
+        for _ in range(200):
+            e = e.str.strip_chars()
+        self.assertEqual(frame().select(e).rows(), [("x",), ("ação",), (None,)])
+
+    def test_no_loops_over_columns(self):
+        # columns become Python values only in from_dict and in to_dict and the like: the only value read here is the number of rows
+        n = 1000
+        df = tb.DataFrame({"k": [str(i % 7) for i in range(n)], "x": range(n), "d": [dt.date(2020, 1, 1)] * n})
+        read, made = _parquet._values, _parquet.column
+
+        def few(data, pos, count, t):
+            self.assertEqual(count, 1)
+            return read(data, pos, count, t)
+
+        def none(*args):
+            self.fail("a column was built from Python values")
+        _parquet._values, _parquet.column = few, none
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "x.parquet")
+                (df.with_columns(y=tb.col("x") * 2, u=tb.col("k").str.to_uppercase(), m=tb.col("d").dt.month())
+                 .filter(tb.col("y") > 10).join(df, on="x").sort("y", descending=True).write_parquet(path))
+                got = tb.read_parquet(path)
+                self.assertEqual(len(got), n - 6)
+                got.collect()
+                if pl:
+                    self.assertEqual(tb.from_polars(got.to_polars()).to_arrow().num_rows, n - 6)
+        finally:
+            _parquet._values, _parquet.column = read, made
+        self.assertFalse(any(hasattr(tb.Expr, f) for f in ("map_elements", "map_batches", "apply")))
 
 
 class Process(unittest.TestCase):

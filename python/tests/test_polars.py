@@ -119,7 +119,7 @@ class Expressions(Case):
 
     def test_floats(self):
         self.check(lambda m, a, b: a.select(
-            m.col("f").floor(), m.col("f").ceil().alias("b"), m.col("f").round(1).alias("c"), m.col("i").cast(m.Float64).sqrt(),
+            m.col("f").floor(), m.col("f").truncate().alias("tr"), m.col("i").floor().alias("fi"), m.col("f").ceil().alias("b"), m.col("f").round(1).alias("c"), m.col("i").cast(m.Float64).sqrt(),
             m.col("f").is_nan().alias("e"), m.col("f").is_finite().alias("g"), m.col("f").exp().alias("h"), m.col("f").log().alias("l")))
 
     def test_cast(self):
