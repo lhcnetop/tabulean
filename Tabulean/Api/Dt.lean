@@ -1,4 +1,4 @@
-import Tabulean.Api.Syntax
+import Tabulean.Api.Expr
 import Tabulean.Compute.DateInt
 
 /-! # Data e hora: `e.dt.…` (o `.dt` do polars)
