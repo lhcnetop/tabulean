@@ -349,6 +349,29 @@ def normalize : IO Bool := do
 #print axioms StrExpr.eval_levenshtein
 #print axioms StrExpr.eval_levenshteinAtMost
 #print axioms Expr.get_evalColT
+#print axioms Utf8.validate_eq
+
+/-- A validação de 8 em 8 bytes contra a do Lean: todo par de bytes em cada posição da palavra, e textos com um byte trocado. -/
+def utf8 : IO Bool := do
+  let mut bad := 0
+  for at_ in [0:10] do
+    for x in [0:256] do
+      for y in [0:256] do
+        let mut b := "abcdefghijklmnopqr".toByteArray
+        b := (b.set! at_ x.toUInt8).set! (at_ + 1) y.toUInt8
+        if Utf8.validate b != b.validateUTF8 then bad := bad + 1
+  let ok ← check "validação UTF-8, todo par de bytes" (bad == 0)
+  bad := 0
+  for (s, k) in ["A solução não é trivial, porém há opções.", "Привет мир", "数据框架 abc", "ok 😀 é 👍 ção", "ééééééééééééé"].zipIdx do
+    let b := (s ++ s ++ s).toByteArray
+    unless Utf8.validate b do bad := bad + 1
+    for i in [0:b.size] do
+      if Utf8.validate (b.extract i b.size) != (b.extract i b.size).validateUTF8 then bad := bad + 1
+      if Utf8.validate (b.extract 0 i) != (b.extract 0 i).validateUTF8 then bad := bad + 1
+      for v in [0x00, 0x41, 0x7F, 0x80, 0xBF, 0xC0, 0xC1, 0xC2, 0xC3, 0xDF, 0xE0, 0xED, 0xF0, 0xF4, 0xF5, 0xFF, k] do
+        let c := b.set! i v.toUInt8
+        if Utf8.validate c != c.validateUTF8 then bad := bad + 1
+  return (← check "validação UTF-8, textos cortados e com um byte trocado" (bad == 0)) && ok
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
@@ -358,5 +381,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← more) && ok
   ok := (← edges) && ok
   ok := (← limits) && ok
+  ok := (← utf8) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

@@ -260,11 +260,319 @@ theorem asciiGo_spec (b : ByteArray) (p e : USize) (h : e.toNat ≤ b.size) (k :
         · cases hk
       · rename_i h8 hlt; exact absurd (USize.lt_iff_toNat_lt.mpr (by omega)) hlt
 
+/-! ### Textos com acentos: validação de 8 em 8 bytes
+
+A palavra começa numa borda de caractere. Se só tem caracteres de um ou dois bytes (português, grego,
+cirílico), contas com os bits dos 8 bytes decidem tudo de uma vez. O resto é conferido caractere a
+caractere, e só até um limite: num texto em chinês, por exemplo, `validateUTF8` é mais rápida. -/
+
+/-- Os 8 bytes são caracteres de um ou dois bytes, sem continuação solta. O último pode ser a metade de um. -/
+@[inline] def wordOk (w : UInt64) : Bool :=
+  let h := w &&& 0x8080808080808080
+  let l := h &&& (w <<< 1)
+  ((h ^^^ l ^^^ (l <<< 8)) ||| (l &&& ((w <<< 2) ||| ~~~((w <<< 3) ||| (w <<< 4) ||| (w <<< 5) ||| (w <<< 6))))) == 0
+
+/-- O último dos 8 bytes não começa um caractere de dois. -/
+@[inline] def wordCut (w : UInt64) : Bool := (w &&& (w <<< 1)) >>> 63 == 0
+
+/-- Começa um caractere de dois ou mais bytes? -/
+def lead (x : UInt8) : Bool := x.toBitVec.getLsbD 7 && x.toBitVec.getLsbD 6
+
+/-- O byte antes do `i` começa um caractere? Antes do primeiro não há nenhum. -/
+def prevLead (f : Nat → UInt8) : Nat → Bool
+  | 0 => false
+  | j + 1 => lead (f j)
+
+/-- Um byte de uma palavra aceita, dado o anterior. -/
+def ByteOk (prev : Bool) (x : UInt8) : Prop :=
+  (x.toBitVec.getLsbD 7 && !x.toBitVec.getLsbD 6) = prev ∧
+  (lead x = true → x.toBitVec.getLsbD 5 = false ∧
+    (x.toBitVec.getLsbD 4 || x.toBitVec.getLsbD 3 || x.toBitVec.getLsbD 2 || x.toBitVec.getLsbD 1) = true)
+
+theorem byte_bit (w : UInt64) (i r : Nat) (hi : i < 8) (hr : r < 8) :
+    (w >>> (8 * UInt64.ofNat i)).toUInt8.toBitVec.getLsbD r = w.toBitVec.getLsbD (8 * i + r) := by
+  have hs : ((8 * UInt64.ofNat i).toBitVec % 64#64).toNat = 8 * i := by
+    match i, hi with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  rw [UInt64.toBitVec_toUInt8, BitVec.getLsbD_setWidth, UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight]
+  have e : ((8 * UInt64.ofNat i).toBitVec % 64).toNat = 8 * i := hs
+  rw [e]; simp [hr]
+
+theorem shl_bit (w : UInt64) (s i : Nat) (hs : s < 64) (hi : i < 64) :
+    (w <<< UInt64.ofNat s).toBitVec.getLsbD i = (decide (s ≤ i) && w.toBitVec.getLsbD (i - s)) := by
+  have e : ((UInt64.ofNat s).toBitVec % 64#64).toNat = s := by
+    rw [BitVec.toNat_umod]; show (UInt64.ofNat s).toNat % 64 = s
+    rw [UInt64.toNat_ofNat_of_lt' (by show s < 2 ^ 64; omega)]; omega
+  have e : ((UInt64.ofNat s).toBitVec % 64).toNat = s := e
+  rw [UInt64.toBitVec_shiftLeft, BitVec.shiftLeft_eq', BitVec.getLsbD_shiftLeft, e]
+  by_cases h : s ≤ i
+  · simp [h, hi, Nat.not_lt.mpr h]
+  · simp [h, Nat.lt_of_not_le h]
+
+theorem wordOk_byte {w : UInt64} (h : wordOk w = true) (i : Nat) (hi : i < 8) :
+    ByteOk (prevLead (fun j => (w >>> (8 * UInt64.ofNat j)).toUInt8) i) (w >>> (8 * UInt64.ofNat i)).toUInt8 := by
+  have hb := congrArg (fun v : UInt64 => v.toBitVec.getLsbD (8 * i + 7)) (beq_iff_eq.mp h)
+  have hm : ∀ j, j < 8 → (0x8080808080808080 : UInt64).toBitVec.getLsbD (8 * j + 7) = true := by decide
+  have s1 := fun i => shl_bit w 1 i (by omega)
+  have s2 := fun i => shl_bit w 2 i (by omega)
+  have s3 := fun i => shl_bit w 3 i (by omega)
+  have s4 := fun i => shl_bit w 4 i (by omega)
+  have s5 := fun i => shl_bit w 5 i (by omega)
+  have s6 := fun i => shl_bit w 6 i (by omega)
+  have s8 := fun (v : UInt64) i => shl_bit v 8 i (by omega)
+  simp only [show UInt64.ofNat 1 = 1 from rfl, show UInt64.ofNat 2 = 2 from rfl, show UInt64.ofNat 3 = 3 from rfl, show UInt64.ofNat 4 = 4 from rfl,
+    show UInt64.ofNat 5 = 5 from rfl, show UInt64.ofNat 6 = 6 from rfl, show UInt64.ofNat 8 = 8 from rfl] at s1 s2 s3 s4 s5 s6 s8
+  have z : (0 : UInt64).toBitVec.getLsbD (8 * i + 7) = false := by simp
+  rw [z] at hb
+  have hlt : 8 * i + 7 < 64 := by omega
+  simp only [UInt64.toBitVec_or, UInt64.toBitVec_and, UInt64.toBitVec_xor, UInt64.toBitVec_not, BitVec.getLsbD_or, BitVec.getLsbD_and,
+    BitVec.getLsbD_xor, BitVec.getLsbD_not, s1 _ hlt, s2 _ hlt, s3 _ hlt, s4 _ hlt, s5 _ hlt, s6 _ hlt, s8 _ _ hlt, hm i hi, hlt] at hb
+  unfold ByteOk
+  match i, hi with
+  | 0, _ =>
+    simp only [prevLead, lead, byte_bit w 0 _ (by omega) (show 7 < 8 by omega), byte_bit w 0 _ (by omega) (show 6 < 8 by omega), byte_bit w 0 _ (by omega) (show 5 < 8 by omega),
+      byte_bit w 0 _ (by omega) (show 4 < 8 by omega), byte_bit w 0 _ (by omega) (show 3 < 8 by omega), byte_bit w 0 _ (by omega) (show 2 < 8 by omega), byte_bit w 0 _ (by omega) (show 1 < 8 by omega)]
+    simp only [Nat.mul_zero, Nat.zero_add, show decide (8 ≤ 7) = false from rfl, Bool.false_and] at hb ⊢
+    revert hb
+    generalize w.toBitVec.getLsbD 7 = a7, w.toBitVec.getLsbD 6 = a6, w.toBitVec.getLsbD 5 = a5, w.toBitVec.getLsbD 4 = a4, w.toBitVec.getLsbD 3 = a3, w.toBitVec.getLsbD 2 = a2, w.toBitVec.getLsbD 1 = a1
+    revert a7 a6 a5 a4 a3 a2 a1; decide
+  | j + 1, hj =>
+    have e : 8 * (j + 1) + 7 - 8 = 8 * j + 7 := by omega
+    have hl : 8 * j + 7 < 64 := by omega
+    have t : ∀ s, s ≤ 7 → 8 * (j + 1) + 7 - s = 8 * (j + 1) + (7 - s) := by omega
+    have t' : 8 * j + 7 - 1 = 8 * j + 6 := by omega
+    have d : ∀ s, s ≤ 8 → decide (s ≤ 8 * (j + 1) + 7) = true := by intro s _; exact decide_eq_true (by omega)
+    have d' : decide (1 ≤ 8 * j + 7) = true := decide_eq_true (by omega)
+    simp only [prevLead, lead, byte_bit w (j+1) _ hj (show 7 < 8 by omega), byte_bit w (j+1) _ hj (show 6 < 8 by omega), byte_bit w (j+1) _ hj (show 5 < 8 by omega),
+      byte_bit w (j+1) _ hj (show 4 < 8 by omega), byte_bit w (j+1) _ hj (show 3 < 8 by omega), byte_bit w (j+1) _ hj (show 2 < 8 by omega), byte_bit w (j+1) _ hj (show 1 < 8 by omega),
+      byte_bit w j _ (by omega) (show 7 < 8 by omega), byte_bit w j _ (by omega) (show 6 < 8 by omega)]
+    rw [e] at hb
+    simp only [s1 _ hl, hm j (by omega), t', d', d 1 (by omega), d 2 (by omega), d 3 (by omega), d 4 (by omega), d 5 (by omega), d 6 (by omega), d 8 (by omega),
+      t 1 (by omega), t 2 (by omega), t 3 (by omega), t 4 (by omega), t 5 (by omega), t 6 (by omega)] at hb
+    revert hb
+    generalize w.toBitVec.getLsbD (8 * (j+1) + 7) = a7, w.toBitVec.getLsbD (8 * (j+1) + 6) = a6, w.toBitVec.getLsbD (8 * (j+1) + 5) = a5, w.toBitVec.getLsbD (8 * (j+1) + 4) = a4,
+      w.toBitVec.getLsbD (8 * (j+1) + 3) = a3, w.toBitVec.getLsbD (8 * (j+1) + 2) = a2, w.toBitVec.getLsbD (8 * (j+1) + 1) = a1,
+      w.toBitVec.getLsbD (8 * j + 7) = c7, w.toBitVec.getLsbD (8 * j + 6) = c6
+    revert a7 a6 a5 a4 a3 a2 a1 c7 c6; decide
+
+theorem wordCut_eq (w : UInt64) : wordCut w = !lead (w >>> (8 * UInt64.ofNat 7)).toUInt8 := by
+  have s1 := shl_bit w 1 63 (by omega) (by omega)
+  have e : ((63 : UInt64).toBitVec % 64).toNat = 63 := rfl
+  have b0 : ∀ i, ((w &&& (w <<< 1)) >>> 63).toBitVec.getLsbD i = (decide (i = 0) && lead (w >>> (8 * UInt64.ofNat 7)).toUInt8) := by
+    intro i
+    simp only [UInt64.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight, e, UInt64.toBitVec_and, BitVec.getLsbD_and]
+    by_cases hi : i = 0
+    · subst hi
+      rw [show (1 : UInt64) = UInt64.ofNat 1 from rfl, Nat.add_zero, s1]
+      simp only [lead, byte_bit w 7 7 (by omega) (by omega), byte_bit w 7 6 (by omega) (by omega)]
+      simp
+    · rw [BitVec.getLsbD_of_ge w.toBitVec _ (by omega)]; simp [hi]
+  rw [Bool.eq_iff_iff, wordCut, beq_iff_eq]
+  constructor
+  · intro h
+    have := b0 0
+    rw [h] at this
+    simpa using this.symm
+  · intro h
+    apply UInt64.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getLsbD_eq
+    intro i _
+    rw [b0 i, (Bool.not_eq_true' _).mp h]; simp
+
+/-- Um caractere de dois bytes. -/
+theorem two_valid {x y : UInt8} (hx : lead x = true) (h5 : x.toBitVec.getLsbD 5 = false)
+    (h1 : (x.toBitVec.getLsbD 4 || x.toBitVec.getLsbD 3 || x.toBitVec.getLsbD 2 || x.toBitVec.getLsbD 1) = true)
+    (hy : (y.toBitVec.getLsbD 7 && !y.toBitVec.getLsbD 6) = true) : [x, y].toByteArray.IsValidUTF8 := by
+  have kx : ∀ k : Fin 256, lead (UInt8.ofNat k.val) = true → (UInt8.ofNat k.val).toBitVec.getLsbD 5 = false →
+      ((UInt8.ofNat k.val).toBitVec.getLsbD 4 || (UInt8.ofNat k.val).toBitVec.getLsbD 3 || (UInt8.ofNat k.val).toBitVec.getLsbD 2 || (UInt8.ofNat k.val).toBitVec.getLsbD 1) = true →
+      194 ≤ k.val ∧ k.val < 224 := by decide +kernel
+  have ky : ∀ k : Fin 256, ((UInt8.ofNat k.val).toBitVec.getLsbD 7 && !(UInt8.ofNat k.val).toBitVec.getLsbD 6) = true → 128 ≤ k.val ∧ k.val < 192 := by decide +kernel
+  have kx := kx ⟨x.toNat, x.toNat_lt⟩
+  have ky := ky ⟨y.toNat, y.toNat_lt⟩
+  simp only [UInt8.ofNat_toNat] at kx ky
+  have kx := kx hx h5 h1
+  have ky := ky hy
+  have enc : ∀ (a : Fin 30) (b : Fin 64), String.utf8EncodeChar (Char.ofNat ((a.val + 2) * 64 + b.val)) = [UInt8.ofNat (a.val + 194), UInt8.ofNat (b.val + 128)] := by
+    decide +kernel
+  have enc := enc ⟨x.toNat - 194, by omega⟩ ⟨y.toNat - 128, by omega⟩
+  have := Char.isValidUTF8_toByteArray_utf8EncodeChar (c := Char.ofNat ((x.toNat - 194 + 2) * 64 + (y.toNat - 128)))
+  rw [enc] at this
+  simpa only [show x.toNat - 194 + 194 = x.toNat by omega, show y.toNat - 128 + 128 = y.toNat by omega, UInt8.ofNat_toNat] using this
+
+theorem extract_cut (b : ByteArray) {p q r : Nat} (h1 : p ≤ q) (h2 : q ≤ r) : b.extract p r = b.extract p q ++ b.extract q r := by
+  rw [ByteArray.extract_append_extract, Nat.min_eq_left h1, Nat.max_eq_right h2]
+
+theorem extract_one (b : ByteArray) {p : Nat} (h : p < b.size) : b.extract p (p + 1) = [b[p]].toByteArray := by
+  apply ByteArray.ext_getElem
+  · simp; omega
+  · intro i h1 h2
+    have : i = 0 := by simp at h2; omega
+    subst this; simp [ByteArray.getElem_extract]
+
+theorem valid_word {b : ByteArray} {p : Nat} (f : Nat → UInt8) (hp : p + 8 ≤ b.size) (hf : ∀ i (h : i < 8), b[p + i]'(by omega) = f i)
+    (hok : ∀ i, i < 8 → ByteOk (prevLead f i) (f i)) (j : Nat) (hj : j ≤ 8)
+    (hl : ∀ i, i + 1 = j → lead (f i) = false) : (b.extract p (p + j)).IsValidUTF8 := by
+  induction j using Nat.strongRecOn with
+  | ind j ih =>
+    match j, hj with
+    | 0, _ => rw [Nat.add_zero, ByteArray.extract_eq_empty_iff.mpr (by omega)]; exact ByteArray.isValidUTF8_empty
+    | j + 1, hj =>
+      have o := hok j (by omega)
+      have l0 := hl j rfl
+      have e1 := extract_one b (p := p + j) (by omega)
+      rw [hf j (by omega)] at e1
+      by_cases h7 : (f j).toBitVec.getLsbD 7 = true
+      · -- continuação: o anterior começa o caractere
+        have c : ((f j).toBitVec.getLsbD 7 && !(f j).toBitVec.getLsbD 6) = true := by
+          unfold lead at l0; rw [h7] at l0 ⊢; simpa using l0
+        match j, o with
+        | 0, o => have o1 := o.1; rw [c] at o1; cases o1
+        | i + 1, o =>
+          have li : lead (f i) = true := (show _ = lead (f i) from o.1).symm.trans c
+          have oi := hok i (by omega)
+          have prev : ∀ k, k + 1 = i → lead (f k) = false := by
+            intro k hk; subst hk
+            have := oi.1
+            unfold lead at li
+            have li := Bool.and_eq_true_iff.mp li
+            rw [li.1, li.2] at this; exact this.symm
+          have e2 := extract_one b (p := p + i) (by omega)
+          rw [hf i (by omega)] at e2
+          rw [extract_cut b (q := p + i) (by omega) (by omega)]
+          refine (ih i (by omega) (by omega) prev).append ?_
+          rw [show p + (i + 1 + 1) = p + (i + 1) + 1 by omega, extract_cut b (q := p + (i + 1)) (by omega) (by omega), e1,
+            show p + (i + 1) = p + i + 1 by omega, e2, ← List.toByteArray_append]
+          exact two_valid li (oi.2 li).1 (oi.2 li).2 c
+      · have h7 : (f j).toBitVec.getLsbD 7 = false := by simpa using h7
+        have prev : ∀ k, k + 1 = j → lead (f k) = false := by
+          intro k hk; subst hk
+          have := o.1; rw [h7] at this; exact this.symm
+        rw [extract_cut b (q := p + j) (by omega) (by omega)]
+        refine (ih j (by omega) (by omega) prev).append ?_
+        rw [← Nat.add_assoc, e1]
+        have top : ∀ k : Fin 256, (UInt8.ofNat k.val).toBitVec.getLsbD 7 = false → UInt8.ofNat k.val < 0x80 := by decide +kernel
+        have top := top ⟨(f j).toNat, (f j).toNat_lt⟩
+        rw [UInt8.ofNat_toNat] at top
+        exact ascii_valid _ (by simpa using top h7)
+
+theorem valid_load {b : ByteArray} {p : Nat} {w : UInt64} (hp : p + 8 ≤ b.size)
+    (hf : ∀ i (h : i < 8), b[p + i]'(by omega) = (w >>> (8 * UInt64.ofNat i)).toUInt8) (hw : wordOk w = true) :
+    if wordCut w then (b.extract p (p + 8)).IsValidUTF8 else (b.extract p (p + 7)).IsValidUTF8 := by
+  have key := valid_word (fun i => (w >>> (8 * UInt64.ofNat i)).toUInt8) hp hf (wordOk_byte hw)
+  rw [wordCut_eq]
+  split
+  · rename_i hc
+    refine key 8 (by omega) (fun i hi => ?_)
+    obtain rfl : i = 7 := by omega
+    exact (Bool.not_eq_true' _).mp hc
+  · rename_i hc
+    refine key 7 (by omega) (fun i hi => ?_)
+    obtain rfl : i = 6 := by omega
+    have hc : lead (w >>> (8 * UInt64.ofNat 7)).toUInt8 = true := by simpa only [Bool.not_eq_true', Bool.not_eq_false] using hc
+    have o := (wordOk_byte hw 7 (by omega)).1
+    have o : _ = lead (w >>> (8 * UInt64.ofNat 6)).toUInt8 := o
+    show lead (w >>> (8 * UInt64.ofNat 6)).toUInt8 = false
+    rw [← o, (Bool.and_eq_true_iff.mp hc).2]; simp
+
+/-- Valida a partir de `p`, uma borda de caractere. `m` limita os caracteres conferidos um a um: quem passa dele recebe `false`. -/
+def scanGo (b : ByteArray) (p e : USize) (h : e.toNat = b.size) (m : Nat) : Nat → Bool
+  | 0 => false
+  | k + 1 =>
+    if h1 : p.toNat + 8 ≤ e.toNat then
+      let w := b.ugetUInt64LE p (by omega)
+      if wordOk w then (if wordCut w then scanGo b (p + 8) e h m k else scanGo b (p + 7) e h m k)
+      else if m == 0 then false
+      else match b.utf8DecodeChar? p.toNat with
+        | some c => scanGo b (p + c.utf8Size.toUSize) e h (m - 1) k
+        | none => false
+    else if p < e then
+      match b.utf8DecodeChar? p.toNat with
+        | some c => scanGo b (p + c.utf8Size.toUSize) e h m k
+        | none => false
+    else true
+
+theorem valid_char {b : ByteArray} {p : Nat} {c : Char} (h : b.utf8DecodeChar? p = some c) : (b.extract p (p + c.utf8Size)).IsValidUTF8 := by
+  have hs : (b.utf8DecodeChar? p).isSome := by rw [h]; rfl
+  have e : b.utf8DecodeChar p hs = c := by unfold ByteArray.utf8DecodeChar; simp [h]
+  have := ByteArray.utf8EncodeChar_utf8DecodeChar (b := b) (i := p) (h := hs)
+  rw [e] at this
+  rw [← this]; exact Char.isValidUTF8_toByteArray_utf8EncodeChar
+
+theorem scanGo_ok (b : ByteArray) (e : USize) (h : e.toNat = b.size) (k m : Nat) (p : USize) (hp : p.toNat ≤ e.toNat) (hk : scanGo b p e h m k = true) :
+    (b.extract p.toNat b.size).IsValidUTF8 := by
+  induction k generalizing p m with
+  | zero => cases hk
+  | succ k ih =>
+    have hlt := e.toNat_lt_size
+    have one : ∀ m, (match b.utf8DecodeChar? p.toNat with
+        | some c => scanGo b (p + c.utf8Size.toUSize) e h m k
+        | none => false) = true → (b.extract p.toNat b.size).IsValidUTF8 := by
+      intro m hk
+      split at hk
+      · rename_i c hc
+        have le := ByteArray.le_size_of_utf8DecodeChar?_eq_some hc
+        have ec : c.utf8Size.toUSize.toNat = c.utf8Size := toNat_ofNat_lt (by omega)
+        have ep : (p + c.utf8Size.toUSize).toNat = p.toNat + c.utf8Size := by rw [usize_toNat_add_lt _ _ (by rw [ec]; omega), ec]
+        have r := ih m _ (by rw [ep]; omega) hk
+        rw [ep] at r
+        rw [extract_cut b (Nat.le_add_right _ _) le]
+        exact (valid_char hc).append r
+      · cases hk
+    unfold scanGo at hk
+    split at hk
+    · rename_i h8
+      dsimp only at hk
+      split at hk
+      · rename_i hw
+        have key := valid_load (b := b) (p := p.toNat) (by omega)
+          (fun i hi => (byte_of_join (fun k => b[p.toNat + k.val]'(by omega)) ⟨i, hi⟩).symm) hw
+        split at hk
+        · rename_i hc
+          have e8 : (8 : USize).toNat = 8 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+          have ep : (p + 8).toNat = p.toNat + 8 := by rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+          have r := ih m _ (by rw [ep]; omega) hk
+          rw [ep] at r
+          rw [extract_cut b (q := p.toNat + 8) (by omega) (by omega)]
+          exact ((ite_eq_left hc).mp key).append r
+        · rename_i hc
+          have e7 : (7 : USize).toNat = 7 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+          have ep : (p + 7).toNat = p.toNat + 7 := by rw [usize_toNat_add_lt _ _ (by rw [e7]; omega), e7]
+          have r := ih m _ (by rw [ep]; omega) hk
+          rw [ep] at r
+          rw [extract_cut b (q := p.toNat + 7) (by omega) (by omega)]
+          exact ((ite_eq_right hc).mp key).append r
+      · split at hk
+        · cases hk
+        · exact one _ hk
+    · split at hk
+      · exact one _ hk
+      · rename_i h2
+        have : ¬ p.toNat < e.toNat := fun k => h2 (USize.lt_iff_toNat_lt.mpr k)
+        rw [ByteArray.extract_eq_empty_iff.mpr (by omega)]; exact ByteArray.isValidUTF8_empty
+
+/-- `validateUTF8`, mais rápida em textos com acentos. -/
+def validate (b : ByteArray) : Bool :=
+  (if h : b.size < 4294967296 then
+    have big := USize.le_size
+    scanGo b 0 (USize.ofNat b.size) (toNat_ofNat_lt (by omega)) (b.size / 128 + 8) (b.size + 1)
+  else false) || b.validateUTF8
+
+theorem validate_eq (b : ByteArray) : validate b = b.validateUTF8 := by
+  unfold validate
+  split
+  · rename_i h
+    have big := USize.le_size
+    rw [Bool.eq_iff_iff, Bool.or_eq_true]
+    refine ⟨fun k => k.elim (fun k => ByteArray.validateUTF8_eq_true_iff.mpr ?_) id, .inr⟩
+    have := scanGo_ok b _ _ _ _ 0 (Nat.zero_le _) k
+    simpa using this
+  · rfl
+
 /-- UTF-8 válido? Quase sempre o texto é ASCII, e isso se decide 8 bytes por vez. -/
 def valid (b : ByteArray) : Bool :=
   if h : b.size < 4294967296 then
     have big := USize.le_size
-    asciiGo b 0 (USize.ofNat b.size) (by rw [toNat_ofNat_lt (by omega)]; exact Nat.le_refl _) (b.size / 8 + 9) || b.validateUTF8
+    asciiGo b 0 (USize.ofNat b.size) (by rw [toNat_ofNat_lt (by omega)]; exact Nat.le_refl _) (b.size / 8 + 9) || validate b
   else b.validateUTF8
 
 theorem valid_iff (b : ByteArray) (h : valid b = true) : b.IsValidUTF8 := by
@@ -280,7 +588,7 @@ theorem valid_iff (b : ByteArray) (h : valid b = true) : b.IsValidUTF8 := by
         exact this j (by simp) (by rw [e]; simpa using hj))
       have e2 : b.data.toList.toByteArray = b := by apply ByteArray.ext; simp
       rwa [e2] at hl
-    · exact ByteArray.validateUTF8_eq_true_iff.mp h
+    · rw [validate_eq] at h; exact ByteArray.validateUTF8_eq_true_iff.mp h
   · exact ByteArray.validateUTF8_eq_true_iff.mp h
 
 /-- A posição `p` está entre dois caracteres (ou no fim)? -/
