@@ -290,20 +290,15 @@ def partsOfCol (c : Column k n) (h : n * 8 < USize.size) (T : Nat) :
       show (c.get i == c.get j && true) = _
       rw [Bool.and_true])⟩
 
-/-- Quase todas as linhas de uma amostra têm chaves diferentes? Então há grupos demais para uma tabela de presença, e numerar as
-chaves custaria mais do que o hash dos pares. Só escolhe o caminho: o resultado é o mesmo. -/
-def muitasChaves (c : Column k n) (h : n * 8 < USize.size) : Bool :=
+/-- Há grupos demais para uma tabela de presença com `nv` valores? Então numerar as chaves custaria mais do que o hash dos pares.
+O número de grupos sai das repetições numa amostra: `m` linhas de `g` grupos repetem cerca de `m² / 2g` vezes. Só escolhe o caminho:
+o resultado é o mesmo. -/
+def muitasChaves (c : Column k n) (h : n * 8 < USize.size) (nv : Nat) : Bool :=
   let m := min n 4096
   have hm : m ≤ n := Nat.min_le_left ..
-  let passo := n / m
   have hs : m * 8 < USize.size := by omega
-  match partsOfCol (c.gather (fun i : Fin m => ⟨i.val * passo, by
-      have h1 : (i.val + 1) * passo ≤ m * (n / m) := Nat.mul_le_mul_right _ i.isLt
-      have h2 := Nat.mul_div_le n m
-      rw [Nat.succ_mul] at h1
-      have : 0 < passo := Nat.div_pos hm (by have := i.isLt; omega)
-      omega⟩) hs) hs 1 with
-  | some p => decide (9 * m < 10 * p.1.ng)
+  match partsOfCol (c.gather (Chain.sampleRow hm) hs) hs 1 with
+  | some p => decide (8 * n < m * m / (2 * (m - p.1.ng) + 1) * max nv 16)
   | none => false
 
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
@@ -349,7 +344,7 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
   | _, _, .nUnique =>
     let presenca : Option (GroupReader c _ v) := match Parts.ofCol? v h T with
       | none => none
-      | some q => match if muitasChaves c h then none else X.parts.get with
+      | some q => match if muitasChaves c h q.1.ng then none else X.parts.get with
         | none => none
         | some ⟨p, hp⟩ => match p.nUniq v q h T with
           | none => none

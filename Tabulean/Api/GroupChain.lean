@@ -1,4 +1,4 @@
-import Tabulean.Proof.Chain
+import Tabulean.Proof.ChainBlocks
 import Tabulean.Compute.ChainOne
 import Tabulean.Api.AggFast
 import Tabulean.Compute.TextHash
@@ -326,30 +326,37 @@ theorem Cols.eqRow_eq {κ : Schema} {n : Nat} (cs : Cols κ n) (i j : Fin n) : c
     rw [c.eqRow_eq, ih]
 
 /-- Acrescenta uma coluna ao hash das linhas. -/
-def Column.mixCodes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (a : Buf UInt64 n) : Buf UInt64 n :=
+def Column.mixCodes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (a : Buf UInt64 n) : Buf UInt64 n :=
   let b := c.codes h
-  Buf.ofFn n (fun i => Hash.mix (a.get i) ^^^ (if c.validAt i then b.get i else 0x9E3779B97F4A7C15)) h
+  match c.valid with
+  | none => Buf.ofFnT n (fun i => Hash.mix (a.get i) ^^^ b.get i) h T
+  | some v => Buf.ofFnT n (fun i => Hash.mix (a.get i) ^^^ (if v.get i then b.get i else 0x9E3779B97F4A7C15)) h T
 
-def Cols.mixCodes : {κ : Schema} → {n : Nat} → Cols κ n → n * 8 < USize.size → Buf UInt64 n → Buf UInt64 n
-  | [], _, .nil, _, a => a
-  | _ :: _, _, .cons _ c rest, h, a => rest.mixCodes h (c.mixCodes h a)
+def Cols.mixCodes : {κ : Schema} → {n : Nat} → Cols κ n → n * 8 < USize.size → Nat → Buf UInt64 n → Buf UInt64 n
+  | [], _, .nil, _, _, a => a
+  | _ :: _, _, .cons _ c rest, h, T, a => rest.mixCodes h T (c.mixCodes h T a)
 
-theorem Column.get_mixCodes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (a : Buf UInt64 n) (i : Fin n) :
-    (c.mixCodes h a).get i =
+theorem Column.get_mixCodes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (a : Buf UInt64 n) (i : Fin n) :
+    (c.mixCodes h T a).get i =
       Hash.mix (a.get i) ^^^ (match c.get i with | some x => t.code x | none => 0x9E3779B97F4A7C15) := by
-  refine (Buf.get_ofFn n _ h i).trans ?_
-  rw [Column.get_codes, Column.get_eq_validAt]
-  cases c.validAt i <;> rfl
+  unfold Column.mixCodes
+  simp only
+  cases hv : c.valid with
+  | none => simp only; rw [Buf.get_ofFnT, Column.get_codes, Column.get_eq_validAt, show c.validAt i = true by simp [Column.validAt, hv]]; rfl
+  | some v =>
+    simp only
+    rw [Buf.get_ofFnT, Column.get_codes, Column.get_eq_validAt, show c.validAt i = v.get i by simp [Column.validAt, hv]]
+    cases v.get i <;> rfl
 
 /-- Linhas iguais têm o mesmo hash. -/
-theorem Cols.mixCodes_congr {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (a : Buf UInt64 n) (i j : Fin n)
-    (ha : a.get i = a.get j) (e : (cs.row i == cs.row j) = true) : (cs.mixCodes h a).get i = (cs.mixCodes h a).get j := by
+theorem Cols.mixCodes_congr {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) (a : Buf UInt64 n) (i j : Fin n)
+    (ha : a.get i = a.get j) (e : (cs.row i == cs.row j) = true) : (cs.mixCodes h T a).get i = (cs.mixCodes h T a).get j := by
   induction cs with
   | nil => exact ha
   | @cons n σ nm t c rest ih =>
     have e' : (c.get i == c.get j && (rest.row i == rest.row j)) = true := e
     obtain ⟨e1, e2⟩ := Bool.and_eq_true_iff.mp e'
-    refine ih h (c.mixCodes h a) i j ?_ e2
+    refine ih h (c.mixCodes h T a) i j ?_ e2
     rw [Column.get_mixCodes, Column.get_mixCodes, ha]
     congr 1
     revert e1
@@ -361,8 +368,8 @@ theorem Cols.mixCodes_congr {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 
 
 /-- Linhas que são a 1ª ocorrência de seu valor, em ordem, com até `T` tarefas. -/
 def firstRows {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) : Array (Fin n) :=
-  let a := cs.mixCodes h (Buf.ofFn n (fun _ => 0) h)
-  Chain.firsts (fun i => a.get i) (fun i j => a.get i == a.get j && cs.eqRow i j) (by omega) T
+  let a := cs.mixCodes h T (Buf.ofFn n (fun _ => 0) h)
+  Chain.firstsB (fun i => a.get i) (fun i j => a.get i == a.get j && cs.eqRow i j) (by omega) T
 
 theorem firstRows_eq {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) (T : Nat) :
     firstRows cs h T = DataFrame.selIdx n (Chain.isFirst fun i j => cs.row i == cs.row j) := by
@@ -371,15 +378,15 @@ theorem firstRows_eq {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize
   have hz : ∀ i j : Fin n, (Buf.ofFn (α := UInt64) n (fun _ => 0) h).get i = (Buf.ofFn (α := UInt64) n (fun _ => 0) h).get j :=
     fun i j => (Buf.get_ofFn n (fun _ => (0 : UInt64)) h i).trans (Buf.get_ofFn n (fun _ => (0 : UInt64)) h j).symm
   generalize Buf.ofFn (α := UInt64) n (fun _ => 0) h = a0 at hz
-  have hs : (fun i j => (cs.mixCodes h a0).get i == (cs.mixCodes h a0).get j && cs.eqRow i j) =
+  have hs : (fun i j => (cs.mixCodes h T a0).get i == (cs.mixCodes h T a0).get j && cs.eqRow i j) =
       fun i j => cs.row i == cs.row j := by
     funext i j
     rw [cs.eqRow_eq]
     cases e : (cs.row i == cs.row j) with
     | false => simp
-    | true => rw [cs.mixCodes_congr h a0 i j (hz i j) e]; simp
+    | true => rw [cs.mixCodes_congr h T a0 i j (hz i j) e]; simp
   rw [hs]
-  refine Chain.firsts_spec ⟨fun i => ?_, fun i j => ?_, fun i j k => ?_, fun i j e => cs.mixCodes_congr h a0 i j (hz i j) e⟩ h32 _ T
+  refine Chain.firstsB_spec ⟨fun i => ?_, fun i j => ?_, fun i j k => ?_, fun i j e => cs.mixCodes_congr h T a0 i j (hz i j) e⟩ h32 _ T
   · rw [cs.enc_spec]; simp
   · simp only [cs.enc_spec, beq_iff_eq]; exact Eq.symm
   · simp only [cs.enc_spec, beq_iff_eq]; exact Eq.trans
