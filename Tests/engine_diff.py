@@ -285,6 +285,27 @@ def main():
                         bad += 1
                         print(f"--- {name} [{a}, {b}, optimize={optimize}]: {type(ex).__name__}: {str(ex)[:900]}")
                         break
+        # `//` e `%` com todos os sinais, zero, nulo e os extremos de cada tipo: duas colunas, e uma constante de cada lado
+        for t, bits in ((pl.Int64, 64), (pl.Int32, 32)):
+            top = 2 ** (bits - 1)
+            vs = [-top, 1 - top, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, top - 2, top - 1, None]
+            df = pl.DataFrame({"x": [x for x in vs for _ in vs], "y": vs * len(vs)}, schema={"x": t, "y": t})
+            df.write_parquet(file("div"))
+            ins = [{"path": file("div"), "schema": [["x", f"int{bits}"], ["y", f"int{bits}"]]}]
+            for op, f in (("//", lambda x, y: x // y), ("%", lambda x, y: x % y)):
+                lit = [(["lit", f"int{bits}", str(v)], pl.lit(v, t)) for v in vs if v is not None]
+                pairs = [([op, c("x"), c("y")], f(p("x"), p("y")))]
+                pairs += [([op, c("x"), a], f(p("x"), b)) for a, b in lit] + [([op, a, c("y")], f(b, p("y"))) for a, b in lit]
+                for k, (a, b) in enumerate(pairs):
+                    n += 1
+                    r = e.ask(command="run", inputs=ins, steps=[scan(0), {"op": "select", "input": 0, "exprs": [["r", a]]}],
+                              outputs=[{"step": 1, "path": file("out")}])
+                    try:
+                        assert r["ok"], r.get("error")
+                        assert_frame_equal(pl.read_parquet(file("out")), df.select(r=b), check_exact=True)
+                    except Exception as ex:
+                        bad += 1
+                        print(f"--- {op} int{bits} {json.dumps(a)}: {type(ex).__name__}: {str(ex)[:900]}")
         ins = [{"path": file(x), "schema": schemas[x]} for x in ("a", "b")]
         for code, steps in ERRORS:
             n += 1

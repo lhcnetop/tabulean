@@ -147,26 +147,19 @@ def common (op : String) (a b : Term σ) : Res DType := do
 
 end Term
 
-/-! ## Operações que a API não tem -/
-
-/-- Divisão inteira e resto como no Python e no polars: a divisão arredonda para baixo, e o resto tem o sinal do
-divisor. Divisor zero dá nulo. (`Expr.floordiv` e `%`, em Lean, arredondam na direção do zero.) -/
-def floorDiv64 (x y : Int64) : Option Int64 :=
-  if y == 0 then none else let q := x / y; some (if x % y != 0 && ((x < 0) != (y < 0)) then q - 1 else q)
-def floorMod64 (x y : Int64) : Option Int64 :=
-  if y == 0 then none else let r := x % y; some (if r != 0 && ((r < 0) != (y < 0)) then r + y else r)
-def floorDiv32 (x y : Int32) : Option Int32 :=
-  if y == 0 then none else let q := x / y; some (if x % y != 0 && ((x < 0) != (y < 0)) then q - 1 else q)
-def floorMod32 (x y : Int32) : Option Int32 :=
-  if y == 0 then none else let r := x % y; some (if r != 0 && ((r < 0) != (y < 0)) then r + y else r)
+/-! ## Operações entre termos -/
 
 section
 variable {σ : Schema}
 
+/-- `//` e `%` do Python e do polars, que arredondam para baixo: `Expr.floorDiv` e `Expr.floorMod`. -/
 def intDiv (op : String) : (t : DType) → Expr σ t → Expr σ t → Res (Term σ)
-  | .int64, a, b => .ok (.typed (.zip (t := .int64) (u := .int64) (v := .int64) op (if op == "//" then floorDiv64 else floorMod64) a b))
-  | .int32, a, b => .ok (.typed (.zip (t := .int32) (u := .int32) (v := .int32) op (if op == "//" then floorDiv32 else floorMod32) a b))
+  | .int64, a, b => .ok (.typed (floor a b))
+  | .int32, a, b => .ok (.typed (floor a b))
   | t, _, _ => fail "unsupported" s!"'{op}' is only available for integers, got {typeName t}"
+where
+  floor {t : DType} [IntT t] (a b : Expr σ t) : Expr σ t :=
+    if op == "//" then .zipK op IntT.floorDiv IntT.floorDivK a b else .zipK op IntT.floorMod IntT.floorModK a b
 
 def arith (op : String) (a b : Term σ) : Res (Term σ) := do
   let t ← a.common op b
