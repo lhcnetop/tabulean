@@ -1,5 +1,6 @@
 import Tabulean.Api.AggGroup
 import Tabulean.Api.AggWhole
+import Tabulean.Api.PickPar
 
 /-! # `group_by`, `agg`, `unique`, `value_counts`, `describe`, `null_count`
 
@@ -142,7 +143,7 @@ def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.d
         let ix : Fin b.g.ng → Fin g.df.nrows := fun j =>
           ⟨(b.g.raw j 1).toNat, by rw [hfst j (hb ▸ j.isLt)]; exact (grp c)[j.val].1.isLt⟩
         some ⟨{ nrows := b.g.ng, small := hm
-                cols := A.cols (g.keyCols.pick ix hm) (r.1 b b.g.ng hm) }, by
+                cols := A.cols (g.keyCols.pickT ix hm (Nat.lt_trans hn.2 (by decide)) T) (r.1 b b.g.ng hm) }, by
           rw [aggRows_eq]
           have hk : grpK g.keyCols = grp c := by
             have : g.keyCols.rel = ⟨fun i j => c.get i == c.get j⟩ := by
@@ -155,7 +156,7 @@ def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.d
           · intro j h1 h2
             have hj : j < (grp c).length := by simpa using h2
             have hj' : j < b.g.ng := by omega
-            simp only [List.getElem_ofFn, A.row_cols, Cols.row_pick, List.getElem_map]
+            simp only [List.getElem_ofFn, A.row_cols, Cols.row_pickT, List.getElem_map]
             rw [r.2 b b.g.ng hm ⟨j, hj'⟩ hj, show ix ⟨j, hj'⟩ = (grp c)[j].1 from Fin.ext (hfst j hj)]
             rfl⟩
   else none

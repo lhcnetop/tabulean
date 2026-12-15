@@ -168,7 +168,7 @@ def joinT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (other : DataFr
   if h32 : other.nrows < 2 ^ 32 then
     let right := S.cols (D.cols other.cols)
     -- direita bem menor: em geral cada linha da esquerda tem no máximo um par (`Api/JoinOne.lean`)
-    match if other.nrows * 4 ≤ df.nrows ∧ other.nrows < 2 ^ 32 - 1 then J.one? df.cols other.cols df.small other.small (how == .inner) T else none with
+    match if other.nrows * 4 ≤ df.nrows ∧ other.nrows < 2 ^ 32 - 1 then J.one? df.cols other.cols df.small other.small T else none with
     | some b => df.joinOne right b (how == .left) T
     | none =>
     match how with
@@ -217,7 +217,7 @@ theorem toRows_joinOnT {τ₁ τ' ρ : Schema} {K : Type} (df : DataFrame σ) (o
       · rename_i hn
         rw [toRows_joinOne, hlist]
         congr 1; funext i
-        rw [J.one?_spec _ _ _ _ _ _ hn.2 hb i]
+        rw [J.one?_spec _ _ _ _ _ hn.2 hb i]
         unfold Chain.rowsOf
         cases how <;> by_cases hv : (b.get i - 1).toNat < other.nrows <;> simp [hv, hrow] <;> rfl
       · cases hb

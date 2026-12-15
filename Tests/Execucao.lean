@@ -320,7 +320,7 @@ def testaJoinUm (p : IO.Ref Placar) (t : DType) (nl nr ini : Nat) (nulosL nulosR
     let J : JoinOn (Esq t) _ "k" := inferInstanceAs (JoinOn (Esq t) [("i", .int32), ("k", t), ("w", .bool), ("f", .float64), ("g", .float32), ("d", .timestamp), ("v", .int64), ("s", .utf8), ("z", .utf8)] "k")
     if t != .bool && ini ≥ 8 then
       for T in [1, 5] do
-        let um := (J.one? l.cols r.cols h.1 h.2 false T).isSome
+        let um := (J.one? l.cols r.cols h.1 h.2 T).isSome
         confere p s!"busca um T={T} {nome}" (um == (tarde.isNone || nl ≤ tarde.getD 0))
 
 /-! ## unique e value_counts -/
@@ -1049,6 +1049,76 @@ def testaChaves (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO 
     um "k,b" (d.groupBy ["k", "b"])
     um "s,k" (d.groupBy ["s", "k"])
     um "f,s,k,b" (d.groupBy ["f", "s", "k", "b"])
+
+/-- As chaves de `GroupFind`, com o número de cada linha: iguais só em chaves iguais, de `0` a `ng - 1` na ordem em que aparecem, e `first`
+com a primeira linha de cada uma. -/
+def testaGroupFind (p : IO.Ref Placar) (n m : Nat) : IO Unit := do
+  let key : Fin n → UInt64 := fun i => UInt64.ofNat (mistura i.val m 5) * 0x9E3779B97F4A7C15
+  for T in [0, 1, 2, 3, 16, 300] do
+    let F := GroupFind.build key T
+    let mut vistos : Std.HashMap UInt64 UInt32 := {}
+    let mut ok := true
+    for h : i in [0:n] do
+      let k := key ⟨i, h.upper⟩
+      let g := F.find k
+      match vistos[k]? with
+      | some g' => ok := ok && g == g'
+      | none =>
+        ok := ok && g.toNat == vistos.size && Raw.rd32 F.first g.toUSize == i.toUInt32
+        vistos := vistos.insert k g
+    confere p s!"números n={n} m={m} T={T}" (ok && F.ng == vistos.size)
+
+/-- As agregações de `testaMuitosGrupos`. -/
+abbrev Varias : Schema := [("l", .int64), ("c", .int64), ("sx", .float64), ("mx", .float64), ("ma", .int32), ("mi", .float64), ("dp", .float64), ("md", .float64), ("pt", .utf8), ("pi", .int32), ("ul", .utf8), ("u", .int64)]
+
+/-- `agg` por várias chaves com quase um grupo por linha: as chaves e as agregações saem em blocos, por cópia. -/
+def testaMuitosGrupos (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let texto : Column .utf8 n := coluna .utf8 n m 11 nulos h
+    let sb : StrBuf n := texto.data
+    -- a mesma coluna nas outras formas: em caixas, e com um byte inválido no fim
+    let caixas : Column .utf8 n := ⟨(⟨sb.offsets, sb.data, some (Array.ofFn fun i => sb.load i)⟩ : StrBuf n), texto.valid⟩
+    let ruim : Column .utf8 n := ⟨(⟨sb.offsets, sb.data.set! (sb.data.size - 1) 0xC3, none⟩ : StrBuf n), none⟩
+    for (forma, c) in [("bytes", texto), ("caixas", caixas), ("UTF-8 inválido", ruim)] do
+      let d : DataFrame [("s", .utf8), ("k", .int32), ("f", .float64), ("x", .float64), ("i", .int32), ("t", .utf8)] :=
+        ⟨n, .cons "s" c (.cons "k" (coluna .int32 n m 3 nulos h) (.cons "f" (coluna .float64 n 9 5 true h) (.cons "x" (coluna .float64 n 50 4 nulos h)
+          (.cons "i" (coluna .int32 n 40 8 nulos h) (.cons "t" (coluna .utf8 n 9 2 true h) .nil))))), h⟩
+      let i : Expr _ .int32 := col "i"
+      let x : Expr _ .float64 := col "x"
+      let t : Expr _ .utf8 := col "t"
+      let as : Aggs _ Varias := aggs![l := len, c := i.count, sx := x.sum, mx := x.mean, ma := i.max, mi := i.mean, dp := x.std, md := x.median, pt := t.first, pi := i.first,
+        ul := t.last, u := i.nUnique]
+      let um {κ ρ : Schema} (q : String) (g : GroupBy _ κ) [SAppend κ Varias ρ] : IO Unit := do
+        let ref := (g.aggHash as).1.toRows
+        for T in [1, 3, 16] do
+          confere p s!"muitos grupos por {q}, texto em {forma}, n={n} m={m} nulos={nulos} T={T}" (tudoIgual (g.agg as T).toRows ref)
+      um "s,k" (d.groupBy ["s", "k"])
+      if forma == "bytes" then um "k,i,f" (d.groupBy ["k", "i", "f"])
+
+/-- Média de inteiros com as somas em `Int64`: vale até o limite em que a soma em `Float` é exata, e recusa acima dele. -/
+def testaMediaInteira (p : IO.Ref Placar) (n m : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let B : Int := ((2 ^ 53 - 1) / n : Nat)
+    let g : Column .int32 n := Column.ofFn n (fun i => some (Int32.ofNat (i.val % m))) h
+    for (nome, alto, cabe) in [("pequenos", (50 : Int), true), ("no limite", B, true), ("um acima", B + 1, false), ("Int64", 2 ^ 63 - 1, false)] do
+      for nulos in [false, true] do
+        let v : Column .int64 n := Column.ofFn n (fun i => if nulos && i.val % 3 == 1 then none else
+          some (Int64.ofInt (if i.val % 5 == 0 then alto else if i.val % 5 == 1 then -alto else alto / 3 + i.val % 7))) h
+        let v32 : Column .int32 n := Column.ofFn n (fun i => (v.get i).map (·.toInt32)) h
+        let d : DataFrame [("g", .int32), ("v", .int64), ("w", .int32)] := ⟨n, .cons "g" g (.cons "v" v (.cons "w" v32 .nil)), h⟩
+        let a : Expr _ .int64 := col "v"
+        let b : Expr _ .int32 := col "w"
+        let as : Aggs _ [("a", .float64), ("b", .float64)] := aggs![a := a.mean, b := b.mean]
+        let ref := ((d.groupBy ["g"]).aggHash as).1.toRows
+        for T in [1, 3, 16] do
+          confere p s!"média de inteiros {nome} n={n} m={m} nulos={nulos} T={T}" (tudoIgual ((d.groupBy ["g"]).agg as T).toRows ref)
+          match Parts.ofCol? g h T with
+          | none => pure ()
+          | some ⟨q, _⟩ =>
+            let r := match v.valid with
+              | none => q.meanInt (fun _ => true) (fun i => (Buf.get v.data i : UInt64).toInt64) h T
+              | some ok => q.meanInt ok.get (fun i => (Buf.get v.data i : UInt64).toInt64) h T
+            confere p s!"média de inteiros {nome} n={n} m={m} nulos={nulos} T={T}: em Int64" (r.isSome == (cabe && min T q.ng * q.ng ≤ n))
 
 /-- Textos curtos como inteiros: todos os pares contra a igualdade dos textos, e o que tem de ser recusado. -/
 def testaCurtos (p : IO.Ref Placar) : IO Unit := do
@@ -1967,6 +2037,11 @@ def testes : IO UInt32 := do
   testaCurtos p
   testaCurtos32 p
   testaSequencias p
+  for (n, m) in [(1, 1), (100, 3), (70000, 100), (70000, 30000)] do testaMediaInteira p n m
+  for (n, m) in [(0, 1), (1, 1), (700, 1), (5000, 4999), (70000, 12), (150000, 140000)] do testaGroupFind p n m
+  for (n, m) in [(600, 500), (9000, 9000), (150000, 140000)] do
+    testaMuitosGrupos p n m true
+    testaMuitosGrupos p n m false
   testaChave32 p
   testaInteiroFloat p
   testaDatas p

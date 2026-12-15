@@ -9,6 +9,7 @@ import Tabulean.Compute.SelBuf
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
+import Tabulean.Compute.GroupFind
 import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
@@ -26,6 +27,7 @@ import Tabulean.Parquet
 import Tabulean.Api
 import Tabulean.Api.GroupSpec
 import Tabulean.Proof.FloatBits
+import Tabulean.Proof.FloatInt
 import Tabulean.Proof.RawWords
 import Tabulean.Proof.GroupMerge
 import Tabulean.Proof.FloatOrder
