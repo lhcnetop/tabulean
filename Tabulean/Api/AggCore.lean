@@ -223,11 +223,28 @@ theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true :
   | extB mx | ext32 mx | ext64 mx | extT mx | extD mx | extF mx => cases mx <;> rfl
   | _ => rfl
 
+/-- `Column.ofFn` com o corpo embutido em quem chama. Com tarefas, é preciso: uma função guardada que lê um objeto compartilhado mexe no
+contador de referências dele a cada linha. -/
+@[inline] def Column.ofFnI {t : DType} (n : Nat) (f : Fin n → Option t.Val) (h : n * 8 < USize.size) : Column t n :=
+  { data := t.build n (fun i => (f i).getD default) h, valid := some (Bitmap.ofFn n (fun i => (f i).isSome) h) }
+
+/-- Os resultados dos grupos `o`, `o + 1`, …, pelas palavras deles em `acc`: número de linhas e, se `full`, as duas do acumulador (senão,
+zeros). -/
+@[inline] def Kern.pieceOf {u : DType} (out : UInt64 → UInt64 → UInt64 → Option u.Val) (acc : ByteArray) (full : Bool) (o len : Nat)
+    (h : len * 8 < USize.size) : Column u len :=
+  if full then Column.ofFnI len (fun j => out (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 2))) (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 3)))
+    (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 4)))) h
+  else Column.ofFnI len (fun j => out (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 2))) 0 0) h
+
 structure Kern {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) where
   kind : KernIn t
   /-- Linhas e par acumulado ↦ resultado. -/
   out : UInt64 → UInt64 → UInt64 → Option u.Val
   ok : ∀ vs, vs.length < 2 ^ 31 → ∀ s c, kind.Sees vs s c → f vs = out (UInt64.ofNat vs.length) s c
+  /-- Os resultados de um bloco de grupos. É um campo para o compilador embutir `out` no laço: chamar a função guardada em `out` a cada
+  grupo faria as tarefas disputarem o contador de referências dela. -/
+  piece : ByteArray → Bool → (o len : Nat) → len * 8 < USize.size → Column u len := fun acc full o len h => Kern.pieceOf out acc full o len h
+  piece_eq : piece = Kern.pieceOf out := by rfl
 
 theorem length_nonNull {t : DType} (vs : List (Option t.Val × Nat)) :
     (nonNull (vs.map (·.1))).length = (vs.filter fun r => r.1.isSome).length := by

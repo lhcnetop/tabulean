@@ -2,6 +2,7 @@ import Tabulean.Api.PartQuantile
 import Tabulean.Api.PartUnique
 import Tabulean.Api.PartClass
 import Tabulean.Api.GroupBest
+import Tabulean.Api.PickPar
 
 /-! # `first`, `last`, `n_unique`, `mean` de inteiros e `std` por grupo, com prova
 
@@ -55,11 +56,6 @@ theorem grp_rows (c : Column k n) (j : Nat) (h : j < (grp c).length) :
   have e2 : (List.finRange n).filter (key · == x) = (grp c)[j].2 := congrArg Prod.snd e
   rw [← e2, e1]
   congr 1; funext i; exact (hk _ _).symm
-
-/-- Primeira linha do grupo `j`, lida de uma tabela qualquer. -/
-@[inline] def firstOf (g : GroupAgg n) (j : Nat) : Option (Fin n) :=
-  let r := (g.raw j 1).toNat
-  if h : r < n then some ⟨r, h⟩ else none
 
 theorem toNat_row (hn : n < 2 ^ 31) (i : Fin n) : (UInt64.ofNat i.val).toNat = i.val :=
   UInt64.toNat_ofNat_of_lt' (by have := i.isLt; show _ < 2 ^ 64; omega)
@@ -226,11 +222,11 @@ def momentsCol (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < US
   let cnt := p.contaVals cl d h T
   let sum := p.foldCols cl d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T
   if sd then
-    let ms : Buf UInt64 p.ng := Buf.ofFn p.ng (fun g => (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat).toBits) p.small
+    let ms : Buf UInt64 p.ng := Buf.ofFnT p.ng (fun g => (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat).toBits) p.small T
     let sq := p.foldCols cl d (fun a w i => let e := Float.ofBits w - Float.ofBits (ms.get ⟨p.g i, p.lt i⟩); (Float.ofBits a + e * e).toBits) h T
-    Column.ofFn p.ng (fun g => if (cnt.get g).toNat < 2 then none else
-      some (Float.sqrt (Float.ofBits (sq.get g) / ((cnt.get g).toNat - 1).toFloat))) p.small
-  else Column.ofFn p.ng (fun g => if (cnt.get g).toNat = 0 then none else some (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat)) p.small
+    Column.ofFnF64 p.ng (fun g => if (cnt.get g).toNat < 2 then none else
+      some (Float.sqrt (Float.ofBits (sq.get g) / ((cnt.get g).toNat - 1).toFloat))) p.small T
+  else Column.ofFnF64 p.ng (fun g => if (cnt.get g).toNat = 0 then none else some (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat)) p.small T
 
 theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
     (momentsCol p sd d h T).get x = (cond sd stdL meanL) ((p.rowsOf x.val).filterMap d.get) := by
@@ -239,16 +235,15 @@ theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n *
       ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 := fun cl T => by
     rw [p.get_foldCols]
     exact p.foldVals_eq d _ h T Float.ofBits (· + ·) x (fun _ _ _ _ => Float.ofBits_toBits _)
-  have hid : DType.canon .float64 = id := funext (DType.canon_id .float64)
   unfold momentsCol
   cases sd with
   | false =>
     simp only [Bool.false_eq_true, ite_false]
-    rw [Column.get_ofFn, hid, Option.map_id]
+    rw [Column.get_ofFnF64]
     simp only [hc, hs, Bool.cond_false]; rfl
   | true =>
     simp only [ite_true]
-    rw [Column.get_ofFn, hid, Option.map_id]
+    rw [Column.get_ofFnF64]
     simp only [hc, Bool.cond_true]
     unfold stdL
     split
@@ -260,7 +255,7 @@ theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n *
         (fun a y => a + (y - ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 / ((p.rowsOf x.val).filterMap d.get).length.toFloat) *
           (y - ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 / ((p.rowsOf x.val).filterMap d.get).length.toFloat)) x (fun a w i hi => ?_)
       have ei : (⟨p.g i, p.lt i⟩ : Fin p.ng) = x := Fin.ext hi
-      rw [Float.ofBits_toBits, ei, Buf.get_ofFn, Float.ofBits_toBits, hc, hs]
+      rw [Float.ofBits_toBits, ei, Buf.get_ofFnT, Float.ofBits_toBits, hc, hs]
 
 /-! ## Um cálculo por grupo -/
 
@@ -302,9 +297,19 @@ def muitasChaves (c : Column k n) (h : n * 8 < USize.size) (nv : Nat) : Bool :=
   | none => false
 
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
-abbrev GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) (v : Column t n) : Type :=
-  { r : GroupAgg n → Nat → Option u.Val //
-    ∀ b, (∃ op w, GroupOf c op w b) → ∀ j (h : j < (grp c).length), r b j = f (grpVals c v j h) }
+structure GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) (v : Column t n) where
+  r : GroupAgg n → Nat → Option u.Val
+  ok : ∀ b, (∃ op w, GroupOf c op w b) → ∀ j (h : j < (grp c).length), r b j = f (grpVals c v j h)
+  pick : Option (FirstPick u n) := none
+  pok : ∀ b j s, pick = some s → r b j = s.at (firstOf b j) := by intro _ _ _ h; cases h
+
+theorem FirstPick.at_parts {u : DType} (p : Parts n) (x : Column u p.ng) (o : Option (Fin n)) :
+    (match o with | some i => x.get ⟨p.g i, p.lt i⟩ | none => none) = (⟨p.ng, x, some p.gid⟩ : FirstPick u n).at o := by
+  cases o with
+  | none => rfl
+  | some i =>
+    show _ = if h : (p.gid.get i).toNat < p.ng then x.get ⟨_, h⟩ else none
+    rw [dite_eq_left (p.lt i)]; rfl
 
 theorem filterMap_toF {t : DType} {tf : t.Val → Float} (conv : ToF t tf) (h : n * 8 < USize.size) (v : Column t n) (l : List (Fin n)) :
     l.filterMap (conv.run h v).get = (nonNull ((l.map fun i => (v.get i, i.val)).map (·.1))).map tf := by
@@ -328,7 +333,15 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
   | _, _, .first => some ⟨fun b j => match firstOf b j with | some i => v.get i | none => none, fun b ⟨_, _, G⟩ j hj => by
       obtain ⟨ys, e⟩ := grp_head c _ (List.getElem_mem hj)
       simp only [firstOf_eq G hn.2 j hj, grpVals]
-      rw [e]; rfl⟩
+      rw [e]; rfl, some ⟨n, v, none⟩, fun b j _ e => by
+        cases e
+        show (match firstOf b j with | some i => v.get i | none => none) = _
+        cases firstOf b j with
+        | none => rfl
+        | some i =>
+          have e : (UInt32.ofNat i.val).toNat = i.val := UInt32.toNat_ofNat_of_lt' (by have := i.isLt; have := hn.2; show _ < 2 ^ 32; omega)
+          show _ = if h : (UInt32.ofNat i.val).toNat < n then v.get ⟨_, h⟩ else none
+          simp only [e, i.isLt, dite_true]⟩
   | _, _, .last => match X.last.get with
     | none => none
     | some ⟨g, hg⟩ => some ⟨fun _ j => let r := (g.raw j 3).toNat; if h : r < n then v.get ⟨r, h⟩ else none, fun _ _ j hj => by
@@ -340,7 +353,7 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
           rw [hl] at e
           have e : (g.raw j 3).toNat = i.val := by simpa using e
           simp only [e]
-          rw [dite_eq_left i.isLt]; rfl⟩
+          rw [dite_eq_left i.isLt]; rfl, none, fun _ _ _ e => by cases e⟩
   | _, _, .nUnique =>
     let presenca : Option (GroupReader c _ v) := match Parts.ofCol? v h T with
       | none => none
@@ -352,12 +365,12 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
               simp only [firstOf_eq G hn.2 j hj, hr]
               rw [rowsOf_grp c p hp j hj]
               unfold grpVals
-              rw [List.map_map]; rfl⟩
+              rw [List.map_map]; rfl, none, fun _ _ _ e => by cases e⟩
     match presenca with
     | some r => some r
     | none => match uniqueTab c hn h v T with
       | none => none
-      | some ⟨g, hg⟩ => some ⟨fun _ j => some (g.raw j 4).toInt64, fun _ _ j hj => congrArg some (hg j hj)⟩
+      | some ⟨g, hg⟩ => some ⟨fun _ j => some (g.raw j 4).toInt64, fun _ _ j hj => congrArg some (hg j hj), none, fun _ _ _ e => by cases e⟩
   | _, _, .moments sd conv hf => match X.parts.get with
     | none => none
     | some ⟨p, hp⟩ =>
@@ -367,7 +380,7 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
         rw [momentsCol_eq p sd _ h hn.2, hf]
         refine congrArg (cond sd stdL meanL) ?_
         show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
-        rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _⟩
+        rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _, some ⟨p.ng, m, some p.gid⟩, fun b j _ e => by cases e; exact FirstPick.at_parts p _ _⟩
   | _, _, .quant q m conv hf => match X.parts.get with
     | none => none
     | some ⟨p, hp⟩ => match p.quantCol q m (conv.run h v) h hn.2 T with
@@ -378,7 +391,7 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
           rw [hr, hf]
           refine congrArg (Quant.quantL q m) ?_
           show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
-          rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _⟩
+          rw [rowsOf_grp c p hp j hj]; exact filterMap_toF conv h v _, some ⟨p.ng, r, some p.gid⟩, fun b j _ e => by cases e; exact FirstPick.at_parts p _ _⟩
   | _, _, .best mx hf => match X.parts.get with
     | none => none
     | some ⟨p, hp⟩ =>
@@ -388,13 +401,80 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
         rw [p.bestRows_eq v hn.2, hf]
         refine congrArg (GAgg.best (betterOf t mx) none) ?_
         show (p.rowsOf (p.g (grp c)[j].1)).filterMap _ = _
-        rw [rowsOf_grp c p hp j hj, grpVals, List.filterMap_map]; rfl⟩
+        rw [rowsOf_grp c p hp j hj, grpVals, List.filterMap_map]; rfl, none, fun _ _ _ e => by cases e⟩
 end
 
 /-! ## Todas as agregações de um `agg` -/
 
 section
 variable {σ : Schema} {k : DType} (df : DataFrame σ) (c : Column k df.nrows)
+
+/-- As posições de `FirstPick`, uma por grupo. -/
+def FirstPick.ids' {u : DType} {n : Nat} (s : FirstPick u n) (b : GroupAgg n) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : Buf UInt32 m :=
+  have h4 : m * Word.width UInt32 < USize.size := by show m * 4 < _; omega
+  match s.ids with
+  | none => Buf.ofFnT m (fun j => match firstOf b j with | some i => UInt32.ofNat i.val | none => 0xFFFFFFFF) h4 T
+  | some g => Buf.ofFnT m (fun j => match firstOf b j with | some i => g.get i | none => 0xFFFFFFFF) h4 T
+
+theorem FirstPick.get_ids' {u : DType} {n : Nat} (s : FirstPick u n) (b : GroupAgg n) (m : Nat) (h : m * 8 < USize.size) (T : Nat) (j : Fin m) :
+    (s.ids' b m h T).get j = match firstOf b j with | some i => s.idx i | none => 0xFFFFFFFF := by
+  unfold ids' idx
+  simp only
+  split <;> rename_i e <;> rw [Buf.get_ofFnT] <;> cases firstOf b j <;> simp only [e]
+
+/-- A coluna de `FirstPick`, por cópia; `none` se um grupo não tem posição, o que não acontece. -/
+def FirstPick.col {u : DType} {n : Nat} (s : FirstPick u n) (b : GroupAgg n) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : Option (Column u m) :=
+  let ix := s.ids' b m h T
+  if hk : s.k ≤ 0xFFFFFFFF ∧ allRows (fun j => decide ((ix.get j).toNat < s.k)) T = true then
+    some (s.x.pickB ix (fun j => of_decide_eq_true (allRows_spec _ _ hk.2 j)) h T)
+  else none
+
+theorem FirstPick.get_col {u : DType} {n : Nat} (s : FirstPick u n) (b : GroupAgg n) (m : Nat) (h : m * 8 < USize.size) (T : Nat)
+    {c : Column u m} (e : s.col b m h T = some c) (j : Fin m) : c.get j = s.at (firstOf b j) := by
+  unfold col at e
+  simp only at e
+  split at e
+  · rename_i hk
+    cases e
+    have hj := of_decide_eq_true (allRows_spec _ _ hk.2 j)
+    rw [Column.get_pickB]
+    have g := s.get_ids' b m h T j
+    cases hf : firstOf b j with
+    | none =>
+      rw [hf] at g
+      have g : (s.ids' b m h T).get j = 0xFFFFFFFF := g
+      rw [g] at hj
+      have : (0xFFFFFFFF : UInt32).toNat = 0xFFFFFFFF := rfl
+      omega
+    | some i =>
+      rw [hf] at g
+      have g : (s.ids' b m h T).get j = s.idx i := g
+      rw [g] at hj
+      unfold FirstPick.at
+      simp only [hj, dite_true]
+      congr 1
+      exact Fin.ext (congrArg UInt32.toNat g)
+  · cases e
+
+/-- A coluna dos `m` primeiros grupos. -/
+def Reader.col {u : DType} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev) (b : Tab df c) (m : Nat) (h : m * 8 < USize.size) (T : Nat) :
+    Column u m :=
+  match r.words with
+  | some w => wordsCol w b.g m h T
+  | none => match r.pick.bind fun s => s.col b.g m h T with
+    | some c => c
+    | none => Column.ofFn m (fun j => r.r b j) h
+
+theorem Reader.get_col {u : DType} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev) (b : Tab df c) (m : Nat) (h : m * 8 < USize.size)
+    (T : Nat) (j : Fin m) : (r.col df c b m h T).get j = r.r b j.val := by
+  unfold col
+  split
+  · rename_i w hw; rw [get_wordsCol, r.wok b j.val w hw]
+  split
+  · rename_i x hx
+    obtain ⟨s, hs, hx⟩ := Option.bind_eq_some_iff.mp hx
+    rw [s.get_col b.g m h T hx, r.pok b j.val s hs]
+  · rw [Column.get_ofFn, show u.canon = id from funext u.canon_id, Option.map_id]; rfl
 
 /-- Colunas de saída de `m` grupos: dadas as tabelas, a linha `j` são os agregados do grupo `j`. -/
 def ColsReader {α : Schema} (as : Aggs σ α) : Type :=
@@ -411,7 +491,7 @@ def AggExpr.perGroup (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) {u : 
         refine (r.2 b.g b.ok.1 j hj).trans ?_
         show _ = a.f _
         unfold grpVals grpRows
-        rw [List.map_map, evalCol_get]; rfl⟩
+        rw [List.map_map, evalCol_get]; rfl, none, (fun _ _ _ e => by cases e), r.pick, fun b j s e => r.pok b.g j s e⟩
 
 /-- Todas as agregações por tabelas e cálculos por grupo; `none` se alguma não tiver um. -/
 def Aggs.fast (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : {α : Schema} → (as : Aggs σ α) → List (Tab df c) →
@@ -424,10 +504,10 @@ def Aggs.fast (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : {α : Sche
       match rest.fast hn X T tabs with
       | none => none
       | some (tabs, rs) =>
-        some (tabs, ⟨fun b m hm => .cons nm (Column.ofFn m (fun j => r.1 b j) hm) (rs.1 b m hm),
+        some (tabs, ⟨fun b m hm => .cons nm (r.col df c b m hm T) (rs.1 b m hm),
           fun b m hm j h => by
-            show (((Column.ofFn m (fun j => r.1 b j) hm).get j), (rs.1 b m hm).row j) = _
-            rw [Column.get_ofFn, r.2 b j h, rs.2 b m hm j h, show u.canon = id from funext u.canon_id, Option.map_id]
+            show ((r.col df c b m hm T).get j, (rs.1 b m hm).row j) = _
+            rw [r.get_col, r.ok b j h, rs.2 b m hm j h]
             rfl⟩)
 end
 end Tabulean

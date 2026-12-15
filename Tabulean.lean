@@ -9,6 +9,7 @@ import Tabulean.Compute.SelBuf
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
+import Tabulean.Compute.GroupFind
 import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
@@ -18,6 +19,9 @@ import Tabulean.Compute.BitLoop
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.BufPar
 import Tabulean.Compute.TextCode
+import Tabulean.Compute.TwoCols
+import Tabulean.Compute.TextEqCols
+import Tabulean.Compute.Horizontal
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api

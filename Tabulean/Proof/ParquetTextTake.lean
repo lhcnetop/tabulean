@@ -115,8 +115,9 @@ theorem colsWF_takeOpt {n m : Nat} (ix : Array Nat) (hm : ix.size = m) (h : m * 
     simp only
     split <;> exact ⟨colWF_takeOpt hc.1 ix hm h _, colsWF_takeOpt ix hm h T hc.2⟩
 
-/-- As linhas de uma coluna de texto bem formada, copiadas num laço só (`StrBuf.takeF`). -/
-theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+/-- Linhas de uma coluna de texto, copiadas num laço só (`StrBuf.takeF`): basta o UTF-8 das escolhidas. -/
+theorem lookBase_wf_of {n m : Nat} {c : Column .utf8 n} (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+    (hc : c.data.boxed = none → ∀ j, c.validAt (idx j) = true → (c.data.data.extract (c.data.start (idx j)) (c.data.stop (idx j))).IsValidUTF8)
     (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) := by
   obtain ⟨d, v⟩ := c
   show TextWF (⟨StrBuf.takeF d (span d) idx h, v.map (·.gather idx h)⟩ : Column .utf8 m)
@@ -130,11 +131,16 @@ theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : Str
       rw [StrBuf.slicesF?_eq] at e
       refine slices_wf e _ fun j hj => ?_
       rw [hs]
-      refine (hc.arrow hb).2.2.2.2 (idx j) ?_
+      refine hc hb j ?_
       cases v with
       | none => rfl
       | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
     · exact textWF_build _ h _
+
+/-- As linhas de uma coluna de texto bem formada, copiadas num laço só. -/
+theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+    (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) :=
+  lookBase_wf_of span idx (fun hb j hj => (hc.arrow hb).2.2.2.2 (idx j) hj) h hs
 
 /-- Uma coluna feita em blocos bem formados é bem formada. -/
 theorem colWF_blocks {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len : Nat) → 8 * q + len ≤ n → Column t len} {T : Nat}
@@ -148,6 +154,21 @@ theorem colWF_blocks {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len 
     | some c =>
       refine colWF_cat? h (fun p hp => ?_) hc
       obtain ⟨b, rfl⟩ := List.mem_ofFn.mp hp
+      exact hf ..
+
+/-- O mesmo com os trechos de `Column.blocksAt`. -/
+theorem colWF_blocksAt {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len : Nat) → 8 * q + len ≤ n → Column t len} {next : Nat → Nat} {T : Nat}
+    {seq : Unit → Column t n} (hf : ∀ q len hq, ColWF t len (f q len hq)) (hs : ColWF t n (seq ())) : ColWF t n (Column.blocksAt f next T seq) := by
+  unfold Column.blocksAt
+  split
+  · exact hs
+  · simp only
+    rw [Column.catT?_eq, Column.lanes_spans]
+    cases hc : Column.cat? ((Column.spans n next 0).toArray.toList.map (Column.spanCol f)) n with
+    | none => exact hs
+    | some c =>
+      refine colWF_cat? h (fun p hp => ?_) hc
+      obtain ⟨b, _, rfl⟩ := List.mem_map.mp hp
       exact hf ..
 
 theorem colWF_takeFn {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) :
