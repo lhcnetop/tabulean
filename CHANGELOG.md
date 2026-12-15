@@ -59,6 +59,8 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `scripts/Tarefas.lean` lists every function that creates tasks, with the theorem that covers it, and fails when a new use is not in the list. `scripts/check.sh` runs it. ([#124](https://github.com/lhcnetop/tabulean/pull/124))
 - `docs/concorrencia.md` explains what is proved about tasks, what is trusted, and how the cost model compares with measurements (`conc-bench`). ([#125](https://github.com/lhcnetop/tabulean/pull/125))
 - `docs/gpu.md` studies whether a GPU would help, with measurements (`scripts/gpu/medir.py`, `gpu-perfil`) and a cost model proved in `Tests/GpuCusto.lean`. The answer is not now: the library does not use the GPU, and the study is not part of it. ([#126](https://github.com/lhcnetop/tabulean/pull/126))
+- `scripts/bench.py` groups its queries by dataset and tag. `--conjunto rapido` runs at least one query of each family in about 25 seconds, and `--etiqueta` adds those with a given tag. ([#157](https://github.com/lhcnetop/tabulean/pull/157))
+- New benchmarks against polars: the H2O db-benchmark with 10 and 100 million rows ([#158](https://github.com/lhcnetop/tabulean/pull/158)), reading and writing synthetic Parquet files ([#159](https://github.com/lhcnetop/tabulean/pull/159)), and 20 of the 22 TPC-H queries, with a list of what the API lacks for the others ([#160](https://github.com/lhcnetop/tabulean/pull/160)). They show gaps that the taxi data did not, above all in grouping by several keys with many groups.
 
 ## 0.1.0 (2026-12-14)
 
