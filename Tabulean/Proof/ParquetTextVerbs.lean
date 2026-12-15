@@ -471,6 +471,31 @@ theorem colsWF_pick {m n : Nat} (ix : Fin m → Fin n) (h : m * 8 < USize.size) 
   | [], .nil => trivial
   | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_pick ix h rest⟩
 
+/-- Em `pickT`, o texto só é copiado em bytes depois de conferido, então nada se pede da coluna que entra. -/
+theorem colWF_pickT {t : DType} {m n : Nat} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : ColWF t m (c.pickT ix h T) := by
+  cases t <;> try exact trivial
+  show TextWF (c.pickText ix h T)
+  unfold Column.pickText
+  simp only
+  split
+  · rename_i hk
+    simp only [Bool.and_eq_true] at hk
+    have hcl := TextBest.clean_of_cleanT hk.1.2
+    have hv : ∀ j, c.validAt (ix j) = true → (c.data.data.extract (c.data.start (ix j)) (c.data.stop (ix j))).IsValidUTF8 := fun j hj => by
+      have := allRows_spec _ _ hk.2 j
+      rw [hj] at this
+      rw [← StrBuf.toByteArray_load hcl (by simpa using this)]
+      exact String.isValidUTF8 _
+    unfold Column.takeText
+    apply colWF_blocks (t := .utf8) h
+    · intro q len hq; exact lookBase_wf_of _ _ (fun _ j hj => hv _ hj) _ fun _ _ => rfl
+    · exact lookBase_wf_of _ _ (fun _ j hj => hv _ hj) _ fun _ _ => rfl
+  · exact textWF_ofFn _ h
+
+theorem colsWF_pickT {m n : Nat} (ix : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : ∀ {κ : Schema} (cs : Cols κ n), EachCol ColWF (cs.pickT ix h T)
+  | [], .nil => trivial
+  | _ :: _, .cons _ c rest => ⟨colWF_pickT c ix h T, colsWF_pickT ix h T rest⟩
+
 theorem colsWF_slowCols (df : DataFrame σ) (gs : Array (Fin df.nrows × List (Fin df.nrows))) (h : gs.size * 8 < USize.size) : ∀ {α : Schema} (as : Aggs σ α),
     EachCol ColWF (as.slowCols df gs h)
   | [], .nil => trivial
@@ -517,7 +542,7 @@ theorem aggKernel_wf (g : GroupBy σ κ) {t : DType} (c : Column t g.df.nrows) (
     split at h
     · cases h
     · cases h
-      exact W.wf (colsWF_pick ..) (colsWF_fast _ _ _ as _ hf _ _ _)
+      exact W.wf (colsWF_pickT ..) (colsWF_fast _ _ _ as _ hf _ _ _)
 
 theorem aggCoded_wf (g : GroupBy σ κ) (as : Aggs σ α) (T : Nat) {d} (h : g.aggCoded as T = some d) : DfWF d.1 := by
   unfold GroupBy.aggCoded at h
