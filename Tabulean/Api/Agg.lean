@@ -7,7 +7,7 @@ import Tabulean.Api.AggWhole
 
 * só agregações do kernel (`sum`, `min`, `max`, `mean` de `float64`, `count`, `null_count`, `len`):
   kernel paralelo `groupAgg`, pela coluna-chave, se for uma só e de largura fixa, ou pelo número de
-  grupo de cada linha (`Cols.gidCol`), se forem várias ou texto. Uma chave só, de textos de até 7 bytes,
+  grupo de cada linha (`Parts.ofCols?` ou `Cols.gidCol`), se forem várias ou texto. Uma chave só, de textos de até 7 bytes,
   vira uma coluna de inteiros (`Column.shortKey?`);
   `first`, `last`, `n_unique`, `mean` de inteiros, `std`, `median` e `quantile` saem pelo mesmo caminho, cada uma com seu
   cálculo por grupo (`Api/AggGroup.lean`);
@@ -164,9 +164,18 @@ def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.d
 def aggCoded {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : Option (g.Output as) :=
   if 512 ≤ g.df.nrows && as.allKern then  -- em tabelas menores, agrupar direto por hash não custa mais
     -- numerar com poucas linhas por tarefa custa mais do que com uma só
-    match g.keyCols.gidCol g.df.small (if g.df.nrows < 4 * minParRows then 1 else T) with
-    | some ⟨c, hc⟩ => aggKernel g c hc (Parts.ofCol c) as T
-    | none => none
+    let T' := if g.df.nrows < 4 * minParRows then 1 else T
+    match Parts.ofCols? g.keyCols g.df.small T' with
+    | some p =>
+      let c : Column .int32 g.df.nrows := ⟨p.1.gid, none⟩
+      have hg : ∀ i j, (c.get i == c.get j) = (p.1.g i == p.1.g j) := fun i j => by
+        show ((p.1.gid.get i).toInt32 == (p.1.gid.get j).toInt32) = ((p.1.gid.get i).toNat == (p.1.gid.get j).toNat)
+        rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+        exact ⟨fun e => by simpa using congrArg (fun x : Int32 => x.toUInt32.toNat) e, fun e => by rw [UInt32.toNat_inj.mp e]⟩
+      aggKernel g c (fun i j => (hg i j).trans (p.2 i j)) (fun _ => some ⟨p.1, fun i j => (hg i j).symm⟩) as T
+    | none => match g.keyCols.gidCol g.df.small T' with
+      | some ⟨c, hc⟩ => aggKernel g c hc (Parts.ofCol c) as T
+      | none => none
   else none
 
 /-- Escolhe o caminho. -/
