@@ -57,14 +57,30 @@ def atom {σ : Schema} (fs : List (Field σ)) : Gen (Pred σ) := do
     if h : g.t = f.t then return mkCmp (← choose ops) a (h ▸ (← operand g)) else return mkCmp (← choose ops) a (.lit (some (← choose f.consts)))
   | _ => return mkCmp (← choose ops) a (.lit (some (← choose f.consts)))
 
-def condition {σ : Schema} (fs : List (Field σ)) : Nat → Gen (Pred σ)
+def condition {σ : Schema} (fs : List (Field σ)) (atom : List (Field σ) → Gen (Pred σ) := atom) : Nat → Gen (Pred σ)
   | 0 => atom fs
   | n + 1 => do match ← below 7 with
-    | 0 | 1 => return .and (← condition fs n) (← condition fs n)
-    | 2 | 3 => return .or (← condition fs n) (← condition fs n)
-    | 4 => return .not (← condition fs n)
-    | 5 => return .cond (← condition fs n) (← condition fs n) (← condition fs n)
+    | 0 | 1 => return .and (← condition fs atom n) (← condition fs atom n)
+    | 2 | 3 => return .or (← condition fs atom n) (← condition fs atom n)
+    | 4 => return .not (← condition fs atom n)
+    | 5 => return .cond (← condition fs atom n) (← condition fs atom n) (← condition fs atom n)
     | _ => atom fs
+
+/-- `a - b`, `a + 1` and the like against a constant or a column. -/
+def diffAtom {σ : Schema} (plus minus : {t : DType} → Expr σ t → Expr σ t → Option (Expr σ t)) (fs : List (Field σ)) : Gen (Pred σ) := do
+  if (← below 3) == 0 then return ← atom fs
+  let some f := fs[← below fs.length]? | return .lit none
+  let some g := fs[← below fs.length]? | return .lit none
+  let c := Expr.lit (some (← choose f.consts))
+  if h : g.t = f.t then
+    let e := h ▸ g.e
+    let some x := (match ← below 5 with
+      | 0 | 1 => (minus f.e e).map fun d => (d, c)
+      | 2 => (plus e c).map fun s => (f.e, s)
+      | 3 => (minus e c).map fun s => (s, f.e)
+      | _ => (minus c e).map fun d => (d, c)) | atom fs
+    return mkCmp (← choose ops) x.1 x.2
+  else atom fs
 
 /-! ## Comparison with every combination -/
 
@@ -129,15 +145,16 @@ def verdict {σ : Schema} (rows : List (Row σ)) (as cs : List (Pred σ)) (exact
 def showAll {σ : Schema} (as cs : List (Pred σ)) : String :=
   s!"assumptions: {as.map (pretty · 0)}\ncases: {cs.map (pretty · 0)}"
 
-def randomTests (σ : Schema) (n seed : Nat) (extra : List (Pred σ)) : IO Bool := do
+def randomTests (σ : Schema) (n seed : Nat) (extra : List (Pred σ)) (atom : List (Field σ) → Gen (Pred σ) := atom)
+    (domain : (t : DType) → List (Option t.Val) := domain) : IO Bool := do
   let rows := rowsOf σ domain
   let fs := fieldsOf σ
   let mut g := mkStdGen seed
   let mut full := 0
   for i in List.range n do
     let gen : Gen (List (Pred σ) × List (Pred σ)) := do
-      let as ← (List.range (← below 3)).mapM fun _ => do condition fs (← below 2)
-      let cs ← (List.range (1 + (← below 4))).mapM fun _ => do condition fs (← below 3)
+      let as ← (List.range (← below 3)).mapM fun _ => do condition fs atom (← below 2)
+      let cs ← (List.range (1 + (← below 4))).mapM fun _ => do condition fs atom (← below 3)
       -- a condition the engine does not look into
       let cs ← if extra.isEmpty then pure cs else return (as, (.or (← pick' extra) (.and (← pick' extra) (← atom fs))) :: cs)
       return (as, cs)
@@ -199,6 +216,54 @@ def examples : IO Bool := do
   2. exact = 0 and near >= 2    e.g. exact=0, near=2") && ok
   return ok
 
+abbrev Payments : Schema := [("issue", .timestamp), ("payment", .timestamp)]
+
+def daysBetween (a b : Timestamp) : Int64 := (a.micros - b.micros) / 86400000000
+
+def daysKernel : Kern2 (t := .timestamp) (u := .timestamp) (v := .int64) (fun a b => some (daysBetween a b)) :=
+  (Kern2.slow (t := .timestamp) (u := .timestamp) (v := .int64) fun a b => some (daysBetween a b)).tagged .totalDays
+
+/-- `total_days(a - b)`. -/
+def totalDays {σ : Schema} (a b : Expr σ .timestamp) : Expr σ .int64 := .zipK "total_days" _ daysKernel a b
+
+def differences : IO Bool := do
+  let issue : Expr Payments .timestamp := col "issue"
+  let payment : Expr Payments .timestamp := col "payment"
+  let late := totalDays payment issue
+  let known := [notNull issue, notNull payment]
+  let mut ok := true
+  ok := (← same "days late" (explainCases (known ++ [issue <=. payment]) [("on_time", late <=. 30), ("late", (late >. 30) &&& (late <. 90))])
+    "✘ 1 missing case
+  1. total_days(payment - issue) >= 90    e.g. issue=2025-10-03, payment=2026-01-01") && ok
+  ok := (← same "days late, complete" (explainCases known [("on_time", late <=. 30), ("late", late >. 30)])
+    "✔ complete: every row that meets the assumptions falls in a case") && ok
+  let exact : Expr Counts .int64 := col "exact"
+  let near : Expr Counts .int64 := col "near"
+  ok := (← same "difference" (explainCases [notNull exact, notNull near] [("a", exact - near <. 2), ("b", exact - near >. 2)])
+    "✘ 1 missing case
+  1. exact - near = 2    e.g. exact=2, near=0") && ok
+  ok := (← same "two sides" (explainCases [notNull exact, notNull near, exact >=. 0, near >=. 0, near <=. 100] [("a", exact <=. near + 5)])
+    "✘ 1 missing case
+  1. exact > near + 5    e.g. exact=6, near=0") && ok
+  -- the sum goes around: `exact + 1 > exact` is false for the highest value
+  ok := (← same "overflow" (explainCases [notNull exact] [("a", exact + 1 >. exact)])
+    "✘ 1 missing case
+  1. exact = 9223372036854775807    e.g. exact=9223372036854775807, near=0") && ok
+  return ok
+
+/-- Small integers and the two ends of the type. -/
+def ends : (t : DType) → List (Option t.Val)
+  | .int64 => none :: ((List.range 17).map fun (i : Nat) => some (Int64.ofInt (i - 7))) ++
+      (List.range 5).flatMap fun i => [some (Int64.maxValue - Int64.ofNat i), some (Int64.minValue + Int64.ofNat i)]
+  | .int32 => none :: ((List.range 17).map fun (i : Nat) => some (Int32.ofInt (i - 7))) ++
+      (List.range 5).flatMap fun i => [some (Int32.maxValue - Int32.ofNat i), some (Int32.minValue + Int32.ofNat i)]
+  | t => domain t
+
+def plusOf {σ : Schema} : {t : DType} → Expr σ t → Expr σ t → Option (Expr σ t)
+  | .int64, a, b => some (a + b) | .int32, a, b => some (a + b) | _, _, _ => none
+def minusOf {σ : Schema} : {t : DType} → Expr σ t → Expr σ t → Option (Expr σ t)
+  | .int64, a, b => some (a - b) | .int32, a, b => some (a - b) | _, _, _ => none
+
 def limits : IO Bool := do
   let n : Expr Num .int64 := col "n"
   let top := lit (σ := Num) Int64.maxValue
@@ -227,17 +292,17 @@ def limits : IO Bool := do
 def wide : Schema := (List.range 12).map fun i => (s!"c{i}", if i % 4 == 3 then .utf8 else .int64)
 
 /-- `n` cases that leave nothing out: the branches of a tree of random yes-or-no questions. -/
-def tree {σ : Schema} (fs : List (Field σ)) : (fuel n : Nat) → List (Pred σ) → Gen (List (Pred σ))
+def tree {σ : Schema} (fs : List (Field σ)) (atom : List (Field σ) → Gen (Pred σ)) : (fuel n : Nat) → List (Pred σ) → Gen (List (Pred σ))
   | 0, _, path => return [allOf path]
   | fuel + 1, n, path => do
     if n ≤ 1 then return [allOf path]
     let a ← atom fs
     let k := 1 + (← below (n - 1))
-    let yes ← tree fs fuel k (path ++ [a])
-    let no ← tree fs fuel (n - k) (path ++ [.or (.not a) (.isNull a)])
+    let yes ← tree fs atom fuel k (path ++ [a])
+    let no ← tree fs atom fuel (n - k) (path ++ [.or (.not a) (.isNull a)])
     return yes ++ no
 
-def bench (regions : Bool) : IO Unit := do
+def bench (regions : Bool) (atom : List (Field wide) → Gen (Pred wide)) : IO Unit := do
   let fs := fieldsOf wide
   for n in [10, 20, 40] do
     let mut worst := 0
@@ -263,7 +328,7 @@ def bench (regions : Bool) : IO Unit := do
     let mut worstC := 0
     let mut totalC := 0
     for _ in List.range 20 do
-      let (cs, g') := (tree fs n n []).run g
+      let (cs, g') := (tree fs atom n n []).run g
       g := g'
       let t0 ← IO.monoNanosNow
       match caseEngine.check [] cs with | .complete => pure () | _ => IO.println "wrong answer"
@@ -274,12 +339,26 @@ def bench (regions : Bool) : IO Unit := do
     (← IO.getStdout).flush
 
 def main (args : List String) : IO UInt32 := do
-  if args.contains "--bench" then bench (!args.contains "--check"); return 0
+  if args.contains "--bench" then 
+    unless args.contains "--diff" do bench (!args.contains "--check") atom
+    IO.println "with differences:"
+    bench (!args.contains "--check") (diffAtom plusOf minusOf)
+    return 0
   let mut ok ← examples
   ok := (← limits) && ok
+  ok := (← differences) && ok
   ok := (← randomTests [("a", .int64), ("b", .int64)] 1500 1 []) && ok
   ok := (← randomTests [("a", .int32), ("s", .utf8), ("f", .bool)] 1500 2 []) && ok
   ok := (← randomTests [("x", .float64), ("t", .timestamp)] 1500 3 []) && ok
+  ok := (← randomTests [("a", .int64), ("b", .int64)] 1000 5 [] (diffAtom plusOf minusOf) ends) && ok
+  ok := (← randomTests [("a", .int32), ("b", .int32)] 1000 6 [] (diffAtom plusOf minusOf) ends) && ok
+  let p : Expr Payments .timestamp := col "payment"
+  let i : Expr Payments .timestamp := col "issue"
+  let day (n : Int) : Timestamp := ⟨Int64.ofInt (n * 86400000000)⟩
+  ok := (← randomTests Payments 500 7 [totalDays p i <=. 1, totalDays p i >. 1, totalDays p i ==. 0, totalDays i p <. -1, .isNull (totalDays p i),
+    totalDays p i >=. -106751991, totalDays i p <. 106751991] (domain := fun t => match t with
+      | .timestamp => none :: [day (-2), day (-1), day 0, day 1, day 2, day 3, ⟨-1⟩, ⟨1⟩, ⟨Int64.maxValue⟩, ⟨Int64.minValue⟩, day 106751991].map some
+      | t => domain t)) && ok
   let a : Expr [("a", .int64), ("b", .int64)] .int64 := col "a"
   let b : Expr [("a", .int64), ("b", .int64)] .int64 := col "b"
   ok := (← randomTests _ 500 4 [a * b >. 1, a * a ==. 4, a + b * b <. 2, b * a !=. 0]) && ok

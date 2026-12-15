@@ -40,7 +40,10 @@ def pretty : {t : DType} → Expr σ t → (level : Nat) → String
     | some .isNotNaN => par l 3 s!"{pretty a 4} is not NaN"
     | _ => if n == "not" then par l 3 s!"not {pretty a 3}" else s!"{n}({pretty a 0})"
   | _, .map n _ a, _ => s!"{n}({pretty a 0})"
-  | _, .zip n _ a b, l | _, .zipK n _ _ a b, l => par l 5 s!"{pretty a 5} {n} {pretty b 6}"
+  | _, .zipK n _ K a b, l => match K.tag with
+    | some .totalDays => s!"total_days({pretty a 5} - {pretty b 6})"
+    | _ => par l 5 s!"{pretty a 5} {n} {pretty b 6}"
+  | _, .zip n _ a b, l => par l 5 s!"{pretty a 5} {n} {pretty b 6}"
 where
   par (l k : Nat) (s : String) : String := if l > k then s!"({s})" else s
   sign : CmpOp → String
@@ -77,9 +80,22 @@ inductive Link where
   | str (i : Nat) (strict : Bool) (j : Nat)
   deriving Repr, DecidableEq
 
+/-- What the conditions compare: first the unknowns, then differences such as `a - b`, each with its possible values and
+the cuts of its own. `pairs`: comparisons of two sides that say more than `x ≤ y` or `x < y`. -/
+structure Terms (σ : Schema) where
+  table : Table σ
+  diffs : List (((t : DType) × Expr σ t) × Cases × List Pt) := []
+  pairs : List (Pred σ × Form2) := []
+
+def Terms.diff? (T : Terms σ) (i : Nat) : Option (((t : DType) × Expr σ t) × Cases × List Pt) :=
+  if i < T.table.length then none else T.diffs[i - T.table.length]?
+
+/-- `zones` are about the terms, by position; `pairs` are positions in `Terms.pairs`. -/
 structure Shape where
   zones : List (Nat × Zone)
   links : List Link
+  pairs : List Nat := []
+  deriving DecidableEq
 
 /-- The value just before a cut. Texts have none. -/
 def before : Pt → Pt
@@ -157,10 +173,10 @@ def Link.preds (u : Table σ) : Link → List (Pred σ)
     | some a, some b => [mkCmp (if strict then .lt else .le) a b]
     | _, _ => []
 
-def Shape.preds (u : Table σ) (ms : List (DType × Pt)) (s : Shape) : List (Pred σ) :=
-  s.zones.flatMap (fun (i, z) => match u[i]? with
-    | some ⟨_, e⟩ => z.preds ms e
-    | none => []) ++ s.links.flatMap (·.preds u)
+def Shape.preds (T : Terms σ) (ms : List (DType × Pt)) (s : Shape) : List (Pred σ) :=
+  s.zones.flatMap (fun (i, z) => match T.table[i]?, T.diff? i with
+    | some ⟨_, e⟩, _ | none, some (⟨_, e⟩, _) => z.preds ms e
+    | none, none => []) ++ s.links.flatMap (·.preds T.table) ++ s.pairs.filterMap fun i => T.pairs[i]?.map (·.1)
 
 /-- The zone as a formula over the unknowns. The search for regions works on it, and `mkGap` then checks the `Expr`. -/
 def Zone.form (text : Bool) (i : Nat) (z : Zone) : Form2 :=
@@ -182,17 +198,28 @@ def Link.form : Link → Form2
   | .int i k j => .atom (.inl (.le (.var i) k (.var j)))
   | .str i s j => .atom (.inr (.le (.var i) s (.var j)))
 
-def Shape.form (u : Table σ) (s : Shape) : Form2 :=
-  .mkAnd (.all (s.zones.map fun (i, z) => z.form (typeAt u i == .utf8) i)) (.all (s.links.map Link.form))
+/-- The same for a difference. What cannot be said becomes "true", which only makes the region harder to prove. -/
+def Zone.formOf (C : Cases) (z : Zone) : Form2 :=
+  let ge (p : Pt) (strict : Bool) : Form2 := (Cases.le strict [(.tt, .ofPt (some p))] C).getD .tt
+  let lt (p : Pt) : Form2 := (Cases.le true C [(.tt, .ofPt (some p))]).getD .tt
+  .all [if z.notNull then C.hasVal else .tt, (z.from_.map (ge · false)).getD .tt, (z.to.map lt).getD .tt,
+    (z.ne.map fun c => .mkOr (lt c) (ge c true)).getD .tt]
+
+def Shape.form (T : Terms σ) (s : Shape) : Form2 :=
+  .mkAnd (.all (s.zones.map fun (i, z) => match T.diff? i with
+    | some (_, C, _) => z.formOf C
+    | none => z.form (typeAt T.table i == .utf8) i))
+    (.mkAnd (.all (s.links.map Link.form)) (.all (s.pairs.filterMap fun i => T.pairs[i]?.map (·.2))))
 
 /-- The shape as facts, so that the search starts from them. Returns what is not a plain fact too. -/
-def Shape.facts (u : Table σ) (s : Shape) : (Facts Int Int × Facts String Nat) × Form2 :=
+def Shape.facts (T : Terms σ) (s : Shape) : (Facts Int Int × Facts String Nat) × Form2 :=
   let start : (Facts Int Int × Facts String Nat) × Form2 := (({}, {}), .tt)
   let addI (c : Con Int Int) (x : (Facts Int Int × Facts String Nat) × Form2) := ((x.1.1.addCon c, x.1.2), x.2)
   let addS (c : Con String Nat) (x : (Facts Int Int × Facts String Nat) × Form2) := ((x.1.1, x.1.2.addCon c), x.2)
   let x := s.zones.foldl (init := start) fun x (i, z) =>
-    let text := typeAt u i == .utf8
-    if z.isNull then
+    let text := typeAt T.table i == .utf8
+    if let some (_, C, _) := T.diff? i then (x.1, .mkAnd x.2 (z.formOf C))
+    else if z.isNull then
       if text then ((x.1.1, { x.1.2 with nulls := i :: x.1.2.nulls }), x.2) else (({ x.1.1 with nulls := i :: x.1.1.nulls }, x.1.2), x.2)
     else
       let x := if !z.notNull then x else
@@ -208,6 +235,7 @@ def Shape.facts (u : Table σ) (s : Shape) : (Facts Int Int × Facts String Nat)
       match z.ne with
         | some c => (x.1, .mkAnd x.2 (Zone.form text i { notNull := false, ne := some c }))
         | none => x
+  let x := (x.1, .mkAnd x.2 (.all (s.pairs.filterMap fun i => T.pairs[i]?.map (·.2))))
   s.links.foldl (init := x) fun x l => match l with
     | .int i k j => addI (posCon (O := Int) (.var i) k (.var j)) x
     | .str i b j => addS (posCon (O := Bool) (.var i) b (.var j)) x
@@ -233,23 +261,92 @@ def dedupe {α : Type} [BEq α] (l : List α) : List α := l.eraseDups
 /-- The cuts of an unknown, in order. -/
 def cutsOf (atoms : List Atom2) (i : Nat) : List Pt := (dedupe (atoms.filterMap (cutOf i))).mergeSort leCut
 
-/-- Everything the atoms can tell about the values `ρ`. -/
-def cell (u : Table σ) (atoms : List Atom2) (ρ : Env2) : Shape :=
+/-- The value among the possible ones, for the values `ρ` of the unknowns. -/
+def Cases.value (C : Cases) (ρ : Env2) : Option Pt := (C.find? fun c => c.1.ev ρ).bind fun c => c.2.eval ρ
+
+/-- Does the value come from two unknowns at once? -/
+def Cases.isDiff (C : Cases) : Bool := C.any fun c => match c.2 with
+  | .days _ => true
+  | .int l => l.pos.isSome && l.neg.isSome
+  | _ => false
+
+/-- The comparisons in a condition, wherever they are: the two sides, and the limits of the right one if it is a constant. -/
+inductive Compared (σ : Schema) where
+  | const (e : (t : DType) × Expr σ t) (cuts : List Pt)
+  | two (t : DType) (op : CmpOp) (a b : Expr σ t)
+
+/-- The cuts of a comparison with `c`: before it and after it. -/
+def after : Pt → Pt
+  | .int n => .int (n + 1)
+  | .str s => .str (addNul s 1)
+
+def cutsAt (op : CmpOp) (constLeft : Bool) (c : Pt) : List Pt := match op, constLeft with
+  | .eq, _ | .ne, _ => [c, after c]
+  | .lt, false | .ge, false | .gt, true | .le, true => [c]
+  | _, _ => [after c]
+
+def compared : {t : DType} → Expr σ t → List (Compared σ)
+  | _, .cmp (t := t) _ op _ _ a b => (match a, b with
+      | .lit _, .lit _ => []
+      | a, .lit (some v) => [.const ⟨t, a⟩ (cutsAt op false (point t v))]
+      | .lit (some v), b => [.const ⟨t, b⟩ (cutsAt op true (point t v))]
+      | a, b => [.two t op a b]) ++ compared a ++ compared b
+  | _, .and a b | _, .or a b | _, .fillNull a b | _, .zip _ _ a b | _, .zipK _ _ _ a b => compared a ++ compared b
+  | _, .mapK (t := t) _ _ K a => (match K.tag with
+      | some (.isIn vs) => [.const ⟨t, a⟩ (vs.flatMap fun v => [point t v, after (point t v)])]
+      | _ => []) ++ compared a
+  | _, .isNull a | _, .map _ _ a => compared a
+  | _, .cond c a b => compared c ++ compared a ++ compared b
+  | _, _ => []
+
+/-- The opposite comparison. -/
+def opposite : CmpOp → CmpOp
+  | .eq => .ne | .ne => .eq | .lt => .ge | .le => .gt | .gt => .le | .ge => .lt
+
+/-- The differences and the pairs that the conditions mention. The table must already have all the unknowns. -/
+def termsOf (es : List (Pred σ)) (u : Table σ) : Terms σ :=
+  (es.flatMap compared).foldl (init := { table := u }) fun T c => match c with
+    | .const ⟨t, e⟩ cuts =>
+      match T.diffs.findIdx? fun d => same d.1.2 e with
+      | some i => { T with diffs := T.diffs.modify i fun (e, C, cs) => (e, C, (cs ++ cuts).eraseDups.mergeSort leCut) }
+      | none =>
+        let (C, u') := comp e u
+        if C.isDiff && u'.length == u.length then
+          { T with diffs := T.diffs ++ [(⟨t, e⟩, C, cuts.eraseDups.mergeSort leCut)] } else T
+    | .two _ op a b =>
+      let (f, u') := truth (mkCmp op a b) u
+      let (g, _) := truth (mkCmp (opposite op) a b) u
+      let far : Atom2 → Bool
+        | .inl (.le (.var _) k (.var _)) => k != 0 && k != 1
+        | _ => false
+      if u'.length == u.length && (f.atoms ++ g.atoms).any far then
+        { T with pairs := T.pairs ++ [(mkCmp op a b, f), (mkCmp (opposite op) a b, g)] } else T
+
+/-- Everything the conditions can tell about the values `ρ`. -/
+def cell (T : Terms σ) (atoms : List Atom2) (ρ : Env2) : Shape :=
+  let u := T.table
   let links := atoms.filterMap fun
     | .inl (.le (.var i) k (.var j)) =>
-      if ρ.1.null i || ρ.1.null j then none
+      if ρ.1.null i || ρ.1.null j || (k != 0 && k != 1) then none
       else some (if ρ.1.val i + k ≤ ρ.1.val j then Link.int i k j else .int j (1 - k) i)
     | .inr (.le (.var i) s (.var j)) =>
       if ρ.2.null i || ρ.2.null j then none
       else some (if lePt s (some (.str (ρ.2.val i))) (some (.str (ρ.2.val j))) then Link.str i s j else .str j (!s) i)
     | _ => none
-  { zones := (List.range u.length).map fun i =>
+  { zones := ((List.range u.length).map fun i =>
       match (unk (typeAt u i) i).eval ρ with
       | none => (i, { isNull := true })
       | some v =>
         let cs := cutsOf atoms i
-        (i, { from_ := (cs.filter (leCut · v)).getLast?, to := cs.find? fun c => !leCut c v })
-    links := dedupe links }
+        (i, { from_ := (cs.filter (leCut · v)).getLast?, to := cs.find? fun c => !leCut c v })) ++
+      (List.range T.diffs.length).filterMap fun i => do
+        let (_, C, cs) ← T.diffs[i]?
+        let v ← C.value ρ
+        some (u.length + i, { from_ := (cs.filter (leCut · v)).getLast?, to := cs.find? fun c => !leCut c v })
+    links := dedupe links
+    pairs := (List.range T.pairs.length).filter fun i => match T.pairs[i]? with
+      | some (_, f) => f.ev ρ
+      | none => false }
 
 /-! ## Making a region larger -/
 
@@ -278,9 +375,13 @@ theorem allGaps_ok {as cs es : List (Pred σ)} (h : allGaps as cs es = true) (r 
   rw [List.all_eq_true]
   exact fun e he => (List.mem_append.mp he).elim (m' e) (m e)
 
-/-- Tries each change in turn and keeps the ones that pass. -/
-def improve {α : Type} (ok : α → Bool) (changes : List (α → Option α)) (s : α) : α :=
-  changes.foldl (fun s f => match f s with | some s' => if ok s' then s' else s | none => s) s
+/-- Tries each change in turn and keeps the ones that pass. `β` is what `ok` remembers from the last one that passed. -/
+def improve {α β : Type} (ok : β → α → Option β) (changes : List (α → Option α)) (s : β × α) : β × α :=
+  changes.foldl (fun (m, s) f => match f s with
+    | some s' => match ok m s' with
+      | some m' => (m', s')
+      | none => (m, s)
+    | none => (m, s)) s
 
 def Shape.setZone (s : Shape) (i : Nat) (f : Zone → Option Zone) : Option Shape := do
   let z ← s.zones.lookup i
@@ -288,16 +389,17 @@ def Shape.setZone (s : Shape) (i : Nat) (f : Zone → Option Zone) : Option Shap
   if z' = z then none else some { s with zones := s.zones.map fun (j, y) => if j = i then (j, z') else (j, y) }
 
 /-- The largest region found around the shape. `same s s'`: with the assumptions, do both have the same rows? -/
-def widen (ok : Shape → Bool) (same : Shape → Shape → Bool) (cuts : Nat → List Pt) (s : Shape) : Shape :=
+def widen {β : Type} (ok : β → Shape → Option β) (start : β) (same : Shape → Shape → Bool) (cuts : Nat → List Pt) (s : Shape) : Shape :=
   let is := s.zones.map (·.1)
   let dropZone := is.map fun i (s : Shape) => some { s with zones := s.zones.filter (·.1 != i) }
   let dropLink := s.links.map fun l (s : Shape) => some { s with links := s.links.filter (· != l) }
-  let s := improve ok (dropLink ++ dropZone) s
+  let dropPair := s.pairs.map fun l (s : Shape) => some { s with pairs := s.pairs.filter (· != l) }
+  let (m, s) := improve ok (dropLink ++ dropPair ++ dropZone) (start, s)
   let is := s.zones.map (·.1)
   let free := is.flatMap fun i => [
     fun (s : Shape) => s.setZone i fun z => some { z with from_ := none },
     fun (s : Shape) => s.setZone i fun z => some { z with to := none }]
-  let s := improve ok free s
+  let (m, s) := improve ok free (m, s)
   -- a limit that cannot go away may still move to another cut, the farthest first
   let move := is.flatMap fun i => match s.zones.lookup i with
     | some z =>
@@ -311,9 +413,9 @@ def widen (ok : Shape → Bool) (same : Shape → Shape → Bool) (cuts : Nat �
         | none => []
       low ++ high
     | none => []
-  let s := improve ok move s
+  let (m, s) := improve ok move (m, s)
   -- `x != c` instead of `x > c` or `x < c`; for numbers, only when nothing else is asked
-  let alone := s.links.isEmpty && s.zones.length == 1
+  let alone := s.links.isEmpty && s.pairs.isEmpty && s.zones.length == 1
   let other := is.flatMap fun i => [
     fun (s : Shape) => s.setZone i fun z => if !alone && isInt z then none else match z.from_, z.to with
       | some (.int a), none => some { z with from_ := none, ne := some (.int (a - 1)) }
@@ -321,7 +423,7 @@ def widen (ok : Shape → Bool) (same : Shape → Shape → Bool) (cuts : Nat �
       | none, some b => some { z with to := none, ne := some b }
       | _, _ => none,
     fun (s : Shape) => s.setZone i fun z => if z.isNull then none else some { z with notNull := false }]
-  let s := improve ok other s
+  let (_, s) := improve ok other (m, s)
   -- `x = c` instead of `x ≤ c` when the assumptions leave no other value
   is.foldl (fun s i => match s.setZone i single with | some s' => if same s s' then s' else s | none => s) s
 where
@@ -389,15 +491,64 @@ theorem holds_allOf {es : List (Pred σ)} {r : Row σ} : (allOf es).holds r = tr
       rw [this, Bool.and_eq_true, ih]
       simp only [Meets, List.mem_cons, forall_eq_or_imp]
 
+/-- Numbers of a common size, so that an example does not come from a sum that goes around. -/
+def common (u : Table σ) : Form2 :=
+  .all ((List.range u.length).map fun i => match typeAt u i with
+    | .int64 => near i 0 1000000000000
+    | .int32 => near i 0 1000000000
+    | .timestamp => near i (preferred .timestamp) (100 * 365 * dayLen)
+    | _ => .tt)
+where
+  near (i : Nat) (c d : Int) : Form2 :=
+    .mkOr (.atom (.inl (.null i))) (.mkAnd (.atom (.inl (.le (.const (c - d)) 0 (.var i)))) (.atom (.inl (.le (.var i) 0 (.const (c + d))))))
+
 /-- Values for the unknowns that the engine cannot refute, and a real row if it found one. -/
 def seek (as cs : List (Pred σ)) : Option (Env2 × Option (Row σ)) :=
   let G := gapForm as cs []
-  match find G.2 (fun ρ => (acceptGap as cs G.2 ρ).map fun r => (envOf G.2 r, r)) G.1 with
+  let real (ρ : Env2) := (acceptGap as cs G.2 ρ).map fun r => (envOf G.2 r, r)
+  match find G.2 real G.1 with
   | .closed => none
-  | .hit (ρ, r) => some (ρ, some r)
+  | .hit (ρ, r) =>
+    if (common G.2).ev ρ then some (ρ, some r) else
+      match find G.2 real (.mkAnd (common G.2) G.1) with
+      | .hit (ρ, r) => some (ρ, some r)
+      | _ => some (ρ, some r)
   | .maybe _ => match find G.2 some G.1 with
     | .hit ρ => some (ρ, none)
     | _ => some (envOf G.2 (rowOf G.2 ⟨⟨fun _ => false, fun _ => 0⟩, ⟨fun _ => false, fun _ => ""⟩⟩), none)
+
+/-- Is the formula impossible? Returns the steps left, or `none` if it is possible or the steps ran out. It only guides the
+choice of a region, so it needs no proof. -/
+def Theory.refute (T : Theory) : (depth : Nat) → T.Store → Form T.Atom → (steps : Nat) → Option Nat
+  | depth, s, f, steps =>
+    let f := f.reduce (T.known s)
+    match f.pick true with
+    | none => if f.eval (fun _ => false) && (T.solve s).isSome then none else some steps
+    | some (a, _) => match depth with
+      | 0 => none
+      | depth + 1 => (T.split s a).foldlM (init := steps) fun steps s' =>
+        if steps == 0 then none else if (T.solve s').isNone then some (steps - 1) else T.refute depth s' f (steps - 1)
+
+/-- Steps for each question about a region. -/
+def effort : Nat := 300
+
+def isNullAtom : Atom2 → Bool
+  | .inl (.null _) | .inr (.null _) => true
+  | _ => false
+
+def Atom2.uses (i : Nat) : Atom2 → Bool
+  | .inl (.null j) | .inr (.null j) => i == j
+  | .inl (.le a _ b) => a.isVar i || b.isVar i
+  | .inr (.le a _ b) => a.isVar i || b.isVar i
+
+/-- The parts of a shape about what a formula with these atoms mentions. -/
+def Shape.about (T : Terms σ) (atoms : List Atom2) (s : Shape) : Shape :=
+  let shares (f : Form2) := f.atoms.any fun a => !isNullAtom a && atoms.contains a
+  { zones := s.zones.filter fun (i, _) => match T.diff? i with
+      | some (_, C, _) => C.any fun c => shares c.1
+      | none => atoms.any (Atom2.uses i)
+    links := s.links.filter fun l => shares l.form
+    pairs := s.pairs.filter fun i => (T.pairs[i]?.map fun p => shares p.2).getD false }
 
 /-- The region around some values, outside the regions `done`. -/
 def regionOf (as cs done : List (Pred σ)) (ms : List (DType × Pt)) (ρ : Env2) : List (Pred σ) :=
@@ -406,14 +557,26 @@ def regionOf (as cs done : List (Pred σ)) (ms : List (DType × Pt)) (ρ : Env2)
   let C := truths (cs ++ done) A.2
   let u := C.2
   let given := Form.all A.1
+  let T := termsOf (as ++ cs ++ done) u
   let never (s : Shape) (f : Form2) : Bool :=
-    let (facts, more) := s.facts u
+    let (facts, more) := s.facts T
     let f : Form2 := .mkAnd (.mkAnd more given) f
-    ((theory u).search (fun _ => some ()) f.size facts f).isClosed
+    ((theory u).refute f.size facts f effort).isSome
   let atoms := dedupe (given.atoms ++ C.1.flatMap (·.atoms))
-  let ok (s : Shape) := C.1.all (never s)
-  let same (s s' : Shape) := never s (.mkNot (s'.form u))
-  (widen ok same (cutsOf atoms) (cell u atoms ρ)).preds u ms
+  let cuts (i : Nat) := match T.diff? i with
+    | some (_, _, cs) => cs
+    | none => cutsOf atoms i
+  let cases := C.1.map fun f => (f.atoms, f)
+  -- most of the time, what is said about the terms of the case is enough
+  let ok (old : List (Shape × Bool)) (s : Shape) : Option (List (Shape × Bool)) :=
+    (cases.zip (old.map some ++ List.replicate (cases.length - old.length) none)).mapM fun ((atoms, f), m) =>
+      let a := s.about T atoms
+      let enough := match m with
+        | some (b, e) => if a = b then e else never a f
+        | none => never a f
+      if enough || never s f then some (a, enough) else none
+  let same (s s' : Shape) := never s (.mkNot (s'.form T))
+  (widen ok [] same cuts (cell T atoms ρ)).preds T ms
 
 /-- One gap, with each claim checked. -/
 def mkGap (as cs : List (Pred σ)) (region : List (Pred σ)) (r : Option (Row σ)) : Gap σ where
