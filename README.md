@@ -81,6 +81,7 @@ On Windows, keep the project in a folder with a short path: the build writes dee
 - **Parquet.** Reader and writer for flat tables. It reads Snappy, GZIP and ZSTD, and writes Snappy (the default), ZSTD or no compression. The codecs are written in Lean, with no FFI and no C. `parquet_schema%` reads a file's schema at compile time, and `Parquet.readWhere` skips row groups that the footer statistics rule out.
 - **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `topK`, `groupBy`/`agg`, `join`, `unique`, `concat`, `unpivot`, `dropNulls` and `withRowIndex`; text (`.str`) and date (`.dt`) expressions; windows, with or without `over` (`shift`, `diff`, `cumSum`, `rank`, `rollingMean`, `forwardFill` and others); and a small lazy plan with a proved optimizer.
 - **Parallel kernels.** Filter, aggregation, radix sort, hash group-by and hash join.
+- **A Python package, at an early stage,** with the names of polars and no need to know Lean: see [python/README.md](python/README.md). It is not on PyPI.
 
 ## What is proved, and what is only tested
 

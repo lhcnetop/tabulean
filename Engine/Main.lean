@@ -8,6 +8,7 @@ Lê um pedido em JSON por linha na entrada e responde com uma linha de JSON na s
 atende só o pedido desse arquivo e sai com código 1 se houve erro.
 
 * `{"command": "version"}`
+* `{"command": "functions"}`: os nomes de `Tabulean/Dyn/Functions.lean`.
 * `{"command": "schema", "path": p}`: as colunas do arquivo e as que a biblioteca não lê.
 * `{"command": "check", "inputs": [{"schema": s}], "steps": [...]}`: o schema de cada passo, sem ler arquivos.
 * `{"command": "run", "inputs": [{"path": p, "schema": s}], "steps": [...], "outputs": [{"step": i, "path": p}]}`:
@@ -88,6 +89,7 @@ where liftExcept (r : Res α) : ExceptT Err IO α := ExceptT.mk (pure r)
 def answer (j : Json) : ExceptT Err IO (List (String × Json)) := do
   match ← lift (do strArg "request" (← field "request" j "command")) with
   | "version" => return [("protocol", .int protocol), ("version", .str "0.1.0")]
+  | "functions" => return [("functions", .arr (functions|>.map (·.name) |>.eraseDups.map Json.str).toArray)]
   | "schema" =>
     let path ← lift (do strArg "request" (← field "request" j "path"))
     let (σ, skipped) ← lift (footer path (← ExceptT.mk (readFile path)))
