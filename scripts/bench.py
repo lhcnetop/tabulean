@@ -42,6 +42,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # com -I, a p
 sys.dont_write_bytecode = True
 import bench_h2o  # noqa: E402
 import bench_parquet  # noqa: E402
+import bench_tpch  # noqa: E402
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
 EXE = RAIZ / ".lake/build/bin" / ("api-bench.exe" if os.name == "nt" else "api-bench")
@@ -62,6 +63,7 @@ DADOS = {
     "taxi": ("um mês de viagens de táxi da NYC TLC", ["-"], None),
     "h2o": ("H2O db-benchmark, de `gen_h2o.py`", ["1e7", "1e8"], bench_h2o),
     "parquet": ("arquivos sintéticos, de `gen_parquet.py`", ["-"], bench_parquet),
+    "tpch": ("TPC-H, de `gen_tpch.py`", ["sf1", "sf10"], bench_tpch),
 }
 
 ETIQUETAS = {
@@ -512,6 +514,7 @@ O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o comple
 - `--rodadas 3` mede três vezes, fica com o melhor tempo e avisa o que variou.
 - `--dados h2o` mede as consultas do H2O db-benchmark: a tabela e os comandos estão em [desempenho-h2o.md](desempenho-h2o.md).
 - `--dados parquet` mede a leitura e a gravação de arquivos sintéticos: veja [desempenho-parquet.md](desempenho-parquet.md).
+- `--dados tpch` mede 20 das 22 consultas do TPC-H: veja [desempenho-tpch.md](desempenho-tpch.md).
 """
 
 if __name__ == "__main__":
