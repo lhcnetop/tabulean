@@ -266,6 +266,28 @@ def more : IO Bool := do
 #print axioms Text.lcs_sublist
 #print axioms Text.lcs_max
 
+/-- `levenshteinAtMost` em textos longos, com o limite logo abaixo, igual e logo acima da distância: a busca por diagonais e a passagem dela
+para a tabela, que depende de `k` e do comprimento. -/
+def limits : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    let mut r : Rnd := ⟨UInt64.ofNat (977 + k)⟩
+    let mut ps : Array (String × String) := #[]
+    for n in [60, 65, 66, 90, 130, 200, 400, 970] do
+      for edits in [0, 1, 4, 5, 8, 12, 25, 50, 119, 121, 130] do
+        let (a, r1) := randText r alpha n
+        let (b, r2) := edit r1 alpha a edits
+        r := r2
+        ps := ps.push (String.ofList a, String.ofList b)
+    let ds := ps.map fun (a, b) => levRef a b
+    ok := (← check s!"levenshteinAtMost perto do limite, alfabeto {k}" (ps.zip ds |>.all fun ((a, b), d) =>
+      [d - 2, d - 1, d, d + 1, d + 2, 4, 120, 121].all fun k => Text.levenshteinAtMost k a b == decide (d ≤ k) && Text.levenshteinAtMost k b a == decide (d ≤ k))) && ok
+    let df := frame ps 11
+    for q in [4, 7, 8, 9, 20, 49, 50, 51, 120, 121] do
+      ok := (← checkPair (t := .bool) s!"str.levenshteinAtMost {q} em textos longos, alfabeto {k}" df ((col "a").str.levenshteinAtMost (col "b") q)
+        (both fun a b => decide (levRef a b ≤ q))) && ok
+  return ok
+
 /-- Perto do limite do rascunho (4096 bytes), com linhas curtas e letras fora da tabela no meio: os dois caminhos no mesmo bloco. -/
 def edges : IO Bool := do
   let mut ok := true
@@ -335,5 +357,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← trigrams) && ok
   ok := (← more) && ok
   ok := (← edges) && ok
+  ok := (← limits) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
