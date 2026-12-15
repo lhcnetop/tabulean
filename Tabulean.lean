@@ -105,5 +105,6 @@ import Tabulean.Proof.ConcGraph
 import Tabulean.Proof.ConcShapes
 import Tabulean.Dyn.Json
 import Tabulean.Dyn.Schema
+import Tabulean.Dyn.Functions
 import Tabulean.Dyn.Expr
 import Tabulean.Dyn.Plan

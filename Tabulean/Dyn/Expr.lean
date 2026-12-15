@@ -1,10 +1,6 @@
 import Tabulean.Dyn.Json
 import Tabulean.Dyn.Schema
-import Tabulean.Api.ExprNum
-import Tabulean.Api.Str
-import Tabulean.Api.StrCut
-import Tabulean.Api.StrReplace
-import Tabulean.Api.DtDate
+import Tabulean.Dyn.Functions
 
 /-! # Expressões que chegam em JSON
 
@@ -296,67 +292,41 @@ def aggOps : List String :=
 section
 variable {σ : Schema}
 
-/-- Funções de `float64` para `float64`. Nos inteiros, as de arredondamento não mudam nada. -/
-def floatFn (op : String) (a : Term σ) : Res (Term σ) := do
-  if op == "floor" || op == "ceil" || op == "truncate" then
-    if let .typed (t := .int64) _ := a then return a
-    if let .typed (t := .int32) _ := a then return a
-  let e ← a.to .float64
-  .ok (.typed (match op with
-    | "floor" => e.floor | "ceil" => e.ceil | "truncate" => e.truncate | "sqrt" => e.sqrt | "cbrt" => e.cbrt
-    | "exp" => e.exp | _ => e.log))
+/-- Os argumentos de uma linha de `functions`, conferidos e convertidos. `sub` traduz uma expressão. -/
+def Arg.parse (sub : Json → Res (Term σ)) (op : String) : (a : Arg) → Json → Res (a.Val σ)
+  | .expr t, j => do
+    let e ← sub j
+    match e.to t with
+    | .ok e => .ok e
+    | .error x => .error { x with message := s!"'{op}': {x.message}" }
+  | .str, j => strArg op j
+  | .int, j => intArg op j
+  | .nat, j => natArg op j
+  | .every, j => do parseEvery (← strArg op j)
+  | .opt _, .null => .ok none
+  | .opt a, j => do .ok (some (← a.parse sub op j))
 
-def floatTest (op : String) (a : Term σ) : Res (Term σ) := do
-  let e ← a.to .float64
-  .ok (.typed (match op with
-    | "is_nan" => e.isNan | "is_not_nan" => e.isNotNan | "is_finite" => e.isFinite | _ => e.isInfinite))
+/-- `head` traduz o primeiro argumento, e `sub` os outros. -/
+def parseArgs (head sub : Json → Res (Term σ)) (op : String) : (as : List Arg) → List Json → Res (Args σ as)
+  | [], _ => .ok ()
+  | a :: as, js => do .ok (← a.parse head op (js.headD .null), ← parseArgs sub sub op as js.tail)
 
-def textFn (op : String) (a : Term σ) (x y z : Json) : Res (Term σ) := do
-  let .typed (t := .utf8) e := a | mismatch s!"'{op}' needs utf8, got {a.describe}"
-  let s := e.str
-  match op with
-  | "str.len_chars" => .ok (.typed s.lenChars)
-  | "str.len_bytes" => .ok (.typed s.lenBytes)
-  | "str.to_lowercase" => .ok (.typed s.toLowercase)
-  | "str.to_uppercase" => .ok (.typed s.toUppercase)
-  | "str.contains" => .ok (.typed (s.contains (← strArg op x)))
-  | "str.starts_with" => .ok (.typed (s.startsWith (← strArg op x)))
-  | "str.ends_with" => .ok (.typed (s.endsWith (← strArg op x)))
-  | "str.slice" => .ok (.typed (s.slice (← intArg op x) (← optArg (natArg op) y)))
-  | "str.head" => .ok (.typed (s.head (← intArg op x)))
-  | "str.tail" => .ok (.typed (s.tail (← intArg op x)))
-  | "str.replace" => .ok (.typed (s.replace (← strArg op x) (← strArg op y) (← intArg op z)))
-  | "str.replace_all" => .ok (.typed (s.replaceAll (← strArg op x) (← strArg op y)))
-  | "str.strip_chars" => .ok (.typed (s.stripChars (← optArg (strArg op) x)))
-  | "str.strip_chars_start" => .ok (.typed (s.stripCharsStart (← optArg (strArg op) x)))
-  | "str.strip_chars_end" => .ok (.typed (s.stripCharsEnd (← optArg (strArg op) x)))
-  | "str.strip_prefix" => .ok (.typed (s.stripPrefix (← strArg op x)))
-  | "str.strip_suffix" => .ok (.typed (s.stripSuffix (← strArg op x)))
-  | _ => fail "unknown_operator" s!"unknown operator: {op}"
-
-/-- `.dt` de uma coluna `date`. As partes da hora não existem. -/
-def dayFn (op : String) (e : Expr σ .date) (x : Json) : Res (Term σ) := do
-  let d := e.dt
-  match op with
-  | "dt.year" => .ok (.typed d.year) | "dt.month" => .ok (.typed d.month) | "dt.day" => .ok (.typed d.day)
-  | "dt.weekday" => .ok (.typed d.weekday) | "dt.quarter" => .ok (.typed d.quarter)
-  | "dt.ordinal_day" => .ok (.typed d.ordinalDay) | "dt.date" => .ok (.typed e)
-  | "dt.truncate" => .ok (.typed (d.truncate (← parseEvery (← strArg op x))))
-  | "dt.hour" | "dt.minute" | "dt.second" | "dt.millisecond" | "dt.microsecond" => mismatch s!"'{op}' needs timestamp, got date"
-  | _ => fail "unknown_operator" s!"unknown operator: {op}"
-
-def dateFn (op : String) (a : Term σ) (x : Json) : Res (Term σ) := do
-  if let .typed (t := .date) e := a then return ← dayFn op e x
-  let .typed (t := .timestamp) e := a | mismatch s!"'{op}' needs timestamp or date, got {a.describe}"
-  let d := e.dt
-  match op with
-  | "dt.year" => .ok (.typed d.year) | "dt.month" => .ok (.typed d.month) | "dt.day" => .ok (.typed d.day)
-  | "dt.weekday" => .ok (.typed d.weekday) | "dt.hour" => .ok (.typed d.hour) | "dt.minute" => .ok (.typed d.minute)
-  | "dt.second" => .ok (.typed d.second) | "dt.millisecond" => .ok (.typed d.millisecond)
-  | "dt.microsecond" => .ok (.typed d.microsecond) | "dt.quarter" => .ok (.typed d.quarter)
-  | "dt.ordinal_day" => .ok (.typed d.ordinalDay) | "dt.date" => .ok (.typed d.date)
-  | "dt.truncate" => .ok (.typed (d.truncate (← parseEvery (← strArg op x))))
-  | _ => fail "unknown_operator" s!"unknown operator: {op}"
+/-- Chama uma função da tabela; `none` se o nome não está nela. -/
+def call? (sub : Json → Res (Term σ)) (op : String) (js : List Json) : Option (Res (Term σ)) :=
+  match functions.filter (·.name == op) with
+  | [] => none
+  | f :: fs => some do
+    let first (g : Fn) : Option DType := match g.args with | .expr t :: _ => some t | _ => none
+    let a ← sub (js.headD .null)
+    let exact (g : Fn) : Bool := match a with | .typed (t := t) _ => first g == some t | _ => false
+    let fits (g : Fn) : Bool := match first g with | some t => (a.to t).isOk | none => true
+    let some g := ((f :: fs).find? exact).orElse fun _ => (f :: fs).find? fits
+      | mismatch s!"'{op}' needs {" or ".intercalate ((f :: fs).filterMap first |>.map typeName)}, got {a.describe}"
+    let least := (g.args.filter fun | .opt _ => false | _ => true).length
+    if js.length < least || g.args.length < js.length then
+      fail "invalid_request" s!"{op}: wrong number of arguments ({js.length})"
+    -- o primeiro já está em `a`: traduzi-lo de novo dobraria o trabalho a cada nível de `f(f(f(x)))`
+    .ok (.typed (g.run (← parseArgs (fun _ => .ok a) sub op g.args js)))
 
 /-- `is_in`: todos os valores no tipo comum. Um nulo na lista não casa com nada. -/
 def isIn (a : Term σ) (vs : List (Term σ)) : Res (Term σ) := do
@@ -402,8 +372,6 @@ partial def compile (σ : Schema) (j : Json) : Res (Term σ) := do
     .ok (.typed e.sign)
   | "is_null" => arity 1 1; let ⟨_, e⟩ ← (← sub 1).typed'; .ok (.typed e.isNull)
   | "is_not_null" => arity 1 1; let ⟨_, e⟩ ← (← sub 1).typed'; .ok (.typed e.isNotNull)
-  | "is_nan" | "is_not_nan" | "is_finite" | "is_infinite" => arity 1 1; floatTest op (← sub 1)
-  | "floor" | "ceil" | "truncate" | "sqrt" | "cbrt" | "exp" | "log" => arity 1 1; floatFn op (← sub 1)
   | "round" =>
     arity 2 3
     let a ← sub 1
@@ -456,8 +424,7 @@ partial def compile (σ : Schema) (j : Json) : Res (Term σ) := do
     | none, none => .ok (.typed e)
   | "cast" => arity 3 3; castTo (← sub 1) (← parseType (← strArg op (arg 2))) (← boolArg op (arg 3))
   | _ =>
-    if op.startsWith "str." then arity 1 4; textFn op (← sub 1) (arg 2) (arg 3) (arg 4)
-    else if op.startsWith "dt." then arity 1 2; dateFn op (← sub 1) (arg 2)
+    if let some r := call? (compile σ) op (xs.toList.drop 1) then r
     else if aggOps.contains op then
       fail "unsupported" s!"'{op}' is an aggregation; it can only be used in group_by(...).agg(...) and in select(...)"
     else fail "unknown_operator" s!"unknown operator: {op}"
