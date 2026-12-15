@@ -5,17 +5,24 @@
                                  [--rodadas 2] [--nota "texto sobre a medição"] [--antes ANTIGA.md --versao v0.1]
   python -I scripts/bench.py run VIAGENS.parquet --conjunto rapido --etiqueta str [--antes docs/desempenho.md --versao main]
   python -I scripts/bench.py run VIAGENS.parquet --so rank rank_over --saida docs/desempenho.md
-  python -I scripts/bench.py listar [--conjunto rapido] [--etiqueta str]
+  python -I scripts/bench.py run PASTA --dados h2o [--tamanho 1e7] [as mesmas opções]
+  python -I scripts/bench.py confere PASTA --dados h2o [--tamanho 1e7] [--so k100_q1]
+  python -I scripts/bench.py listar [--dados taxi] [--conjunto rapido] [--etiqueta str]
 
-Cada consulta de `CONSULTAS` tem um conjunto de dados e etiquetas. `--conjunto rapido` escolhe ao menos uma
-consulta de cada família, `--etiqueta`, as que têm alguma dessas etiquetas, e `--so`, as desses nomes; juntas, as
-opções se somam. Sem nenhuma, ou com `--conjunto completo`, mede todas e escreve o documento inteiro. Com uma parte
-das consultas, mostra a tabela delas ou, com `--saida`, troca só as linhas delas na tabela que já existe. Com `--rodadas`, repete tudo, fica com o melhor tempo e avisa quais linhas variaram.
-Com `--antes`, a última coluna traz os tempos do Tabulean de uma tabela gravada antes, com o nome em `--versao`.
+`--dados` escolhe o conjunto de dados, e as outras opções escolhem dentro dele. Cada consulta de `CONSULTAS` tem um
+conjunto de dados e etiquetas. `--conjunto rapido` escolhe ao menos uma consulta de cada família, `--etiqueta`, as que
+têm alguma dessas etiquetas, e `--so`, as desses nomes; juntas, as opções se somam. Sem nenhuma, ou com `--conjunto
+completo`, mede todas e escreve o documento inteiro. Com uma parte das consultas, mostra a tabela delas ou, com
+`--saida`, troca só as linhas delas na tabela que já existe. Com `--rodadas`, repete tudo, fica com o melhor tempo e
+avisa quais linhas variaram. Com `--antes`, a última coluna traz os tempos do Tabulean de uma tabela gravada antes, com
+o nome em `--versao`.
 
 VIAGENS.parquet: um mês de "Yellow Taxi Trip Records" da NYC TLC com os códigos em int64, como o de
 janeiro de 2023. Cada combinação de motor e número de threads roda num processo próprio. O script
-para com erro se um resultado do Tabulean diferir do polars (linhas e soma de uma coluna).
+para com erro se um resultado do Tabulean diferir do polars (linhas e soma de uma coluna). `confere` não mede:
+compara o resultado inteiro, linha a linha, com o do polars (todos os conjuntos, menos o de táxi).
+
+Fora do de táxi, `--saida` troca na página só a tabela entre `<!-- tabela DADOS TAMANHO -->` e `<!-- fim -->`.
 """
 import argparse
 import datetime
@@ -31,6 +38,15 @@ import tempfile
 import time
 from typing import NamedTuple
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # com -I, a pasta do script fica fora
+sys.dont_write_bytecode = True
+import bench_h2o  # noqa: E402
+import bench_parquet  # noqa: E402
+import bench_tpch  # noqa: E402
+
+RAIZ = pathlib.Path(__file__).resolve().parent.parent
+EXE = RAIZ / ".lake/build/bin" / ("api-bench.exe" if os.name == "nt" else "api-bench")
+
 TRIPS = ["VendorID", "tpep_pickup_datetime", "passenger_count", "trip_distance", "store_and_fwd_flag", "PULocationID",
          "DOLocationID", "fare_amount", "tip_amount", "total_amount"]
 
@@ -42,7 +58,13 @@ class Consulta(NamedTuple):
     rapida: bool = False    # entra no conjunto rápido
 
 
-DADOS = {"taxi": "um mês de viagens de táxi da NYC TLC"}
+# conjunto de dados -> o que é, os tamanhos e o módulo com as consultas no polars (as de táxi ficam aqui)
+DADOS = {
+    "taxi": ("um mês de viagens de táxi da NYC TLC", ["-"], None),
+    "h2o": ("H2O db-benchmark, de `gen_h2o.py`", ["1e7", "1e8"], bench_h2o),
+    "parquet": ("arquivos sintéticos, de `gen_parquet.py`", ["-"], bench_parquet),
+    "tpch": ("TPC-H, de `gen_tpch.py`", ["sf1", "sf10"], bench_tpch),
+}
 
 ETIQUETAS = {
     "io": "ler e gravar Parquet",
@@ -135,12 +157,16 @@ CONSULTAS = {
     "total_days": Consulta("`(a - b).dt.total_days` entre duas colunas de data e hora", "taxi", "duas-colunas dt"),
 }
 
+for _, _, modulo in DADOS.values():
+    CONSULTAS |= modulo.consultas(Consulta) if modulo else {}
+
 
 def escolhe(a):
     """Nomes das consultas pedidas: a união de `--so`, `--conjunto` e `--etiqueta`; sem nenhum deles, todas."""
+    daqui = {q: c for q, c in CONSULTAS.items() if a.dados in (None, c.dados)}
     if a.conjunto == "completo" or not (a.so or a.conjunto or a.etiqueta):
-        return list(CONSULTAS)
-    return [q for q, c in CONSULTAS.items()
+        return list(daqui)
+    return [q for q, c in daqui.items()
             if q in a.so or (a.conjunto == "rapido" and c.rapida) or set(a.etiqueta) & set(c.etiquetas.split())]
 
 
@@ -264,7 +290,11 @@ def motor_polars(trips, zonas, reps, so):
         "min_horizontal": (lambda: df.select(k=pl.min_horizontal("PULocationID", "DOLocationID")), soma("k")),
         "total_days": (lambda: horas.select(k=(c("tpep_dropoff_datetime") - c("tpep_pickup_datetime")).dt.total_days()), soma("k")),
     }
-    for nome, (f, resumo) in qs.items():
+    mede(((nome, f, resumo) for nome, (f, resumo) in qs.items()), reps, so)
+
+
+def mede(consultas, reps, so):
+    for nome, f, resumo in consultas:
         if so and nome not in so:
             continue
         melhor, total = math.inf, 0.0
@@ -319,12 +349,16 @@ def troca_linhas(a, res, data):
     """Troca (ou acrescenta) na tabela de `--saida` só as linhas medidas agora."""
     arq = pathlib.Path(a.saida)
     texto = arq.read_text(encoding="utf8")
+    marca = f"<!-- tabela {a.dados} {a.tamanho} -->\n"
+    if a.dados != "taxi" and marca not in texto:
+        sys.exit(f"{arq}: falta {marca}")
+    inicio = 0 if a.dados == "taxi" else texto.index(marca)
     cab, sep = cabecalho(a.threads).split("\n")
     # a última coluna, com os tempos de uma versão antiga, pode existir ou não
-    m = re.search(re.escape(cab) + r"( [^|\n]+ \|)?\n" + re.escape(sep) + r"(?:---:\|)?\n", texto)
+    m = re.search(re.escape(cab) + r"( [^|\n]+ \|)?\n" + re.escape(sep) + r"(?:---:\|)?\n", texto[inicio:])
     if not m:
         sys.exit(f"{arq}: a tabela não tem as mesmas colunas (threads {a.threads})")
-    antes, cab, resto = texto[:m.start()], m[0].rstrip("\n"), texto[m.end():]
+    antes, cab, resto = texto[:inicio + m.start()], m[0].rstrip("\n"), texto[inicio + m.end():]
     velhas, depois = resto.split("\n\n", 1)
     linhas = {li.split(" | ")[0].removeprefix("| "): li for li in velhas.split("\n")}
     for q in a.so:
@@ -338,28 +372,90 @@ def troca_linhas(a, res, data):
     arq.write_text(antes + cab + "\n" + "\n".join(ordem) + "\n\n" + depois, encoding="utf8", newline="\n")
 
 
-def run(a):
-    consultas = escolhe(a)
-    a.so = [] if consultas == list(CONSULTAS) else consultas
+def troca_tabela(a, tabela, data):
+    """Troca a tabela inteira de um conjunto de dados, entre as marcas, e a linha que diz onde e quando foi medida."""
+    arq = pathlib.Path(a.saida)
+    texto = arq.read_text(encoding="utf8")
+    marca = f"<!-- tabela {a.dados} {a.tamanho} -->\n"
+    if marca not in texto:
+        sys.exit(f"{arq}: falta {marca}")
+    antes, resto = texto.split(marca, 1)
+    depois = resto[resto.index("<!-- fim -->"):]
+    nota = f" {a.nota}" if a.nota else ""
+    cabeca = f"**{data}**, {{so}}, {{cpus}} processadores lógicos, Lean {{toolchain}}, polars {{polars}}.".format(**maquina())
+    arq.write_text(f"{antes}{marca}{cabeca}{nota}\n\n{tabela}\n\n{depois}", encoding="utf8", newline="\n")
+
+
+def tabela_vazia(a):
+    marca = f"<!-- tabela {a.dados} {a.tamanho} -->\n"
+    return a.dados != "taxi" and f"{marca}<!-- fim -->" in pathlib.Path(a.saida).read_text(encoding="utf8")
+
+
+def maquina():
+    import polars as pl
+    return {"so": f"{platform.system()} {platform.release()}", "cpus": os.cpu_count(), "polars": pl.__version__,
+            "toolchain": (RAIZ / "lean-toolchain").read_text().strip().split(":")[-1]}
+
+
+def argumentos(a, tmp):
+    """Os argumentos de `api-bench` e os do motor polars, sem as repetições."""
+    if a.dados != "taxi":
+        return [a.dados, a.onde, a.tamanho], [a.onde, a.tamanho]
     import numpy as np
     import polars as pl
-    raiz = pathlib.Path(__file__).resolve().parent.parent
-    exe = raiz / ".lake/build/bin" / ("api-bench.exe" if os.name == "nt" else "api-bench")
+    zonas = str(pathlib.Path(tmp) / "zones.parquet")
+    ids = np.arange(1, 266, dtype=np.int64)
+    pl.DataFrame({"PULocationID": ids, "borough": ids % 7, "zone": [f"Zone {i:03}" for i in ids],
+                  "regiao": [f"REGIÃO {i:03}" for i in ids]}).write_parquet(zonas)
+    f32 = str(pathlib.Path(tmp) / "f32.parquet")
+    pl.read_parquet(a.onde, columns=["fare_amount"]).select(x=pl.col("fare_amount").cast(pl.Float32)).write_parquet(f32)
+    return [a.onde, zonas, f32], [a.onde, zonas]
+
+
+def confere(a):
+    """Compara linha a linha, sem medir, o resultado do Tabulean com o do polars."""
+    import polars as pl
+    from polars.testing import assert_frame_equal
+    modulo, so = DADOS[a.dados][2], escolhe(a)
+    with tempfile.TemporaryDirectory() as tmp:
+        for nome, f, _ in modulo.polars(a.onde, a.tamanho, so):
+            if nome not in so:
+                continue
+            certo, ks, bytes_polars = f(), modulo.chaves(nome), None
+            if isinstance(certo, io.BytesIO):   # gravação: vale o que se lê de volta
+                bytes_polars = certo.tell()
+                certo.seek(0)
+                certo = pl.read_parquet(certo)
+            for t in a.threads:
+                roda([str(EXE), a.dados, a.onde, a.tamanho], {"LEAN_NUM_THREADS": str(t), "API_BENCH_SO": nome, "API_BENCH_GRAVA": tmp})
+                arq = pathlib.Path(tmp) / f"{nome}.parquet"
+                nosso = pl.read_parquet(arq, memory_map=False)
+                tamanhos = f"; {arq.stat().st_size} bytes, polars {bytes_polars}" if bytes_polars else ""
+                arq.unlink()
+                if nosso.columns != certo.columns:
+                    sys.exit(f"DIFERE: {nome}: colunas {nosso.columns} != polars {certo.columns}")
+                # contagens são `int64` aqui e `UInt32` no polars
+                certo = certo.with_columns(pl.col(pl.UInt32).cast(pl.Int64))
+                assert_frame_equal(nosso.sort(ks) if ks else nosso, certo.sort(ks) if ks else certo,
+                                   rel_tol=1e-9, abs_tol=1e-9)
+                print(f"{nome}, {t} thread(s): {certo.height} linhas iguais{tamanhos}", flush=True)
+
+
+def run(a):
+    import polars as pl
+    consultas = escolhe(a)
+    todas = [q for q, c in CONSULTAS.items() if c.dados == a.dados]
+    a.so = [] if consultas == todas else consultas
     res, medidas = {}, {}
     with tempfile.TemporaryDirectory() as tmp:
-        zonas = str(pathlib.Path(tmp) / "zones.parquet")
-        ids = np.arange(1, 266, dtype=np.int64)
-        pl.DataFrame({"PULocationID": ids, "borough": ids % 7, "zone": [f"Zone {i:03}" for i in ids],
-                      "regiao": [f"REGIÃO {i:03}" for i in ids]}).write_parquet(zonas)
-        f32 = str(pathlib.Path(tmp) / "f32.parquet")
-        pl.read_parquet(a.trips, columns=["fare_amount"]).select(x=pl.col("fare_amount").cast(pl.Float32)).write_parquet(f32)
+        nossos, do_polars = argumentos(a, tmp)
         so = ",".join(a.so)
         for rodada in range(a.rodadas):
             for t in a.threads:
                 for motor, cmd, env in [
-                    ("tabulean", [str(exe), a.trips, zonas, f32, str(a.reps)],
+                    ("tabulean", [str(EXE), *nossos, str(a.reps)],
                      {"LEAN_NUM_THREADS": str(t), **({"API_BENCH_SO": so} if so else {})}),
-                    ("polars", [sys.executable, "-I", __file__, "polars", a.trips, zonas, str(a.reps), so],
+                    ("polars", [sys.executable, "-I", __file__, "polars", a.dados, *do_polars, str(a.reps), so],
                      {"POLARS_MAX_THREADS": str(t)})]:
                     for q, v in roda(cmd, env).items():
                         medidas.setdefault((motor, t), {}).setdefault(q, []).append(v)
@@ -377,23 +473,29 @@ def run(a):
             res.setdefault((motor, t), {})[q] = min(r[q])
     data = datetime.date.today().strftime("%d/%m/%Y")
     if a.so:
-        if a.saida:
+        tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in a.so])
+        if a.saida and tabela_vazia(a):
+            troca_tabela(a, tabela, data)
+        elif a.saida:
             troca_linhas(a, res, data)
         else:
-            tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in a.so])
             if a.antes:
                 tabela = poe_antes(tabela, pathlib.Path(a.antes).read_text(encoding="utf8"), a.versao, a.threads)
             print(tabela)
         return
-    tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in CONSULTAS])
+    tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in todas])
     if a.antes:
         tabela = poe_antes(tabela, pathlib.Path(a.antes).read_text(encoding="utf8"), a.versao, a.threads)
-    linhas = pl.scan_parquet(a.trips).select(pl.len()).collect().item()
+    if a.dados != "taxi":
+        if a.saida:
+            troca_tabela(a, tabela, data)
+        else:
+            print(tabela)
+        return
+    linhas = pl.scan_parquet(a.onde).select(pl.len()).collect().item()
     texto = MODELO.format(
         data=data, linhas=f"{linhas:,}".replace(",", "."),
-        so=f"{platform.system()} {platform.release()}", cpus=os.cpu_count(), polars=pl.__version__,
-        toolchain=(raiz / "lean-toolchain").read_text().strip().split(":")[-1],
-        nota=a.nota + "\n\n" if a.nota else "", reps=a.reps * a.rodadas,
+        **maquina(), nota=a.nota + "\n\n" if a.nota else "", reps=a.reps * a.rodadas,
         tabela=tabela)
     if a.saida:
         pathlib.Path(a.saida).write_text(texto, encoding="utf8", newline="\n")
@@ -420,7 +522,7 @@ Tempos em milissegundos, o melhor de até {reps} execuções. "Razão" é Tabule
 
 ## Como medir
 
-Cada consulta tem um conjunto de dados (por enquanto, só o de táxi) e etiquetas: `io`, `filtro`, `aritmetica`, `agregacao`, `group_by`, `join`, `unique`, `ordenacao`, `remodelar`, `str`, `dt`, `janela`, `texto` e `nulos`. `python -I scripts/bench.py listar` mostra todas.
+Cada consulta tem um conjunto de dados e etiquetas: `io`, `filtro`, `aritmetica`, `agregacao`, `group_by`, `join`, `unique`, `ordenacao`, `remodelar`, `str`, `dt`, `janela`, `texto` e `nulos`. `python -I scripts/bench.py listar` mostra todas.
 
 A cada PR que mexe em desempenho, basta o conjunto rápido, com ao menos uma consulta de cada família, mais as etiquetas que o PR toca:
 
@@ -435,16 +537,27 @@ O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o comple
 - `--so rank rank_over` mede só essas consultas. `--so`, `--conjunto` e `--etiqueta` se somam.
 - `--conjunto completo`, ou nenhuma dessas opções, mede tudo e, com `--saida`, reescreve esta página inteira, inclusive os textos. É para antes de uma versão.
 - `--rodadas 3` mede três vezes, fica com o melhor tempo e avisa o que variou.
+- `--dados h2o` mede as consultas do H2O db-benchmark: a tabela e os comandos estão em [desempenho-h2o.md](desempenho-h2o.md).
+- `--dados parquet` mede a leitura e a gravação de arquivos sintéticos: veja [desempenho-parquet.md](desempenho-parquet.md).
+- `--dados tpch` mede 20 das 22 consultas do TPC-H: veja [desempenho-tpch.md](desempenho-tpch.md).
 """
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf8")   # no Windows, a saída para um arquivo não seria UTF-8
     if sys.argv[1:2] == ["polars"]:
-        motor_polars(sys.argv[2], sys.argv[3], int(sys.argv[4]), [q for q in sys.argv[5].split(",") if q])
+        _, _, dados, onde, outro, reps, so = sys.argv
+        so = [q for q in so.split(",") if q]
+        if dados == "taxi":
+            motor_polars(onde, outro, int(reps), so)
+        else:
+            todas = [q for q, c in CONSULTAS.items() if c.dados == dados]
+            mede(DADOS[dados][2].polars(onde, outro, so or todas), int(reps), so)
     else:
         p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-        p.add_argument("cmd", choices=["run", "listar"])
-        p.add_argument("trips", nargs="?")
+        p.add_argument("cmd", choices=["run", "confere", "listar"])
+        p.add_argument("onde", nargs="?", help="VIAGENS.parquet ou a pasta dos dados")
+        p.add_argument("--dados", choices=list(DADOS))
+        p.add_argument("--tamanho", help="padrão: o primeiro de cada conjunto em DADOS")
         p.add_argument("--saida")
         p.add_argument("--reps", type=int, default=5)
         p.add_argument("--rodadas", type=int, default=1)
@@ -456,6 +569,13 @@ if __name__ == "__main__":
         p.add_argument("--antes", metavar="ANTIGA.md")
         p.add_argument("--versao", default="versão anterior")
         a = p.parse_args()
-        if a.cmd == "run" and not a.trips:
-            p.error("falta o arquivo VIAGENS.parquet")
-        (run if a.cmd == "run" else listar)(a)
+        if a.cmd == "listar":
+            listar(a)
+        else:
+            a.dados = a.dados or "taxi"
+            a.tamanho = a.tamanho or DADOS[a.dados][1][0]
+            if not a.onde or a.tamanho not in DADOS[a.dados][1]:
+                p.error("falta o arquivo de viagens ou a pasta dos dados, ou o tamanho não existe")
+            if a.cmd == "confere" and a.dados == "taxi":
+                p.error("confere: só fora do conjunto de táxi")
+            (run if a.cmd == "run" else confere)(a)

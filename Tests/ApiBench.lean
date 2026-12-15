@@ -1,4 +1,7 @@
-import Tabulean
+import Tests.ApiBench.Comum
+import Tests.ApiBench.H2O
+import Tests.ApiBench.ParquetSint
+import Tests.ApiBench.Tpch
 open Tabulean DataFrame
 
 /-! Tempos da API pública, para `scripts/bench.py` comparar com o polars.
@@ -9,7 +12,10 @@ resultado, que o script confere com as do polars. `LEAN_NUM_THREADS` limita as t
 `API_BENCH_SO=rank,sort` mede só essas consultas.
 
 Só entra aqui o que um usuário chamaria; os kernels de `Tabulean/Compute` são medidos em
-`Tests/TaxiBench.lean`. -/
+`Tests/TaxiBench.lean`.
+
+`api-bench h2o PASTA 1e7 [reps]` mede as consultas de `Tests/ApiBench/H2O.lean`, `api-bench parquet PASTA -
+[reps]`, as de `Tests/ApiBench/ParquetSint.lean`, e `api-bench tpch PASTA sf1 [reps]`, as de `Tests/ApiBench/Tpch.lean`. -/
 
 abbrev Trips : Schema :=
   [("VendorID", .int64), ("tpep_pickup_datetime", .timestamp), ("passenger_count", .float64),
@@ -23,33 +29,6 @@ abbrev Nomes : Schema := [("PULocationID", .int64), ("zone", .utf8)]
 
 abbrev Regioes : Schema := [("PULocationID", .int64), ("regiao", .utf8)]
 
-/-- Mede `f`. O índice da repetição impede que o compilador tire o cálculo do laço. -/
-@[noinline, nospecialize] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α)
-    (resumo : α → Nat × Float) : IO Unit := do
-  if let some so ← IO.getEnv "API_BENCH_SO" then
-    unless (so.splitOn ",").contains nome do return
-  let mut melhor := 0
-  let mut total := 0
-  let mut r : Nat × Float := (0, 0)
-  for k in [0:reps] do
-    if k > 0 && total > 4000000000 then break
-    let a ← IO.monoNanosNow
-    let x := f k
-    if (resumo x).1 == 123456789 then IO.println ""   -- força a avaliação
-    let b ← IO.monoNanosNow
-    melhor := if k == 0 then b - a else min melhor (b - a)
-    total := total + (b - a)
-    if (← IO.getEnv "API_BENCH_TODAS").isSome then IO.eprintln s!"{nome} #{k}: {(b - a).toFloat / 1e6} ms"
-    r := resumo x
-  IO.println s!"{nome};{melhor.toFloat / 1e6};{r.1};{r.2}"
-
-/-- Linhas e soma de uma coluna, pelo kernel paralelo: acrescenta pouco ao tempo. -/
-def somaF {σ : Schema} (nm : String) [HasCol σ nm .float64] (df : DataFrame σ) : Nat × Float :=
-  (df.nrows, (df.col nm).sumF64 16)
-
-def somaI {σ : Schema} (nm : String) [HasCol σ nm .int64] (df : DataFrame σ) : Nat × Float :=
-  (df.nrows, Float.ofInt ((df.col nm).sumI64 16).toInt)
-
 /-- Linhas, e em quantas delas `mx` é igual a `v`. -/
 def contaMx {σ : Schema} (v : String) [HasIdx σ "mx" .utf8] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, (df.filterE (col "mx" ==. lit v)).nrows.toFloat)
@@ -62,13 +41,14 @@ def contaB {σ : Schema} [HasCol σ "k" .bool] (df : DataFrame σ) : Nat × Floa
 def contaK {σ : Schema} (v : String) [HasIdx σ "k" .utf8] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, ((df.head' 100000).filterE (col "k" ==. lit v)).nrows.toFloat)
 
-def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
-
 /-- Leitura que depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
 @[noinline] def le (k : Nat) (bs : ByteArray) : Except String (DataFrame Trips) :=
   if k == 123456789 then .error "" else Parquet.readBytes Trips bs
 
 def main (args : List String) : IO UInt32 := do
+  if args.head? == some "h2o" then return ← H2O.main args.tail
+  if args.head? == some "parquet" then return ← ParquetSint.main args.tail
+  if args.head? == some "tpch" then return ← Tpch.main args.tail
   let trips :: zonesPath :: f32Path :: resto := args
     | IO.eprintln "uso: api-bench trips.parquet zones.parquet f32.parquet [reps]"; return 2
   let reps := (resto.head?.bind String.toNat?).getD 5
