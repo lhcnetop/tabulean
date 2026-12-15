@@ -37,6 +37,7 @@ theorem Column.get_takeText {n m : Nat} (c : Column .utf8 n) (idx : Fin m → Fi
   | .float64, c => c.gatherT idx h T
   | .float32, c => c.gatherT idx h T
   | .timestamp, c => c.gatherT idx h T
+  | .date, c => c.gatherT idx h T
 
 theorem Column.get_takeFn {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h) (T : Nat) (j : Fin m) :
     (c.takeFn idx h T).get j = c.get (idx j) := by

@@ -79,6 +79,37 @@ Todas são elemento a elemento, e nulo dá nulo. As funções leem os bytes da c
 
 Os argumentos são valores fixos, não expressões.
 
+### Deixar o texto uniforme, em `Api/StrNormalize.lean`
+
+| Lean | O que faz | Estado |
+|---|---|---|
+| `e.str.stripAccents : Expr σ .utf8` | tira os acentos (`unaccentList`) | rápida (`eval_stripAccents`) |
+| `e.str.collapseSpaces : Expr σ .utf8` | tira os espaços das pontas e troca cada sequência de espaços por um só (`collapseList`) | rápida (`eval_collapseSpaces`) |
+| `e.str.normalize : Expr σ .utf8` | `stripAccents`, `toLowercase` e `collapseSpaces`, nesta ordem, numa passada | rápida (`eval_normalize`) |
+
+`" São  Paulo"` e `"SAO PAULO"` viram `"sao paulo"`. Repetir `normalize` não muda nada (`normalize_normalize`).
+
+**Acentos compostos e decompostos dão o mesmo texto** (`unaccent_decomposed`): `é` num code point só e `e` seguido de U+0301 viram `e`. As regras são três:
+
+- Os acentos soltos, de U+0300 a U+036F, somem, estejam onde estiverem. Outros sinais de combinação ficam, como os do hebraico, do árabe e das línguas da Índia.
+- Uma letra que o Unicode decompõe em uma letra seguida só desses acentos vira a letra. São 789, em vários alfabetos: `ç` vira `c`, `ñ` vira `n`, `й` vira `и`, `ά` vira `α`. A tabela é a do Unicode 15.0.
+- O resto fica como está: `ø`, `ł`, `ß`, `æ`, as ligaduras, os símbolos (`≠`) e o coreano.
+
+Espaços são os `White_Space` do Unicode, com tabulação, quebra de linha e o espaço inseparável (U+00A0), mas sem o de largura zero (U+200B).
+
+### Comparar dois textos, em `Api/StrDist.lean`
+
+O outro lado é uma expressão: `(col "a").str.levenshtein (col "b")` ou `(col "a").str.levenshtein (lit "ana")`. O polars não tem estas funções. Um caractere é um code point do Unicode: `é` num code point só e `e` com o acento separado são textos diferentes, a 2 edições um do outro.
+
+| Lean | `f` no teorema | Estado |
+|---|---|---|
+| `e.str.levenshtein o : Expr σ .int64` | `Text.lev`, a definição recursiva sobre as listas de caracteres | rápida (`eval_levenshtein`) |
+| `e.str.levenshteinAtMost o k : Expr σ .bool` | `decide (Text.lev x.toList y.toList ≤ k)`. Para assim que o limite passa; prefira a `levenshtein o ≤ k` | rápida (`eval_levenshteinAtMost`) |
+
+Fora das expressões, `Text.levenshtein` e `Text.levenshteinAtMost` recebem duas `String` (`levenshtein_spec`, `levenshteinAtMost_spec`). `Text.lev` é uma distância: `lev_eq_zero`, `lev_comm`, `lev_triangle`, e os limites `lev_lower` e `lev_upper`. São mais lentos os textos com caracteres de código 256 ou mais (cirílico, chinês, emoji): cada um é procurado no outro texto, 64 por vez. Com um buffer de texto de 1 GiB ou mais por bloco, cada linha é lida como `String`.
+
+Uma expressão que lê mais de 128 KiB de texto é dividida entre as tarefas pela quantidade de bytes, não de linhas (`Column.blocksAt`). O resultado não depende do número de tarefas (`get_evalColT`).
+
 ## Data (`.dt`), em `Api/Dt.lean` e `Api/DtParts.lean`
 
 Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com teoremas `eval_*`.
@@ -92,6 +123,14 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | rápida (`eval_weekday`) |
 | `.dt.minute()`, `.dt.second()`, `.dt.millisecond()`, `.dt.microsecond()` | `e.dt.minute`, `e.dt.second`, `e.dt.millisecond`, `e.dt.microsecond : Expr σ .int32` | `Timestamp.time_spec`: dia, hora, minuto, segundo e microssegundo somam o instante. Os dois últimos contam desde o começo do segundo | rápida (`eval_minute`, …) |
 | `.dt.quarter()`, `.dt.ordinal_day()` | `e.dt.quarter`, `e.dt.ordinalDay : Expr σ .int32` | definidos pelo calendário provado (`civil`, `daysOf`) | rápida (`eval_quarter`, `eval_ordinalDay`) |
+
+**Colunas `date`**, em `Api/DtDate.lean`: dias desde 1970-01-01, o `Date` do polars e o `DATE` do Parquet. `.dt` tem `year`, `month`, `day`, `weekday`, `quarter`, `ordinalDay` e `truncate`, que devolve `date`; pedir `.dt.hour` de uma `date` não compila.
+
+| polars | Lean | Significado | Estado |
+|---|---|---|---|
+| `.dt.date()`, `.cast(pl.Date)` | `e.dt.date`, `e.cast .date : Expr σ .date` | `Timestamp.date`: o dia do instante. As partes do dia são as do instante (`Timestamp.date_parts`) | rápida (`eval_date`) |
+| `.cast(pl.Datetime("us"))` | `e.cast .timestamp` | a meia-noite (`Date.date_toTimestamp`); nulo além do ano ±290 000, que não cabe em `timestamp` | valor a valor |
+| `pl.date(2023, 1, 31)` | `lit (Date.ymd 2023 1 31)` | `Date.toInt_ymd`: exata. Uma data que não existe não compila | |
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 
@@ -189,7 +228,7 @@ Lista de 14/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 | `pl.any_horizontal`, `pl.sum_horizontal` | combinar colunas na mesma linha | `|||` e `+`; `sum_horizontal` ignora nulos, `+` não |
 | `pl.concat_str(...)`, `.str.split(p)` | juntar e separar textos | `split` devolve lista, que não existe em `DType` |
 | `.replace(mapa)` | trocar valores por um dicionário | `when … then … otherwise` |
-| `.dt.strftime(fmt)`, `.dt.date()` | data para texto; só a data | `truncate (.d 1)` zera a hora; não há tipo `Date` |
+| `.dt.strftime(fmt)` | data para texto | falta decidir os formatos |
 | `.is_duplicated()`, `.is_first_distinct()` | marcar repetidos | `len` com `over` dá o tamanho do grupo |
 | `.filter(cond)` dentro do `agg` | agregar só parte do grupo | `when cond then x otherwise` nulo, antes de agregar |
 

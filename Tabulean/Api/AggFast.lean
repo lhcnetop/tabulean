@@ -52,6 +52,7 @@ theorem groupAggWith_spec {t : DType} {n : Nat} (c : Column t n) :
   | float64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
   | float32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
   | timestamp => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  | date => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
 
 /-! ## Os grupos de uma coluna -/
 
@@ -268,6 +269,7 @@ def tabOf {n : Nat} (c : Column k n) : {t : DType} → KernIn t → Column t n �
   | _, .ext32 mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 v T
   | _, .ext64 mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 v T
   | _, .extT mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 ⟨v.data, v.valid⟩ T
+  | _, .extD mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 ⟨v.data, v.valid⟩ T
   | _, .extF mx, v, T => c.groupAggF64 (.extF mx) v T
   | _, .valid, v, T | _, .none, v, T => c.groupAggValid v.valid T
 
@@ -289,6 +291,16 @@ theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (k
   | extT mx =>
     -- um `timestamp` é o `int64` dos microssegundos
     have G := groupAggI64_spec c hn _ _ _ T g h
+    refine G.congr fun i p j => ?_
+    obtain ⟨d, b⟩ := v
+    cases b with
+    | none => rfl
+    | some b =>
+      show GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j) = GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j)
+      cases b.get i <;> rfl
+  | extD mx =>
+    -- uma `date` é o `int32` dos dias
+    have G := groupAggI32_spec c hn _ _ _ T g h
     refine G.congr fun i p j => ?_
     obtain ⟨d, b⟩ := v
     cases b with

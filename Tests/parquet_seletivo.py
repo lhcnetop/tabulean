@@ -42,6 +42,7 @@ def table(n, g):
         "s": pa.array(s, type=pa.string()),
         "b": pa.array(np.where(blk % 3 == 0, False, np.where(blk % 3 == 1, True, mask(n, 0.5))), mask=mask(n, 0.1)),
         "ts": pa.array(blk * 10**12 + rng.integers(0, 10**11, n) - 2 * 10**12, type=pa.timestamp("us"), mask=nulls),
+        "d": pa.array((blk * 1000 + rng.integers(0, 500, n) - 2000).astype(np.int32), mask=nulls).cast(pa.date32()),
         "nulo": pa.array([None] * n, type=pa.int64()),
     })
 
@@ -59,6 +60,7 @@ def u64(ty, v):
 def pylist(col):
     ty = col.type
     if pa.types.is_timestamp(ty): col = col.cast(pa.int64())
+    if pa.types.is_date32(ty): col = col.cast(pa.int32())
     return ty, col.to_pylist()
 
 def sums(t, keep):
@@ -95,7 +97,9 @@ def enc(ty, x):
     if pa.types.is_floating(ty): return str(u64(ty, x))
     return str(int(x)) if not isinstance(x, str) else x
 
-def asphys(ty, v): return pa.scalar(v, ty).cast(pa.int64()).as_py() if pa.types.is_timestamp(ty) else v
+def asphys(ty, v):
+    if pa.types.is_timestamp(ty): return pa.scalar(v, ty).cast(pa.int64()).as_py()
+    return pa.scalar(v, ty).cast(pa.int32()).as_py() if pa.types.is_date32(ty) else v
 
 def may(op, x, st, rows, ty):
     """O bloco pode ter linha que passa, segundo as estatísticas que o pyarrow mostra?"""
@@ -257,7 +261,7 @@ TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
     ("dec128", pa.array(D("1.50", None, "-2.25"), pa.decimal128(30, 2)), "com DECIMAL(30, 2)"),
     ("ms", pa.array([T0, None, T0], pa.timestamp("ms")), "INT64 com TIMESTAMP em milissegundos"),
     ("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "INT64 com TIMESTAMP em nanossegundos"),
-    ("date", pa.array([T0.date(), None, T0.date()]), "INT32 com DATE"),
+    ("date", pa.array([T0.date(), None, T0.date()]), "date"),
     ("t32", pa.array([1, None, 2], pa.time32("ms")), "INT32 com TIME em milissegundos"),
     ("t64", pa.array([1, None, 2], pa.time64("us")), "INT64 com TIME em microssegundos"),
     ("t64n", pa.array([1, None, 2], pa.time64("ns")), "INT64 com TIME em nanossegundos"),
@@ -272,7 +276,7 @@ def tipos(p, names):
     return {l[0]: l[1:] for l in ls}
 
 ALVO = {"bool": pa.bool_(), "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
-        "utf8": pa.string(), "timestamp": pa.timestamp("us")}
+        "utf8": pa.string(), "timestamp": pa.timestamp("us"), "date": pa.date32()}
 def confere_tipos(p, cols):
     global bad
     got = tipos(p, [n for n, _, _ in cols])
