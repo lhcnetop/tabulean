@@ -83,6 +83,11 @@ lean_exe «taxi-example» where
 lean_exe «api-bench» where
   root := `Tests.ApiBench
 
+-- as consultas de cada conjunto de dados de `api-bench`
+lean_lib ApiBenchConsultas where
+  roots := #[]
+  globs := #[.submodules `Tests.ApiBench]
+
 lean_exe «conc-bench» where
   root := `Tests.ConcBench
 
