@@ -376,23 +376,6 @@ theorem maxVals_eq {t : DType} [OrdT t] (vs : List (Option t.Val × Nat)) :
   rw [maxVals, nonNull_map, GAgg.best]
   congr 1; funext acc x; cases acc <;> rfl
 
-theorem toNat_off64 (x : Int64) : ((x.toUInt64 + 0x8000000000000000).toNat : Int) = x.toInt + 2 ^ 63 := by
-  have h1 := x.le_toInt
-  have h2 := x.toInt_lt
-  have h3 : (x.toUInt64.toNat : Int) = x.toInt % 2 ^ 64 := by
-    show (x.toBitVec.toNat : Int) = x.toBitVec.toInt % 2 ^ 64
-    rw [BitVec.toInt_eq_toNat_cond]; have := x.toBitVec.isLt; split <;> omega
-  rw [UInt64.toNat_add, show (0x8000000000000000 : UInt64).toNat = 2 ^ 63 from rfl]
-  omega
-
-theorem off64_lt (a b : Int64) : a.toUInt64 + 0x8000000000000000 < b.toUInt64 + 0x8000000000000000 ↔ a < b := by
-  rw [UInt64.lt_iff_toNat_lt, Int64.lt_iff_toInt_lt]
-  have := toNat_off64 a; have := toNat_off64 b; omega
-
-theorem off32_lt (a b : Int32) :
-    a.toInt64.toUInt64 + 0x8000000000000000 < b.toInt64.toUInt64 + 0x8000000000000000 ↔ a < b := by
-  rw [off64_lt, Int64.lt_iff_toInt_lt, Int32.lt_iff_toInt_lt, Int32.toInt_toInt64, Int32.toInt_toInt64]
-
 theorem off64_dec (x : Int64) : (x.toUInt64 + 0x8000000000000000 - 0x8000000000000000).toInt64 = x := by
   rw [UInt64.add_sub_cancel, Int64.toInt64_toUInt64]
 
