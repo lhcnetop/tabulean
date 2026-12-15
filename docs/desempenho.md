@@ -8,6 +8,7 @@
 - Melhorou com 16 threads: `rolling_max` e `rolling_sum` de 100 linhas (17 e 11 vezes mais rápido) e de 7 linhas (2 vezes), `min` e `max` de `float32` (8 vezes), `shift` e `diff` sem `over` (5 vezes), `join` semi por texto com `nulls_equal` (4 a 5 vezes), `rank` com `over` (3 vezes), `filter` por texto (2 vezes), `sort` por `float64` (32% menos tempo), `rank` (17%) e `to_lowercase` com acentos (15%).
 - Melhorou com 1 thread: as mesmas janelas (2 a 24 vezes), `min` e `max` de `float32` (6 vezes), `join` semi por texto (4 vezes), `shift`, `diff` e `filter` por texto (3 vezes), `rank` com `over` (2 vezes), `abs` e `clip` (cerca de 40% menos tempo) e `to_lowercase` com acentos (19%).
 - Depois dessa comparação melhoraram mais cinco linhas, medidas de novo contra o polars: `min` e `max` de texto no frame todo (8 vezes mais rápido com 16 threads e 5 com 1), `cum_max` e `forward_fill` sem `over` (4 vezes com 16 threads, e cerca de 35% e 45% menos tempo com 1), `unpivot` (3 vezes) e `group_by` por texto (2 vezes).
+- Também melhoraram, nas contas por grupo e com `over` por zona: `n_unique` de inteiros de faixa pequena (7 a 8 vezes com 1 thread, e 4 a 5 com 16), `quantile` (5 a 6 vezes e 3 vezes), `median` (6 e 3 vezes) e, com `over`, `cum_sum` (um terço menos tempo), `shift` (um quarto e um quinto menos) e `rank` (5% e 13% menos).
 - Piorou com 1 thread: `sort` por `float64` (7% a 11%) e `filter` com `is_in` (5% a 6%), desde que as linhas de cada coluna são copiadas em blocos paralelos (PR #119), e `rank` (3% a 6%). Com 16 threads, os três ficaram mais rápidos.
 - `value_counts` com 1 thread foi de 4,9 para 5,3 ms, mas isso vem do lugar do código no executável: com os laços alinhados em 64 bytes, as duas versões levam 5,3 ms. O mesmo efeito move outros laços curtos de 6% a 13%.
 
@@ -21,6 +22,8 @@ Tempos em milissegundos, o melhor de até 15 execuções. "Razão" é Tabulean �
 
 Medidas de novo em 14/12/2026: `group_by` de uma chave de texto: `len`, `sum`; `min` e `max` de texto no frame todo; `unpivot` de 3 colunas `float64`; `cum_max` sem `over`; `forward_fill` sem `over`.
 
+Medidas de novo em 14/12/2026: `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`; `group_by` de uma chave `int64`: `quantile(0.9)` de `float64`; `n_unique().over(...)` de uma coluna `int64`, por zona; `median().over(...)` de uma coluna `float64`, por zona; `cum_sum().over(...)` por zona; `shift(1).over(...)` por zona; `rank` (`min`) com `over(...)` por zona.
+
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão | Tabulean na v0.1 (1 e 16) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Ler 10 colunas de Parquet (da memória) | 58 | 36 | 1.6× | 25 | 15 | 1.7× | 58 e 25 |
@@ -32,8 +35,8 @@ Medidas de novo em 14/12/2026: `group_by` de uma chave de texto: `len`, `sum`; `
 | `group_by` de uma chave `int64`: `min`, `max` | 29 | 13 | 2.2× | 4.7 | 7.8 | 0.6× | 30 e 4.7 |
 | `group_by` de duas chaves `int64`: `len`, `sum` | 76 | 35 | 2.1× | 34 | 13 | 2.6× | 76 e 34 |
 | `group_by` de uma chave de texto: `len`, `sum` | 15 | 8.1 | 1.9× | 2.6 | 1.7 | 1.6× | 33 e 6.8 |
-| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 174 | 20 | 8.7× | 26 | 10 | 2.5× | 173 e 25 |
-| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 180 | 14 | 13.2× | 27 | 8.6 | 3.2× | 181 e 28 |
+| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 24 | 20 | 1.2× | 7.2 | 10 | 0.7× | 173 e 25 |
+| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 32 | 14 | 2.4× | 8.3 | 8.8 | 0.9× | 181 e 28 |
 | `group_by` de uma chave `int64`: `min`, `max` de texto | 149 | 81 | 1.8× | 30 | 15 | 2.0× | 154 e 30 |
 | `min` e `max` de texto no frame todo | 14 | 24 | 0.6× | 2.1 | 3.1 | 0.7× | 65 e 16 |
 | `join` à esquerda com 265 zonas | 38 | 18 | 2.2× | 7.7 | 6.0 | 1.3× | 40 e 7.6 |
@@ -51,12 +54,12 @@ Medidas de novo em 14/12/2026: `group_by` de uma chave de texto: `len`, `sum`; `
 | `str.to_lowercase` em texto com acentos | 144 | 82 | 1.8× | 28 | 82 | 0.3× | 180 e 34 |
 | `dt.hour` | 11 | 27 | 0.4× | 3.7 | 27 | 0.1× | 12 e 3.8 |
 | `dt.truncate` de uma hora | 20 | 4.3 | 4.7× | 4.4 | 4.5 | 1.0× | 22 e 4.7 |
-| `cum_sum().over(...)` por zona | 30 | 30 | 1.0× | 18 | 23 | 0.8× | 31 e 18 |
-| `shift(1).over(...)` por zona | 107 | 28 | 3.8× | 87 | 27 | 3.3× | 109 e 93 |
-| `n_unique().over(...)` de uma coluna `int64`, por zona | 186 | 23 | 8.2× | 42 | 12 | 3.5× | 187 e 43 |
-| `median().over(...)` de uma coluna `float64`, por zona | 235 | 17 | 13.5× | 38 | 10 | 3.7× | 236 e 38 |
+| `cum_sum().over(...)` por zona | 20 | 30 | 0.7× | 12 | 23 | 0.5× | 31 e 18 |
+| `shift(1).over(...)` por zona | 80 | 28 | 2.9× | 69 | 26 | 2.6× | 109 e 93 |
+| `n_unique().over(...)` de uma coluna `int64`, por zona | 23 | 23 | 1.0× | 8.9 | 12 | 0.7× | 187 e 43 |
+| `median().over(...)` de uma coluna `float64`, por zona | 40 | 18 | 2.3× | 13 | 11 | 1.2× | 236 e 38 |
 | `rank` (`min`) de uma coluna `float64` | 400 | 58 | 6.9× | 139 | 40 | 3.5× | 380 e 169 |
-| `rank` (`min`) com `over(...)` por zona | 265 | 54 | 4.9× | 63 | 34 | 1.9× | 559 e 207 |
+| `rank` (`min`) com `over(...)` por zona | 252 | 55 | 4.6× | 55 | 35 | 1.6× | 559 e 207 |
 | `round` com uma casa decimal | 23 | 3.2 | 7.3× | 4.3 | 3.2 | 1.4× | 23 e 4.4 |
 | `abs` de `float64` | 6.2 | 0.8 | 7.6× | 3.7 | 0.8 | 4.7× | 11 e 3.6 |
 | `clip` de `float64`, com os dois limites | 7.3 | 2.0 | 3.6× | 3.5 | 2.2 | 1.6× | 13 e 4.0 |
