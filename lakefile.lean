@@ -85,3 +85,7 @@ lean_exe «api-bench» where
 
 lean_exe «conc-bench» where
   root := `Tests.ConcBench
+
+-- roda planos em JSON sobre arquivos Parquet: é o que o pacote Python usa
+lean_exe «tabulean-engine» where
+  root := `Engine.Main
