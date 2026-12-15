@@ -67,6 +67,9 @@ lean_exe «interfaces» where
 lean_exe «execucao» where
   root := `Tests.Execucao
 
+lean_exe «texts» where
+  root := `Tests.Texts
+
 lean_exe «concat-teste» where
   root := `Tests.Concat
 
