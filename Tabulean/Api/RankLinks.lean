@@ -1,12 +1,11 @@
 import Tabulean.Api.RankKern
-import Tabulean.Api.AggCore
 
 /-! # Conferir a ordem e achar os empates numa passada só
 
 Na ordem de `sortPerm`, linhas vizinhas estão longe uma da outra na memória. Comparar cada par pelas linhas de origem lê cada valor
 quatro vezes, e duas vezes mais para separar os empates. Aqui:
 
-* `codes` traz o valor de cada posição, como um inteiro que cresce com ele (`code`, `ordLt_code`): uma leitura por linha;
+* `codes` traz o valor de cada posição, como um inteiro que cresce com ele (`code`, em `Api/SortCode.lean`): uma leitura por linha;
 * `marks` compara as posições vizinhas e grava um byte: empate, só a mesma partição, outra partição ou **fora de ordem**;
 * `ordered` ordena, confere que nenhum byte é o último e devolve a permutação com as ligações (`Links`).
 
@@ -15,36 +14,6 @@ Textos não têm código, e são comparados pelos bytes nas linhas de origem. -/
 namespace Tabulean
 namespace RankKern
 variable {n : Nat} {t : DType}
-
-/-- Um inteiro que cresce com o valor (0 em textos). `NaN` fica no topo, e `-0.0` e `0.0` são iguais. -/
-@[inline] def code : (t : DType) → {n : Nat} → t.Store n → Fin n → UInt64
-  | .bool, _, s, i => if Bitmap.get s i then 1 else 0
-  | .int32, _, s, i => (Buf.get s i).toInt32.toInt64.toUInt64 + 0x8000000000000000
-  | .int64, _, s, i => Buf.get s i + 0x8000000000000000
-  | .timestamp, _, s, i => Buf.get s i + 0x8000000000000000
-  | .float64, _, s, i => Float64Key.okey 0xFFFFFFFFFFFFFFFF (Buf.get s i)
-  | .float32, _, s, i => (Float32Key.okey 0xFFFFFFFF (Buf.get s i)).toUInt64
-  | .utf8, _, _, _ => 0
-
-/-- **A ordem dos códigos é a do tipo.** -/
-theorem ordLt_code (ht : t ≠ .utf8) (s : t.Store n) (i j : Fin n) :
-    t.ordLt (t.load s i) (t.load s j) = decide (code t s i < code t s j) := by
-  have h64 : ∀ a b : UInt64, decide (a.toInt64 < b.toInt64) = decide (a + 0x8000000000000000 < b + 0x8000000000000000) := fun a b => by
-    have := off64_lt a.toInt64 b.toInt64
-    rw [UInt64.toUInt64_toInt64, UInt64.toUInt64_toInt64] at this
-    exact decide_eq_decide.mpr this.symm
-  cases t with
-  | bool => show (!Bitmap.get s i && Bitmap.get s j) = decide ((if Bitmap.get s i then 1 else 0 : UInt64) < if Bitmap.get s j then 1 else 0)
-            cases Bitmap.get s i <;> cases Bitmap.get s j <;> decide
-  | int32 => exact decide_eq_decide.mpr (off32_lt _ _).symm
-  | int64 => exact h64 _ _
-  | timestamp => exact h64 _ _
-  | float64 => exact (Float64Key.okey_lt _ _).symm
-  | float32 =>
-    refine (Float32Key.okey_lt _ _).symm.trans (decide_eq_decide.mpr ?_)
-    show _ ↔ UInt32.toUInt64 _ < UInt32.toUInt64 _
-    rw [UInt32.lt_iff_toNat_lt, UInt64.lt_iff_toNat_lt, UInt32.toNat_toUInt64, UInt32.toNat_toUInt64]
-  | utf8 => exact absurd rfl ht
 
 /-- O código da linha de cada posição. -/
 def codes (t : DType) (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size) (T : Nat) : Buf UInt64 n :=
@@ -61,19 +30,9 @@ theorem get_codes (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size) (T
     (codes t s perm h T).get q = code t s (permAt perm q) := by
   cases t <;> exact Buf.get_ofFnT _ _ _ _ _
 
-/-- Comparação pelos códigos, com os nulos no fim. -/
-@[inline] def ccmp (d vi vj : Bool) (a b : UInt64) : Ordering :=
-  if vi then if vj then (if (if d then b < a else a < b) then .lt else if (if d then a < b else b < a) then .gt else .eq) else .lt
-  else if vj then .gt else .eq
-
 theorem ccmp_eq (ht : t ≠ .utf8) (c : Column t n) (d : Bool) (i j : Fin n) :
-    ccmp d (validOf c.valid i) (validOf c.valid j) (code t c.data i) (code t c.data j) = (vkey c d).cmp i j := by
-  rw [SortCol.cmp_eq]
-  show _ = SortCol.cmpOpt t d true (c.get i) (c.get j)
-  rw [c.get_eq_validAt, c.get_eq_validAt, ← validOf_eq]
-  cases validOf c.valid i <;> cases validOf c.valid j <;>
-    simp only [ccmp, SortCol.cmpOpt, ite_true, ite_false, Bool.false_eq_true, ordLt_code ht]
-  cases d <;> simp
+    ccmp d true (validOf c.valid i) (validOf c.valid j) (code t c.data i) (code t c.data j) = (vkey c d).cmp i j := by
+  rw [validOf_eq]; exact SortCol.ccmp_eq (vkey c d) ht i j
 
 /-- A ligação entre duas linhas seguidas: 0 no mesmo empate, 1 na mesma partição, 2 em outra, e 3 se estão fora de ordem. -/
 @[inline] def mark (g v : Ordering) (i j : Fin n) : UInt8 :=
@@ -115,14 +74,14 @@ def marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (h8 : n *
     match c.valid with
     | none =>
       if p.ng = 1 then bytesOf n (fun q h =>
-        mark .eq (ccmp d true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) T
+        mark .eq (ccmp d true true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) T
       else bytesOf n (fun q h => let i := permAt perm ⟨q, by omega⟩; let j := permAt perm ⟨q + 1, h⟩
-        mark (gcmp p i j) (ccmp d true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
+        mark (gcmp p i j) (ccmp d true true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
     | some w =>
       if p.ng = 1 then bytesOf n (fun q h => let i := permAt perm ⟨q, by omega⟩; let j := permAt perm ⟨q + 1, h⟩
-        mark .eq (ccmp d (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
+        mark .eq (ccmp d true (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
       else bytesOf n (fun q h => let i := permAt perm ⟨q, by omega⟩; let j := permAt perm ⟨q + 1, h⟩
-        mark (gcmp p i j) (ccmp d (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
+        mark (gcmp p i j) (ccmp d true (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
 
 theorem get_marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (h8 : n * 8 < USize.size) (T : Nat) (q : Nat) (h : q + 1 < n) :
     Bytes.get (marks c d p perm h8 T) q = mark (gcmp p (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩))
