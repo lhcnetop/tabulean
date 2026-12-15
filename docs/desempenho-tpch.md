@@ -8,7 +8,7 @@ O TPC-H em SF1 e SF10, com 20 das 22 consultas. Faltam a q13 e a q16, que pedem 
 - Os dois lados fazem os mesmos passos, escritos à mão e na mesma ordem, no modo imediato: escolher colunas, filtrar e juntar. O modo lazy do polars, com o otimizador, não foi medido.
 - As tabelas já estão na memória: ler os arquivos não entra na conta. DECIMAL virou `float64`, e DATE virou `timestamp`, porque o Tabulean não lê os dois tipos.
 
-**Onde o polars está mais longe, com 16 threads (SF1 e SF10):** q10 (8 e 10 vezes), q20 (8 vezes), q21 (7 e 6), q1 (5 e 6) e q2 (2 e 12). As q10, q18, q20 e q21 agrupam por chaves com muitos grupos, como as consultas lentas do [H2O](desempenho-h2o.md). A causa não foi investigada.
+**Onde o polars está mais longe, com 16 threads (SF1 e SF10):** q10 (8 e 10 vezes), q20 (8 e 10), q21 (7 e 6), q1 (5 nos dois), q2 (2 e 13) e q11 (2,5 e 5). As q10, q18, q20 e q21 agrupam por chaves com muitos grupos, como as consultas lentas do [H2O](desempenho-h2o.md). A causa não foi investigada.
 
 ## SF1 (6 milhões de linhas em `lineitem`)
 
@@ -47,26 +47,26 @@ O TPC-H em SF1 e SF10, com 20 das 22 consultas. Faltam a q13 e a q16, que pedem 
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| q1: resumo de preços por situação | 7179 | 1121 | 6.4× | 3663 | 615 | 6.0× |
-| q2: fornecedor de menor custo | 120 | 27 | 4.5× | 109 | 9.0 | 12.1× |
-| q3: pedidos de maior valor a entregar | 1264 | 458 | 2.8× | 577 | 161 | 3.6× |
-| q4: pedidos por prioridade, com atraso | 1273 | 1330 | 1.0× | 957 | 244 | 3.9× |
-| q5: receita por país, na Ásia | 672 | 573 | 1.2× | 170 | 75 | 2.3× |
-| q6: receita com desconto | 437 | 121 | 3.6× | 93 | 85 | 1.1× |
-| q7: volume entre dois países | 1041 | 345 | 3.0× | 402 | 152 | 2.6× |
-| q8: participação no mercado | 790 | 571 | 1.4× | 166 | 78 | 2.1× |
-| q9: lucro por país e ano | 2255 | 2068 | 1.1× | 872 | 434 | 2.0× |
-| q10: clientes com mais devoluções | 3932 | 564 | 7.0× | 2868 | 284 | 10.1× |
-| q11: peças de maior valor em estoque | 140 | 39 | 3.6× | 59 | 13 | 4.4× |
-| q12: pedidos por modo de envio | 1160 | 520 | 2.2× | 417 | 124 | 3.4× |
-| q14: efeito de promoções | 306 | 180 | 1.7× | 75 | 62 | 1.2× |
-| q15: maior fornecedor | 383 | 125 | 3.1× | 95 | 71 | 1.3× |
-| q17: receita de pedidos pequenos | 530 | 147 | 3.6× | 68 | 21 | 3.2× |
-| q18: clientes de pedidos grandes | 4089 | 3187 | 1.3× | 2612 | 589 | 4.4× |
-| q19: receita com muitas condições | 1697 | 840 | 2.0× | 308 | 192 | 1.6× |
-| q20: possíveis promoções | 5103 | 953 | 5.4× | 3438 | 412 | 8.3× |
-| q21: fornecedores que atrasaram | 28018 | 12443 | 2.3× | 9834 | 1757 | 5.6× |
-| q22: clientes sem pedidos | 318 | 125 | 2.5× | 226 | 57 | 4.0× |
+| q1: resumo de preços por situação | 7774 | 1119 | 6.9× | 3257 | 657 | 5.0× |
+| q2: fornecedor de menor custo | 123 | 26 | 4.7× | 101 | 7.7 | 13.2× |
+| q3: pedidos de maior valor a entregar | 1429 | 394 | 3.6× | 512 | 170 | 3.0× |
+| q4: pedidos por prioridade, com atraso | 1378 | 899 | 1.5× | 890 | 243 | 3.7× |
+| q5: receita por país, na Ásia | 698 | 472 | 1.5× | 164 | 90 | 1.8× |
+| q6: receita com desconto | 455 | 114 | 4.0× | 79 | 91 | 0.9× |
+| q7: volume entre dois países | 1104 | 321 | 3.4× | 369 | 163 | 2.3× |
+| q8: participação no mercado | 812 | 541 | 1.5× | 141 | 86 | 1.6× |
+| q9: lucro por país e ano | 2397 | 1938 | 1.2× | 744 | 416 | 1.8× |
+| q10: clientes com mais devoluções | 4228 | 575 | 7.4× | 2928 | 293 | 10.0× |
+| q11: peças de maior valor em estoque | 145 | 38 | 3.8× | 58 | 11 | 5.2× |
+| q12: pedidos por modo de envio | 1208 | 509 | 2.4× | 404 | 123 | 3.3× |
+| q14: efeito de promoções | 323 | 143 | 2.3× | 74 | 61 | 1.2× |
+| q15: maior fornecedor | 404 | 130 | 3.1× | 91 | 74 | 1.2× |
+| q17: receita de pedidos pequenos | 543 | 152 | 3.6× | 59 | 21 | 2.8× |
+| q18: clientes de pedidos grandes | 4168 | 3348 | 1.2× | 2544 | 574 | 4.4× |
+| q19: receita com muitas condições | 1870 | 853 | 2.2× | 327 | 176 | 1.9× |
+| q20: possíveis promoções | 5435 | 994 | 5.5× | 3555 | 367 | 9.7× |
+| q21: fornecedores que atrasaram | 30336 | 10993 | 2.8× | 10163 | 1777 | 5.7× |
+| q22: clientes sem pedidos | 329 | 112 | 2.9× | 245 | 52 | 4.7× |
 
 <!-- fim -->
 
