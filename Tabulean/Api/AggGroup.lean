@@ -222,11 +222,11 @@ def momentsCol (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < US
   let cnt := p.contaVals cl d h T
   let sum := p.foldCols cl d (fun a w _ => (Float.ofBits a + Float.ofBits w).toBits) h T
   if sd then
-    let ms : Buf UInt64 p.ng := Buf.ofFn p.ng (fun g => (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat).toBits) p.small
+    let ms : Buf UInt64 p.ng := Buf.ofFnT p.ng (fun g => (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat).toBits) p.small T
     let sq := p.foldCols cl d (fun a w i => let e := Float.ofBits w - Float.ofBits (ms.get ⟨p.g i, p.lt i⟩); (Float.ofBits a + e * e).toBits) h T
-    Column.ofFn p.ng (fun g => if (cnt.get g).toNat < 2 then none else
-      some (Float.sqrt (Float.ofBits (sq.get g) / ((cnt.get g).toNat - 1).toFloat))) p.small
-  else Column.ofFn p.ng (fun g => if (cnt.get g).toNat = 0 then none else some (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat)) p.small
+    Column.ofFnF64 p.ng (fun g => if (cnt.get g).toNat < 2 then none else
+      some (Float.sqrt (Float.ofBits (sq.get g) / ((cnt.get g).toNat - 1).toFloat))) p.small T
+  else Column.ofFnF64 p.ng (fun g => if (cnt.get g).toNat = 0 then none else some (Float.ofBits (sum.get g) / (cnt.get g).toNat.toFloat)) p.small T
 
 theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n * 8 < USize.size) (hn : n < 2 ^ 31) (T : Nat) (x : Fin p.ng) :
     (momentsCol p sd d h T).get x = (cond sd stdL meanL) ((p.rowsOf x.val).filterMap d.get) := by
@@ -235,16 +235,15 @@ theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n *
       ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 := fun cl T => by
     rw [p.get_foldCols]
     exact p.foldVals_eq d _ h T Float.ofBits (· + ·) x (fun _ _ _ _ => Float.ofBits_toBits _)
-  have hid : DType.canon .float64 = id := funext (DType.canon_id .float64)
   unfold momentsCol
   cases sd with
   | false =>
     simp only [Bool.false_eq_true, ite_false]
-    rw [Column.get_ofFn, hid, Option.map_id]
+    rw [Column.get_ofFnF64]
     simp only [hc, hs, Bool.cond_false]; rfl
   | true =>
     simp only [ite_true]
-    rw [Column.get_ofFn, hid, Option.map_id]
+    rw [Column.get_ofFnF64]
     simp only [hc, Bool.cond_true]
     unfold stdL
     split
@@ -256,7 +255,7 @@ theorem momentsCol_eq (p : Parts n) (sd : Bool) (d : Column .float64 n) (h : n *
         (fun a y => a + (y - ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 / ((p.rowsOf x.val).filterMap d.get).length.toFloat) *
           (y - ((p.rowsOf x.val).filterMap d.get).foldl (· + ·) 0 / ((p.rowsOf x.val).filterMap d.get).length.toFloat)) x (fun a w i hi => ?_)
       have ei : (⟨p.g i, p.lt i⟩ : Fin p.ng) = x := Fin.ext hi
-      rw [Float.ofBits_toBits, ei, Buf.get_ofFn, Float.ofBits_toBits, hc, hs]
+      rw [Float.ofBits_toBits, ei, Buf.get_ofFnT, Float.ofBits_toBits, hc, hs]
 
 /-! ## Um cálculo por grupo -/
 
