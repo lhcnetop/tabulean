@@ -56,7 +56,7 @@ def isInK : (t : DType) → (vs : List t.Val) → Kern1 (t := t) (u := .bool) (f
   | .timestamp, vs => if vs.length ≤ isInShort then .total (t := .timestamp) (u := .bool) (fun x => vs.contains x)
     else isInHash (t := .timestamp) (vs : List Timestamp)
   | .date, vs => if vs.length ≤ isInShort then .total (t := .date) (u := .bool) (fun x => vs.contains x) else isInHash (t := .date) (vs : List Date)
-  | .utf8, vs => if vs.length ≤ 3 then ⟨fun h c => textIsInCol h c vs, fun h c i => get_textIsInCol h c vs i⟩
+  | .utf8, vs => if vs.length ≤ 3 then ⟨fun h c => textIsInCol h c vs, fun h c i => get_textIsInCol h c vs i, none⟩
     else isInHash (t := .utf8) (vs : List String)
 
 end Tabulean

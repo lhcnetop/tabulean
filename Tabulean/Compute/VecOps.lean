@@ -163,10 +163,23 @@ end Opd
 
 /-! ## Núcleos de uma função -/
 
+/-- Funções que o motor de casos (`Guarantees/`) reconhece. `f` é uma função qualquer do Lean, que não se pode olhar por
+dentro; a etiqueta diz qual é, e o tipo garante que não mente. Não muda a execução. -/
+inductive Tag1 : {t u : DType} → (t.Val → Option u.Val) → Type where
+  | isIn {t : DType} (vs : List t.Val) : Tag1 (t := t) (u := .bool) (fun x => some (vs.contains x))
+  | isNaN : Tag1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x))
+  | isNotNaN : Tag1 (t := .float64) (u := .bool) (fun x => some (!Float.isNaN x))
+  | contains (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).contains p))
+  | startsWith (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).startsWith p))
+  | endsWith (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).endsWith p))
+  | lenChars : Tag1 (t := .utf8) (u := .int64) (fun x => some (Int64.ofNat (x : String).length))
+
 /-- Versão por coluna de `f` (nulo ↦ nulo). -/
 structure Kern1 {t u : DType} (f : t.Val → Option u.Val) where
   run : {n : Nat} → n * 8 < USize.size → Column t n → Column u n
   ok : ∀ {n : Nat} (h : n * 8 < USize.size) (c : Column t n) (i : Fin n), (run h c).get i = (c.get i).bind f
+  /-- Que função é `f`, se ela é uma das conhecidas. -/
+  tag : Option (Tag1 f) := none
 
 /-- Versão por coluna de `f` com dois operandos (nulo se um deles for nulo). -/
 structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
@@ -332,6 +345,9 @@ bitmap, 8 linhas por vez, somar o começo do trecho a cada índice custa mais do
 def Kern2.flip {t u v : DType} {f : t.Val → u.Val → Option v.Val} (K : Kern2 f) : Kern2 (fun y x => f x y) where
   run h a b := K.run h b a
   ok h a b i := by rw [K.ok]; cases a.get i <;> cases b.get i <;> rfl
+
+/-- O mesmo núcleo, com a etiqueta. -/
+@[inline] def Kern1.tagged {t u : DType} {f : t.Val → Option u.Val} (K : Kern1 f) (g : Tag1 f) : Kern1 f := { K with tag := some g }
 
 /-- O mesmo núcleo para uma função igual. -/
 def Kern1.congr {t u : DType} {f g : t.Val → Option u.Val} (K : Kern1 f) (e : ∀ x, f x = g x) : Kern1 g where

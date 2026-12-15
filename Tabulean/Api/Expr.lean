@@ -267,7 +267,7 @@ class CastT (t u : DType) where
   /-- A mesma conversão por coluna. -/
   castK : Kern1 cast := .slow cast
 
-instance (priority := low) CastT.refl {t : DType} : CastT t t := ⟨some, ⟨fun _ c => c, fun _ c i => by cases c.get i <;> rfl⟩⟩
+instance (priority := low) CastT.refl {t : DType} : CastT t t := ⟨some, ⟨fun _ c => c, fun _ c i => by cases c.get i <;> rfl, none⟩⟩
 instance : CastT .int32 .int64 where
   cast x := some (x.toInt64)
   castK := .total (t := .int32) (u := .int64) (fun x => x.toInt64)
@@ -819,7 +819,7 @@ theorem eval_isBetween [OrdT t] (a lo hi : Expr σ t) (closed : ClosedInterval) 
   cases closed <;> simp only [isBetween, ge, gt, le, lt, eval, ea, el, eh, OrdT.lt_eq, OrdT.le_eq] <;> exact key _ _
 
 /-- Pertinência a uma lista de valores (`is_in`). -/
-def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .mapK "is_in" (fun x => some (vs.contains x)) (isInK t vs) a
+def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .mapK "is_in" (fun x => some (vs.contains x)) ((isInK t vs).tagged (.isIn vs)) a
 
 /-- Divisão verdadeira (sempre `float64`, como `/` no polars). -/
 def truediv [NumT t] (a b : Expr σ t) : Expr σ .float64 :=
@@ -837,7 +837,7 @@ def clip [OrdT t] (a : Expr σ t) (lo hi : t.Val) : Expr σ t :=
 @[inline] def floatK (f : Float → Float) : Kern1 (t := .float64) (u := .float64) (fun x => some (f x)) :=
   .total (t := .float64) (u := .float64) f
 def isNanK : Kern1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x)) :=
-  .total (t := .float64) (u := .bool) (fun x => Float.isNaN x)
+  (Kern1.total (t := .float64) (u := .bool) (fun x => Float.isNaN x)).tagged .isNaN
 def sqrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "sqrt" (fun x => some (Float.sqrt x)) (floatK Float.sqrt) a
 def log (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "log" (fun x => some (Float.log x)) (floatK Float.log) a
 def exp (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "exp" (fun x => some (Float.exp x)) (floatK Float.exp) a
