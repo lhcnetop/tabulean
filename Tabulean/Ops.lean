@@ -14,6 +14,7 @@ def le : (t : DType) → t.Val → t.Val → Bool
   | .utf8, a, b => !(b < a)
   | .float32, a, b => a ≤ b
   | .timestamp, a, b => a ≤ b
+  | .date, a, b => a ≤ b
 end DType
 
 namespace Column

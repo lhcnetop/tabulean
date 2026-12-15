@@ -22,6 +22,7 @@ def codes (t : DType) (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size
   | .int32, s => Buf.ofFnT n (fun q => code .int32 s (permAt perm q)) h T
   | .int64, s => Buf.ofFnT n (fun q => code .int64 s (permAt perm q)) h T
   | .timestamp, s => Buf.ofFnT n (fun q => code .timestamp s (permAt perm q)) h T
+  | .date, s => Buf.ofFnT n (fun q => code .date s (permAt perm q)) h T
   | .float64, s => Buf.ofFnT n (fun q => code .float64 s (permAt perm q)) h T
   | .float32, s => Buf.ofFnT n (fun q => code .float32 s (permAt perm q)) h T
   | .utf8, _ => Buf.ofFnT n (fun _ => 0) h T

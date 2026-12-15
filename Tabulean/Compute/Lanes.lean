@@ -74,6 +74,7 @@ def storeT? : (t : DType) → List (Task ((n : Nat) × t.Store n)) → (m : Nat)
   | .float64, ts, m => catT? (α := UInt64) ts m
   | .float32, ts, m => catT? (α := UInt32) ts m
   | .timestamp, ts, m => catT? (α := UInt64) ts m
+  | .date, ts, m => catT? (α := UInt32) ts m
   | t, ts, m => store? t (ts.map Task.get) m
 
 theorem storeT?_eq (t : DType) (ts : List (Task ((n : Nat) × t.Store n))) (m : Nat) :

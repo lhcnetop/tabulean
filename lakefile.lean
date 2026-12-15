@@ -86,5 +86,14 @@ lean_exe «taxi-example» where
 lean_exe «api-bench» where
   root := `Tests.ApiBench
 
+-- as consultas de cada conjunto de dados de `api-bench`
+lean_lib ApiBenchConsultas where
+  roots := #[]
+  globs := #[.submodules `Tests.ApiBench]
+
 lean_exe «conc-bench» where
   root := `Tests.ConcBench
+
+-- roda planos em JSON sobre arquivos Parquet: é o que o pacote Python usa
+lean_exe «tabulean-engine» where
+  root := `Engine.Main

@@ -1,5 +1,5 @@
 import Lean
-import Tabulean.Parquet
+import Tabulean.IO.ParquetSchemaOf
 
 /-! `parquet_schema% "arquivo.parquet"`: o `Schema` de um arquivo Parquet, lido **em tempo de
 compilação**.
@@ -12,7 +12,7 @@ def main : IO Unit := do
 ```
 
 * O caminho é relativo ao diretório onde o Lean roda (a raiz do pacote, com `lake build`).
-* Colunas de tipo ainda não suportado (DECIMAL, DATE, `uint32`, TIMESTAMP que não seja em
+* Colunas de tipo ainda não suportado (DECIMAL, TIME, `uint32`, TIMESTAMP que não seja em
   microssegundos, INT96, aninhadas…) ficam de fora, com um aviso de compilação que diz o nome e o
   tipo de cada uma. Usá-las depois não compila, porque não estão no schema.
 * O arquivo é lido de novo a cada elaboração; se ele mudar, recompile o módulo.
@@ -30,24 +30,8 @@ instance : ToExpr DType where
     | .utf8 => mkConst ``DType.utf8
     | .float32 => mkConst ``DType.float32
     | .timestamp => mkConst ``DType.timestamp
+    | .date => mkConst ``DType.date
   toTypeExpr := mkConst ``DType
-
-namespace Parquet
-
-/-- Colunas suportadas (na ordem do arquivo) e nomes das que ficaram de fora. -/
-def schemaOfMeta (fm : FileMeta) : Schema × List String :=
-  fm.leaves.toList.foldr (fun l (σ, skip) =>
-    match l.dtype? with
-    | some t => if l.nested || l.rep == 2 then (σ, l.name :: skip) else ((l.name, t) :: σ, skip)
-    | none => (σ, l.name :: skip)) ([], [])
-
-/-- As colunas deixadas de fora, com o tipo que têm no arquivo. -/
-def skippedColumns (fm : FileMeta) : List String :=
-  fm.leaves.toList.filterMap fun l =>
-    if l.dtype?.isSome && !l.nested && l.rep != 2 then none
-    else some s!"{l.name} ({l.typeName}{if l.nested || l.rep == 2 then ", aninhada" else ""})"
-
-end Parquet
 
 /-- `parquet_schema% "caminho"`: schema do arquivo, lido em tempo de compilação. -/
 elab "parquet_schema% " path:str : term => do
