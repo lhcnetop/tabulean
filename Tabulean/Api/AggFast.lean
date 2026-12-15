@@ -525,7 +525,8 @@ theorem grpK_single {n : Nat} {nm : String} {t : DType} (c : Column t n) :
     rw [Bool.and_true]
   unfold grpK grp; rw [this]
 
-attribute [local instance] DType.encHash
+local instance : Hashable (UInt64 ⊕ String) where
+  hash | .inl a => mixHash 11 (hash a) | .inr b => mixHash 13 (hash b)
 
 /-- Os mesmos grupos, por hash. -/
 def hashGroups {n : Nat} {κ : Schema} (cs : Cols κ n) : List (Fin n × List (Fin n)) :=
