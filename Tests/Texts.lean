@@ -136,6 +136,81 @@ def balance : IO Bool := do
   ok := (← checkPair (t := .bool) "levenshteinAtMost em textos longos e curtos" df e (both fun a b => decide (levRef a b ≤ 4))) && ok
   return ok
 
+/-! ## Trigramas -/
+
+/-- Contagens por busca direta: quantos pares de posições têm o mesmo trigrama. -/
+def dotRef (a b : Array Char) : Nat := Id.run do
+  let mut s := 0
+  for i in [0:a.size - 2] do
+    for j in [0:b.size - 2] do
+      if a[i]! == b[j]! && a[i + 1]! == b[j + 1]! && a[i + 2]! == b[j + 2]! then s := s + 1
+  return s
+
+/-- Os trigramas distintos, guardados como textos. -/
+def gramsRef (a : Array Char) : List String := Id.run do
+  let mut l := []
+  for i in [0:a.size - 2] do
+    let g := String.ofList [a[i]!, a[i + 1]!, a[i + 2]!]
+    if !l.contains g then l := g :: l
+  return l
+
+def ifThree {β : Type} (f : Array Char → Array Char → β) : Option String → Option String → Option β
+  | some a, some b => if a.length < 3 || b.length < 3 then none else some (f a.toList.toArray b.toList.toArray)
+  | _, _ => none
+
+def cosRef (a b : Array Char) : Float := (dotRef a b).toFloat / (dotRef a a * dotRef b b).toFloat.sqrt
+def cosGeRef (p q : Nat) (a b : Array Char) : Bool := p ^ 2 * (dotRef a a * dotRef b b) ≤ dotRef a b ^ 2 * q ^ 2
+def jaccRef (a b : Array Char) : Nat × Nat :=
+  let g := gramsRef a
+  let h := gramsRef b
+  let c := (g.filter h.contains).length
+  (c, g.length + h.length - c)
+
+def trigrams : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in (alphabets ++ ["ab".toList]).zipIdx do
+    let ps := (pairs (UInt64.ofNat (277 + k)) 400 [0, 1, 2, 3, 4, 5, 9, 17, 31, 41, 42, 43, 44, 100, 200] alpha).toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    let b : Expr P .utf8 := col "b"
+    ok := (← checkPair (t := .float64) s!"str.cosine, alfabeto {k}" df (a.str.cosine b) (ifThree cosRef)) && ok
+    ok := (← checkPair (t := .float64) s!"str.jaccard, alfabeto {k}" df (a.str.jaccard b)
+      (ifThree fun a b => let r := jaccRef a b; r.1.toFloat / r.2.toFloat)) && ok
+    for (p, q) in [(0, 1), (1, 2), (8, 10), (1, 1), (11, 10)] do
+      ok := (← checkPair (t := .bool) s!"str.cosineAtLeast {p}/{q}" df (a.str.cosineAtLeast b p q) (ifThree (cosGeRef p q))) && ok
+      ok := (← checkPair (t := .bool) s!"str.jaccardAtLeast {p}/{q}" df (a.str.jaccardAtLeast b p q)
+        (ifThree fun a b => let r := jaccRef a b; decide (p * r.2 ≤ r.1 * q))) && ok
+    for y in ["", "ab", "abC", "São 漢😀", ps[7]!.1] do
+      ok := (← checkPair (t := .float64) s!"str.cosine com texto fixo, {y.length} caracteres" df (a.str.cosine (lit y)) (fun a _ => ifThree cosRef a (some y))) && ok
+      ok := (← checkPair (t := .float64) s!"texto fixo à esquerda, {y.length} caracteres" df ((lit y : Expr P .utf8).str.cosine b) (fun _ b => ifThree cosRef (some y) b)) && ok
+  return ok
+
+#print axioms StrExpr.eval_cosine
+#print axioms StrExpr.eval_cosineAtLeast
+#print axioms StrExpr.eval_jaccard
+#print axioms StrExpr.eval_jaccardAtLeast
+#print axioms Text.cos_le_one
+#print axioms Text.cos_self
+#print axioms Text.cos_comm
+#print axioms Text.cos_none
+
+/-- Perto do limite do rascunho (4096 bytes), com linhas curtas e letras fora da tabela no meio: os dois caminhos no mesmo bloco. -/
+def edges : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in ["abcdeé".toList, "abcdefgh".toList].zipIdx do
+    let big := pairs (UInt64.ofNat (577 + k)) 8 [4090, 4095, 4096, 4097, 4100, 3500] alpha
+    let small := pairs (UInt64.ofNat (677 + k)) 40 [3, 8, 20] alpha
+    let rare := [("漢字漢字ab", "ab漢字漢"), ("abc࿿abc", "abcကabc"), ("࿿࿿࿿a", "a࿿࿿࿿")]
+    let ps := (big.zip (small.take 8) |>.flatMap fun (x, y) => x :: y :: rare).append small |>.toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    let b : Expr P .utf8 := col "b"
+    ok := (← checkPair (t := .float64) s!"str.cosine perto de 4096 bytes, alfabeto {k}" df (a.str.cosine b) (ifThree cosRef)) && ok
+    ok := (← checkPair (t := .bool) s!"str.cosineAtLeast perto de 4096 bytes, alfabeto {k}" df (a.str.cosineAtLeast b 8 10) (ifThree (cosGeRef 8 10))) && ok
+    ok := (← checkPair (t := .float64) s!"str.jaccard perto de 4096 bytes, alfabeto {k}" df (a.str.jaccard b)
+      (ifThree fun a b => let r := jaccRef a b; r.1.toFloat / r.2.toFloat)) && ok
+  return ok
+
 /-! ## Acentos e espaços -/
 
 /-- Uma coluna contra a função valor a valor. -/
@@ -180,5 +255,7 @@ def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
   ok := (← balance) && ok
   ok := (← normalize) && ok
+  ok := (← trigrams) && ok
+  ok := (← edges) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

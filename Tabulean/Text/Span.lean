@@ -480,4 +480,9 @@ theorem codes_ascii : (l : List Char) → (enc l).length = l.length → (enc l).
     simp only [List.cons_append, List.nil_append, List.map_cons, ih]
     rw [← (List.cons.inj hc).1, (key k).2]
 
+/-- Um número natural em `Float`, pelo caminho rápido se ele cabe em 64 bits. -/
+def toF (n : Nat) : Float := if n < 2 ^ 64 then (UInt64.ofNat n).toFloat else n.toFloat
+
+theorem toF_eq {n : Nat} (h : n < 2 ^ 64) : toF n = (UInt64.ofNat n).toFloat := ite_eq_left h
+
 end Tabulean.Text

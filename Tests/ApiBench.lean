@@ -61,6 +61,11 @@ def text (shortPath longPath : String) (reps : Nat) : IO Unit := do
       medir (nm "levenshtein_at_most_10") reps (fun _ => df.select sel![k := (a.str.levenshteinAtMost b 10).cast .int64]) (somaI "k")
       if size == "short" then
         medir (nm "levenshtein_lit") reps (fun _ => df.select sel![k := a.str.levenshtein (lit "MARIA APARECIDA DA SILVA")]) (somaI "k")
+      medir (nm "cosine") reps (fun _ => df.select sel![k := a.str.cosine b]) (somaF "k")
+      medir (nm "cosine_at_least_0.8") reps (fun _ => df.select sel![k := (a.str.cosineAtLeast b 8 10).cast .int64]) (somaI "k")
+      medir (nm "jaccard_at_least_0.5") reps (fun _ => df.select sel![k := (a.str.jaccardAtLeast b 1 2).cast .int64]) (somaI "k")
+      if size == "short" then
+        medir (nm "cosine_lit") reps (fun _ => df.select sel![k := a.str.cosine (lit "MARIA APARECIDA DA SILVA")]) (somaF "k")
       medir (nm "normalize") reps (fun _ => df.select sel![mx := a.str.normalize]) (contaMx "maria silva")
       medir (nm "strip_accents") reps (fun _ => df.select sel![mx := a.str.stripAccents]) (contaMx "MARIA SILVA")
       medir (nm "collapse_spaces") reps (fun _ => df.select sel![mx := a.str.collapseSpaces]) (contaMx "MARIA SILVA")
