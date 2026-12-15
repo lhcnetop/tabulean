@@ -411,7 +411,7 @@ def AggExpr.perGroup (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) {u : 
         refine (r.2 b.g b.ok.1 j hj).trans ?_
         show _ = a.f _
         unfold grpVals grpRows
-        rw [List.map_map, evalCol_get]; rfl⟩
+        rw [List.map_map, evalCol_get]; rfl, none, fun _ _ _ e => by cases e⟩
 
 /-- Todas as agregações por tabelas e cálculos por grupo; `none` se alguma não tiver um. -/
 def Aggs.fast (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : {α : Schema} → (as : Aggs σ α) → List (Tab df c) →
@@ -424,10 +424,10 @@ def Aggs.fast (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : {α : Sche
       match rest.fast hn X T tabs with
       | none => none
       | some (tabs, rs) =>
-        some (tabs, ⟨fun b m hm => .cons nm (Column.ofFn m (fun j => r.1 b j) hm) (rs.1 b m hm),
+        some (tabs, ⟨fun b m hm => .cons nm (r.col df c b m hm T) (rs.1 b m hm),
           fun b m hm j h => by
-            show (((Column.ofFn m (fun j => r.1 b j) hm).get j), (rs.1 b m hm).row j) = _
-            rw [Column.get_ofFn, r.2 b j h, rs.2 b m hm j h, show u.canon = id from funext u.canon_id, Option.map_id]
+            show ((r.col df c b m hm T).get j, (rs.1 b m hm).row j) = _
+            rw [r.get_col, r.ok b j h, rs.2 b m hm j h]
             rfl⟩)
 end
 end Tabulean

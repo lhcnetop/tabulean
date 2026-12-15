@@ -501,6 +501,17 @@ theorem colsWF_slowCols (df : DataFrame σ) (gs : Array (Fin df.nrows × List (F
   | [], .nil => trivial
   | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_slowCols df gs h rest⟩
 
+theorem colWF_reader {df : DataFrame σ} {t u : DType} {c : Column t df.nrows} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev)
+    (b : Tab df c) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : ColWF u m (r.col df c b m h T) := by
+  have key : ∀ (w : Words u df.nrows) (acc : ByteArray) o len h, ColWF u len (w.piece acc w.full o len h) := by
+    intro w acc o len h; rw [w.piece_eq]; unfold Kern.pieceOf; split <;> exact colWF_ofFn _ h
+  unfold Reader.col
+  split
+  · rename_i w _
+    unfold wordsCol
+    exact colWF_blocks h (fun _ _ _ => key w _ _ _ _) (key w _ _ _ _)
+  · exact colWF_ofFn _ h
+
 theorem colsWF_fast {df : DataFrame σ} {t : DType} {c : Column t df.nrows} (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α)
     (tabs : List (Tab df c)) {r}, as.fast df c hn X T tabs = some r → ∀ b m hm, EachCol ColWF (r.2.1 b m hm)
   | [], .nil, _, _, h, _, _, _ => by cases h; trivial
@@ -512,7 +523,7 @@ theorem colsWF_fast {df : DataFrame σ} {t : DType} {c : Column t df.nrows} (hn 
       · cases h
       · rename_i he
         cases h
-        exact ⟨colWF_ofFn _ hm, colsWF_fast hn X T rest _ he b m hm⟩
+        exact ⟨colWF_reader _ b m hm T, colsWF_fast hn X T rest _ he b m hm⟩
 
 theorem colsWF_whole {df : DataFrame σ} (hn : df.nrows < 2 ^ 31) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α) (ps : List (Pass df)),
     EachCol ColWF (as.whole df hn T ps).1
