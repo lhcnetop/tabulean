@@ -1736,6 +1736,44 @@ def colunasNovas : IO Bool := do
     rows (larga.withColumns sel![n0 := col "c01" + 0.5, n1 := col "c01" * 2.0, n2 := col "c16" - col "c01", n3 := (col "c00").cast .float64, n4 := (col "c17").str.lenChars, n5 := (col "c18").isNull, n6 := (col "c02").str.toUppercase, n7 := col "c18" + 1]))) && ok
   return ok
 
+/-! ## Mínimo e máximo entre colunas e dias entre datas, conferidos com o polars 2.2.0 -/
+
+def hx : DataFrame [("a", .float64), ("b", .float64), ("c", .float64)] :=
+  { nrows := 11, small := by frame_small, cols := .cons "a" (colOf .float64 [some (1.0), some (0.0 / 0.0), some (-0.0), some (0.0), none, none, some (0.0 / 0.0), some (3.0), none, some (-1.0 / 0.0), some (2.0)])
+      (.cons "b" (colOf .float64 [some (0.0 / 0.0), some (1.0), some (0.0), some (-0.0), some (0.0 / 0.0), none, some (0.0 / 0.0), some (-4.0), some (5.0), some (1.0 / 0.0), none])
+      (.cons "c" (colOf .float64 [some (2.0), none, some (-1.0), some (-0.0), none, none, some (0.0 / 0.0), some (3.5), some (4.0), some (0.0 / 0.0), some (0.0 / 0.0)]) .nil)) }
+def hs : DataFrame [("a", .utf8), ("b", .utf8)] :=
+  { nrows := 5, small := by frame_small, cols := .cons "a" (colOf .utf8 [some "b", none, some "ação", some "", none]) (.cons "b" (colOf .utf8 [some "a", some "c", some "acao", none, none]) .nil) }
+def ht : DataFrame [("a", .timestamp), ("b", .timestamp)] :=
+  { nrows := 7, small := by frame_small, cols := .cons "a" (colOf .timestamp [some ⟨1672704000000000⟩, some ⟨1672531200000000⟩, some ⟨1672703999000000⟩, none, some ⟨1709251200000000⟩, some ⟨-62135596800000000⟩, some ⟨1672531200000000⟩])
+      (.cons "b" (colOf .timestamp [some ⟨1672531200000000⟩, some ⟨1672660800000000⟩, some ⟨1672531200000000⟩, some ⟨1672531200000000⟩, some ⟨1677628800000000⟩, some ⟨253402214400000000⟩, none]) .nil) }
+
+def entreColunas : IO Bool := do
+  let mut ok := true
+  let cf (x : Float) : String := toString x
+  ok := (← checkCol "min_horizontal float64" (hx.select sel![m := minHorizontal [col "a", col "b", col "c"]]) [cf (1.0), cf (1.0), cf (-1.0), cf (-0.0), cf (0.0 / 0.0), "null", cf (0.0 / 0.0), cf (-4.0), cf (4.0), cf (-1.0 / 0.0), cf (2.0)]) && ok
+  ok := (← checkCol "min_horizontal dois" (hx.select sel![m := minHorizontal [col "a", col "b"]]) [cf (1.0), cf (1.0), cf (0.0), cf (-0.0), cf (0.0 / 0.0), "null", cf (0.0 / 0.0), cf (-4.0), cf (5.0), cf (-1.0 / 0.0), cf (2.0)]) && ok
+  ok := (← checkCol "min_horizontal com literal" (hx.select sel![m := minHorizontal [col "a", lit 1.5]]) [cf (1.0), cf (1.5), cf (-0.0), cf (0.0), cf (1.5), cf (1.5), cf (1.5), cf (1.5), cf (1.5), cf (-1.0 / 0.0), cf (1.5)]) && ok
+  ok := (← checkCol "min_horizontal texto" (hs.select sel![m := minHorizontal [col "a", col "b"]]) ["a", "c", "acao", "", "null"]) && ok
+  ok := (← checkCol "min_horizontal de uma" (hs.select sel![m := minHorizontal [col "a"]]) ["b", "null", "ação", "", "null"]) && ok
+  ok := (← checkCol "max_horizontal float64" (hx.select sel![m := maxHorizontal [col "a", col "b", col "c"]]) [cf (2.0), cf (1.0), cf (0.0), cf (-0.0), cf (0.0 / 0.0), "null", cf (0.0 / 0.0), cf (3.5), cf (5.0), cf (1.0 / 0.0), cf (2.0)]) && ok
+  ok := (← checkCol "max_horizontal dois" (hx.select sel![m := maxHorizontal [col "a", col "b"]]) [cf (1.0), cf (1.0), cf (0.0), cf (-0.0), cf (0.0 / 0.0), "null", cf (0.0 / 0.0), cf (3.0), cf (5.0), cf (1.0 / 0.0), cf (2.0)]) && ok
+  ok := (← checkCol "max_horizontal com literal" (hx.select sel![m := maxHorizontal [col "a", lit 1.5]]) [cf (1.5), cf (1.5), cf (1.5), cf (1.5), cf (1.5), cf (1.5), cf (1.5), cf (3.0), cf (1.5), cf (1.5), cf (2.0)]) && ok
+  ok := (← checkCol "max_horizontal texto" (hs.select sel![m := maxHorizontal [col "a", col "b"]]) ["b", "c", "ação", "", "null"]) && ok
+  ok := (← checkCol "max_horizontal de uma" (hs.select sel![m := maxHorizontal [col "a"]]) ["b", "null", "ação", "", "null"]) && ok
+  ok := (← checkCol "dt.total_days" (ht.select sel![m := (col "a" - col "b").dt.totalDays]) ["2", "-1", "1", "null", "366", "-3652058", "null"]) && ok
+  ok := (← checkCol "dt.total_days ao contrário" (ht.select sel![m := (col "b" - col "a").dt.totalDays]) ["-2", "1", "-1", "null", "-366", "3652058", "null"]) && ok
+  return ok
+
+#print axioms DataFrame.eval_minHorizontal
+#print axioms DataFrame.eval_maxHorizontal
+#print axioms DataFrame.eval_minHorizontal_eq_none
+#print axioms DataFrame.eval_maxHorizontal_eq_none
+#print axioms DType.minOf_le
+#print axioms DType.le_maxOf
+#print axioms DurationDtExpr.eval_totalDays
+#print axioms Timestamp.toInt_totalDays
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
@@ -1761,5 +1799,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← postos) && ok
   ok := (← pertinencia) && ok
   ok := (← colunasNovas) && ok
+  ok := (← entreColunas) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
