@@ -9,11 +9,13 @@
   python -I scripts/bench.py confere PASTA --dados h2o [--tamanho 1e7] [--so k100_q1]
   python -I scripts/bench.py listar [--dados taxi] [--conjunto rapido] [--etiqueta str]
 
-`--dados` escolhe o conjunto de dados, e as outras opções escolhem dentro dele. Cada consulta de `CONSULTAS` tem um conjunto de dados e etiquetas. `--conjunto rapido` escolhe ao menos uma
-consulta de cada família, `--etiqueta`, as que têm alguma dessas etiquetas, e `--so`, as desses nomes; juntas, as
-opções se somam. Sem nenhuma, ou com `--conjunto completo`, mede todas e escreve o documento inteiro. Com uma parte
-das consultas, mostra a tabela delas ou, com `--saida`, troca só as linhas delas na tabela que já existe. Com `--rodadas`, repete tudo, fica com o melhor tempo e avisa quais linhas variaram.
-Com `--antes`, a última coluna traz os tempos do Tabulean de uma tabela gravada antes, com o nome em `--versao`.
+`--dados` escolhe o conjunto de dados, e as outras opções escolhem dentro dele. Cada consulta de `CONSULTAS` tem um
+conjunto de dados e etiquetas. `--conjunto rapido` escolhe ao menos uma consulta de cada família, `--etiqueta`, as que
+têm alguma dessas etiquetas, e `--so`, as desses nomes; juntas, as opções se somam. Sem nenhuma, ou com `--conjunto
+completo`, mede todas e escreve o documento inteiro. Com uma parte das consultas, mostra a tabela delas ou, com
+`--saida`, troca só as linhas delas na tabela que já existe. Com `--rodadas`, repete tudo, fica com o melhor tempo e
+avisa quais linhas variaram. Com `--antes`, a última coluna traz os tempos do Tabulean de uma tabela gravada antes, com
+o nome em `--versao`.
 
 VIAGENS.parquet: um mês de "Yellow Taxi Trip Records" da NYC TLC com os códigos em int64, como o de
 janeiro de 2023. Cada combinação de motor e número de threads roda num processo próprio. O script
@@ -37,6 +39,7 @@ import time
 from typing import NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # com -I, a pasta do script fica fora
+sys.dont_write_bytecode = True
 import bench_h2o  # noqa: E402
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
