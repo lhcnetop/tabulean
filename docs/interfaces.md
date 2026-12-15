@@ -105,6 +105,18 @@ O outro lado é uma expressão: `(col "a").str.levenshtein (col "b")` ou `(col "
 |---|---|---|
 | `e.str.levenshtein o : Expr σ .int64` | `Text.lev`, a definição recursiva sobre as listas de caracteres | rápida (`eval_levenshtein`) |
 | `e.str.levenshteinAtMost o k : Expr σ .bool` | `decide (Text.lev x.toList y.toList ≤ k)`. Para assim que o limite passa; prefira a `levenshtein o ≤ k` | rápida (`eval_levenshteinAtMost`) |
+| `e.str.cosine o : Expr σ .float64` | `Text.cosValue`: `dot a b / √(dot a a · dot b b)` sobre as contagens de trigramas | rápida (`eval_cosine`) |
+| `e.str.cosineAtLeast o p q : Expr σ .bool` | `Text.cosGe p q`: cosseno ≥ `p / q`, só com inteiros | rápida (`eval_cosineAtLeast`) |
+| `e.str.jaccard o : Expr σ .float64` | `Text.jaccValue`: trigramas distintos em comum, divididos pelos que estão em algum dos dois | rápida (`eval_jaccard`) |
+| `e.str.jaccardAtLeast o p q : Expr σ .bool` | `Text.jaccGe p q`: Jaccard ≥ `p / q`, só com inteiros | rápida (`eval_jaccardAtLeast`) |
+| `e.str.jaroWinkler o : Expr σ .float64` | `Text.jaroWinklerList`, com o bônus de 0,1 por caractere do começo em comum (até 4), só quando o Jaro passa de 0,7 | rápida (`eval_jaroWinkler`) |
+| `e.str.hamming o : Expr σ .int64` | `Text.hammingList`: posições diferentes; nulo se os comprimentos diferem | rápida (`eval_hamming`) |
+| `e.str.commonPrefixLen o : Expr σ .int64` | `Text.prefixLen`: caracteres iguais no começo | rápida (`eval_commonPrefixLen`) |
+| `e.str.lcsLen o : Expr σ .int64` | `Text.lcs`: o comprimento da maior subsequência comum, com caracteres seguidos ou não | rápida (`eval_lcsLen`) |
+
+Os trigramas de um texto são os seus trechos de três caracteres seguidos. **Com menos de 3 caracteres em um dos textos, o resultado é nulo.** Para comparar com um limite, prefira `cosineAtLeast` e `jaccardAtLeast`: `cosine` e `jaccard` dão `Float`, que arredonda. As medidas são simétricas (`cos_comm`, `jacc_comm`), nunca passam de 1 (`cos_le_one`, `jacc_le_one`) e dão 1 para textos iguais com 3 ou mais caracteres (`cos_self`, `jacc_self`). Um cosseno 1 não quer dizer textos iguais: `"aaaa"` e `"aaaaa"` têm o mesmo trigrama. Os trigramas são contados em tempo linear, num rascunho que passa de uma linha para a outra; os textos com mais de 4096 bytes vão por ordenação.
+
+`Text.lcs` é de fato a maior: existe uma subsequência comum com esse comprimento (`lcs_sublist`), e nenhuma é mais longa (`lcs_max`). O mesmo vale para o começo em comum (`prefixLen_take`, `prefixLen_max`). Dois textos vazios têm Jaro-Winkler 1; se só um é vazio, 0. `jaroWinkler` leva tempo linear em textos de até 4096 bytes com caracteres de código menor que 4096 (latinos, gregos, cirílicos, árabes, devanágari). Nos outros (chinês, japonês, emoji), compara cada caractere com os vizinhos do outro texto, um a um.
 
 Fora das expressões, `Text.levenshtein` e `Text.levenshteinAtMost` recebem duas `String` (`levenshtein_spec`, `levenshteinAtMost_spec`). `Text.lev` é uma distância: `lev_eq_zero`, `lev_comm`, `lev_triangle`, e os limites `lev_lower` e `lev_upper`. São mais lentos os textos com caracteres de código 256 ou mais (cirílico, chinês, emoji): cada um é procurado no outro texto, 64 por vez. Com um buffer de texto de 1 GiB ou mais por bloco, cada linha é lida como `String`.
 
