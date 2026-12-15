@@ -38,28 +38,37 @@ def TabOk (x : Nat → UInt32) (i : Nat) (tab : ByteArray) : Prop :=
   ∀ c, c < 256 → ∀ k, k < 64 → bit (W64.read tab c) k = (decide (k < i) && x k == UInt32.ofNat c)
 
 /-- A tabela vazia. É uma constante: quem escreve nela escreve numa cópia. -/
-def tab0 : ByteArray := ByteArray.replicate 2048 0
+def tab0 : ByteArray := ByteArray.replicate 2056 0
 
-theorem size_tab0 : tab0.size = 2048 := Buf.size_replicate _ _
+theorem size_tab0 : tab0.size = 2056 := Buf.size_replicate _ _
 
-theorem tab0_ok (x : Nat → UInt32) : TabOk x 0 tab0 := by
-  intro c hc k hk
+/-- O rascunho: a tabela, zerada, e uma palavra a mais, a 256, para o resultado. -/
+def Clean (t : ByteArray) : Prop := t.size = 2056 ∧ ∀ c, c < 256 → W64.read t c = 0
+
+theorem tab0_clean : Clean tab0 := by
+  refine ⟨size_tab0, fun c hc => ?_⟩
   have : W64.read tab0 c = 0 := by
     unfold W64.read
     split
     · rename_i h
       have z : ∀ (i : Nat) (hi : i < tab0.size), tab0[i] = 0 := by
         intro i hi
-        show (ByteArray.replicate 2048 0).data[i] = 0
+        show (ByteArray.replicate 2056 0).data[i] = 0
         simp [ByteArray.replicate]
       simp only [ByteArray.ugetUInt64LE, z]
       rfl
     · rfl
-  rw [this, bit_zero]; simp
+  exact this
+
+theorem Clean.tabOk {t : ByteArray} (h : Clean t) (x : Nat → UInt32) : TabOk x 0 t := by
+  intro c hc k hk
+  rw [h.2 c hc, bit_zero]; simp
+
+theorem tab0_ok (x : Nat → UInt32) : TabOk x 0 tab0 := tab0_clean.tabOk x
 
 theorem small (n : Nat) (h : n < 2 ^ 32) : n < USize.size := Nat.lt_of_lt_of_le h USize.le_size
 
-theorem tabIx {tab : ByteArray} (ht : tab.size = 2048) {c : UInt32} (hc : c < 256) :
+theorem tabIx {tab : ByteArray} (ht : tab.size = 2056) {c : UInt32} (hc : c < 256) :
     c.toUSize.toNat * 8 + 8 ≤ tab.size ∧ tab.size < USize.size := by
   have := UInt32.lt_iff_toNat_lt.mp hc
   have : c.toNat < 256 := this
@@ -67,8 +76,8 @@ theorem tabIx {tab : ByteArray} (ht : tab.size = 2048) {c : UInt32} (hc : c < 25
   exact ⟨by omega, small _ (by decide)⟩
 
 /-- Acrescenta à tabela os caracteres a partir de `i`; `b` tem só o bit `i`. -/
-@[specialize] def peqGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (i : USize) (b : UInt64) (tab : ByteArray) (ht : tab.size = 2048) :
-    {t : ByteArray // t.size = 2048} :=
+@[specialize] def peqGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (i : USize) (b : UInt64) (tab : ByteArray) (ht : tab.size = 2056) :
+    {t : ByteArray // t.size = 2056} :=
   if h : i < cU then
     let c := x i h
     if hc : c < 256 then
@@ -89,7 +98,7 @@ theorem OneBit.shl {b : UInt64} {i : Nat} (h : OneBit b i) : OneBit (b <<< 1) (i
   cases k <;> simp
 
 theorem peqGo_ok (cU : USize) (x : (i : USize) → i < cU → UInt32) (x' : Nat → UInt32) (hx : ∀ i h, x i h = x' i.toNat)
-    (i : USize) (b : UInt64) (tab : ByteArray) (ht : tab.size = 2048) (hi : i.toNat ≤ cU.toNat) (hb : OneBit b i.toNat) (h : TabOk x' i.toNat tab) :
+    (i : USize) (b : UInt64) (tab : ByteArray) (ht : tab.size = 2056) (hi : i.toNat ≤ cU.toNat) (hb : OneBit b i.toNat) (h : TabOk x' i.toNat tab) :
     TabOk x' cU.toNat (peqGo cU x i b tab ht).1 := by
   induction i, b, tab, ht using peqGo.induct (x := x) with
   | case1 i b tab ht hl c hc hx' ih =>
@@ -141,6 +150,97 @@ theorem peqGo_ok (cU : USize) (x : (i : USize) → i < cU → UInt32) (x' : Nat 
     rw [peqGo, dite_eq_right hl]
     rw [show cU.toNat = i.toNat by omega]; exact h
 
+/-- Zera as entradas dos caracteres a partir de `i`. -/
+@[specialize] def clearGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (i : USize) (tab : ByteArray) (ht : tab.size = 2056) :
+    {t : ByteArray // t.size = 2056} :=
+  if h : i < cU then
+    let c := x i h
+    if hc : c < 256 then
+      have hx := tabIx ht hc
+      clearGo cU x (i + 1) (W64.uwrite tab c.toUSize 0 hx) (by rw [W64.uwrite_eq, W64.size_write]; exact ht)
+    else clearGo cU x (i + 1) tab ht
+  else ⟨tab, ht⟩
+termination_by cU.toNat - i.toNat
+decreasing_by all_goals (rw [usize_toNat_succ i cU h]; have := USize.lt_iff_toNat_lt.mp h; omega)
+
+theorem clearGo_ok (cU : USize) (x : (i : USize) → i < cU → UInt32) (x' : Nat → UInt32) (hx : ∀ i h, x i h = x' i.toNat)
+    (i : USize) (tab : ByteArray) (ht : tab.size = 2056)
+    (h : ∀ c, c < 256 → W64.read tab c = 0 ∨ ∃ k, i.toNat ≤ k ∧ k < cU.toNat ∧ x' k = UInt32.ofNat c) :
+    Clean (clearGo cU x i tab ht).1 := by
+  induction i, tab, ht using clearGo.induct (x := x) with
+  | case1 i tab ht hl c hc hx' ih =>
+    have hs := usize_toNat_succ i cU hl
+    rw [clearGo, dite_eq_left hl]
+    simp only
+    rw [dite_eq_left hc]
+    refine ih fun c' hc' => ?_
+    rw [hs, W64.uwrite_eq]
+    by_cases e : c.toUSize.toNat = c'
+    · subst e
+      exact .inl (W64.read_write_self _ _ _ (by rw [Nat.succ_mul]; exact hx'.1) hx'.2)
+    · rw [W64.read_write_ne _ _ _ _ e]
+      rcases h c' hc' with h | ⟨k, h1, h2, h3⟩
+      · exact .inl h
+      · refine .inr ⟨k, ?_, h2, h3⟩
+        by_cases q : k = i.toNat
+        · subst q
+          exact absurd (by rw [show c = UInt32.ofNat c' from (hx i hl).trans h3, UInt32.toNat_toUSize, UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega)]) e
+        · omega
+  | case2 i tab ht hl c hc ih =>
+    have hs := usize_toNat_succ i cU hl
+    rw [clearGo, dite_eq_left hl]
+    simp only
+    rw [dite_eq_right hc]
+    refine ih fun c' hc' => ?_
+    rcases h c' hc' with h | ⟨k, h1, h2, h3⟩
+    · exact .inl h
+    · refine .inr ⟨k, ?_, h2, h3⟩
+      by_cases q : k = i.toNat
+      · subst q
+        exact absurd (by rw [show c = UInt32.ofNat c' from (hx i hl).trans h3, UInt32.lt_iff_toNat_lt, UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega)]; exact hc') hc
+      · omega
+  | case3 i tab ht hl =>
+    rw [clearGo, dite_eq_right hl]
+    refine ⟨ht, fun c hc => ?_⟩
+    rcases h c hc with h | ⟨k, h1, h2, _⟩
+    · exact h
+    · exact absurd (USize.lt_iff_toNat_lt.mpr (Nat.lt_of_le_of_lt h1 h2)) hl
+
+/-- Depois de usada com os caracteres `x`, a tabela volta a ser um rascunho limpo. -/
+theorem TabOk.clear {cU : USize} {x : (i : USize) → i < cU → UInt32} {x' : Nat → UInt32} (hx : ∀ i h, x i h = x' i.toNat) {tab : ByteArray}
+    {ht : tab.size = 2056} (h : TabOk x' cU.toNat tab) : Clean (clearGo cU x 0 tab ht).1 := by
+  refine clearGo_ok cU x x' hx 0 tab ht fun c hc => ?_
+  by_cases q : ∃ k, k < cU.toNat ∧ x' k = UInt32.ofNat c
+  · obtain ⟨k, h1, h2⟩ := q
+    exact .inr ⟨k, by simp, h1, h2⟩
+  · refine .inl (bit_ext fun k hk => ?_)
+    rw [h c hc k hk, bit_zero]
+    by_cases h1 : k < cU.toNat
+    · have : ¬ x' k = UInt32.ofNat c := fun e => q ⟨k, h1, e⟩
+      simp [this]
+    · simp [h1]
+
+/-- Um rascunho limpo. -/
+abbrev Tab := {t : ByteArray // Clean t}
+
+theorem Clean.ix {t : ByteArray} (h : Clean t) : (256 : USize).toNat * 8 + 8 ≤ t.size ∧ t.size < USize.size := by
+  rw [h.1, show (256 : USize).toNat = 256 from toNat_ofNat_lt (small _ (by decide))]
+  exact ⟨by decide, small _ (by decide)⟩
+
+/-- Guarda o resultado. -/
+@[inline] def Tab.put (t : Tab) (d : UInt64) : Tab :=
+  ⟨W64.uwrite t.1 256 d t.2.ix, by
+    rw [W64.uwrite_eq, show (256 : USize).toNat = 256 from toNat_ofNat_lt (small _ (by decide))]
+    exact ⟨by rw [W64.size_write]; exact t.2.1, fun c hc => by rw [W64.read_write_ne _ _ _ _ (by omega)]; exact t.2.2 c hc⟩⟩
+
+/-- O resultado guardado. -/
+@[inline] def Tab.res (t : Tab) : UInt64 := W64.uread t.1 256 t.2.ix
+
+@[simp] theorem Tab.res_put (t : Tab) (d : UInt64) : (t.put d).res = d := by
+  unfold res put
+  simp only [W64.uread_eq, W64.uwrite_eq]
+  exact W64.read_write_self _ _ _ (by have := t.2.ix; omega) t.2.ix.2
+
 /-- As posições do caractere `c`, uma a uma. -/
 @[specialize] def scanGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (c : UInt32) (i : USize) (b acc : UInt64) : UInt64 :=
   if h : i < cU then scanGo cU x c (i + 1) (b <<< 1) (if x i h == c then acc ||| b else acc) else acc
@@ -171,11 +271,11 @@ theorem scanGo_ok (cU : USize) (x : (i : USize) → i < cU → UInt32) (x' : Nat
     rw [show cU.toNat = i.toNat by omega]; exact h
 
 /-- As posições do caractere `c`: na tabela, ou uma a uma. -/
-@[inline] def eqOf (cU : USize) (x : (i : USize) → i < cU → UInt32) (tab : ByteArray) (ht : tab.size = 2048) (c : UInt32) : UInt64 :=
+@[inline] def eqOf (cU : USize) (x : (i : USize) → i < cU → UInt32) (tab : ByteArray) (ht : tab.size = 2056) (c : UInt32) : UInt64 :=
   if h : c < 256 then W64.uread tab c.toUSize (tabIx ht h) else scanGo cU x c 0 1 0
 
 theorem eqOf_ok {cU : USize} {x : (i : USize) → i < cU → UInt32} {x' : Nat → UInt32} (hx : ∀ i h, x i h = x' i.toNat) {tab : ByteArray}
-    {ht : tab.size = 2048} (h : TabOk x' cU.toNat tab) (c : UInt32) (k : Nat) (hk : k < 64) :
+    {ht : tab.size = 2056} (h : TabOk x' cU.toNat tab) (c : UInt32) (k : Nat) (hk : k < 64) :
     bit (eqOf cU x tab ht c) k = (decide (k < cU.toNat) && x' k == c) := by
   unfold eqOf
   split
@@ -457,16 +557,24 @@ theorem stripsGo_ok (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y :
 /-- `r` é a distância `d`, ou só diz que ela passa de `k`. -/
 def UpTo (k d r : Nat) : Prop := (d ≤ k → r = d) ∧ (k < d → k < r)
 
-/-- A distância entre `x 0 … x (mU - 1)` e `y 0 … y (nU - 1)`, com `0 < mU`, até o limite `k`. -/
-@[specialize] def gridU (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (k : UInt64) : UInt64 :=
+/-- Uma função das posições em `USize` é uma função das posições em `Nat`. -/
+theorem natFun {cU : USize} (x : (i : USize) → i < cU → UInt32) : ∃ x' : Nat → UInt32, ∀ i h, x i h = x' i.toNat :=
+  ⟨fun k => if h : USize.ofNat k < cU then x (USize.ofNat k) h else 0, fun i h => by simp [h]⟩
+
+/-- A distância entre `x 0 … x (mU - 1)` e `y 0 … y (nU - 1)`, com `0 < mU`, até o limite `k`. Fica guardada no rascunho. -/
+@[specialize] def gridU (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (k : UInt64) (t : Tab) : Tab :=
   if mU ≤ 64 then
-    let tab := peqGo mU x 0 1 tab0 size_tab0
-    oneGo nU y (eqOf mU x tab.1 tab.2) (mU - 1).toUInt64 0 0xFFFFFFFFFFFFFFFF 0 mU.toUInt64 (k + nU.toUInt64)
-  else stripsGo mU nU x y 0 nU.toUInt64 (ByteArray.replicate nU.toNat 1) (Buf.size_replicate _ _)
+    let tab := peqGo mU x 0 1 t.1 t.2.1
+    let d := oneGo nU y (eqOf mU x tab.1 tab.2) (mU - 1).toUInt64 0 0xFFFFFFFFFFFFFFFF 0 mU.toUInt64 (k + nU.toUInt64)
+    have hc : Clean (clearGo mU x 0 tab.1 tab.2).1 := by
+      obtain ⟨x', hx⟩ := natFun x
+      exact TabOk.clear hx (peqGo_ok mU x x' hx 0 1 t.1 t.2.1 (by simp) (by simpa using oneBit_zero) (by simpa using t.2.tabOk x'))
+    Tab.put ⟨(clearGo mU x 0 tab.1 tab.2).1, hc⟩ d
+  else t.put (stripsGo mU nU x y 0 nU.toUInt64 (ByteArray.replicate nU.toNat 1) (Buf.size_replicate _ _))
 
 theorem gridU_ok (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (k : UInt64) (x' y' : Nat → UInt32)
     (hx : ∀ i h, x i h = x' i.toNat) (hy : ∀ j h, y j h = y' j.toNat) (h0 : 0 < mU.toNat) (hm : mU.toNat < 2 ^ 62) (hn : nU.toNat < 2 ^ 62)
-    (hk : k.toNat < 2 ^ 62) : UpTo k.toNat (levGrid (pairs mU.toNat x' y') mU.toNat nU.toNat) (gridU mU nU x y k).toNat := by
+    (hk : k.toNat < 2 ^ 62) (t : Tab) : UpTo k.toNat (levGrid (pairs mU.toNat x' y') mU.toNat nU.toNat) (gridU mU nU x y k t).res.toNat := by
   have e1 : (1 : USize).toNat = 1 := by simp
   have e0 : (0 : USize).toNat = 0 := by simp
   have e64 : (64 : USize).toNat = 64 := toNat_ofNat_lt (small 64 (by decide))
@@ -483,12 +591,13 @@ theorem gridU_ok (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j
     have ec : (mU - 1).toUInt64.toNat = mU.toNat - 1 := by
       rw [USize.toNat_toUInt64, USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr (by omega)), e1]
     have ec1 : (mU - 1).toUInt64.toNat + 1 = mU.toNat := by omega
-    have ht := peqGo_ok mU x x' hx 0 1 tab0 size_tab0 (by omega) (by rw [e0]; exact oneBit_zero) (by rw [e0]; exact tab0_ok _)
-    have key := oneGo_ok nU y (eqOf mU x (peqGo mU x 0 1 tab0 size_tab0).1 (peqGo mU x 0 1 tab0 size_tab0).2) (mU - 1).toUInt64 x' y' k.toNat hy
+    have ht := peqGo_ok mU x x' hx 0 1 t.1 t.2.1 (by omega) (by rw [e0]; exact oneBit_zero) (by rw [e0]; exact t.2.tabOk _)
+    have key := oneGo_ok nU y (eqOf mU x (peqGo mU x 0 1 t.1 t.2.1).1 (peqGo mU x 0 1 t.1 t.2.1).2) (mU - 1).toUInt64 x' y' k.toNat hy
       (by omega) (fun c i hi => by rw [ec1]; exact eqOf_ok hx ht c i hi) (by omega) hn 0 0xFFFFFFFFFFFFFFFF 0 mU.toUInt64 (k + nU.toUInt64)
       (by omega) (by rw [e0]; exact col_zero _ _) (by rw [e0, levGrid_col0, ec1]; exact u mU)
       (by rw [UInt64.toNat_add, USize.toNat_toUInt64, e0, Nat.mod_eq_of_lt (by omega)]; rfl)
     rw [ec1] at key
+    simp only [Tab.res_put]
     exact key
   · have key := stripsGo_ok mU nU x y x' y' hx hy 0 nU.toUInt64 (ByteArray.replicate nU.toNat 1) (Buf.size_replicate _ _) (by omega)
       (by rw [e0, levGrid_zero]; exact u nU)
@@ -499,7 +608,7 @@ theorem gridU_ok (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j
         show (ByteArray.replicate nU.toNat 1).data[t] = 1
         simp [ByteArray.replicate])
     have b := levGrid_le (pairs mU.toNat x' y') mU.toNat nU.toNat
-    rw [key, UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)]
+    rw [Tab.res_put, key, UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)]
     exact ⟨fun _ => rfl, id⟩
 
 end Tabulean.Text
