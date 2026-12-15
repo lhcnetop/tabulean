@@ -320,7 +320,7 @@ def testaJoinUm (p : IO.Ref Placar) (t : DType) (nl nr ini : Nat) (nulosL nulosR
     let J : JoinOn (Esq t) _ "k" := inferInstanceAs (JoinOn (Esq t) [("i", .int32), ("k", t), ("w", .bool), ("f", .float64), ("g", .float32), ("d", .timestamp), ("v", .int64), ("s", .utf8), ("z", .utf8)] "k")
     if t != .bool && ini ≥ 8 then
       for T in [1, 5] do
-        let um := (J.one? l.cols r.cols h.1 h.2 false T).isSome
+        let um := (J.one? l.cols r.cols h.1 h.2 T).isSome
         confere p s!"busca um T={T} {nome}" (um == (tarde.isNone || nl ≤ tarde.getD 0))
 
 /-! ## unique e value_counts -/
