@@ -69,7 +69,7 @@ def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
 /-- Pares de textos, sem e com acentos (`scripts/bench_text.py` grava os arquivos). -/
 abbrev Pairs : Schema := [("a", .utf8), ("b", .utf8), ("ua", .utf8), ("ub", .utf8)]
 
-/-- `api-bench --text short.parquet long.parquet [reps]`: funções de dois textos, que o polars não tem. -/
+/-- `api-bench --text short.parquet long.parquet [reps]`: funções de dois textos, e as que deixam o texto uniforme. -/
 def text (shortPath longPath : String) (reps : Nat) : IO Unit := do
   for (size, path) in [("short", shortPath), ("long", longPath)] do
     let df ← Parquet.read Pairs path
@@ -80,6 +80,9 @@ def text (shortPath longPath : String) (reps : Nat) : IO Unit := do
       medir (nm "levenshtein_at_most_10") reps (fun _ => df.select sel![k := (a.str.levenshteinAtMost b 10).cast .int64]) (somaI "k")
       if size == "short" then
         medir (nm "levenshtein_lit") reps (fun _ => df.select sel![k := a.str.levenshtein (lit "MARIA APARECIDA DA SILVA")]) (somaI "k")
+      medir (nm "normalize") reps (fun _ => df.select sel![mx := a.str.normalize]) (contaMx "maria silva")
+      medir (nm "strip_accents") reps (fun _ => df.select sel![mx := a.str.stripAccents]) (contaMx "MARIA SILVA")
+      medir (nm "collapse_spaces") reps (fun _ => df.select sel![mx := a.str.collapseSpaces]) (contaMx "MARIA SILVA")
 
 def main (args : List String) : IO UInt32 := do
   if let "--text" :: shortPath :: longPath :: resto := args then
