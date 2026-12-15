@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tabulean"
+description = "Dataframes with the names of polars and an engine written and proved in Lean"
+readme = "README.md"
+requires-python = ">=3.9"
+dynamic = ["version"]
+dependencies = []
+# not for PyPI yet: this classifier makes the index refuse the upload
+classifiers = ["Private :: Do Not Upload"]
+
+[project.optional-dependencies]
+polars = ["polars"]
+arrow = ["pyarrow"]
+pandas = ["pandas", "pyarrow"]
+
+[tool.setuptools]
+packages = ["tabulean"]
+
+[tool.setuptools.package-data]
+tabulean = ["bin/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "tabulean.__version__" }
