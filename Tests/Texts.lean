@@ -136,6 +136,158 @@ def balance : IO Bool := do
   ok := (← checkPair (t := .bool) "levenshteinAtMost em textos longos e curtos" df e (both fun a b => decide (levRef a b ≤ 4))) && ok
   return ok
 
+/-! ## Trigramas -/
+
+/-- Contagens por busca direta: quantos pares de posições têm o mesmo trigrama. -/
+def dotRef (a b : Array Char) : Nat := Id.run do
+  let mut s := 0
+  for i in [0:a.size - 2] do
+    for j in [0:b.size - 2] do
+      if a[i]! == b[j]! && a[i + 1]! == b[j + 1]! && a[i + 2]! == b[j + 2]! then s := s + 1
+  return s
+
+/-- Os trigramas distintos, guardados como textos. -/
+def gramsRef (a : Array Char) : List String := Id.run do
+  let mut l := []
+  for i in [0:a.size - 2] do
+    let g := String.ofList [a[i]!, a[i + 1]!, a[i + 2]!]
+    if !l.contains g then l := g :: l
+  return l
+
+def ifThree {β : Type} (f : Array Char → Array Char → β) : Option String → Option String → Option β
+  | some a, some b => if a.length < 3 || b.length < 3 then none else some (f a.toList.toArray b.toList.toArray)
+  | _, _ => none
+
+def cosRef (a b : Array Char) : Float := (dotRef a b).toFloat / (dotRef a a * dotRef b b).toFloat.sqrt
+def cosGeRef (p q : Nat) (a b : Array Char) : Bool := p ^ 2 * (dotRef a a * dotRef b b) ≤ dotRef a b ^ 2 * q ^ 2
+def jaccRef (a b : Array Char) : Nat × Nat :=
+  let g := gramsRef a
+  let h := gramsRef b
+  let c := (g.filter h.contains).length
+  (c, g.length + h.length - c)
+
+def trigrams : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in (alphabets ++ ["ab".toList]).zipIdx do
+    let ps := (pairs (UInt64.ofNat (277 + k)) 400 [0, 1, 2, 3, 4, 5, 9, 17, 31, 41, 42, 43, 44, 100, 200] alpha).toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    let b : Expr P .utf8 := col "b"
+    ok := (← checkPair (t := .float64) s!"str.cosine, alfabeto {k}" df (a.str.cosine b) (ifThree cosRef)) && ok
+    ok := (← checkPair (t := .float64) s!"str.jaccard, alfabeto {k}" df (a.str.jaccard b)
+      (ifThree fun a b => let r := jaccRef a b; r.1.toFloat / r.2.toFloat)) && ok
+    for (p, q) in [(0, 1), (1, 2), (8, 10), (1, 1), (11, 10)] do
+      ok := (← checkPair (t := .bool) s!"str.cosineAtLeast {p}/{q}" df (a.str.cosineAtLeast b p q) (ifThree (cosGeRef p q))) && ok
+      ok := (← checkPair (t := .bool) s!"str.jaccardAtLeast {p}/{q}" df (a.str.jaccardAtLeast b p q)
+        (ifThree fun a b => let r := jaccRef a b; decide (p * r.2 ≤ r.1 * q))) && ok
+    for y in ["", "ab", "abC", "São 漢😀", ps[7]!.1] do
+      ok := (← checkPair (t := .float64) s!"str.cosine com texto fixo, {y.length} caracteres" df (a.str.cosine (lit y)) (fun a _ => ifThree cosRef a (some y))) && ok
+      ok := (← checkPair (t := .float64) s!"texto fixo à esquerda, {y.length} caracteres" df ((lit y : Expr P .utf8).str.cosine b) (fun _ b => ifThree cosRef (some y) b)) && ok
+  return ok
+
+#print axioms StrExpr.eval_cosine
+#print axioms StrExpr.eval_cosineAtLeast
+#print axioms StrExpr.eval_jaccard
+#print axioms StrExpr.eval_jaccardAtLeast
+#print axioms Text.cos_le_one
+#print axioms Text.cos_self
+#print axioms Text.cos_comm
+#print axioms Text.cos_none
+
+/-! ## Jaro-Winkler, Hamming, começo em comum e maior subsequência comum -/
+
+def lcsRef (a b : String) : Nat := Id.run do
+  let x := a.toList.toArray
+  let y := b.toList.toArray
+  let mut p := Array.replicate (y.size + 1) 0
+  for i in [0:x.size] do
+    let mut q := #[0]
+    for j in [0:y.size] do
+      q := q.push (if x[i]! == y[j]! then p[j]! + 1 else max p[j + 1]! q[j]!)
+    p := q
+  return p[y.size]!
+
+def prefixRef (a b : String) : Nat := ((a.toList.zip b.toList).takeWhile fun (x, y) => x == y).length
+
+def hammingRef (a b : String) : Option Nat :=
+  if a.length == b.length then some ((a.toList.zip b.toList).filter fun (x, y) => x != y).length else none
+
+/-- Jaro-Winkler pela receita usual, com dois vetores de marcas. -/
+def jaroRef (a b : String) : Float := Id.run do
+  let x := a.toList.toArray
+  let y := b.toList.toArray
+  if x.isEmpty && y.isEmpty then return 1
+  let w := max x.size y.size / 2 - 1
+  let mut mx := Array.replicate x.size false
+  let mut my := Array.replicate y.size false
+  let mut m := 0
+  for i in [0:x.size] do
+    for j in [i - w:min y.size (i + w + 1)] do
+      if !my[j]! && x[i]! == y[j]! then
+        mx := mx.set! i true
+        my := my.set! j true
+        m := m + 1
+        break
+  if m == 0 then return 0
+  let mut k := 0
+  let mut t := 0
+  for i in [0:x.size] do
+    if mx[i]! then
+      while !my[k]! do k := k + 1
+      if x[i]! != y[k]! then t := t + 1
+      k := k + 1
+  let s := (m.toFloat / x.size.toFloat + m.toFloat / y.size.toFloat + (m - t / 2).toFloat / m.toFloat) / 3
+  return if s > 0.7 then s + (min 4 (prefixRef a b)).toFloat * 0.1 * (1 - s) else s
+
+def more : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in (alphabets ++ ["ab".toList]).zipIdx do
+    let ps := (pairs (UInt64.ofNat (377 + k)) 1000 lens alpha ++ pairs (UInt64.ofNat (477 + k)) 400 [5] alpha).toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    let b : Expr P .utf8 := col "b"
+    let run (nome : String) (a b : Expr P .utf8) (g : (String → String → Option Int64) → Option String → Option String → Option Int64)
+        (h : (String → String → Float) → Option String → Option String → Option Float) : IO Bool := do
+      let mut ok ← checkPair (t := .float64) s!"str.jaroWinkler, {nome}, alfabeto {k}" df (a.str.jaroWinkler b) (h jaroRef)
+      ok := (← checkPair (t := .int64) s!"str.lcsLen, {nome}, alfabeto {k}" df (a.str.lcsLen b) (g fun a b => some (Int64.ofNat (lcsRef a b)))) && ok
+      ok := (← checkPair (t := .int64) s!"str.commonPrefixLen, {nome}, alfabeto {k}" df (a.str.commonPrefixLen b) (g fun a b => some (Int64.ofNat (prefixRef a b)))) && ok
+      ok := (← checkPair (t := .int64) s!"str.hamming, {nome}, alfabeto {k}" df (a.str.hamming b) (g fun a b => (hammingRef a b).map Int64.ofNat)) && ok
+      return ok
+    ok := (← run "duas colunas" a b (fun f a b => (both f a b).join) both) && ok
+    for y in ["", "abC", "São 漢😀", ps[7]!.1] do
+      ok := (← run s!"texto fixo de {y.length}" a (lit y) (fun f a _ => a.bind (f · y)) (fun f a _ => a.map (f · y))) && ok
+      ok := (← run s!"texto fixo de {y.length} à esquerda" (lit y) b (fun f _ b => b.bind (f y)) (fun f _ b => b.map (f y))) && ok
+  return ok
+
+#print axioms StrExpr.eval_jaroWinkler
+#print axioms StrExpr.eval_hamming
+#print axioms StrExpr.eval_commonPrefixLen
+#print axioms StrExpr.eval_lcsLen
+#print axioms Text.lcs_sublist
+#print axioms Text.lcs_max
+
+/-- Perto do limite do rascunho (4096 bytes), com linhas curtas e letras fora da tabela no meio: os dois caminhos no mesmo bloco. -/
+def edges : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in ["abcdeé".toList, "abcdefgh".toList].zipIdx do
+    let big := pairs (UInt64.ofNat (577 + k)) 8 [4090, 4095, 4096, 4097, 4100, 3500] alpha
+    let small := pairs (UInt64.ofNat (677 + k)) 40 [3, 8, 20] alpha
+    let rare := [("漢字漢字ab", "ab漢字漢"), ("abc࿿abc", "abcကabc"), ("࿿࿿࿿a", "a࿿࿿࿿")]
+    let ps := (big.zip (small.take 8) |>.flatMap fun (x, y) => x :: y :: rare).append small |>.toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    let b : Expr P .utf8 := col "b"
+    ok := (← checkPair (t := .float64) s!"str.cosine perto de 4096 bytes, alfabeto {k}" df (a.str.cosine b) (ifThree cosRef)) && ok
+    ok := (← checkPair (t := .bool) s!"str.cosineAtLeast perto de 4096 bytes, alfabeto {k}" df (a.str.cosineAtLeast b 8 10) (ifThree (cosGeRef 8 10))) && ok
+    ok := (← checkPair (t := .float64) s!"str.jaccard perto de 4096 bytes, alfabeto {k}" df (a.str.jaccard b)
+      (ifThree fun a b => let r := jaccRef a b; r.1.toFloat / r.2.toFloat)) && ok
+    ok := (← checkPair (t := .float64) s!"str.jaroWinkler perto de 4096 bytes, alfabeto {k}" df (a.str.jaroWinkler b) both_) && ok
+  return ok
+where
+  both_ : Option String → Option String → Option Float
+    | some a, some b => some (jaroRef a b)
+    | _, _ => none
+
 /-! ## Acentos e espaços -/
 
 /-- Uma coluna contra a função valor a valor. -/
@@ -180,5 +332,8 @@ def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
   ok := (← balance) && ok
   ok := (← normalize) && ok
+  ok := (← trigrams) && ok
+  ok := (← more) && ok
+  ok := (← edges) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
