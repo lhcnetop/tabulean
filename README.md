@@ -117,6 +117,10 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
   - 2 to 4 times as long: `withColumns` with simple arithmetic, text filters, `diff`, and `rollingMax` over 7 rows.
   - 4 to 6 times as long: `abs` and `ceil`.
   - `shift` without `over` takes 3 ms, against 0.2 ms in polars.
+- **Other datasets show larger gaps.** With 16 threads, against polars in eager mode, from a single run:
+  - [H2O db-benchmark](docs/desempenho-h2o.md), 10 million rows: grouping by several keys with almost as many groups as rows takes 4 to 80 times as long, the mean of three `int32` columns by one key 3 to 17 times, and joins 3 to 6 times.
+  - [TPC-H](docs/desempenho-tpch.md), 20 of the 22 queries, after converting `DECIMAL` and `DATE` columns: 1 to 13 times as long.
+  - [Synthetic Parquet files](docs/desempenho-parquet.md): reading takes 0.8 to 3.3 times as long, and writing 0.4 to 3.6 times.
 - **With one thread, the gap is often larger:** 10 to 17 times for simple arithmetic in `withColumns`, `ceil`, and `rollingMax` over 7 rows, and 7 to 9 times for `abs`, `round`, and `rollingMax` over 100 rows. Computing expressions in parallel blocks also has a cost there: with `LEAN_NUM_THREADS=1`, simple arithmetic took 5% to 15% longer than in a single pass when that was measured. `(threads := 1)` avoids it.
 - There are no regular expressions, CSV files or `pivot`. The [list of what is missing](docs/interfaces.md#o-que-falta-do-polars) is in Portuguese.
 - Nested columns, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing has no GZIP.
