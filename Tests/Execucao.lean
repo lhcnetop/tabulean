@@ -969,6 +969,32 @@ def testaRola (p : IO.Ref Placar) (n : Nat) (nulos : Bool) (ws : List Nat) : IO 
         testaJanela p s!"{nome} média h" df ((col "h").rollingMean w (minSamples := m))
         testaJanela p s!"{nome} média i" df ((col "i").rollingMean w (minSamples := m))
 
+/-- `std` e `mean` por partição, bit a bit contra a soma em sequência. Os valores vão de 1e-3 a 1e16, com sinais trocados: em outra ordem
+o arredondamento muda, e o teste confere que muda mesmo. -/
+def testaMomentos (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let k : Column .int64 n := Column.ofFnDense n (fun i => Int64.ofNat (mistura i m 3)) h
+    let x (i : Nat) : Float := (if i % 2 == 0 then 1.0 else -1.0) * (mistura i 9973 5).toFloat * Float.pow 10.0 ((mistura i 17 8).toFloat - 3.0)
+    let d : Column .float64 n := Column.ofFn n (fun i => if nulos && mistura i 6 2 == 0 then none else some (x i)) h
+    let nome := s!"momentos n={n} m={m} nulos={nulos}"
+    match partsOfCol k h 1 with
+    | none => confere p s!"{nome}: numeração" (n == 0)
+    | some ⟨q, _⟩ =>
+      -- os valores de cada partição, em ordem
+      let vs : Array (Array Float) := (List.finRange n).foldl (fun a i => match d.get i with
+        | some y => a.modify (q.g i) (·.push y)
+        | none => a) (Array.replicate q.ng #[])
+      let igual (sd : Bool) (c : Column .float64 q.ng) (vs : Array (Array Float)) : Bool :=
+        (List.finRange q.ng).all fun g => (c.get g).map (bits .float64) == ((cond sd stdL meanL) (vs.getD g.val #[]).toList).map (bits .float64)
+      for T in [1, 2, 3, 16, 40] do
+        confere p s!"{nome} std T={T}" (igual true (momentsCol q true d h T) vs)
+        confere p s!"{nome} mean T={T}" (igual false (momentsCol q false d h T) vs)
+        let c := q.classes T
+        confere p s!"{nome} classes T={T}" (c.rows.size == T && c.rows.all (·.size == 2 ^ c.b) &&
+          (c.rows.foldl (fun s a => a.foldl (fun s l => s + l.size) s) 0) == n)
+      if n ≥ 5000 && m ≤ 20 then
+        confere p s!"{nome} a ordem importa" (!igual false (momentsCol q false d h 16) (vs.map (·.reverse)))
+
 /-- A fusão dividida em `P` partes contra a fusão em série, palavra por palavra: a conferência tem de
 passar (`mergeParts` devolver `some`), senão o caminho rápido estaria desligado sem ninguém ver. -/
 def testaPartes (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit := do
@@ -1672,6 +1698,9 @@ def testes : IO UInt32 := do
   for (n, m) in [(0, 1), (1, 1), (500, 300), (200000, 12), (200000, 100000)] do
     testaPartes p n m true
     testaPartes p n m false
+  for (n, m) in [(0, 1), (1, 1), (2, 1), (50, 7), (5000, 1), (5000, 17), (5000, 4000), (70000, 20), (70000, 3000), (70000, 50000)] do
+    testaMomentos p n m true
+    testaMomentos p n m false
   for nulos in [false, true] do
     for (rot, g, ped) in [("265 partições", fun i => Int64.ofNat (mistura i 265 3), (true, true)),
         ("5 partições", fun i => Int64.ofNat (mistura i 5 3), (true, true)),
