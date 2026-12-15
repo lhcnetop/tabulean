@@ -5,12 +5,12 @@ import Tabulean.Api.Take
 /-! # Postos numa passada
 
 `rank` ordena as linhas por (partição, valor), com os nulos no fim e a ordem original como desempate, pelo
-radix conferido do `sort` (`Api/SortFast.lean`). Na ordem obtida, cada partição é um trecho contíguo, e
+radix do `sort`, conferido em `Api/RankLinks.lean`. Na ordem obtida, cada partição é um trecho contíguo, e
 cada empate um bloco dentro dele. O posto sai das posições onde o trecho e o bloco começam e acabam:
 
 * `blockStart` e `blockEnd`: os limites do bloco de uma posição, e a prova de que separam as linhas menores,
   iguais e maiores (`blockStart_spec`, `blockEnd_spec`);
-* `links`: em paralelo, um byte por posição com o resultado das comparações entre vizinhas;
+* `Links`: um byte por posição com o resultado das comparações entre vizinhas (`marks`, em `Api/RankLinks.lean`);
 * `fwdGo`: a passada que escreve o posto na linha de origem, lendo só esses bytes;
 * `countP_interval`: contar as linhas de um trecho é medir o trecho.
 
@@ -266,17 +266,6 @@ theorem countP_interval (n s e : Nat) (he : e ≤ n) :
 section Order
 variable {n : Nat} {t : DType}
 
-/-- O que `checkPerm` confere: cada linha vem estritamente antes da seguinte. -/
-theorem checkPerm_before (ks : List (SortCol n)) (perm : ByteArray) (T : Nat) (h : checkPerm ks perm T = true) (j : Nat) (hj : j + 1 < n) :
-    before (lexCmp (ks.map (·.cmp))) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true := by
-  rw [checkPerm, dite_eq_left (by omega)] at h
-  obtain ⟨lo, hi, h, h1, h2⟩ := allT_spec _ _ _ h j (by omega)
-  split at h
-  · have := checkRange_spec _ _ _ _ _ _ _ h ⟨j - lo, by omega⟩ rfl
-    simp only [Nat.add_sub_cancel' h1] at this
-    exact this
-  · cases h
-
 namespace RankKern
 
 /-- Comparação dos números de partição. -/
@@ -316,14 +305,6 @@ theorem lex_pair (p : Parts n) (c : Column t n) (d : Bool) :
   cases gcmp p i j <;> simp only
   cases (vkey c d).cmp i j <;> rfl
 
-theorem lex_single (p : Parts n) (c : Column t n) (d : Bool) (h1 : p.ng = 1) :
-    lexCmp ([vkey c d].map (·.cmp)) = vcmp p (vkey c d).cmp := by
-  funext i j
-  show (match (vkey c d).cmp i j with | .eq => Ordering.eq | o => o) = _
-  have : gcmp p i j = .eq := (gcmp_eq p i j).mpr (by have := p.lt i; have := p.lt j; unfold Parts.g; omega)
-  unfold vcmp; rw [this]
-  cases (vkey c d).cmp i j <;> rfl
-
 theorem vcmp_trans [O : OrdT t] (p : Parts n) (c : Column t n) (d : Bool) (h : n * 8 < USize.size) :
     Std.TransCmp (vcmp p (vkey c d).cmp) ∧ Std.TransCmp (gcmp p) := by
   let df : DataFrame [("g", .int32), ("v", t)] := ⟨n, .cons "g" (WinKern.gidCol p) (.cons "v" c .nil), h⟩
@@ -342,49 +323,6 @@ theorem vcmp_trans [O : OrdT t] (p : Parts n) (c : Column t n) (d : Bool) (h : n
       show (match gcmp p i j with | .eq => Ordering.eq | o => o) = _
       cases gcmp p i j <;> rfl
     rw [← e]; exact key [kg]
-
-/-- As linhas ordenadas por partição e valor, com a ordem conferida. `none` se a conferência recusar. -/
-def perm (c : Column t n) (d : Bool) (p : Parts n) (T : Nat) :
-    Option { perm : ByteArray // ∀ j (hj : j + 1 < n), before (vcmp p (vkey c d).cmp) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true } :=
-  if h1 : p.ng = 1 then
-    match sortPerm [vkey c d] T with
-    | none => none
-    | some a => if h : checkPerm [vkey c d] a T = true then some ⟨a, fun j hj => by rw [← lex_single p c d h1]; exact checkPerm_before _ _ _ h j hj⟩ else none
-  else
-    match sortPerm [gkey p, vkey c d] T with
-    | none => none
-    | some a => if h : checkPerm [gkey p, vkey c d] a T = true then some ⟨a, fun j hj => by rw [← lex_pair p c d]; exact checkPerm_before _ _ _ h j hj⟩ else none
-
-/-- A ligação entre duas linhas seguidas. -/
-@[inline] def link (p : Parts n) (v : Fin n → Fin n → Ordering) (i j : Fin n) : UInt8 :=
-  match gcmp p i j with
-  | .eq => (match v i j with | .eq => 0 | _ => 1)
-  | _ => 2
-
-/-- As ligações das linhas em ordem, um bloco por vez em `T` tarefas. -/
-def links (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T : Nat) : ByteArray :=
-  parCombine (nBlocks n) (fun b => (vkey c d).withCmp fun v =>
-    foldR (fun acc q => acc.push (if h : q.val + 1 < n then link p v (permAt perm q) (permAt perm ⟨q.val + 1, h⟩) else 2))
-      (b.val * blockSize) ((b.val + 1) * blockSize) .empty) (· ++ ·) .empty T
-
-theorem links_ok (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T : Nat) :
-    Links (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm) (Bytes.get (links c d p perm T)) := by
-  have key : ∀ q (h : q + 1 < n), Bytes.get (links c d p perm T) q = link p (vkey c d).cmp (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩) := by
-    intro q h
-    unfold links
-    simp only [SortCol.withCmp_eq]
-    rw [parCombine_eq, foldR_blocks _ ByteArray.empty blockSize (nBlocks n) (nBlocks_cover n) (· ++ ·) (fun acc lo hi => (Bytes.foldR_push _ lo hi acc).symm),
-      (Bytes.get_foldR _ n (Nat.le_refl _)).2 q (by omega)]
-    simp only [h, dite_true]
-  constructor
-  · intro q h
-    rw [key q h]; unfold link vcmp
-    cases gcmp p _ _ <;> simp only <;> try decide
-    cases (vkey c d).cmp _ _ <;> decide
-  · intro q h
-    rw [key q h]; unfold link
-    cases gcmp p _ _ <;> simp only <;> try decide
-    cases (vkey c d).cmp _ _ <;> decide
 
 /-- Linhas em ordem estrita: `a` é uma permutação, e a ordem das posições é a das linhas. -/
 structure Sorted (C G : Fin n → Fin n → Ordering) (a : Fin n → Fin n) : Prop where
