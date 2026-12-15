@@ -1499,6 +1499,32 @@ def testaTextoLiteral (p : IO.Ref Placar) : IO Unit := do
       for T in [1, 3, 16] do
         confere p s!"filtro literal 140003 {t.length} T={T}" (tudoIgual (d.filterE (s.eq (.lit (some t))) T).toRows (d.toRows.filter (s.eq (.lit (some t))).holds))
 
+/-- `group_by` de duas e três chaves inteiras, pela tabela dos pares ou por hash, contra o caminho por hash em série. Os valores `float64`
+têm tamanhos bem diferentes: a soma muda se os blocos forem outros. -/
+def testaVariasChaves (p : IO.Ref Placar) (n ma mb : Nat) (passo : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let nulo (i s : Nat) := nulos && mistura i 6 s == 0
+    let a : Column .int64 n := Column.ofFn n (fun i => if nulo i 1 then none else some (Int64.minValue + Int64.ofNat (mistura i ma 3 * passo))) h
+    let b : Column .int32 n := Column.ofFn n (fun i => if nulo i 2 then none else some (Int32.ofNat (mistura i mb 9) - 2)) h
+    let d : Column .bool n := Column.ofFn n (fun i => if nulo i 5 then none else some (mistura i 2 7 == 0)) h
+    let x : Column .float64 n := Column.ofFn n (fun i => if nulo i 8 then none else some (Float.ofNat (mistura i 1000 5) * (if i.val % 3 == 0 then 1e17 else 0.1))) h
+    let df : DataFrame [("a", .int64), ("b", .int32), ("d", .bool), ("x", .float64)] := ⟨n, .cons "a" a (.cons "b" b (.cons "d" d (.cons "x" x .nil))), h⟩
+    let nome := s!"várias chaves n={n} {ma}x{mb} passo={passo} nulos={nulos}"
+    let um {κ ρ : Schema} (rot : String) (g : GroupBy _ κ) [SAppend κ [("n", .int64), ("s", .float64), ("m", .int32), ("u", .int64), ("e", .float64)] ρ] : IO Unit := do
+      let as : Aggs [("a", .int64), ("b", .int32), ("d", .bool), ("x", .float64)] [("n", .int64), ("s", .float64), ("m", .int32), ("u", .int64), ("e", .float64)] :=
+        .cons "n" len (.cons "s" (col "x").sum (.cons "m" (col "b").max (.cons "u" (col "a").nUnique (.cons "e" (col "x").std .nil))))
+      let ref := (g.aggHash as).1.toRows
+      for T in [1, 3, 16] do confere p s!"{nome} {rot} T={T}" (tudoIgual (g.agg as T).toRows ref)
+      let r := firstRows g.keyCols g.df.small 1
+      for T in [1, 3, 16] do
+        for cru in [true, false] do
+          if let some q := Parts.ofCols? g.keyCols g.df.small T cru then
+            confere p s!"{nome} {rot} números cru={cru} T={T}" (q.1.firsts g.df.small T == r)
+            unless cru do confere p s!"{nome} {rot} só os usados T={T}" (q.1.ng == r.size)
+    um "a, b" (df.groupBy ["a", "b"])
+    um "b, d" (df.groupBy ["b", "d"])
+    um "d, b, a" (df.groupBy ["d", "b", "a"])
+
 /-- `.dt` por coluna contra a definição: um dia de cada mês e as viradas de ano e de século, datas antes de
 1970, os extremos de `Int64` e os limites a partir dos quais `truncate` volta ao cálculo valor a valor. -/
 def testaDatas (p : IO.Ref Placar) : IO Unit := do
@@ -1599,6 +1625,41 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
         if exige then
           let cs := ks.map fun k => k.col d
           confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
+
+/-- A conferência do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort` e em ordens erradas, que têm de
+ser recusadas. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
+    let esp32 : Array UInt32 := #[0, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00001, 0x7F800001, 1]
+    let base : Column t n := coluna t n m 11 nulos h
+    let c : Column t n := match t, base with
+      | .float64, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp64[mistura i.val 8 3]! else Buf.get c.data i) h, c.valid⟩
+      | .float32, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp32[mistura i.val 8 3]! else Buf.get c.data i) (by show n * 4 < _; omega), c.valid⟩
+      | _, c => c
+    let g : Column .int64 n := coluna .int64 n 7 4 nulos h
+    for umaSo in [true, false] do
+      if let some pt := if umaSo then some (Parts.one n h) else partsOf (.cons "g" g .nil : Cols [("g", .int64)] n) h 1 then
+        for d in [false, true] do
+          let nome := s!"marcas {nomeTipo t} n={n} m={m} nulos={nulos} uma={umaSo} desc={d}"
+          let k := RankKern.vkey c d
+          -- a comparação, linha a linha, pelos valores
+          let certo (a : ByteArray) (q : Nat) (hq : q + 1 < n) : UInt8 :=
+            let i : Fin n := permAt a ⟨q, by omega⟩
+            let j : Fin n := permAt a ⟨q + 1, hq⟩
+            if pt.g i < pt.g j then 2 else if pt.g j < pt.g i then 3 else
+              match SortCol.cmpOpt t d true (c.get i) (c.get j) with
+              | .lt => 1 | .gt => 3 | .eq => if i.val < j.val then 0 else 3
+          let bom := (sortPerm [RankKern.gkey pt, k] 1).getD .empty
+          let troca (a : ByteArray) (x y : Nat) : ByteArray := Raw.wr32 (Raw.wr32 a (USize.ofNat x) (Raw.rd32 a (USize.ofNat y))) (USize.ofNat y) (Raw.rd32 a (USize.ofNat x))
+          let repetida := if n > 1 then Raw.wr32 bom (USize.ofNat (n / 2)) (Raw.rd32 bom (USize.ofNat (n / 2 - 1))) else bom
+          for (rot, a, ok) in [("sort", bom, true), ("trocada", troca bom 0 (n - 1), n ≤ 1), ("vizinhas", if n > 1 then troca bom (n / 2 - 1) (n / 2) else bom, n ≤ 1), ("repetida", repetida, n ≤ 1)] do
+            for T in [1, 3, 16] do
+              let b := RankKern.marks c d pt a h T
+              let iguais := (List.range (n - 1)).all fun q => if hq : q + 1 < n then Bytes.get b q == certo a q hq else true
+              confere p s!"{nome} {rot} T={T}" (b.size == n && iguais)
+              confere p s!"{nome} {rot} recusa T={T}" (allRows (fun q : Fin n => Bytes.get b q.val != 3) T == ok)
+          for T in [1, 16] do confere p s!"{nome} ordem T={T}" (RankKern.ordered c d pt h T).isSome
 
 /-- A conferência recusa permutações erradas: fora de ordem, instável, com repetição e fora de faixa. -/
 def testaConferencia (p : IO.Ref Placar) : IO Unit := do
@@ -1722,6 +1783,10 @@ def testes : IO UInt32 := do
   testaChave32 p
   testaInteiroFloat p
   testaDatas p
+  for nulos in [true, false] do
+    for (n, ma, mb, passo) in [(0, 1, 1, 1), (1, 1, 1, 1), (511, 3, 3, 1), (5000, 1, 1, 1), (5000, 9, 11, 1), (70000, 20, 30, 1), (70000, 130, 130, 1),
+        (70000, 140, 140, 1), (70000, 40, 30, 1000), (200000, 265, 180, 1), (200000, 50000, 3, 1), (200000, 3, 50000, 1), (200000, 70, 40, 1000000007)] do
+      testaVariasChaves p n ma mb passo nulos
   testaPalpites p
   testaPassadas p .bool
   testaPassadas p .int32
@@ -1734,6 +1799,10 @@ def testes : IO UInt32 := do
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
+  for t in tipos do
+    for nulos in [true, false] do
+      for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 3), (600, 40)] do testaMarcas p t n m nulos
+      testaMarcas p t 70003 900 nulos
   for n in [65535, 65536, 150001] do
     testaRadixPar p .bool n
     testaRadixPar p .int32 n

@@ -124,7 +124,7 @@ A soma só perde porque os dados estão na memória comum. Com memória presa a 
 ## O que fazer, em ordem
 
 1. **Cortar as colunas em blocos ao escolher as linhas** (`Cols.takeFn`). Na biblioteca, só o `sort` passa por ali.
-2. **Passar o número de tarefas ao radix do `rank`**. `RankKern.perm` chama `sortPerm` sem esse argumento, e a ordenação roda com 1 tarefa.
+2. **Passar o número de tarefas ao radix do `rank`**. Feito: `RankKern.ordered` passa esse número a `sortPerm`.
 3. **Medir de novo.** Se `sort` e `join` com dezenas de milhões de linhas forem um uso real, um pacote opcional faz sentido.
 
 Esse pacote teria:

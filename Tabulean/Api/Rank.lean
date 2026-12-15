@@ -1,5 +1,5 @@
 import Tabulean.Api.Window
-import Tabulean.Api.RankKern
+import Tabulean.Api.RankLinks
 import Tabulean.Api.WindowSplit
 
 /-! # `rank`: a posição de cada valor na ordem
@@ -665,17 +665,16 @@ end Spec
 /-! ### As colunas -/
 
 /-- Escreve um valor por linha, a partir dos limites da posição dela. -/
-@[specialize] def fwd (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T : Nat) (w : Nat → Nat → Nat → Nat → Nat → UInt64) (h0 : 0 < n) : ByteArray :=
-  let k := links c d p perm T
+@[specialize] def fwd (k perm : ByteArray) (w : Nat → Nat → Nat → Nat → Nat → UInt64) (h0 : 0 < n) : ByteArray :=
   fwdGo (Bytes.get k) (permAt perm) w 0 h0 0 0 (endGo n (Bytes.get k) 0) 1 (ByteArray.replicate (n * 8) 0)
 
-theorem fwd_spec (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T w) (h0 : 0 < n) (h8 : n * 8 < USize.size)
-    (S : Sorted (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm)) :
-    (fwd c d p perm T w h0).size = n * 8 ∧ ∀ k (hk : k < n), (Word.read (fwd c d p perm T w h0) (permAt perm ⟨k, hk⟩).val : UInt64) =
-      w (blockStart (gcmp p) (permAt perm) k hk) (blockStart (vcmp p (vkey c d).cmp) (permAt perm) k hk)
-        (blockEnd (vcmp p (vkey c d).cmp) (permAt perm) k hk) (blockIdx (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm) k hk) k :=
-  fwdGo_spec (links_ok c d p perm T) (fun i j h => (gcmp_eq p i j).mpr (g_of_vcmp h)) S.inj w 0 h0 0 0 _ _ _ (Buf.size_replicate _ _)
-    (by rw [Buf.size_replicate]; exact h8) rfl rfl (endGo_eq (links_ok c d p perm T) 0 h0) rfl (fun _ _ h => by omega)
+theorem fwd_spec {c : Column t n} {d : Bool} {p : Parts n} {k perm : ByteArray} (w) (h0 : 0 < n) (h8 : n * 8 < USize.size)
+    (K : Links (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm) (Bytes.get k)) (S : Sorted (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm)) :
+    (fwd k perm w h0).size = n * 8 ∧ ∀ k' (hk : k' < n), (Word.read (fwd k perm w h0) (permAt perm ⟨k', hk⟩).val : UInt64) =
+      w (blockStart (gcmp p) (permAt perm) k' hk) (blockStart (vcmp p (vkey c d).cmp) (permAt perm) k' hk)
+        (blockEnd (vcmp p (vkey c d).cmp) (permAt perm) k' hk) (blockIdx (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm) k' hk) k' :=
+  fwdGo_spec K (fun i j h => (gcmp_eq p i j).mpr (g_of_vcmp h)) S.inj w 0 h0 0 0 _ _ _ (Buf.size_replicate _ _)
+    (by rw [Buf.size_replicate]; exact h8) rfl rfl (endGo_eq K 0 h0) rfl (fun _ _ h => by omega)
 
 /-- A coluna de uma passada: nula onde a entrada é nula. -/
 @[inline] def toCol (u : DType) (c : Column t n) (out : ByteArray) (h8 : n * 8 < USize.size) (hu : u.Store n = Buf UInt64 n) :
@@ -685,21 +684,21 @@ theorem fwd_spec (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T
 /-- Postos inteiros. `none` se a conferência da ordem recusar. -/
 def run (m : RankMethod) (d : Bool) (c : Column t n) (p : Parts n) (h8 : n * 8 < USize.size) (T : Nat) : Option (Column .int64 n) :=
   if h0 : 0 < n then
-    match perm c d p (WinKern.tasks n T) with
+    match ordered c d p h8 (WinKern.tasks n T) with
     | none => none
     | some a => match m with
-      | .min => toCol .int64 c (fwd c d p a.1 (WinKern.tasks n T) (fun s b _ _ _ => UInt64.ofNat (b - s + 1)) h0) h8 rfl
-      | .max => toCol .int64 c (fwd c d p a.1 (WinKern.tasks n T) (fun s _ e _ _ => UInt64.ofNat (e - s)) h0) h8 rfl
-      | .dense => toCol .int64 c (fwd c d p a.1 (WinKern.tasks n T) (fun _ _ _ k _ => UInt64.ofNat k) h0) h8 rfl
-      | .ordinal => toCol .int64 c (fwd c d p a.1 (WinKern.tasks n T) (fun s _ _ _ q => UInt64.ofNat (q - s + 1)) h0) h8 rfl
+      | .min => toCol .int64 c (fwd a.links a.perm (fun s b _ _ _ => UInt64.ofNat (b - s + 1)) h0) h8 rfl
+      | .max => toCol .int64 c (fwd a.links a.perm (fun s _ e _ _ => UInt64.ofNat (e - s)) h0) h8 rfl
+      | .dense => toCol .int64 c (fwd a.links a.perm (fun _ _ _ k _ => UInt64.ofNat k) h0) h8 rfl
+      | .ordinal => toCol .int64 c (fwd a.links a.perm (fun s _ _ _ q => UInt64.ofNat (q - s + 1)) h0) h8 rfl
   else none
 
 /-- Postos médios. -/
 def runAvg (d : Bool) (c : Column t n) (p : Parts n) (h8 : n * 8 < USize.size) (T : Nat) : Option (Column .float64 n) :=
   if h0 : 0 < n then
-    match perm c d p (WinKern.tasks n T) with
+    match ordered c d p h8 (WinKern.tasks n T) with
     | none => none
-    | some a => toCol .float64 c (fwd c d p a.1 (WinKern.tasks n T) (fun s b e _ _ => (Float.ofNat (b - s + 1 + (e - s)) / 2).toBits) h0) h8 rfl
+    | some a => toCol .float64 c (fwd a.links a.perm (fun s b e _ _ => (Float.ofNat (b - s + 1 + (e - s)) / 2).toBits) h0) h8 rfl
   else none
 
 theorem at_pos {u : DType} (c : Column t n) (p : Parts n) (i : Fin n) (F : t.Val → Nat → u.Val) :
@@ -736,11 +735,11 @@ theorem run_ok (m : RankMethod) {T : Nat} {out : Column .int64 n} (e : run m d c
   split at e
   · cases e
   rename_i a _
-  have S := sorted p (vkey c d).cmp a.2
+  have S := sorted p (vkey c d).cmp a.before
   cases m <;> simp only at e <;> unfold toCol at e <;> split at e <;> cases e <;>
     refine get_of c _ _ i fun x hx => ?_ <;>
     obtain ⟨q, hq, rfl⟩ := pos_of S i <;>
-    refine (congrArg UInt64.toInt64 ((fwd_spec c d p a.1 _ _ h0 h8 S).2 q hq)).trans ?_ <;>
+    refine (congrArg UInt64.toInt64 ((fwd_spec _ h0 h8 a.ok S).2 q hq)).trans ?_ <;>
     simp only [rankSpec]
   · rw [count_lt h8 S q hq hx]; rfl
   · rw [count_le h8 S q hq hx]; rfl
@@ -758,14 +757,14 @@ theorem runAvg_ok {T : Nat} {out : Column .float64 n} (e : runAvg d c p h8 T = s
   split at e
   · cases e
   rename_i a _
-  have S := sorted p (vkey c d).cmp a.2
+  have S := sorted p (vkey c d).cmp a.before
   unfold toCol at e
   split at e
   case isFalse => cases e
   cases e
   refine get_of c _ _ i fun x hx => ?_
   obtain ⟨q, hq, rfl⟩ := pos_of S i
-  refine (congrArg Float.ofBits ((fwd_spec c d p a.1 _ _ h0 h8 S).2 q hq)).trans ?_
+  refine (congrArg Float.ofBits ((fwd_spec _ h0 h8 a.ok S).2 q hq)).trans ?_
   simp only [rankSpec]
   rw [count_lt h8 S q hq hx, count_le h8 S q hq hx]
   exact Float.ofBits_toBits _

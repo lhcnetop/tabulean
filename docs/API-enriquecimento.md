@@ -20,14 +20,14 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 **O que falta**, do mais lento para o menos em relação ao polars. É a medição da `main` em 14/12/2026, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
 - `shift` sem `over`: 13 vezes, mas são 2,9 ms contra 0,2;
 - `abs` e `ceil`: quase cinco vezes;
-- `diff`, `rank` e `str.head` com acentos: de três a quatro vezes;
-- `sort` e filtro por texto, `group_by` de duas chaves, `shift` com `over`, `rollingMax` de 7 linhas e `withColumns` com uma conta: de duas a três vezes.
+- `diff` e `str.head` com acentos: de três a quatro vezes;
+- `sort` e filtro por texto, `shift` com `over`, `rollingMax` de 7 linhas e `withColumns` com uma conta: de duas a três vezes.
 
 **Com uma thread** a distância costuma ser maior: 26 vezes em `shift` sem `over`, e de dez a dezessete em contas simples, `ceil` e `rollingMax` de 7 linhas.
 
 **O que piorou com uma thread** (`LEAN_NUM_THREADS=1` e `threads` no padrão):
 - A conta simples de `withColumns` leva de 5% a 15% mais que numa passada só, pelo custo de cortar e juntar os blocos (#80, reduzido no #96 e no #101).
-- Desde a v0.1, `sort` por `float64` piorou de 7% a 13% e `filterE` com `isIn`, de 5% a 6%, porque as linhas de cada coluna são copiadas em blocos (#119). `rank` piorou de 3% a 6%, sem causa confirmada.
+- Desde a v0.1, `sort` por `float64` piorou de 7% a 13% e `filterE` com `isIn`, de 5% a 6%, porque as linhas de cada coluna são copiadas em blocos (#119).
 - A piora de 9% do `group_by` de uma chave `int64`, medida na v0.1, vem do lugar do código no executável, e não da biblioteca: com os laços alinhados em 64 bytes, as versões empatam.
 
 Dois atalhos possíveis no plano lazy: `filter(p).agg(sum/count/mean)` pelo kernel `cntSumWhere`, e `sort(e).head(k)` pelo `sortHead` do `topK`, já provado (`toRows_sortHead`).
