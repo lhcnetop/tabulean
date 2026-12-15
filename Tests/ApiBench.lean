@@ -60,6 +60,10 @@ def contaK {σ : Schema} (v : String) [HasIdx σ "k" .utf8] (df : DataFrame σ) 
 
 def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
 
+/-- Linhas, e em quantas delas `k` é verdadeiro, 64 por vez. Só para colunas sem nulos: o valor guardado num nulo também conta. -/
+def contaB {σ : Schema} [HasCol σ "k" .bool] (df : DataFrame σ) : Nat × Float :=
+  (df.nrows, (Tabulean.IO.K.popcount (df.col "k").data.bytes df.nrows).toFloat)
+
 /-- Leitura que depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
 @[noinline] def le (k : Nat) (bs : ByteArray) : Except String (DataFrame Trips) :=
   if k == 123456789 then .error "" else Parquet.readBytes Trips bs
@@ -82,6 +86,10 @@ def main (args : List String) : IO UInt32 := do
   let seis := ofRows [("PULocationID", .int64)] ([132, 138, 161, 162, 230, 237].map fun z => (some z, ()))
   let marcas := ofRows [("store_and_fwd_flag", .utf8)] [(some "Y", ()), (none, ())]
   let f32 ← Parquet.read [("x", .float32)] f32Path
+  -- começo e fim de cada viagem, e os nomes das duas zonas, para as contas entre duas colunas
+  let horas ← ok (Parquet.readBytes [("tpep_pickup_datetime", .timestamp), ("tpep_dropoff_datetime", .timestamp)] bs)
+  let destinos := nomes.select sel![DOLocationID := col "PULocationID", destino := col "zone"]
+  let origemDestino := ((df.selectCols ["PULocationID", "DOLocationID"]).join nomes "PULocationID").join destinos "DOLocationID"
   let nada : Nat × Float := (0, 0)
   medir "read_parquet" reps (fun k => le k bs)
     (fun r => match r with | .ok d => somaF "total_amount" d | .error _ => nada)
@@ -159,4 +167,12 @@ def main (args : List String) : IO UInt32 := do
   medir "rolling_sum_100" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingSum 100]) (somaF "c")
   medir "rolling_max_7" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingMax 7]) (somaF "c")
   medir "rolling_max_100" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingMax 100]) (somaF "c")
+  medir "sub_2_cols" reps (fun _ => df.select sel![k := col "PULocationID" - col "DOLocationID"]) (somaI "k")
+  medir "mod_2_cols" reps (fun _ => df.select sel![k := col "PULocationID" % col "DOLocationID"]) (somaI "k")
+  medir "floordiv_2_cols" reps (fun _ => df.select sel![k := (col "PULocationID").floordiv (col "DOLocationID")]) (somaI "k")
+  medir "lt_2_cols" reps (fun _ => df.select sel![k := col "PULocationID" <. col "DOLocationID"]) contaB
+  medir "lt_2_cols_f64" reps (fun _ => df.select sel![k := col "tip_amount" <. col "trip_distance"]) contaB
+  medir "lt_2_cols_ts" reps (fun _ => horas.select sel![k := col "tpep_pickup_datetime" <. col "tpep_dropoff_datetime"]) contaB
+  medir "eq_2_cols_str" reps (fun _ => origemDestino.select sel![k := col "zone" ==. col "destino"]) contaB
+  medir "abs_diff_le" reps (fun _ => df.select sel![k := (col "PULocationID" - col "DOLocationID").abs <=. 30]) contaB
   return 0
