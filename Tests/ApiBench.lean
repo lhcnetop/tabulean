@@ -180,8 +180,10 @@ def main (args : List String) : IO UInt32 := do
   medir "rolling_max_7" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingMax 7]) (somaF "c")
   medir "rolling_max_100" reps (fun _ => df.withWindows sel![c := (col "total_amount").rollingMax 100]) (somaF "c")
   medir "sub_2_cols" reps (fun _ => df.select sel![k := col "PULocationID" - col "DOLocationID"]) (somaI "k")
-  medir "mod_2_cols" reps (fun _ => df.select sel![k := col "PULocationID" % col "DOLocationID"]) (somaI "k")
-  medir "floordiv_2_cols" reps (fun _ => df.select sel![k := (col "PULocationID").floordiv (col "DOLocationID")]) (somaI "k")
+  medir "mod_2_cols" reps (fun _ => df.select sel![k := (col "PULocationID").floorMod (col "DOLocationID")]) (somaI "k")
+  medir "mod_const" reps (fun _ => df.select sel![k := (col "PULocationID").floorMod 7]) (somaI "k")
+  medir "floordiv_2_cols" reps (fun _ => df.select sel![k := (col "PULocationID").floorDiv (col "DOLocationID")]) (somaI "k")
+  medir "floordiv_const" reps (fun _ => df.select sel![k := (col "PULocationID").floorDiv 7]) (somaI "k")
   medir "lt_2_cols" reps (fun _ => df.select sel![k := col "PULocationID" <. col "DOLocationID"]) contaB
   medir "lt_2_cols_f64" reps (fun _ => df.select sel![k := col "tip_amount" <. col "trip_distance"]) contaB
   medir "lt_2_cols_ts" reps (fun _ => horas.select sel![k := col "tpep_pickup_datetime" <. col "tpep_dropoff_datetime"]) contaB
