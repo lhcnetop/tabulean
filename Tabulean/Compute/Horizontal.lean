@@ -13,6 +13,28 @@ structure KernOpt {t u v : DType} (f : Option t.Val → Option u.Val → Option 
   run : {n : Nat} → n * 8 < USize.size → Opd t n → Opd u n → Column v n
   ok : ∀ {n : Nat} (h : n * 8 < USize.size) (a : Opd t n) (b : Opd u n) (i : Fin n), (run h a b).get i = f (a.get i) (b.get i)
 
+/-- O mesmo núcleo para uma função igual. -/
+def KernOpt.congr {t u v : DType} {f g : Option t.Val → Option u.Val → Option v.Val} (K : KernOpt f) (e : ∀ x y, f x y = g x y) : KernOpt g where
+  run h a b := K.run h a b
+  ok h a b i := by rw [K.ok, e]
+
+/-! Escolha sem desvio: em dados sem ordem, o processador erra metade dos desvios de um mínimo. -/
+
+@[inline] def selI64 (c : Bool) (x y : Int64) : Int64 := y ^^^ ((x ^^^ y) &&& (-c.toInt64))
+@[inline] def selI32 (c : Bool) (x y : Int32) : Int32 := y ^^^ ((x ^^^ y) &&& (-c.toInt32))
+
+theorem selI64_eq (c : Bool) (x y : Int64) : selI64 c x y = if c then x else y := by
+  unfold selI64
+  cases c
+  · rw [show -(false.toInt64) = 0 by decide]; simp
+  · rw [show -(true.toInt64) = -1 by decide, Int64.and_neg_one, Int64.xor_comm x y, ← Int64.xor_assoc, Int64.xor_self, Int64.zero_xor]; rfl
+
+theorem selI32_eq (c : Bool) (x y : Int32) : selI32 c x y = if c then x else y := by
+  unfold selI32
+  cases c
+  · rw [show -(false.toInt32) = 0 by decide]; simp
+  · rw [show -(true.toInt32) = -1 by decide, Int32.and_neg_one, Int32.xor_comm x y, ← Int32.xor_assoc, Int32.xor_self, Int32.zero_xor]; rfl
+
 /-- `g x y` com os dois valores; com um só, ele. -/
 @[inline] def pickOpt {α : Type} (g : α → α → α) : Option α → Option α → Option α
   | some x, some y => some (g x y)

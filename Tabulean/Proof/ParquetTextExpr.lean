@@ -377,8 +377,8 @@ theorem kernOptWF_pick {t : DType} (g : t.Val → t.Val → t.Val) : KernOptWF (
   all_goals exact fun _ _ _ _ _ => trivial
 
 /-- `minHorizontal` e `maxHorizontal`. -/
-theorem kernOptWF_min (t : DType) : KernOptWF t.minOfK := by cases t <;> exact kernOptWF_pick _
-theorem kernOptWF_max (t : DType) : KernOptWF t.maxOfK := by cases t <;> exact kernOptWF_pick _
+theorem kernOptWF_min (t : DType) : KernOptWF t.minOfK := by cases t <;> first | exact kernOptWF_pick _ | exact fun _ _ _ _ _ => trivial
+theorem kernOptWF_max (t : DType) : KernOptWF t.maxOfK := by cases t <;> first | exact kernOptWF_pick _ | exact fun _ _ _ _ _ => trivial
 
 /-! ## Expressões -/
 

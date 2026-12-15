@@ -54,22 +54,30 @@ theorem maxOf_nan (t : DType) (a b : t.Val) : (t.ordNaN a = true → t.maxOf a b
 /-- `minOf` por coluna, com um laço por tipo. -/
 def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf)
   | .bool => .pick (DType.minOf .bool)
-  | .int32 => .pick (DType.minOf .int32)
-  | .int64 => .pick (DType.minOf .int64)
+  | .int32 => (KernOpt.pick (t := .int32) fun a b => selI32 (decide (a < b)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
+      rw [selI32_eq]; rfl)) x) y
+  | .int64 => (KernOpt.pick (t := .int64) fun a b => selI64 (decide (a < b)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
+      rw [selI64_eq]; rfl)) x) y
   | .float64 => .pick (DType.minOf .float64)
   | .float32 => .pick (DType.minOf .float32)
   | .utf8 => .pick (DType.minOf .utf8)
-  | .timestamp => .pick (DType.minOf .timestamp)
+  | .timestamp => (KernOpt.pick (t := .timestamp) fun a b => ⟨selI64 (decide (a.micros < b.micros)) a.micros b.micros⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite Timestamp.mk _ a b)) x) y
 
 /-- `maxOf` por coluna, com um laço por tipo. -/
 def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf)
   | .bool => .pick (DType.maxOf .bool)
-  | .int32 => .pick (DType.maxOf .int32)
-  | .int64 => .pick (DType.maxOf .int64)
+  | .int32 => (KernOpt.pick (t := .int32) fun a b => selI32 (decide (b < a)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
+      rw [selI32_eq]; rfl)) x) y
+  | .int64 => (KernOpt.pick (t := .int64) fun a b => selI64 (decide (b < a)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
+      rw [selI64_eq]; rfl)) x) y
   | .float64 => .pick (DType.maxOf .float64)
   | .float32 => .pick (DType.maxOf .float32)
   | .utf8 => .pick (DType.maxOf .utf8)
-  | .timestamp => .pick (DType.maxOf .timestamp)
+  | .timestamp => (KernOpt.pick (t := .timestamp) fun a b => ⟨selI64 (decide (b.micros < a.micros)) a.micros b.micros⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite Timestamp.mk _ a b)) x) y
 
 end DType
 
