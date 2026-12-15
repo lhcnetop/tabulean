@@ -398,6 +398,7 @@ def ultimo {n : Nat} (valid : Fin n → Bool) (lo : Nat) : (k : Nat) → k ≤ n
   | .float64, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
   | .float32, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
   | .timestamp, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
+  | .date, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
   | _, _ => none
 
 theorem load_pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h) (T : Nat) (d : t.Store n)
@@ -414,6 +415,7 @@ theorem load_pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fi
   · exact congrArg Float.ofBits (key (α := UInt64) c.data _)
   · exact congrArg Float32.ofBits (key (α := UInt32) c.data _)
   · exact congrArg (fun w => (⟨UInt64.toInt64 w⟩ : Timestamp)) (key (α := UInt64) c.data _)
+  · exact congrArg (fun w => (⟨UInt32.toInt32 w⟩ : Date)) (key (α := UInt32) c.data _)
 
 /-- A primeira linha tem valor? -/
 @[inline] def comeca {t : DType} {n : Nat} (c : Column t n) : Bool := if h0 : 0 < n then c.validAt ⟨0, h0⟩ else false
@@ -628,6 +630,7 @@ instance : CumPickT .float32 where
     (hc := fun _ _ _ => Float32Key.okey_min _ _)
 instance : CumPickT .utf8 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .timestamp := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .date := ⟨.pickK _ _, .pickK _ _⟩
 
 /-! ## Em `Expr` -/
 

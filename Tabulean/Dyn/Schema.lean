@@ -232,7 +232,7 @@ structure Keys (σ τ : Schema) (as bs : List String) where
 /-- Nome de um tipo, o mesmo que se usa em Python. -/
 def typeName : DType → String
   | .bool => "bool" | .int32 => "int32" | .int64 => "int64" | .float64 => "float64" | .utf8 => "utf8"
-  | .float32 => "float32" | .timestamp => "timestamp"
+  | .float32 => "float32" | .timestamp => "timestamp" | .date => "date"
 
 def keys (σ τ : Schema) (as bs : List String) : Res (Keys σ τ as bs) := do
   if as.length ≠ bs.length then

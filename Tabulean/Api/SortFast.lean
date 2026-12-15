@@ -160,7 +160,9 @@ de referência, atômicos entre tarefas, anulariam o paralelismo). -/
   | .float32, s, none => f fun i j => cmpAt .float32 s (fun _ => true) d l i j
   | .float32, s, some v => f fun i j => cmpAt .float32 s (fun i => v.get i) d l i j
   | .timestamp, s, none => f fun i j => cmpAt .timestamp s (fun _ => true) d l i j
+  | .date, s, none => f fun i j => cmpAt .date s (fun _ => true) d l i j
   | .timestamp, s, some v => f fun i j => cmpAt .timestamp s (fun i => v.get i) d l i j
+  | .date, s, some v => f fun i j => cmpAt .date s (fun i => v.get i) d l i j
   | .utf8, s, none => f fun i j => cmpAt .utf8 s (fun _ => true) d l i j
   | .utf8, s, some v => f fun i j => cmpAt .utf8 s (fun i => v.get i) d l i j
 
@@ -315,8 +317,14 @@ comparados nas linhas de origem. -/
   | .timestamp, s, none =>
     let K := Buf.ofFn (m + 1) (fun q => code .timestamp s (permN perm h0 (lo + q.val))) hm
     f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .date, s, none =>
+    let K := Buf.ofFn (m + 1) (fun q => code .date s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
   | .timestamp, s, some v =>
     let K := Buf.ofFn (m + 1) (fun q => code .timestamp s (permN perm h0 (lo + q.val))) hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | .date, s, some v =>
+    let K := Buf.ofFn (m + 1) (fun q => code .date s (permN perm h0 (lo + q.val))) hm
     f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
   | .float64, s, none =>
     let K := Buf.ofFn (m + 1) (fun q => code .float64 s (permN perm h0 (lo + q.val))) hm
@@ -518,8 +526,8 @@ def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) (T : Nat :=
   match k.t, k.col.data, k.col.valid with
   | .bool, s, none => some (Radix.stepKey (fun i => DType.keyBool s i) (fun _ => true) d l prev T)
   | .bool, s, some v => some (Radix.stepKey (fun i => DType.keyBool s i) (fun i => v.get i) d l prev T)
-  | .int32, s, none => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun _ => true) d l prev T)
-  | .int32, s, some v => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun i => v.get i) d l prev T)
+  | .int32, s, none | .date, s, none => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun _ => true) d l prev T)
+  | .int32, s, some v | .date, s, some v => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun i => v.get i) d l prev T)
   | .int64, s, none | .timestamp, s, none => some (Radix.stepKey (fun i => DType.keyI64 s i) (fun _ => true) d l prev T)
   | .int64, s, some v | .timestamp, s, some v =>
     some (Radix.stepKey (fun i => DType.keyI64 s i) (fun i => v.get i) d l prev T)
