@@ -79,6 +79,7 @@ ETIQUETAS = {
     "str": "funções `.str`",
     "dt": "funções `.dt`",
     "janela": "`over`, `shift`, acumuladas e `rolling`",
+    "duas-colunas": "contas e comparações entre duas colunas",
     "texto": "alguma coluna de texto entra na conta",
     "nulos": "alguma coluna usada tem nulos",
 }
@@ -144,6 +145,16 @@ CONSULTAS = {
     "rolling_sum_100": Consulta("`rolling_sum` com janela de 100 linhas", "taxi", "janela", rapida=True),
     "rolling_max_7": Consulta("`rolling_max` com janela de 7 linhas", "taxi", "janela"),
     "rolling_max_100": Consulta("`rolling_max` com janela de 100 linhas", "taxi", "janela"),
+    "sub_2_cols": Consulta("`a - b` entre duas colunas `int64`", "taxi", "duas-colunas"),
+    "mod_2_cols": Consulta("`a % b` entre duas colunas `int64`", "taxi", "duas-colunas", rapida=True),
+    "floordiv_2_cols": Consulta("`a // b` entre duas colunas `int64`", "taxi", "duas-colunas"),
+    "lt_2_cols": Consulta("`a < b` entre duas colunas `int64`", "taxi", "duas-colunas", rapida=True),
+    "lt_2_cols_f64": Consulta("`a < b` entre duas colunas `float64`", "taxi", "duas-colunas"),
+    "lt_2_cols_ts": Consulta("`a < b` entre duas colunas de data e hora", "taxi", "duas-colunas"),
+    "eq_2_cols_str": Consulta("`a == b` entre duas colunas de texto", "taxi", "duas-colunas texto"),
+    "abs_diff_le": Consulta("`abs(a - b) <= 30` entre duas colunas `int64`", "taxi", "duas-colunas"),
+    "min_horizontal": Consulta("`min_horizontal` de duas colunas `int64`", "taxi", "duas-colunas"),
+    "total_days": Consulta("`(a - b).dt.total_days` entre duas colunas de data e hora", "taxi", "duas-colunas dt"),
 }
 
 for _, _, modulo in DADOS.values():
@@ -182,6 +193,10 @@ def motor_polars(trips, zonas, reps, so):
     seis = pl.DataFrame({"PULocationID": [132, 138, 161, 162, 230, 237]})
     marcas = pl.DataFrame({"store_and_fwd_flag": ["Y", None]})
     f32 = df.select(x=c("fare_amount").cast(pl.Float32)).rechunk()
+
+    horas = pl.read_parquet(io.BytesIO(bs), columns=["tpep_pickup_datetime", "tpep_dropoff_datetime"]).rechunk()
+    origem_destino = df.select("PULocationID", "DOLocationID").join(nomes, on="PULocationID").join(
+        nomes.select(DOLocationID="PULocationID", destino="zone"), on="DOLocationID").rechunk()
 
     def grava():
         pl_out = io.BytesIO()
@@ -264,6 +279,16 @@ def motor_polars(trips, zonas, reps, so):
         "rolling_sum_100": (lambda: df.with_columns(c=c("total_amount").rolling_sum(100)), soma("c")),
         "rolling_max_7": (lambda: df.with_columns(c=c("total_amount").rolling_max(7)), soma("c")),
         "rolling_max_100": (lambda: df.with_columns(c=c("total_amount").rolling_max(100)), soma("c")),
+        "sub_2_cols": (lambda: df.select(k=c("PULocationID") - c("DOLocationID")), soma("k")),
+        "mod_2_cols": (lambda: df.select(k=c("PULocationID") % c("DOLocationID")), soma("k")),
+        "floordiv_2_cols": (lambda: df.select(k=c("PULocationID") // c("DOLocationID")), soma("k")),
+        "lt_2_cols": (lambda: df.select(k=c("PULocationID") < c("DOLocationID")), soma("k")),
+        "lt_2_cols_f64": (lambda: df.select(k=c("tip_amount") < c("trip_distance")), soma("k")),
+        "lt_2_cols_ts": (lambda: horas.select(k=c("tpep_pickup_datetime") < c("tpep_dropoff_datetime")), soma("k")),
+        "eq_2_cols_str": (lambda: origem_destino.select(k=c("zone") == c("destino")), soma("k")),
+        "abs_diff_le": (lambda: df.select(k=(c("PULocationID") - c("DOLocationID")).abs() <= 30), soma("k")),
+        "min_horizontal": (lambda: df.select(k=pl.min_horizontal("PULocationID", "DOLocationID")), soma("k")),
+        "total_days": (lambda: horas.select(k=(c("tpep_dropoff_datetime") - c("tpep_pickup_datetime")).dt.total_days()), soma("k")),
     }
     mede(((nome, f, resumo) for nome, (f, resumo) in qs.items()), reps, so)
 
