@@ -54,15 +54,15 @@ def somaI {σ : Schema} (nm : String) [HasCol σ nm .int64] (df : DataFrame σ) 
 def contaMx {σ : Schema} (v : String) [HasIdx σ "mx" .utf8] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, (df.filterE (col "mx" ==. lit v)).nrows.toFloat)
 
+/-- Linhas, e em quantas delas `k` é verdadeiro, 64 por vez. Só para colunas sem nulos: o valor guardado num nulo também conta. -/
+def contaB {σ : Schema} [HasCol σ "k" .bool] (df : DataFrame σ) : Nat × Float :=
+  (df.nrows, (Tabulean.IO.K.popcount (df.col "k").data.bytes df.nrows).toFloat)
+
 /-- Linhas, e em quantas das cem mil primeiras `k` é igual a `v`: barato, para o tempo ser só o da consulta. -/
 def contaK {σ : Schema} (v : String) [HasIdx σ "k" .utf8] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, ((df.head' 100000).filterE (col "k" ==. lit v)).nrows.toFloat)
 
 def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
-
-/-- Linhas, e em quantas delas `k` é verdadeiro, 64 por vez. Só para colunas sem nulos: o valor guardado num nulo também conta. -/
-def contaB {σ : Schema} [HasCol σ "k" .bool] (df : DataFrame σ) : Nat × Float :=
-  (df.nrows, (Tabulean.IO.K.popcount (df.col "k").data.bytes df.nrows).toFloat)
 
 /-- Leitura que depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
 @[noinline] def le (k : Nat) (bs : ByteArray) : Except String (DataFrame Trips) :=
