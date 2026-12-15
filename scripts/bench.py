@@ -3,10 +3,14 @@
   lake build api-bench
   python -I scripts/bench.py run VIAGENS.parquet [--saida docs/desempenho.md] [--reps 5] [--threads 1 16]
                                  [--rodadas 2] [--nota "texto sobre a medição"] [--antes ANTIGA.md --versao v0.1]
+  python -I scripts/bench.py run VIAGENS.parquet --conjunto rapido --etiqueta str [--antes docs/desempenho.md --versao main]
   python -I scripts/bench.py run VIAGENS.parquet --so rank rank_over --saida docs/desempenho.md
+  python -I scripts/bench.py listar [--conjunto rapido] [--etiqueta str]
 
-Com `--so`, mede só essas consultas (nomes em `CONSULTAS`) e troca só as linhas delas na tabela que já
-existe em `--saida`. Com `--rodadas`, repete tudo, fica com o melhor tempo e avisa quais linhas variaram.
+Cada consulta de `CONSULTAS` tem um conjunto de dados e etiquetas. `--conjunto rapido` escolhe ao menos uma
+consulta de cada família, `--etiqueta`, as que têm alguma dessas etiquetas, e `--so`, as desses nomes; juntas, as
+opções se somam. Sem nenhuma, ou com `--conjunto completo`, mede todas e escreve o documento inteiro. Com uma parte
+das consultas, mostra a tabela delas ou, com `--saida`, troca só as linhas delas na tabela que já existe. Com `--rodadas`, repete tudo, fica com o melhor tempo e avisa quais linhas variaram.
 Com `--antes`, a última coluna traz os tempos do Tabulean de uma tabela gravada antes, com o nome em `--versao`.
 
 VIAGENS.parquet: um mês de "Yellow Taxi Trip Records" da NYC TLC com os códigos em int64, como o de
@@ -25,73 +29,114 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 TRIPS = ["VendorID", "tpep_pickup_datetime", "passenger_count", "trip_distance", "store_and_fwd_flag", "PULocationID",
          "DOLocationID", "fare_amount", "tip_amount", "total_amount"]
 
-# consulta -> o que faz, como aparece na tabela
-CONSULTAS = {
-    "read_parquet": "Ler 10 colunas de Parquet (da memória)",
-    "write_parquet": "Gravar 10 colunas em Parquet, Snappy (na memória)",
-    "filter": "`filter` com duas condições",
-    "with_columns": "`with_columns` com uma expressão aritmética",
-    "agg": "`sum` e `mean` no frame todo",
-    "group_by_int": "`group_by` de uma chave `int64`: `len`, `sum`, `mean`",
-    "group_by_min_max": "`group_by` de uma chave `int64`: `min`, `max`",
-    "group_by_2_keys": "`group_by` de duas chaves `int64`: `len`, `sum`",
-    "group_by_str": "`group_by` de uma chave de texto: `len`, `sum`",
-    "group_by_nunique": "`group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`",
-    "group_by_quantile": "`group_by` de uma chave `int64`: `quantile(0.9)` de `float64`",
-    "group_by_std": "`group_by` de uma chave `int64`: `std` de `float64`",
-    "group_by_min_max_str": "`group_by` de uma chave `int64`: `min`, `max` de texto",
-    "agg_min_max_str": "`min` e `max` de texto no frame todo",
-    "join_left": "`join` à esquerda com 265 zonas",
-    "join_text": "`join` à esquerda com 265 zonas, com o nome da zona na saída",
-    "join_2_keys": "`join` à esquerda por duas chaves `int64`, com uma linha por par de zonas",
-    "cross_join": "`join` cruzado com uma tabela de 3 linhas",
-    "unique": "`unique` de duas colunas `int64`",
-    "value_counts": "`value_counts` de uma coluna `int64`",
-    "sort": "`sort` decrescente por uma coluna `float64`",
-    "sort_text": "`sort` por uma coluna de texto (3 colunas)",
-    "filter_text": "`filter` por igualdade de texto (3 colunas)",
-    "concat": "`concat` do frame com ele mesmo",
-    "str_len": "`str.len_chars`",
-    "str_contains": "`str.contains` (literal) em texto ASCII",
-    "str_lower_acento": "`str.to_lowercase` em texto com acentos",
-    "dt_hour": "`dt.hour`",
-    "dt_truncate": "`dt.truncate` de uma hora",
-    "cum_sum_over": "`cum_sum().over(...)` por zona",
-    "shift_over": "`shift(1).over(...)` por zona",
-    "nunique_over": "`n_unique().over(...)` de uma coluna `int64`, por zona",
-    "median_over": "`median().over(...)` de uma coluna `float64`, por zona",
-    "rank": "`rank` (`min`) de uma coluna `float64`",
-    "rank_over": "`rank` (`min`) com `over(...)` por zona",
-    "round": "`round` com uma casa decimal",
-    "abs": "`abs` de `float64`",
-    "clip": "`clip` de `float64`, com os dois limites",
-    "ceil": "`ceil` de `float64`",
-    "filter_is_in": "`filter` com `is_in` de 6 valores `int64`",
-    "agg_min_max_f32": "`min` e `max` de `float32` no frame todo",
-    "top_k": "`top_k` de 1000 linhas por uma coluna `float64`",
-    "unpivot": "`unpivot` de 3 colunas `float64`",
-    "semi_join": "`join` semi com 6 zonas",
-    "semi_join_nulls": "`join` semi por texto, com `nulls_equal`",
-    "str_upper": "`str.to_uppercase` em texto ASCII",
-    "str_upper_acento": "`str.to_uppercase` em texto com acentos",
-    "str_replace_all": "`str.replace_all` (literal) em texto ASCII",
-    "str_strip": "`str.strip_chars` com 2 caracteres",
-    "str_head_acento": "`str.head` em texto com acentos",
-    "dt_second": "`dt.second`",
-    "dt_ordinal_day": "`dt.ordinal_day`",
-    "shift": "`shift(1)` sem `over`",
-    "diff": "`diff` de `int64` sem `over`",
-    "cum_max": "`cum_max` sem `over`",
-    "forward_fill": "`forward_fill` sem `over`",
-    "rolling_sum_7": "`rolling_sum` com janela de 7 linhas",
-    "rolling_sum_100": "`rolling_sum` com janela de 100 linhas",
-    "rolling_max_7": "`rolling_max` com janela de 7 linhas",
-    "rolling_max_100": "`rolling_max` com janela de 100 linhas",
+
+class Consulta(NamedTuple):
+    descricao: str          # o que faz, como aparece na tabela
+    dados: str              # conjunto de dados, em DADOS
+    etiquetas: str          # separadas por espaço; a primeira é a família
+    rapida: bool = False    # entra no conjunto rápido
+
+
+DADOS = {"taxi": "um mês de viagens de táxi da NYC TLC"}
+
+ETIQUETAS = {
+    "io": "ler e gravar Parquet",
+    "filtro": "`filter`",
+    "aritmetica": "contas por linha",
+    "agregacao": "agregações do frame todo",
+    "group_by": "`group_by` com `agg`",
+    "join": "todos os tipos de `join`",
+    "unique": "`unique` e `value_counts`",
+    "ordenacao": "`sort`, `top_k` e `rank`",
+    "remodelar": "`concat` e `unpivot`",
+    "str": "funções `.str`",
+    "dt": "funções `.dt`",
+    "janela": "`over`, `shift`, acumuladas e `rolling`",
+    "texto": "alguma coluna de texto entra na conta",
+    "nulos": "alguma coluna usada tem nulos",
 }
+
+CONSULTAS = {
+    "read_parquet": Consulta("Ler 10 colunas de Parquet (da memória)", "taxi", "io texto nulos", rapida=True),
+    "write_parquet": Consulta("Gravar 10 colunas em Parquet, Snappy (na memória)", "taxi", "io texto nulos", rapida=True),
+    "filter": Consulta("`filter` com duas condições", "taxi", "filtro", rapida=True),
+    "with_columns": Consulta("`with_columns` com uma expressão aritmética", "taxi", "aritmetica", rapida=True),
+    "agg": Consulta("`sum` e `mean` no frame todo", "taxi", "agregacao", rapida=True),
+    "group_by_int": Consulta("`group_by` de uma chave `int64`: `len`, `sum`, `mean`", "taxi", "group_by", rapida=True),
+    "group_by_min_max": Consulta("`group_by` de uma chave `int64`: `min`, `max`", "taxi", "group_by"),
+    "group_by_2_keys": Consulta("`group_by` de duas chaves `int64`: `len`, `sum`", "taxi", "group_by", rapida=True),
+    "group_by_str": Consulta("`group_by` de uma chave de texto: `len`, `sum`", "taxi", "group_by texto nulos", rapida=True),
+    "group_by_nunique": Consulta("`group_by` de uma chave `int64`: `n_unique` de outra coluna `int64`", "taxi", "group_by"),
+    "group_by_quantile": Consulta("`group_by` de uma chave `int64`: `quantile(0.9)` de `float64`", "taxi", "group_by"),
+    "group_by_std": Consulta("`group_by` de uma chave `int64`: `std` de `float64`", "taxi", "group_by"),
+    "group_by_min_max_str": Consulta("`group_by` de uma chave `int64`: `min`, `max` de texto", "taxi", "group_by texto nulos"),
+    "agg_min_max_str": Consulta("`min` e `max` de texto no frame todo", "taxi", "agregacao texto"),
+    "join_left": Consulta("`join` à esquerda com 265 zonas", "taxi", "join", rapida=True),
+    "join_text": Consulta("`join` à esquerda com 265 zonas, com o nome da zona na saída", "taxi", "join texto"),
+    "join_2_keys": Consulta("`join` à esquerda por duas chaves `int64`, com uma linha por par de zonas", "taxi", "join"),
+    "cross_join": Consulta("`join` cruzado com uma tabela de 3 linhas", "taxi", "join"),
+    "unique": Consulta("`unique` de duas colunas `int64`", "taxi", "unique", rapida=True),
+    "value_counts": Consulta("`value_counts` de uma coluna `int64`", "taxi", "unique"),
+    "sort": Consulta("`sort` decrescente por uma coluna `float64`", "taxi", "ordenacao", rapida=True),
+    "sort_text": Consulta("`sort` por uma coluna de texto (3 colunas)", "taxi", "ordenacao texto", rapida=True),
+    "filter_text": Consulta("`filter` por igualdade de texto (3 colunas)", "taxi", "filtro texto"),
+    "concat": Consulta("`concat` do frame com ele mesmo", "taxi", "remodelar texto nulos"),
+    "str_len": Consulta("`str.len_chars`", "taxi", "str texto nulos"),
+    "str_contains": Consulta("`str.contains` (literal) em texto ASCII", "taxi", "str texto"),
+    "str_lower_acento": Consulta("`str.to_lowercase` em texto com acentos", "taxi", "str texto", rapida=True),
+    "dt_hour": Consulta("`dt.hour`", "taxi", "dt"),
+    "dt_truncate": Consulta("`dt.truncate` de uma hora", "taxi", "dt", rapida=True),
+    "cum_sum_over": Consulta("`cum_sum().over(...)` por zona", "taxi", "janela", rapida=True),
+    "shift_over": Consulta("`shift(1).over(...)` por zona", "taxi", "janela"),
+    "nunique_over": Consulta("`n_unique().over(...)` de uma coluna `int64`, por zona", "taxi", "janela"),
+    "median_over": Consulta("`median().over(...)` de uma coluna `float64`, por zona", "taxi", "janela"),
+    "rank": Consulta("`rank` (`min`) de uma coluna `float64`", "taxi", "janela ordenacao"),
+    "rank_over": Consulta("`rank` (`min`) com `over(...)` por zona", "taxi", "janela ordenacao", rapida=True),
+    "round": Consulta("`round` com uma casa decimal", "taxi", "aritmetica"),
+    "abs": Consulta("`abs` de `float64`", "taxi", "aritmetica"),
+    "clip": Consulta("`clip` de `float64`, com os dois limites", "taxi", "aritmetica"),
+    "ceil": Consulta("`ceil` de `float64`", "taxi", "aritmetica"),
+    "filter_is_in": Consulta("`filter` com `is_in` de 6 valores `int64`", "taxi", "filtro"),
+    "agg_min_max_f32": Consulta("`min` e `max` de `float32` no frame todo", "taxi", "agregacao"),
+    "top_k": Consulta("`top_k` de 1000 linhas por uma coluna `float64`", "taxi", "ordenacao"),
+    "unpivot": Consulta("`unpivot` de 3 colunas `float64`", "taxi", "remodelar", rapida=True),
+    "semi_join": Consulta("`join` semi com 6 zonas", "taxi", "join"),
+    "semi_join_nulls": Consulta("`join` semi por texto, com `nulls_equal`", "taxi", "join texto nulos"),
+    "str_upper": Consulta("`str.to_uppercase` em texto ASCII", "taxi", "str texto"),
+    "str_upper_acento": Consulta("`str.to_uppercase` em texto com acentos", "taxi", "str texto"),
+    "str_replace_all": Consulta("`str.replace_all` (literal) em texto ASCII", "taxi", "str texto"),
+    "str_strip": Consulta("`str.strip_chars` com 2 caracteres", "taxi", "str texto"),
+    "str_head_acento": Consulta("`str.head` em texto com acentos", "taxi", "str texto"),
+    "dt_second": Consulta("`dt.second`", "taxi", "dt"),
+    "dt_ordinal_day": Consulta("`dt.ordinal_day`", "taxi", "dt"),
+    "shift": Consulta("`shift(1)` sem `over`", "taxi", "janela"),
+    "diff": Consulta("`diff` de `int64` sem `over`", "taxi", "janela"),
+    "cum_max": Consulta("`cum_max` sem `over`", "taxi", "janela"),
+    "forward_fill": Consulta("`forward_fill` sem `over`", "taxi", "janela nulos", rapida=True),
+    "rolling_sum_7": Consulta("`rolling_sum` com janela de 7 linhas", "taxi", "janela"),
+    "rolling_sum_100": Consulta("`rolling_sum` com janela de 100 linhas", "taxi", "janela", rapida=True),
+    "rolling_max_7": Consulta("`rolling_max` com janela de 7 linhas", "taxi", "janela"),
+    "rolling_max_100": Consulta("`rolling_max` com janela de 100 linhas", "taxi", "janela"),
+}
+
+
+def escolhe(a):
+    """Nomes das consultas pedidas: a união de `--so`, `--conjunto` e `--etiqueta`; sem nenhum deles, todas."""
+    if a.conjunto == "completo" or not (a.so or a.conjunto or a.etiqueta):
+        return list(CONSULTAS)
+    return [q for q, c in CONSULTAS.items()
+            if q in a.so or (a.conjunto == "rapido" and c.rapida) or set(a.etiqueta) & set(c.etiquetas.split())]
+
+
+def listar(a):
+    for q in escolhe(a):
+        c = CONSULTAS[q]
+        print(f"{q:22}{c.dados:8}{'rapido' if c.rapida else '':8}{c.etiquetas}")
 
 
 def motor_polars(trips, zonas, reps, so):
@@ -225,7 +270,7 @@ def linha(q, res, ths):
     for t in ths:
         a, b = res["tabulean", t][q][0], res["polars", t][q][0]
         cel += [num(a), num(b), f"{a / b:.1f}×"]
-    return f"| {CONSULTAS[q]} | " + " | ".join(cel) + " |"
+    return f"| {CONSULTAS[q].descricao} | " + " | ".join(cel) + " |"
 
 
 def cabecalho(ths):
@@ -258,17 +303,19 @@ def troca_linhas(a, res, data):
     velhas, depois = resto.split("\n\n", 1)
     linhas = {li.split(" | ")[0].removeprefix("| "): li for li in velhas.split("\n")}
     for q in a.so:
-        d = CONSULTAS[q]
+        d = CONSULTAS[q].descricao
         extra = "" if not m[1] else f" {linhas[d].split('|')[-2].strip() if d in linhas else '-'} |"
         linhas[d] = linha(q, res, a.threads) + extra
-    ordem = [linhas[d] for d in CONSULTAS.values() if d in linhas]
+    ordem = [linhas[c.descricao] for c in CONSULTAS.values() if c.descricao in linhas]
     # a data de cada nova medição fica logo antes da tabela
-    nota = f"Medidas de novo em {data}: {'; '.join(CONSULTAS[q] for q in a.so)}.\n\n"
+    nota = f"Medidas de novo em {data}: {'; '.join(CONSULTAS[q].descricao for q in a.so)}.\n\n"
     antes = antes.replace(nota, "") + nota
     arq.write_text(antes + cab + "\n" + "\n".join(ordem) + "\n\n" + depois, encoding="utf8", newline="\n")
 
 
 def run(a):
+    consultas = escolhe(a)
+    a.so = [] if consultas == list(CONSULTAS) else consultas
     import numpy as np
     import polars as pl
     raiz = pathlib.Path(__file__).resolve().parent.parent
@@ -292,7 +339,6 @@ def run(a):
                     for q, v in roda(cmd, env).items():
                         medidas.setdefault((motor, t), {}).setdefault(q, []).append(v)
                     print(f"rodada {rodada + 1}: {motor}, {t} thread(s): ok", file=sys.stderr)
-    consultas = a.so or list(CONSULTAS)
     n0s = {q: medidas["polars", a.threads[0]][q][0][1:] for q in consultas}
     for (motor, t), r in medidas.items():
         for q in consultas:
@@ -309,7 +355,10 @@ def run(a):
         if a.saida:
             troca_linhas(a, res, data)
         else:
-            print(cabecalho(a.threads), *(linha(q, res, a.threads) for q in a.so), sep="\n")
+            tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in a.so])
+            if a.antes:
+                tabela = poe_antes(tabela, pathlib.Path(a.antes).read_text(encoding="utf8"), a.versao, a.threads)
+            print(tabela)
         return
     tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in CONSULTAS])
     if a.antes:
@@ -344,29 +393,44 @@ Tempos em milissegundos, o melhor de até {reps} execuções. "Razão" é Tabule
 - Todos os resultados conferem com os do polars: número de linhas e soma de uma coluna, com tolerância relativa de 1e-9. É uma conferência leve; a igualdade linha a linha está nos testes da API.
 - Os arquivos são lidos e gravados na memória: o disco não entra na conta.
 
-Para repetir:
+## Como medir
+
+Cada consulta tem um conjunto de dados (por enquanto, só o de táxi) e etiquetas: `io`, `filtro`, `aritmetica`, `agregacao`, `group_by`, `join`, `unique`, `ordenacao`, `remodelar`, `str`, `dt`, `janela`, `texto` e `nulos`. `python -I scripts/bench.py listar` mostra todas.
+
+A cada PR que mexe em desempenho, basta o conjunto rápido, com ao menos uma consulta de cada família, mais as etiquetas que o PR toca:
 
 ```bash
 lake build api-bench
-python -I scripts/bench.py run yellow_tripdata_2023-01.parquet --saida docs/desempenho.md
+python -I scripts/bench.py run taxi_2023_01_snappy.parquet --conjunto rapido --etiqueta str --antes docs/desempenho.md --versao main
 ```
 
-Com `--rodadas 3`, mede tudo três vezes e fica com o melhor tempo. Com `--so rank rank_over`, mede só essas linhas e troca só elas na tabela.
+O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o completo, cerca de 45 segundos. O resultado sai na tela; a última coluna traz os tempos desta página. Para comparar de verdade, meça as duas versões no mesmo dia, com o computador livre.
+
+- `--saida docs/desempenho.md` troca na tabela só as linhas medidas.
+- `--so rank rank_over` mede só essas consultas. `--so`, `--conjunto` e `--etiqueta` se somam.
+- `--conjunto completo`, ou nenhuma dessas opções, mede tudo e, com `--saida`, reescreve esta página inteira, inclusive os textos. É para antes de uma versão.
+- `--rodadas 3` mede três vezes, fica com o melhor tempo e avisa o que variou.
 """
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf8")   # no Windows, a saída para um arquivo não seria UTF-8
     if sys.argv[1:2] == ["polars"]:
         motor_polars(sys.argv[2], sys.argv[3], int(sys.argv[4]), [q for q in sys.argv[5].split(",") if q])
     else:
         p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-        p.add_argument("cmd", choices=["run"])
-        p.add_argument("trips")
+        p.add_argument("cmd", choices=["run", "listar"])
+        p.add_argument("trips", nargs="?")
         p.add_argument("--saida")
         p.add_argument("--reps", type=int, default=5)
         p.add_argument("--rodadas", type=int, default=1)
         p.add_argument("--so", nargs="+", choices=list(CONSULTAS), default=[], metavar="CONSULTA")
+        p.add_argument("--conjunto", choices=["rapido", "completo"])
+        p.add_argument("--etiqueta", nargs="+", choices=list(ETIQUETAS), default=[], metavar="ETIQUETA")
         p.add_argument("--threads", type=int, nargs="+", default=[1, 16])
         p.add_argument("--nota", default="")
         p.add_argument("--antes", metavar="ANTIGA.md")
         p.add_argument("--versao", default="versão anterior")
-        run(p.parse_args())
+        a = p.parse_args()
+        if a.cmd == "run" and not a.trips:
+            p.error("falta o arquivo VIAGENS.parquet")
+        (run if a.cmd == "run" else listar)(a)
