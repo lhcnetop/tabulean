@@ -617,18 +617,47 @@ theorem evalM_eq_map_canon {t : DType} (e : Expr σ t) (r : Row σ) (h : ∀ x :
   have hc : t.canon = fun x => x := funext h
   cases e <;> simp [evalM, eval, hc]
 
-/-- `evalCol` por blocos de linhas, em `T` tarefas (`Column.blocks`). -/
+/-- Os bytes de texto das linhas anteriores à linha `i`, se `t` é texto. -/
+def _root_.Tabulean.Column.textBytes : {t : DType} → {n : Nat} → Column t n → Nat → Nat
+  | .utf8, n, c, i => (StrBuf.offsets c.data).get ⟨min i n, by omega⟩ |>.toNat
+  | _, _, _, _ => 0
+
+/-- Os bytes de texto que a expressão lê nas linhas anteriores à linha `i`. -/
+def textBytes : {t : DType} → Expr σ t → DataFrame σ → Nat → Nat
+  | _, .col ix, df, i => (df.cols.getIdx ix).textBytes i
+  | _, .lit _, _, _ => 0
+  | _, .map _ _ a, df, i | _, .mapK _ _ _ a, df, i | _, .isNull a, df, i => a.textBytes df i
+  | _, .zip _ _ a b, df, i | _, .zipK _ _ _ a b, df, i | _, .cmp _ _ _ _ a b, df, i | _, .and a b, df, i | _, .or a b, df, i
+  | _, .fillNull a b, df, i => a.textBytes df i + b.textBytes df i
+  | _, .cond c a b, df, i => c.textBytes df i + a.textBytes df i + b.textBytes df i
+
+/-- `evalCol` por blocos de linhas, em `T` tarefas. Quando a expressão lê mais de 128 KiB de texto, os blocos são cortados pela
+quantidade de bytes, de 64 KiB a 1 MiB cada um (`Column.blocksAt`): poucas linhas longas também são divididas, e uma parte da tabela
+com textos maiores não fica toda com a mesma tarefa. -/
 def evalColT {t : DType} (e : Expr σ t) (df : DataFrame σ) (T : Nat) : Column t df.nrows :=
   match e with
   | .col ix => df.cols.getIdx ix
-  | e => Column.blocks (e.evalBlock df) T fun _ => e.evalAll df
+  | e =>
+    let w := e.textBytes df
+    let total := w df.nrows
+    if total ≤ 131072 then Column.blocks (e.evalBlock df) T fun _ => e.evalAll df
+    else
+      let goal := min 1048576 (max 65536 (total / (4 * T)))
+      Column.blocksAt (e.evalBlock df) (fun q => Column.seek w (w (8 * q) + goal) 14 (q + 1) (q + 8192)) T fun _ => e.evalAll df
 
 /-- **Especificação de `evalColT`**: o número de tarefas não muda os valores. -/
 @[simp] theorem get_evalColT {t : DType} (e : Expr σ t) (df : DataFrame σ) (T : Nat) (i : Fin df.nrows) :
     (e.evalColT df T).get i = (e.evalCol df).get i := by
-  have h : (Column.blocks (e.evalBlock df) T fun _ => e.evalAll df).get i = (e.evalAll df).get i :=
-    Column.get_blocks df.small _ T _ (fun q len h j => by rw [get_evalBlock, get_evalAll]) i
-  cases e <;> first | rfl | exact h
+  have hb : ∀ q len h (j : Fin len), (e.evalBlock df q len h).get j = (e.evalAll df).get ⟨8 * q + j.val, by omega⟩ :=
+    fun q len h j => by rw [get_evalBlock, get_evalAll]
+  have h1 := Column.get_blocks df.small (e.evalBlock df) T (fun _ => e.evalAll df) hb i
+  have h2 := fun next => Column.get_blocksAt df.small (e.evalBlock df) next T (fun _ => e.evalAll df) hb i
+  cases e <;> first
+    | rfl
+    | (simp only [evalColT, evalCol]
+       split
+       · exact h1
+       · exact h2 _)
 
 /-! ## Transporte entre schemas (para o otimizador) -/
 
