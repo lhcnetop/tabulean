@@ -375,7 +375,7 @@ theorem span_string (s : String) (h : s.toByteArray.size < 2 ^ 30) : Span s.toBy
 
 /-- **Distância de Levenshtein** entre dois textos, em caracteres Unicode: o menor número de inserções, remoções e trocas.
 
-Com textos de 1 GiB ou mais, usa a própria definição. -/
+Com textos de 1 GiB ou mais, usa a própria definição, que nesse tamanho não termina em tempo útil. -/
 def levenshtein (a b : String) : Nat :=
   if h : a.toByteArray.size < 2 ^ 30 ∧ b.toByteArray.size < 2 ^ 30 then
     (distU a.toByteArray b.toByteArray false 0 (USize.ofNat a.toByteArray.size) 0 (USize.ofNat b.toByteArray.size) (rowAt_string a h.1) (rowAt_string b h.2)).toNat

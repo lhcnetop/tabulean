@@ -67,7 +67,7 @@ theorem tabIx {tab : ByteArray} (ht : tab.size = 2048) {c : UInt32} (hc : c < 25
   exact ⟨by omega, small _ (by decide)⟩
 
 /-- Acrescenta à tabela os caracteres a partir de `i`; `b` tem só o bit `i`. -/
-@[specialize x] def peqGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (i : USize) (b : UInt64) (tab : ByteArray) (ht : tab.size = 2048) :
+@[specialize] def peqGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (i : USize) (b : UInt64) (tab : ByteArray) (ht : tab.size = 2048) :
     {t : ByteArray // t.size = 2048} :=
   if h : i < cU then
     let c := x i h
@@ -142,7 +142,7 @@ theorem peqGo_ok (cU : USize) (x : (i : USize) → i < cU → UInt32) (x' : Nat 
     rw [show cU.toNat = i.toNat by omega]; exact h
 
 /-- As posições do caractere `c`, uma a uma. -/
-@[specialize x] def scanGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (c : UInt32) (i : USize) (b acc : UInt64) : UInt64 :=
+@[specialize] def scanGo (cU : USize) (x : (i : USize) → i < cU → UInt32) (c : UInt32) (i : USize) (b acc : UInt64) : UInt64 :=
   if h : i < cU then scanGo cU x c (i + 1) (b <<< 1) (if x i h == c then acc ||| b else acc) else acc
 termination_by cU.toNat - i.toNat
 decreasing_by rw [usize_toNat_succ i cU h]; have := USize.lt_iff_toNat_lt.mp h; omega
@@ -203,7 +203,7 @@ theorem score_ok {M : Nat → Nat → Bool} {i j : Nat} {ph mh s sc : UInt64} (h
 
 /-- As colunas a partir de `j`. `sc` é a distância da última linha, a `s`, e `lim` o limite mais as colunas que faltam: se `sc` passa
 disso, a distância final passa do limite. -/
-@[specialize y eq] def oneGo (nU : USize) (y : (j : USize) → j < nU → UInt32) (eq : UInt32 → UInt64) (s : UInt64) (j : USize)
+@[specialize] def oneGo (nU : USize) (y : (j : USize) → j < nU → UInt32) (eq : UInt32 → UInt64) (s : UInt64) (j : USize)
     (pv mv sc lim : UInt64) : UInt64 :=
   if lim < sc then sc
   else if h : j < nU then
@@ -312,7 +312,7 @@ theorem getElem_uset8 (a : ByteArray) (i : USize) (v : UInt8) (h : i.toNat < a.s
   exact Array.getElem_set ..
 
 /-- O bloco cuja última linha é a `s`, da coluna `j` em diante. `H` entra com as mudanças da linha de cima e sai com as da última. -/
-@[specialize y eq] def stripGo (nU : USize) (y : (j : USize) → j < nU → UInt32) (eq : UInt32 → UInt64) (s : UInt64) (j : USize)
+@[specialize] def stripGo (nU : USize) (y : (j : USize) → j < nU → UInt32) (eq : UInt32 → UInt64) (s : UInt64) (j : USize)
     (pv mv sc : UInt64) (H : ByteArray) (hH : H.size = nU.toNat) : {r : ByteArray × UInt64 // r.1.size = nU.toNat} :=
   if h : j < nU then
     have hj : j.toNat < H.size := hH ▸ USize.lt_iff_toNat_lt.mp h
@@ -379,7 +379,7 @@ theorem stripGo_ok (nU : USize) (y : (j : USize) → j < nU → UInt32) (eq : UI
     rw [hb t ht', ite_eq_left (by omega)]
 
 /-- Os blocos a partir da linha `r`. -/
-@[specialize x y] def stripsGo (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (r : USize) (sc : UInt64)
+@[specialize] def stripsGo (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (r : USize) (sc : UInt64)
     (H : ByteArray) (hH : H.size = nU.toNat) : UInt64 :=
   if h : r < mU then
     let c : USize := if mU - r < 64 then mU - r else 64
@@ -458,7 +458,7 @@ theorem stripsGo_ok (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y :
 def UpTo (k d r : Nat) : Prop := (d ≤ k → r = d) ∧ (k < d → k < r)
 
 /-- A distância entre `x 0 … x (mU - 1)` e `y 0 … y (nU - 1)`, com `0 < mU`, até o limite `k`. -/
-@[specialize x y] def gridU (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (k : UInt64) : UInt64 :=
+@[specialize] def gridU (mU nU : USize) (x : (i : USize) → i < mU → UInt32) (y : (j : USize) → j < nU → UInt32) (k : UInt64) : UInt64 :=
   if mU ≤ 64 then
     let tab := peqGo mU x 0 1 tab0 size_tab0
     oneGo nU y (eqOf mU x tab.1 tab.2) (mU - 1).toUInt64 0 0xFFFFFFFFFFFFFFFF 0 mU.toUInt64 (k + nU.toUInt64)
