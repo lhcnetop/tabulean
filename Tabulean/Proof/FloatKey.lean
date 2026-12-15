@@ -389,13 +389,6 @@ instance : LawfulBEq Timestamp where
   rfl {a} := by cases a; simp [BEq.beq, instBEqTimestamp.beq]
   eq_of_beq {a b} h := by cases a; cases b; simpa [BEq.beq, instBEqTimestamp.beq] using h
 
-theorem xor_inj (a b c : UInt64) : a ^^^ c = b ^^^ c ↔ a = b := by
-  constructor
-  · intro h
-    have := congrArg (· ^^^ c) h
-    simpa [UInt64.xor_assoc] using this
-  · intro h; rw [h]
-
 /-- **A chave do kernel (`sortKey`) decide a igualdade da API**, para todo tipo que a tem. -/
 theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt64) (hk : t.sortKey = some @k)
     {n : Nat} (s : t.Store n) (i j : Fin n) :
@@ -412,7 +405,7 @@ theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt
     cases hk
     show keyI32 s i = keyI32 s j ↔ (((Buf.get s i).toInt32 == (Buf.get s j).toInt32) = true)
     unfold keyI32
-    rw [xor_inj, beq_iff_eq]
+    rw [UInt64.xor_left_inj, beq_iff_eq]
     constructor
     · intro h
       have h : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by simpa using congrArg UInt64.toInt64 h
@@ -424,7 +417,7 @@ theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt
     cases hk
     show keyI32 s i = keyI32 s j ↔ (((⟨(Buf.get s i).toInt32⟩ : Date) == ⟨(Buf.get s j).toInt32⟩) = true)
     unfold keyI32
-    rw [xor_inj, beq_iff_eq, Date.mk.injEq]
+    rw [UInt64.xor_left_inj, beq_iff_eq, Date.mk.injEq]
     constructor
     · intro h
       have h : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by simpa using congrArg UInt64.toInt64 h
@@ -436,7 +429,7 @@ theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt
     cases hk
     show keyI64 s i = keyI64 s j ↔ (((Buf.get s i).toInt64 == (Buf.get s j).toInt64) = true)
     unfold keyI64
-    rw [xor_inj, beq_iff_eq]
+    rw [UInt64.xor_left_inj, beq_iff_eq]
     constructor
     · intro h; rw [h]
     · intro h; simpa using congrArg Int64.toUInt64 h
@@ -444,7 +437,7 @@ theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt
     cases hk
     show keyI64 s i = keyI64 s j ↔ (((⟨(Buf.get s i).toInt64⟩ : Timestamp) == ⟨(Buf.get s j).toInt64⟩) = true)
     unfold keyI64
-    rw [xor_inj, beq_iff_eq]
+    rw [UInt64.xor_left_inj, beq_iff_eq]
     constructor
     · intro h; rw [h]
     · intro h; simpa using congrArg (fun t => Int64.toUInt64 (Timestamp.micros t)) h

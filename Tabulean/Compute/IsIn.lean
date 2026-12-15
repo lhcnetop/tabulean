@@ -29,7 +29,7 @@ theorem get_textIsInCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) 
   induction vs with
   | nil =>
     rw [textIsInCol, get_bool, Column.get_eq_vget]
-    simp only [Bitmap.get_ofBytes, bit8_eq _ _ (Bitmap.mod8 _)]
+    simp only [Bitmap.get_ofBytes, Cat.bit8_eq _ _ (Bitmap.mod8 _)]
     cases vget c.valid i <;> simp
   | cons v vs ih =>
     have e : (textEqLitK.run h (.col c) (.lit (some v))).get i = (c.get i).bind fun x => some ((x : String) == v) := by
