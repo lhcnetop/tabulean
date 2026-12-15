@@ -18,6 +18,8 @@ import Tabulean.Compute.BitLoop
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.BufPar
 import Tabulean.Compute.TextCode
+import Tabulean.Compute.TwoCols
+import Tabulean.Compute.TextEqCols
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
