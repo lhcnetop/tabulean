@@ -131,6 +131,8 @@ CONSULTAS = {
     "lt_2_cols_ts": Consulta("`a < b` entre duas colunas de data e hora", "taxi", "duas-colunas"),
     "eq_2_cols_str": Consulta("`a == b` entre duas colunas de texto", "taxi", "duas-colunas texto"),
     "abs_diff_le": Consulta("`abs(a - b) <= 30` entre duas colunas `int64`", "taxi", "duas-colunas"),
+    "min_horizontal": Consulta("`min_horizontal` de duas colunas `int64`", "taxi", "duas-colunas"),
+    "total_days": Consulta("`(a - b).dt.total_days` entre duas colunas de data e hora", "taxi", "duas-colunas dt"),
 }
 
 
@@ -259,6 +261,8 @@ def motor_polars(trips, zonas, reps, so):
         "lt_2_cols_ts": (lambda: horas.select(k=c("tpep_pickup_datetime") < c("tpep_dropoff_datetime")), soma("k")),
         "eq_2_cols_str": (lambda: origem_destino.select(k=c("zone") == c("destino")), soma("k")),
         "abs_diff_le": (lambda: df.select(k=(c("PULocationID") - c("DOLocationID")).abs() <= 30), soma("k")),
+        "min_horizontal": (lambda: df.select(k=pl.min_horizontal("PULocationID", "DOLocationID")), soma("k")),
+        "total_days": (lambda: horas.select(k=(c("tpep_dropoff_datetime") - c("tpep_pickup_datetime")).dt.total_days()), soma("k")),
     }
     for nome, (f, resumo) in qs.items():
         if so and nome not in so:

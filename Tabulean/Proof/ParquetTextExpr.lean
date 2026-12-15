@@ -1,6 +1,7 @@
 import Tabulean.Proof.ParquetTextConcat
 import Tabulean.Proof.ParquetTextTake
 import Tabulean.Api.StrCut
+import Tabulean.Api.Horizontal
 import Tabulean.Api.StrReplace
 import Tabulean.Api.TakeLook
 
@@ -340,6 +341,45 @@ theorem kernWF_replace (pat rep : String) (b : Bool) (k : Nat) : KernWF (StrKern
 theorem kernWF_clip {t : DType} (lo hi : t.Val) {f : t.Val → Option t.Val} (e) : KernWF ((clipK t lo hi).congr (g := f) e) := by
   cases t <;> first | exact fun _ _ _ => trivial | exact fun h _ _ => textWF_build _ h _
 
+def OpdWF {t : DType} {n : Nat} : Opd t n → Prop
+  | .win (N := N) c _ _ => ColWF t N c
+  | .lit _ => True
+
+theorem colWF_toCol {t : DType} {n : Nat} {o : Opd t n} (h : n * 8 < USize.size) (hc : OpdWF o) : ColWF t n (o.toCol h) := by
+  match o with
+  | .win c q hq => exact colWF_winCol hc q hq
+  | .lit none => cases t <;> first | exact trivial | exact textWF_build _ h _
+  | .lit (some x) => exact colWF_ofFnDense _ h
+
+/-- O kernel que recebe os nulos pode devolver um dos operandos: o resultado é bem formado se eles são. -/
+def KernOptWF {t u v : DType} {f : Option t.Val → Option u.Val → Option v.Val} (K : KernOpt f) : Prop :=
+  ∀ {n : Nat} (h : n * 8 < USize.size) (a : Opd t n) (b : Opd u n), OpdWF a → OpdWF b → ColWF v n (K.run h a b)
+
+theorem kernOptWF_pick {t : DType} (g : t.Val → t.Val → t.Val) : KernOptWF (KernOpt.pick g) := by
+  cases t
+  case utf8 =>
+    intro n h a b ha hb
+    unfold KernOpt.pick
+    dsimp only
+    split
+    · split
+      · exact textWF_build _ h _
+      · exact textWF_build _ h _
+    · split
+      · exact textWF_build _ h _
+      · exact textWF_build _ h _
+    · split
+      · exact textWF_build _ h _
+      · exact textWF_build _ h _
+    · exact colWF_ofFnDense _ h
+    · exact colWF_toCol h ha
+    · exact colWF_toCol h hb
+  all_goals exact fun _ _ _ _ _ => trivial
+
+/-- `minHorizontal` e `maxHorizontal`. -/
+theorem kernOptWF_min (t : DType) : KernOptWF t.minOfK := by cases t <;> exact kernOptWF_pick _
+theorem kernOptWF_max (t : DType) : KernOptWF t.maxOfK := by cases t <;> exact kernOptWF_pick _
+
 /-! ## Expressões -/
 
 /-- Os kernels da expressão dão textos bem formados. Vale para toda expressão escrita com a API (tática `text_wf`); só um
@@ -350,6 +390,7 @@ def ExprWF {σ : Schema} : {t : DType} → Expr σ t → Prop
   | _, .zip _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => ExprWF a ∧ ExprWF b
   | _, .mapK _ _ K a => KernWF K ∧ ExprWF a
   | _, .zipK _ _ K a b => Kern2WF K ∧ ExprWF a ∧ ExprWF b
+  | _, .zipOpt _ _ K a b => KernOptWF K ∧ ExprWF a ∧ ExprWF b
   | _, .cond c a b => ExprWF c ∧ ExprWF a ∧ ExprWF b
 
 /-- `ExprWF` para uma lista de expressões. -/
@@ -369,17 +410,9 @@ macro_rules | `(tactic| text_wf) => `(tactic| repeat' first
   | exact kernWF_other (by decide) _
   | exact kern2WF_other (by decide) _
   | with_reducible exact kernWF_clip _ _ _
+  | with_reducible exact kernOptWF_min _
+  | with_reducible exact kernOptWF_max _
   | apply And.intro)
-
-def OpdWF {t : DType} {n : Nat} : Opd t n → Prop
-  | .win (N := N) c _ _ => ColWF t N c
-  | .lit _ => True
-
-theorem colWF_toCol {t : DType} {n : Nat} {o : Opd t n} (h : n * 8 < USize.size) (hc : OpdWF o) : ColWF t n (o.toCol h) := by
-  match o with
-  | .win c q hq => exact colWF_winCol hc q hq
-  | .lit none => cases t <;> first | exact trivial | exact textWF_build _ h _
-  | .lit (some x) => exact colWF_ofFnDense _ h
 
 theorem colWF_pickCol {t : DType} {n : Nat} (h : n * 8 < USize.size) (m : Bitmap n) (a b : Column t n) : ColWF t n (pickCol h m a b) := by
   cases t <;> first | exact trivial | exact textWF_build _ h _
@@ -401,6 +434,7 @@ theorem opdWF_evalO {σ : Schema} {v : Expr.View σ} (hv : ∀ {t : DType} (ix :
     · trivial
     · rename_i c q hq e; rw [e] at ih; exact opdWF_col (h.1 _ _ (colWF_winCol ih q hq))
   | zipK => intro h; unfold Expr.evalO; exact opdWF_col (h.1 ..)
+  | zipOpt _ _ K a b iha ihb => intro h; unfold Expr.evalO; exact opdWF_col (h.1 _ _ _ (iha h.2.1) (ihb h.2.2))
   | cmp => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)
   | and => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)
   | or => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)

@@ -175,4 +175,6 @@ def main (args : List String) : IO UInt32 := do
   medir "lt_2_cols_ts" reps (fun _ => horas.select sel![k := col "tpep_pickup_datetime" <. col "tpep_dropoff_datetime"]) contaB
   medir "eq_2_cols_str" reps (fun _ => origemDestino.select sel![k := col "zone" ==. col "destino"]) contaB
   medir "abs_diff_le" reps (fun _ => df.select sel![k := (col "PULocationID" - col "DOLocationID").abs <=. 30]) contaB
+  medir "min_horizontal" reps (fun _ => df.select sel![k := minHorizontal [col "PULocationID", col "DOLocationID"]]) (somaI "k")
+  medir "total_days" reps (fun _ => horas.select sel![k := (col "tpep_dropoff_datetime" - col "tpep_pickup_datetime").dt.totalDays]) (somaI "k")
   return 0

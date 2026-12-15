@@ -1390,6 +1390,25 @@ def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.V
   com "um zero" 140003 fun i => (some (Int.ofNat (mistura i 900 3) - 400), some (if i == 100001 then 0 else 7))
   com "nulos e zeros" 140003 fun i => (if i % 11 == 3 then none else some (Int.ofNat (mistura i 900 3)), if i % 13 == 2 then none else some (Int.ofNat (mistura i 5 5) - 2))
 
+/-- `minHorizontal`, `maxHorizontal` e `totalDays` pelos kernels contra a definição, em todas as formas de operandos, com 1 e mais tarefas. -/
+def testaHorizontal (p : IO.Ref Placar) (t : DType) (n m : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n m na nb h
+    let nome := s!"{nomeTipo t} {n} m={m} nulos={na},{nb}"
+    let igual (op : String) {u : DType} (e : Expr (Exp t) u) : IO Unit := confere p s!"{op} {nome}" (colIgual d e && colIgualT d e)
+    for (x, y) in formas (t := t) m do
+      igual "min_horizontal" (DataFrame.minHorizontal [x, y])
+      igual "max_horizontal" (DataFrame.maxHorizontal [x, y])
+      igual "min_horizontal de três" (DataFrame.minHorizontal [y, x, col "a"])
+      igual "max_horizontal de três" (DataFrame.maxHorizontal [y, x, col "b"])
+    igual "min_horizontal de nenhuma" (DataFrame.minHorizontal ([] : List (Expr (Exp t) t)))
+
+def testaDiasEntre (p : IO.Ref Placar) (n : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp .timestamp n 300 na nb h
+    for (x, y) in formas (t := .timestamp) 5 do
+      confere p s!"total_days {n} nulos={na},{nb}" (colIgual d (x - y).dt.totalDays && colIgualT d (x - y).dt.totalDays)
+
 /-- `==` entre duas colunas de texto (`eqCols`) contra a definição: todos os pares de textos parecidos, de 0 a 20 bytes; só uma das
 colunas em ASCII; nenhuma; bytes que não são UTF-8; posições fora do buffer ou em ordem trocada; e a forma em caixas. -/
 def testaTextoColunas (p : IO.Ref Placar) : IO Unit := do
@@ -1946,6 +1965,12 @@ def testes : IO UInt32 := do
   testaRestoDivisao p .int32 Int32.ofInt (-2147483648) 2147483647
   testaRestoDivisao p .int64 Int64.ofInt (-9223372036854775808) 9223372036854775807
   testaTextoColunas p
+  for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
+    for t in tipos do
+      for (n, m) in [(0, 1), (1, 1), (9, 3), (600, 40)] do testaHorizontal p t n m na nb
+    testaHorizontal p .int64 70003 900 na nb
+    testaHorizontal p .utf8 70003 5 na nb
+    for n in [0, 1, 9, 600, 70003] do testaDiasEntre p n na nb
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p

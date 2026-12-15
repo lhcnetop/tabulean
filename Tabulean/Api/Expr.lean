@@ -8,6 +8,7 @@ import Tabulean.Compute.IsIn
 import Tabulean.Compute.Round
 import Tabulean.Compute.TwoCols
 import Tabulean.Compute.TextEqCols
+import Tabulean.Compute.Horizontal
 
 /-! # Expressões tipadas (modelo polars)
 
@@ -400,6 +401,9 @@ inductive Expr (σ : Schema) : DType → Type where
   /-- `zip` com a versão por coluna de `f`. -/
   | zipK {t u v : DType} (name : String) (f : t.Val → u.Val → Option v.Val) (K : Kern2 f) (a : Expr σ t) (b : Expr σ u) :
       Expr σ v
+  /-- Função binária que também recebe os nulos: um nulo não apaga o resultado, a não ser que `f` queira. -/
+  | zipOpt {t u v : DType} (name : String) (f : Option t.Val → Option u.Val → Option v.Val) (K : KernOpt f) (a : Expr σ t) (b : Expr σ u) :
+      Expr σ v
   /-- Comparação; nulo se algum lado for nulo. `f` é quem executa, e `hf` diz que é `op`: é o que
   deixa a leitura de Parquet decidir que blocos pular. -/
   | cmp {t : DType} (name : String) (op : CmpOp) (f : t.Val → t.Val → Option Bool)
@@ -445,6 +449,7 @@ def eval : {t : DType} → Expr σ t → Row σ → Option t.Val
   | _, .zip _ f a b, r => lift2 f (a.eval r) (b.eval r)
   | _, .mapK _ f _ a, r => (a.eval r).bind f
   | _, .zipK _ f _ a b, r => lift2 f (a.eval r) (b.eval r)
+  | _, .zipOpt _ f _ a b, r => f (a.eval r) (b.eval r)
   | _, .cmp _ _ f _ a b, r => lift2 f (a.eval r) (b.eval r)
   | _, .and a b, r => kand (a.eval r) (b.eval r)
   | _, .or a b, r => kor (a.eval r) (b.eval r)
@@ -473,6 +478,7 @@ def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Op
   | .zip _ f a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
   | .mapK _ f _ a => let fa := a.evalFn df; fun i => (fa i).bind f
   | .zipK _ f _ a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
+  | .zipOpt _ f _ a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => f (fa i) (fb i)
   | .cmp _ _ f _ a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => lift2 f (fa i) (fb i)
   | .and a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => kand (fa i) (fb i)
   | .or a b => let fa := a.evalFn df; let fb := b.evalFn df; fun i => kor (fa i) (fb i)
@@ -493,6 +499,7 @@ def evalFn {t : DType} (e : Expr σ t) (df : DataFrame σ) : Fin df.nrows → Op
   | zip _ f a b iha ihb => simp [evalFn, eval, iha, ihb]
   | mapK _ f _ a ih => simp [evalFn, eval, ih]
   | zipK _ f _ a b iha ihb => simp [evalFn, eval, iha, ihb]
+  | zipOpt _ f _ a b iha ihb => simp [evalFn, eval, iha, ihb]
   | cmp _ _ f _ a b iha ihb => simp [evalFn, eval, iha, ihb]
   | and a b iha ihb => simp [evalFn, eval, iha, ihb]
   | or a b iha ihb => simp [evalFn, eval, iha, ihb]
@@ -522,6 +529,7 @@ def evalO : {t : DType} → Expr σ t → (v : View σ) → Opd t v.n
     | .lit x => .lit (x.bind f)
     | .win c q h => .col (K.run v.small (Opd.winCol c q h))
   | _, .zipK _ _ K a b, v => .col (K.run v.small (a.evalO v) (b.evalO v))
+  | _, .zipOpt _ _ K a b, v => .col (K.run v.small (a.evalO v) (b.evalO v))
   | _, .cmp (t := t) _ op _ _ a b, v => .col ((op.kern t).run v.small (a.evalO v) (b.evalO v))
   | _, .and a b, v => .col (kandCol v.small ((a.evalO v).toCol v.small) ((b.evalO v).toCol v.small))
   | _, .or a b, v => .col (korCol v.small ((a.evalO v).toCol v.small) ((b.evalO v).toCol v.small))
@@ -552,6 +560,9 @@ theorem get_evalO {t : DType} (e : Expr σ t) (v : View σ) (i : Fin v.n) (r : R
   | zipK _ f K a b iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show (K.run _ _ _).get i = _
     rw [K.ok, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
+  | zipOpt _ f K a b iha ihb =>
+    refine (Opd.get_col _ i).trans ?_; show (K.run _ _ _).get i = _
+    rw [K.ok, iha, ihb]; simp only [eval]
   | @cmp t _ op f hf a b iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show ((op.kern t).run _ _ _).get i = _
     rw [Kern2.ok, iha, ihb]; simp only [eval]
@@ -649,6 +660,7 @@ def lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) : 
   | _, .zip nm g a b => do let a' ← lower f a; let b' ← lower f b; pure (.zip nm g a' b')
   | _, .mapK nm g K a => (lower f a).map (.mapK nm g K)
   | _, .zipK nm g K a b => do let a' ← lower f a; let b' ← lower f b; pure (.zipK nm g K a' b')
+  | _, .zipOpt nm g K a b => do let a' ← lower f a; let b' ← lower f b; pure (.zipOpt nm g K a' b')
   | _, .cmp nm op g h a b => do let a' ← lower f a; let b' ← lower f b; pure (.cmp nm op g h a' b')
   | _, .and a b => do let a' ← lower f a; let b' ← lower f b; pure (.and a' b')
   | _, .or a b => do let a' ← lower f a; let b' ← lower f b; pure (.or a' b')
@@ -681,6 +693,10 @@ theorem eval_lower {ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx 
     obtain ⟨a', ha, rfl⟩ := he
     simp [eval, ih a' ha]
   | zipK _ g' _ a b iha ihb =>
+    simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
+    obtain ⟨a', ha, b', hb, rfl⟩ := he
+    simp [eval, iha a' ha, ihb b' hb]
+  | zipOpt _ g' _ a b iha ihb =>
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at he
     obtain ⟨a', ha, b', hb, rfl⟩ := he
     simp [eval, iha a' ha, ihb b' hb]
@@ -828,6 +844,7 @@ def toStr : {t : DType} → Expr σ t → String
   | _, .zip nm _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
   | _, .mapK nm _ _ a => s!"{a.toStr}.{nm}()"
   | _, .zipK nm _ _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
+  | _, .zipOpt nm _ _ a b => s!"{nm}({a.toStr}, {b.toStr})"
   | _, .cmp nm _ _ _ a b => s!"[{a.toStr} {nm} {b.toStr}]"
   | _, .and a b => s!"[{a.toStr} & {b.toStr}]"
   | _, .or a b => s!"[{a.toStr} | {b.toStr}]"
@@ -842,7 +859,7 @@ def columns : {t : DType} → Expr σ t → List String
   | _, .col ix => [ix.name]
   | _, .lit _ => []
   | _, .map _ _ a | _, .mapK _ _ _ a | _, .isNull a => a.columns
-  | _, .zip _ _ a b | _, .zipK _ _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.columns ++ b.columns
+  | _, .zip _ _ a b | _, .zipK _ _ _ a b | _, .zipOpt _ _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.columns ++ b.columns
   | _, .cond c a b => c.columns ++ a.columns ++ b.columns
 
 end Expr
