@@ -79,6 +79,19 @@ Todas são elemento a elemento, e nulo dá nulo. As funções leem os bytes da c
 
 Os argumentos são valores fixos, não expressões.
 
+### Comparar dois textos, em `Api/StrDist.lean`
+
+O outro lado é uma expressão: `(col "a").str.levenshtein (col "b")` ou `(col "a").str.levenshtein (lit "ana")`. O polars não tem estas funções. Um caractere é um code point do Unicode: `é` num code point só e `e` com o acento separado são textos diferentes, a 2 edições um do outro.
+
+| Lean | `f` no teorema | Estado |
+|---|---|---|
+| `e.str.levenshtein o : Expr σ .int64` | `Text.lev`, a definição recursiva sobre as listas de caracteres | rápida (`eval_levenshtein`) |
+| `e.str.levenshteinAtMost o k : Expr σ .bool` | `decide (Text.lev x.toList y.toList ≤ k)`. Para assim que o limite passa; prefira a `levenshtein o ≤ k` | rápida (`eval_levenshteinAtMost`) |
+
+Fora das expressões, `Text.levenshtein` e `Text.levenshteinAtMost` recebem duas `String` (`levenshtein_spec`, `levenshteinAtMost_spec`). `Text.lev` é uma distância: `lev_eq_zero`, `lev_comm`, `lev_triangle`, e os limites `lev_lower` e `lev_upper`. São mais lentos os textos com caracteres de código 256 ou mais (cirílico, chinês, emoji): cada um é procurado no outro texto, 64 por vez. Com um buffer de texto de 1 GiB ou mais por bloco, cada linha é lida como `String`.
+
+Uma expressão que lê mais de 128 KiB de texto é dividida entre as tarefas pela quantidade de bytes, não de linhas (`Column.blocksAt`). O resultado não depende do número de tarefas (`get_evalColT`).
+
 ## Data (`.dt`), em `Api/Dt.lean` e `Api/DtParts.lean`
 
 Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com teoremas `eval_*`.

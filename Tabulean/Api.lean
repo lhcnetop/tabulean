@@ -1,6 +1,7 @@
 import Tabulean.Api.Core
 import Tabulean.Api.Expr
 import Tabulean.Api.ExprNum
+import Tabulean.Api.Horizontal
 import Tabulean.Api.Syntax
 import Tabulean.Api.Schema
 import Tabulean.Api.Verbs
@@ -17,9 +18,11 @@ import Tabulean.Api.Unpivot
 import Tabulean.Api.Write
 import Tabulean.Api.Str
 import Tabulean.Api.StrReplace
+import Tabulean.Api.StrDist
 import Tabulean.Api.StrCut
 import Tabulean.Api.Dt
 import Tabulean.Api.DtParts
+import Tabulean.Api.DtDiff
 import Tabulean.Api.Calendar
 import Tabulean.Api.WindowRoll
 import Tabulean.Api.Window

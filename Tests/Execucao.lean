@@ -1397,6 +1397,108 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
     for T in [1, 3, 16] do
       confere p s!"filter 70000 T={T}" (tudoIgual (d.filterE (a.lt b ||| b.isNull) T).toRows (d.toRows.filter (a.lt b ||| b.isNull).holds))
 
+/-- `evalColT` contra `evalFn`, com 1, 3 e 16 tarefas. -/
+def colIgualT {σ : Schema} {t : DType} (d : DataFrame σ) (e : Expr σ t) : Bool :=
+  let f := e.evalFn d
+  [1, 3, 16].all fun T =>
+    let c := e.evalColT d T
+    (List.finRange d.nrows).all fun i => (c.get i).map (bits t) == (f i).map (bits t)
+
+/-- `%` e `//` pelos kernels contra a definição: todos os pares de valores de borda, divisor zero numa linha só, em todas ou em nenhuma,
+e literais dos dois lados. -/
+def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.Val) (menor maior : Int) : IO Unit := do
+  let vs : Array Int := #[menor, menor + 1, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, maior - 1, maior]
+  let k := vs.size
+  let com (nome : String) (n : Nat) (f : Nat → Option Int × Option Int) : IO Unit := do
+    if h : n * 8 < USize.size then
+      let d : DataFrame [("a", t), ("b", t)] := ⟨n, .cons "a" (Column.ofFn n (fun i => (f i).1.map de) h) (.cons "b" (Column.ofFn n (fun i => (f i).2.map de) h) .nil), h⟩
+      let a : Expr [("a", t), ("b", t)] t := col "a"
+      let b : Expr [("a", t), ("b", t)] t := col "b"
+      let um (rot : String) (x y : Expr [("a", t), ("b", t)] t) : IO Unit := do
+        confere p s!"resto {nomeTipo t} {nome} {rot}" (colIgual d (x % y) && colIgualT d (x % y))
+        confere p s!"divisão {nomeTipo t} {nome} {rot}" (colIgual d (x.floordiv y) && colIgualT d (x.floordiv y))
+      um "a, b" a b
+      um "b, a" b a
+      um "a, nulo" a (.lit none)
+      um "nulo, b" (.lit none) b
+      if n < 1000 then
+        um "nulo, zero" (.lit none) (.lit (some (de 0)))
+        for v in vs do
+          um s!"a, {v}" a (.lit (some (de v)))
+          um s!"{v}, b" (.lit (some (de v))) b
+          um s!"{v}, 3" (.lit (some (de v))) (.lit (some (de 3)))
+  let par (i : Nat) : Int × Int := (vs[i / k % k]!, vs[i % k]!)
+  com "pares" (k * k) fun i => (some (par i).1, some (par i).2)
+  com "pares com nulos" (k * k * 3) fun i => (if i % 5 == 0 then none else some (par i).1, if i % 7 == 0 then none else some (par i).2)
+  com "vazio" 0 fun _ => (none, none)
+  com "sem zero" 140003 fun i => (some (Int.ofNat (mistura i 900 3) - 400), some (Int.ofNat (mistura i 50 5) + 1))
+  com "um zero" 140003 fun i => (some (Int.ofNat (mistura i 900 3) - 400), some (if i == 100001 then 0 else 7))
+  com "nulos e zeros" 140003 fun i => (if i % 11 == 3 then none else some (Int.ofNat (mistura i 900 3)), if i % 13 == 2 then none else some (Int.ofNat (mistura i 5 5) - 2))
+
+/-- `minHorizontal`, `maxHorizontal` e `totalDays` pelos kernels contra a definição, em todas as formas de operandos, com 1 e mais tarefas. -/
+def testaHorizontal (p : IO.Ref Placar) (t : DType) (n m : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp t n m na nb h
+    let nome := s!"{nomeTipo t} {n} m={m} nulos={na},{nb}"
+    let igual (op : String) {u : DType} (e : Expr (Exp t) u) : IO Unit := confere p s!"{op} {nome}" (colIgual d e && colIgualT d e)
+    for (x, y) in formas (t := t) m do
+      igual "min_horizontal" (DataFrame.minHorizontal [x, y])
+      igual "max_horizontal" (DataFrame.maxHorizontal [x, y])
+      igual "min_horizontal de três" (DataFrame.minHorizontal [y, x, col "a"])
+      igual "max_horizontal de três" (DataFrame.maxHorizontal [y, x, col "b"])
+    igual "min_horizontal de nenhuma" (DataFrame.minHorizontal ([] : List (Expr (Exp t) t)))
+
+def testaDiasEntre (p : IO.Ref Placar) (n : Nat) (na nb : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let d := frameExp .timestamp n 300 na nb h
+    for (x, y) in formas (t := .timestamp) 5 do
+      confere p s!"total_days {n} nulos={na},{nb}" (colIgual d (x - y).dt.totalDays && colIgualT d (x - y).dt.totalDays)
+
+/-- `==` entre duas colunas de texto (`eqCols`) contra a definição: todos os pares de textos parecidos, de 0 a 20 bytes; só uma das
+colunas em ASCII; nenhuma; bytes que não são UTF-8; posições fora do buffer ou em ordem trocada; e a forma em caixas. -/
+def testaTextoColunas (p : IO.Ref Placar) : IO Unit := do
+  let base := "abcdefghijklmnopqrst"
+  let pre (k : Nat) : String := String.ofList (base.toList.take k)
+  let troca (s : String) (k : Nat) : String := String.ofList (s.toList.set k 'Z')
+  let ascii := ((List.range 21).map pre ++ [1, 7, 8, 9, 15, 16, 17, 20].flatMap (fun k => [0, k - 1].map (troca (pre k))) ++ ["\x00", "a\x00"]).toArray
+  let outros := ascii ++ #["é", "abcdefgé", "�", "abc�", "😀", "abcdefg😀h"]
+  let na := outros.size
+  let um (nome : String) (xs ys : Array String) (rapido : Bool) : IO Unit := do
+    let n := xs.size * ys.size
+    if h : n * 8 < USize.size then
+    if h4 : (n + 1) * Word.width UInt32 < USize.size then
+      let a : Column .utf8 n := Column.ofFn n (fun i => if i.val % 17 == 5 then none else some xs[i.val / ys.size]!) h
+      let b : Column .utf8 n := Column.ofFn n (fun i => if i.val % 19 == 3 then none else some ys[i.val % ys.size]!) h
+      let sa : StrBuf n := a.data
+      let com (f : Fin (n + 1) → Nat) (x : ByteArray) : Column .utf8 n := ⟨(⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, x, none⟩ : StrBuf n), a.valid⟩
+      let o (i : Fin (n + 1)) : Nat := (sa.offsets.get i).toNat
+      let ruim (k : Nat) (v : UInt8) : ByteArray := (List.range sa.data.size).foldl (fun (x : ByteArray) i => if i % k == 0 then x.set! i v else x) sa.data
+      let cols : List (String × Column .utf8 n) := [("normal", a), ("inválido F0", com o (ruim 5 0xF0)), ("sequência cortada", com o (ruim 7 0xC3)),
+        ("além do fim", com (fun i => 2 * o i) sa.data), ("fora de ordem", com (fun i => if i.val % 3 == 0 then o i + 9 else o i) sa.data),
+        ("buffer curto", com o (sa.data.extract 0 5)), ("caixas", ⟨(⟨sa.offsets, sa.data, some (Array.ofFn fun i => sa.load i)⟩ : StrBuf n), a.valid⟩)]
+      for (rot, x) in cols do
+        let d : DataFrame [("a", .utf8), ("b", .utf8)] := ⟨n, .cons "a" x (.cons "b" b .nil), h⟩
+        let ea : Expr [("a", .utf8), ("b", .utf8)] .utf8 := col "a"
+        let eb : Expr [("a", .utf8), ("b", .utf8)] .utf8 := col "b"
+        confere p s!"texto a == b {nome} {rot}" (colIgual d (ea.eq eb))
+        confere p s!"texto b == a {nome} {rot}" (colIgual d (eb.eq ea))
+        confere p s!"texto a != b {nome} {rot}" (colIgual d (ea.ne eb))
+        confere p s!"texto a == a {nome} {rot}" (colIgual d (ea.eq ea))
+        if rot == "normal" then
+          confere p s!"texto caminho {nome}" ((eqCols h a b).isSome == rapido && (eqCols h b a).isSome == rapido)
+  um "ascii" ascii ascii true
+  um "um ascii" ascii outros true
+  um "outro ascii" outros ascii true
+  um "nenhum ascii" outros outros false
+  um "vazios" #["", ""] #["", ""] false
+  let m := 140003
+  if h : m * 8 < USize.size then
+    for (nome, xs) in [("ascii", ascii), ("acentos", outros)] do
+      let c (s : Nat) : Column .utf8 m := Column.ofFn m (fun i => if mistura i.val 13 s == 0 then none else some (xs[mistura i.val (if i.val < 70000 then 3 else na) (s + i.val % 2)]?.getD "fim")) h
+      let d : DataFrame [("a", .utf8), ("b", .utf8)] := ⟨m, .cons "a" (c 4) (.cons "b" (c 5) .nil), h⟩
+      let ea : Expr [("a", .utf8), ("b", .utf8)] .utf8 := col "a"
+      confere p s!"texto a == b 140003 {nome}" (colIgual d (ea.eq (col "b")) && colIgualT d (ea.eq (col "b")))
+
 /-- Escolha de linhas em paralelo (`Column.takeFn`, `Cols.takeFn`) contra a definição: linhas repetidas, fora de ordem e em
 ordem, saídas em volta dos tamanhos de bloco (8192 linhas, e 65536 no texto) e do limite `takeWhole`. -/
 def testaEscolha (p : IO.Ref Placar) : IO Unit := do
@@ -1909,6 +2011,15 @@ def testes : IO UInt32 := do
   testaPassadas p .timestamp
   testaPassadas p .utf8
   testaEscolha p
+  testaRestoDivisao p .int32 Int32.ofInt (-2147483648) 2147483647
+  testaRestoDivisao p .int64 Int64.ofInt (-9223372036854775808) 9223372036854775807
+  testaTextoColunas p
+  for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
+    for t in tipos do
+      for (n, m) in [(0, 1), (1, 1), (9, 3), (600, 40)] do testaHorizontal p t n m na nb
+    testaHorizontal p .int64 70003 900 na nb
+    testaHorizontal p .utf8 70003 5 na nb
+    for n in [0, 1, 9, 600, 70003] do testaDiasEntre p n na nb
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
