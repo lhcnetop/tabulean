@@ -891,6 +891,21 @@ def testaDesloca (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO U
             let quer := if hj : up ≤ 8 * q + i.val + down ∧ j < n then c.get ⟨j, hj.2⟩ else none
             (r.get i).map (bits t) == quer.map (bits t))
 
+/-- `shift` e `diff` com `over`, pelas origens em ordem de partição (`WinKern.shiftSrc`): uma partição, poucas, muitas, uma por
+linha, partições por duas chaves e com nulos, deslocamentos para os dois lados, maiores que as partições, em todo tipo. -/
+def testaDeslocaOver (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    for m in [1, 3, 700, n + 1] do
+      let df : DataFrame [("k", t), ("g", .int64), ("e", .int32), ("f", .float64)] :=
+        ⟨n, .cons "k" (coluna t n 12 3 nulos h) (.cons "g" (coluna .int64 n m 7 nulos h) (.cons "e" (coluna .int32 n 2 5 false h)
+          (.cons "f" (coluna .float64 n 40 5 nulos h) .nil))), h⟩
+      for k in [1, -1, 3, -4, 0, 9, (n : Int), -(n : Int) - 2] do
+        let nome := s!"desloca over {k} {nomeTipo t} n={n} m={m} nulos={nulos}"
+        testaJanela p s!"{nome} g" df (((col "k").shift k).over ["g"])
+        testaJanela p s!"{nome} g e" df (((col "k").shift k).over ["g", "e"])
+        if t == .int64 then
+          testaJanela p s!"{nome} diff f" df (((col "f").diff k).over ["g"])
+
 /-- `min` e `max` de `float32` no frame todo, bit a bit, contra a definição. As linhas escolhidas ficam nas bordas dos blocos, com `NaN`,
 zeros dos dois sinais, infinitos e nulos; as outras são todas nulas, todas `NaN` ou todas `fundo`. -/
 def testaMelhor32 (p : IO.Ref Placar) : IO Unit := do
@@ -1751,6 +1766,8 @@ def testes : IO UInt32 := do
     for n in [0, 1, 7, 8, 9, 17, 64, 100, 1003] do
       testaDesloca p t n true
       testaDesloca p t n false
+    for n in [0, 1, 2, 9, 600] do
+      for nulos in [true, false] do testaDeslocaOver p t n nulos
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
   testaTextoLiteral p
   for nulos in [true, false] do
