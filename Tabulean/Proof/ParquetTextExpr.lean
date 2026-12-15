@@ -3,6 +3,7 @@ import Tabulean.Proof.ParquetTextTake
 import Tabulean.Api.StrCut
 import Tabulean.Api.Horizontal
 import Tabulean.Api.StrReplace
+import Tabulean.Text.Normalize
 import Tabulean.Api.TakeLook
 
 /-! # Textos das expressões
@@ -281,6 +282,25 @@ theorem case_wf {g : Char → List Char} {asc : UInt8 → UInt8} {emit : ByteArr
     have big := USize.le_size
     rw [Utf8.toList_caseGo H, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load hc hj, Utf8.caseL_enc H]
 
+/-- `.str.stripAccents`. -/
+theorem kernWF_unaccent : KernWF StrKern.unaccentK := textCol_wf fun c h r hw e => case_wf StrKern.unaccent_ok c h r hw e
+
+theorem squeeze_wf {asc : UInt8 → UInt8} {g : Char → Option Char} (H : Utf8.PlainOk asc g) {n : Nat} (c : Column .utf8 n)
+    (h : n * 8 < USize.size) (r : StrBuf n) (e : StrKern.squeeze? asc g c.data h = some r) : TextWF (⟨r, c.valid⟩ : Column .utf8 n) := by
+  unfold StrKern.squeeze? at e
+  split at e
+  case isFalse => cases e
+  rename_i hm
+  split at e
+  case isFalse => cases e
+  rename_i hk
+  exact put_wf (fun i => collapseList ((c.data.load i).toList.filterMap g)) (fun j o => StrKern.squeeze_row H hm (StrKern.allOk_spec hk j) o _) e _
+
+/-- `.str.collapseSpaces`. -/
+theorem kernWF_collapse : KernWF StrKern.collapseK := textCol_wf fun c h r _ e => squeeze_wf StrKern.collapse_ok c h r e
+/-- `.str.normalize`. -/
+theorem kernWF_normalize : KernWF StrKern.normalizeK := textCol_wf fun c h r _ e => squeeze_wf StrKern.plain_ok c h r e
+
 /-- `.str.toLowercase`. -/
 theorem kernWF_lower : KernWF StrKern.toLowercase := textCol_wf fun c h r hw e => case_wf Utf8.lower_ok c h r hw e
 /-- `.str.toUppercase`. -/
@@ -405,6 +425,9 @@ macro_rules | `(tactic| text_wf) => `(tactic| repeat' first
   | with_reducible exact kernWF_slice _ _
   | with_reducible exact kernWF_lower
   | with_reducible exact kernWF_upper
+  | with_reducible exact kernWF_unaccent
+  | with_reducible exact kernWF_collapse
+  | with_reducible exact kernWF_normalize
   | with_reducible exact kernWF_cut _
   | with_reducible exact kernWF_replace _ _ _ _
   | exact kernWF_other (by decide) _

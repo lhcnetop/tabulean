@@ -2,7 +2,7 @@ import Tabulean
 open Tabulean DataFrame
 
 /-! Testes das distâncias entre textos (`.str.levenshtein` e afins), contra uma referência escrita aqui: a tabela inteira, caractere a
-caractere. Os textos são sorteados com semente fixa: só ASCII, com acentos, e com caracteres de 3 e 4 bytes; vazios, curtos, perto de
+caractere; e de `.str.normalize`, `stripAccents` e `collapseSpaces`. Os textos são sorteados com semente fixa: só ASCII, com acentos, e com caracteres de 3 e 4 bytes; vazios, curtos, perto de
 64 e de 128 caracteres (as bordas dos blocos) e longos. Os argumentos que `scripts/check.sh` passa são ignorados. -/
 
 def check (nome : String) (ok : Bool) : IO Bool := do
@@ -136,6 +136,42 @@ def balance : IO Bool := do
   ok := (← checkPair (t := .bool) "levenshteinAtMost em textos longos e curtos" df e (both fun a b => decide (levRef a b ≤ 4))) && ok
   return ok
 
+/-! ## Acentos e espaços -/
+
+/-- Uma coluna contra a função valor a valor. -/
+def checkOne (nome : String) (df : DataFrame P) (e : Expr P .utf8) (f : String → String) : IO Bool :=
+  checkPair (t := .utf8) nome df e (fun a _ => a.map f)
+
+/-- Referência de `collapseSpaces`: as palavras, com um espaço entre elas. -/
+def wordsRef (s : String) : String := " ".intercalate ((s.splitToList isSpace).filter (· != ""))
+
+def normalize : IO Bool := do
+  -- `unaccent` em todos os code points, contra a soma que `unicodedata` do Python (Unicode 15.0) dá
+  let mut h : UInt64 := 0
+  for c in [0:0x110000] do
+    if c < 0xD800 || 0xE000 ≤ c then h := h * 31 + UInt64.ofNat (((accentAt id StrKern.unaccentTab (Char.ofNat c)).map Char.toNat).getD 0)
+  let mut ok ← check "letras sem acento, contra o Unicode" (h == 7779143442231216884)
+  let cases : List (String × String) := [("  São\t\n Paulo ", "sao paulo"), ("SA\u0303O  PAULO", "sao paulo"), ("é\u0301", "e"), ("ÅÉÎÕÜçñ", "aeioucn"), ("", ""), (" \u00A0\u3000 ", ""),
+    ("\u0301", ""), ("a \u0301 b", "a b"), ("Øłßæ", "øłßæ"), ("Й Ё ά ≠", "и е α ≠"), ("Ǖ Ệ", "u e"), ("İI", "ii"), ("a\u200Bb", "a\u200Bb"), ("漢 😀", "漢 😀")]
+  for (a, b) in cases do
+    ok := (← check s!"normalize {a.quote}" (String.ofList (normalizeList a.toList) == b)) && ok
+  let alphas := ["aB \t ".toList, "aÁ éÉç\u0303\u0301 \u00A0".toList, "aãЖйẾ漢😀\u2003 \u0301 Ø".toList]
+  for (alpha, k) in alphas.zipIdx do
+    let ps := (pairs (UInt64.ofNat (177 + k)) 1500 lens alpha ++ [(" ", "")] ++ cases).toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    ok := (← checkOne s!"str.stripAccents, alfabeto {k}" df a.str.stripAccents fun s => String.ofList (unaccentList s.toList)) && ok
+    ok := (← checkOne s!"str.collapseSpaces, alfabeto {k}" df a.str.collapseSpaces wordsRef) && ok
+    ok := (← checkOne s!"str.normalize, alfabeto {k}" df a.str.normalize fun s =>
+      wordsRef (String.ofList ((unaccentList s.toList).map lowerSpec))) && ok
+    ok := (← checkOne s!"str.normalize duas vezes, alfabeto {k}" df a.str.normalize.str.normalize fun s => String.ofList (normalizeList s.toList)) && ok
+  return ok
+
+#print axioms StrExpr.eval_stripAccents
+#print axioms StrExpr.eval_collapseSpaces
+#print axioms StrExpr.eval_normalize
+#print axioms unaccent_decomposed
+#print axioms normalize_normalize
 #print axioms StrExpr.eval_levenshtein
 #print axioms StrExpr.eval_levenshteinAtMost
 #print axioms Expr.get_evalColT
@@ -143,5 +179,6 @@ def balance : IO Bool := do
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
   ok := (← balance) && ok
+  ok := (← normalize) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
