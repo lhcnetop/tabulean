@@ -103,9 +103,10 @@ theorem gapForm_ok (as cs : List (Pred σ)) (u : Table σ) {r : Row σ} {ρ : En
 
 /-! ## The unknowns and their ranges -/
 
-/-- The value shown when nothing is asked of it: the first day of 2026 for a `timestamp`, zero for the others. -/
+/-- The value shown when nothing is asked of it: the first day of 2026 for a `timestamp` or a `date`, zero for the others. -/
 def preferred : DType → Int
   | .timestamp => 1767225600000000
+  | .date => 20454
   | _ => 0
 
 theorem preferred_ok (t : DType) : lowest t ≤ preferred t ∧ preferred t ≤ highest t := by cases t <;> decide
@@ -311,7 +312,7 @@ def handled : {t : DType} → Expr σ t → Bool
   | _, .cond c a b => handled c && handled a && handled b
   | _, .map (t := t) _ _ a => handled a && decide (t = .bool)
   | _, .mapK (t := t) _ _ K a => handled a && (decide (t = .bool) || match K.tag with | some (.isIn _) | some .isNaN | some .isNotNaN => true | _ => false)
-  | _, .zip .. | _, .zipK .. => false
+  | _, .zip .. | _, .zipK .. | _, .zipOpt .. => false
 
 /-- Each possible value has at most one unknown. -/
 def Plain (S : Cases) : Prop := ∀ c ∈ S, ∀ l, c.2 = .int l → l.neg = none
@@ -458,7 +459,7 @@ theorem handled_ok {t : DType} (e : Expr σ t) (h : handled e = true) (u : Table
           · cases ht
     obtain ⟨C, hC, hp⟩ := this
     simp only [comp, hC]; exact ⟨h1, hp⟩
-  | zip | zipK => cases h
+  | zip | zipK | zipOpt => cases h
   | cmp n op f hf a b iha ihb =>
     simp only [handled, Bool.and_eq_true] at h
     obtain ⟨h1, h2⟩ := iha h.1 u hu

@@ -268,6 +268,7 @@ def takeIx (c : Column t n) (ix : Array (Fin n)) (hm : ix.size = m) (h : m * 8 <
   | .float64, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
   | .float32, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
   | .timestamp, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
+  | .date, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
 
 theorem get_takeIx (c : Column t n) (ix : Array (Fin n)) (hm : ix.size = m) (h) (T : Nat) (j : Fin m) :
     (c.takeIx ix hm h T).get j = c.get (ix[j.val]'(hm ▸ j.isLt)) := by
@@ -299,6 +300,7 @@ def takeOpt (c : Column t n) (ix : Array Nat) (hm : ix.size = m) (h : m * 8 < US
     | .float64, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
     | .float32, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
     | .timestamp, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
+    | .date, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
   else ofFn m (fun _ => none) h
 
 theorem get_takeOpt (c : Column t n) (ix : Array Nat) (hm : ix.size = m) (h) (T : Nat) (j : Fin m) :

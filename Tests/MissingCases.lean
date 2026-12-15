@@ -28,6 +28,7 @@ instance : Inhabited CmpOp := ⟨.eq⟩
 instance : (t : DType) → Inhabited t.Val
   | .bool => ⟨false⟩ | .int32 => ⟨(0 : Int32)⟩ | .int64 => ⟨(0 : Int64)⟩ | .float64 => ⟨(0.0 : Float)⟩
   | .float32 => ⟨(0.0 : Float32)⟩ | .utf8 => ⟨""⟩ | .timestamp => ⟨(⟨0⟩ : Timestamp)⟩
+  | .date => ⟨(⟨0⟩ : Date)⟩
 
 def ops : List CmpOp := [.eq, .ne, .lt, .le, .gt, .ge]
 
@@ -80,6 +81,7 @@ def domain : (t : DType) → List (Option t.Val)
   | .float64 => none :: ([-1.0, 0.0, 0.5, 1.0, 2.0, 0.0 / 0.0] : List Float).map some
   | .float32 => none :: ([-1.0, 0.0, 0.5, 1.0, 2.0, 0.0 / 0.0] : List Float32).map some
   | .timestamp => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
+  | .date => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int32).map (some ⟨·⟩)
 
 def constants : (t : DType) → List t.Val
   | .bool => [false, true]
@@ -89,6 +91,7 @@ def constants : (t : DType) → List t.Val
   | .float64 => ([0.0, -0.0, 1.0, 0.0 / 0.0] : List Float)
   | .float32 => ([0.0, 1.0] : List Float32)
   | .timestamp => ([0, 1, 2] : List Int64).map (⟨·⟩)
+  | .date => ([0, 1, 2] : List Int32).map (⟨·⟩)
 
 def columnsOf : (σ : Schema) → List ((t : DType) × Idx σ t)
   | [] => []
@@ -163,6 +166,7 @@ def day (n : Int) : Timestamp := ⟨Int64.ofInt ((20454 + n) * 86400000000)⟩
 abbrev Entries : Schema := [("amount", .int64), ("description", .utf8), ("date", .timestamp)]
 abbrev Counts : Schema := [("exact", .int64), ("near", .int64)]
 abbrev Dates : Schema := [("date", .timestamp)]
+abbrev Days : Schema := [("due", .date)]
 abbrev Num : Schema := [("n", .int64)]
 abbrev Txt : Schema := [("s", .utf8)]
 abbrev Flt : Schema := [("x", .float64)]
@@ -190,6 +194,14 @@ def examples : IO Bool := do
     "✘ 2 missing cases
   1. date = 2026-06-01    e.g. date=2026-06-01
   2. date is null    e.g. date=null") && ok
+  let due : Expr Days .date := col "due"
+  let june (n : Int32) : Expr Days .date := lit (⟨20605 + n⟩ : Date)
+  ok := (← same "example 3 with days" (explainCases [] [("old", due <. june 0), ("new", due >. june 0)])
+    "✘ 2 missing cases
+  1. due = 2026-06-01    e.g. due=2026-06-01
+  2. due is null    e.g. due=null") && ok
+  ok := (← same "days are whole" (explainCases [notNull due] [("until", due <=. june 0), ("after", due >=. june 1)])
+    "✔ complete: every row that meets the assumptions falls in a case") && ok
   let exact : Expr Counts .int64 := col "exact"
   let near : Expr Counts .int64 := col "near"
   ok := (← same "example 6" (explainCases [notNull exact, notNull near, exact >=. 0, exact <=. near]
@@ -280,6 +292,7 @@ def main (args : List String) : IO UInt32 := do
   ok := (← randomTests [("a", .int64), ("b", .int64)] 1500 1 []) && ok
   ok := (← randomTests [("a", .int32), ("s", .utf8), ("f", .bool)] 1500 2 []) && ok
   ok := (← randomTests [("x", .float64), ("t", .timestamp)] 1500 3 []) && ok
+  ok := (← randomTests [("d", .date), ("e", .date)] 1000 5 []) && ok
   let a : Expr [("a", .int64), ("b", .int64)] .int64 := col "a"
   let b : Expr [("a", .int64), ("b", .int64)] .int64 := col "b"
   ok := (← randomTests _ 500 4 [a * b >. 1, a * a ==. 4, a + b * b <. 2, b * a !=. 0]) && ok

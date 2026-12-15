@@ -4,7 +4,7 @@ import Tabulean.Guarantees.Order
 /-! # Values as integers
 
 Except for texts, the values of each type are numbered in the order of the type: `false` and `true` are 0 and 1, a
-`timestamp` is its microseconds, and a float is its position in the order of floats, with both zeros at 0 and `NaN`
+`timestamp` is its microseconds, a `date` is its days, and a float is its position in the order of floats, with both zeros at 0 and `NaN`
 after `+inf`. Comparing values is comparing their numbers (`ordLt_num`), and every number of the range is a value
 (`num_ofNum`). -/
 
@@ -24,13 +24,14 @@ def num : (t : DType) → t.Val → Int
   | .int32, x => x.toInt
   | .int64, x => x.toInt
   | .timestamp, x => x.micros.toInt
+  | .date, x => x.days.toInt
   | .float64, x => floatNum x
   | .float32, x => float32Num x
   | .utf8, _ => 0
 
 def lowest : DType → Int
   | .bool | .utf8 => 0
-  | .int32 => -2 ^ 31
+  | .int32 | .date => -2 ^ 31
   | .int64 | .timestamp => -2 ^ 63
   | .float64 => -inf64
   | .float32 => -inf32
@@ -38,7 +39,7 @@ def lowest : DType → Int
 def highest : DType → Int
   | .utf8 => 0
   | .bool => 1
-  | .int32 => 2 ^ 31 - 1
+  | .int32 | .date => 2 ^ 31 - 1
   | .int64 | .timestamp => 2 ^ 63 - 1
   | .float64 => inf64 + 1
   | .float32 => inf32 + 1
@@ -49,6 +50,7 @@ def ofNum : (t : DType) → Int → t.Val
   | .int32, n => Int32.ofInt n
   | .int64, n => Int64.ofInt n
   | .timestamp, n => ⟨Int64.ofInt n⟩
+  | .date, n => ⟨Int32.ofInt n⟩
   | .float64, n => if n = inf64 + 1 then Float.ofBits 0x7FF8000000000000 else Float.ofBits (UInt64.ofNat (if 0 ≤ n then n.toNat else (2 ^ 63 - n).toNat))
   | .float32, n => if n = inf32 + 1 then Float32.ofBits 0x7FC00000 else Float32.ofBits (UInt32.ofNat (if 0 ≤ n then n.toNat else (2 ^ 31 - n).toNat))
   | .utf8, _ => ("" : String)
@@ -95,6 +97,8 @@ theorem ordLt_num : (t : DType) → t ≠ .utf8 → ∀ a b : t.Val, t.ordLt a b
   | .int64, _, a, b => decide_eq_decide.mpr Int64.lt_iff_toInt_lt
   | .timestamp, _, ⟨a⟩, ⟨b⟩ => by
     show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int64.lt_iff_toInt_lt
+  | .date, _, ⟨a⟩, ⟨b⟩ => by
+    show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int32.lt_iff_toInt_lt
   | .float64, _, a, b => floatNum_lt a b
   | .float32, _, a, b => float32Num_lt a b
   | .utf8, h, _, _ => absurd rfl h
@@ -104,6 +108,7 @@ theorem num_range : (t : DType) → (x : t.Val) → lowest t ≤ num t x ∧ num
   | .int32, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .int64, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .timestamp, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
+  | .date, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .float64, x => by
     simp only [lowest, highest, num, floatNum, inf64]; split
     · omega
@@ -123,6 +128,7 @@ theorem num_ofNum : (t : DType) → t ≠ .utf8 → ∀ n : Int, lowest t ≤ n 
   | .int32, _, n, h, h' => Int32.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .int64, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .timestamp, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
+  | .date, _, n, h, h' => Int32.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .float64, _, n, h, h' => by
     simp only [lowest, highest, inf64] at h h'
     simp only [num, ofNum, floatNum]

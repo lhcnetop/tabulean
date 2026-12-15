@@ -445,12 +445,13 @@ def sameVal : (t : DType) → t.Val → t.Val → Bool
   | .int32, a, b => decide ((a : Int32) = b)
   | .int64, a, b => decide ((a : Int64) = b)
   | .timestamp, a, b => decide ((a : Timestamp) = b)
+  | .date, a, b => decide ((a : Date) = b)
   | .utf8, a, b => decide ((a : String) = b)
   | .float64, a, b => decide (Float.toBits a = Float.toBits b)
   | .float32, a, b => decide (Float32.toBits a = Float32.toBits b)
 
 theorem sameVal_ok : (t : DType) → {a b : t.Val} → sameVal t a b = true → a = b
-  | .bool, _, _, h | .int32, _, _, h | .int64, _, _, h | .timestamp, _, _, h | .utf8, _, _, h => of_decide_eq_true h
+  | .bool, _, _, h | .int32, _, _, h | .int64, _, _, h | .timestamp, _, _, h | .date, _, _, h | .utf8, _, _, h => of_decide_eq_true h
   | .float64, a, b, h => by rw [← Float.ofBits_toBits a, of_decide_eq_true h, Float.ofBits_toBits]
   | .float32, a, b, h => by rw [← Float32Key.ofBits_toBits a, of_decide_eq_true h, Float32Key.ofBits_toBits]
 
@@ -506,7 +507,7 @@ theorem same_ok {t u : DType} {a : Expr σ t} {b : Expr σ u} (h : same a b = tr
       · rfl
       · exact congrArg (fun x => (⟨_, some x⟩ : AnyVal)) (sameVal_ok _ h)
     · cases h
-  | map | zip | zipK => cases b <;> simp only [same, Bool.false_eq_true] at h
+  | map | zip | zipK | zipOpt => cases b <;> simp only [same, Bool.false_eq_true] at h
   | mapK nm f K a ih =>
     cases b <;> simp only [same, Bool.false_eq_true, Bool.and_eq_true] at h
     obtain ⟨h1, h2⟩ := h
@@ -795,6 +796,9 @@ def comp : {t : DType} → Expr σ t → Table σ → Cases × Table σ
   | _, .zipK n f K a b, u =>
     let A := comp a u; let B := comp b A.2
     opaque_ (.mkAnd A.1.hasVal B.1.hasVal) (.zipK n f K a b) B.2
+  | _, .zipOpt n f K a b, u =>
+    let A := comp a u; let B := comp b A.2
+    opaque_ .tt (.zipOpt n f K a b) B.2
   | _, .cmp n op f hf a b, u =>
     let A := comp a u; let B := comp b A.2
     match A.1.cmp op B.1 with
@@ -864,7 +868,7 @@ theorem comp_sub {t : DType} (e : Expr σ t) (u : Table σ) : u <+: (comp e u).2
     simp only [comp]; split
     · exact ih u
     · exact (ih u).trans (intern_sub _ _)
-  | zip n f a b iha ihb | zipK n f K a b iha ihb => exact ((iha u).trans (ihb _)).trans (intern_sub _ _)
+  | zip n f a b iha ihb | zipK n f K a b iha ihb | zipOpt n f K a b iha ihb => exact ((iha u).trans (ihb _)).trans (intern_sub _ _)
   | cmp n op f hf a b iha ihb =>
     simp only [comp]; split
     · exact (iha u).trans (ihb _)
@@ -916,6 +920,7 @@ theorem comp_ok {t : DType} (e : Expr σ t) (u : Table σ) {r : Row σ} {ρ : En
       show Form.eval _ (Cases.hasVal (comp b _).1) = _ from Cases.ev_hasVal (ihb _ hb), pt_some, pt_some]
     simp only [pt, eval] at hv
     cases k : a.eval r <;> cases k' : b.eval r <;> simp_all [lift2]
+  | zipOpt => exact opaque_ok h fun _ => rfl
   | cmp n op f hf a b iha ihb =>
     have ff : f = fun x y => some (op.run _ x y) := funext fun x => funext fun y => hf x y
     cases hC : (comp a u).1.cmp op (comp b (comp a u).2).1 with

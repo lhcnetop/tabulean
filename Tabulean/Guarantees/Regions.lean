@@ -19,6 +19,7 @@ variable {σ : Schema}
 def showVal : (t : DType) → t.Val → String
   | .utf8, s => String.quote s
   | .timestamp, x => ((toString x).dropSuffix " 00:00:00").toString
+  | .date, x => toString x
   | .float64, x => if x.isNaN then "NaN" else toString x
   | .float32, x => if x.isNaN then "NaN" else toString x
   | .bool, v | .int32, v | .int64, v => toString v
@@ -41,6 +42,7 @@ def pretty : {t : DType} → Expr σ t → (level : Nat) → String
     | _ => if n == "not" then par l 3 s!"not {pretty a 3}" else s!"{n}({pretty a 0})"
   | _, .map n _ a, _ => s!"{n}({pretty a 0})"
   | _, .zip n _ a b, l | _, .zipK n _ _ a b, l => par l 5 s!"{pretty a 5} {n} {pretty b 6}"
+  | _, .zipOpt n _ _ a b, _ => s!"{n}({pretty a 0}, {pretty b 0})"
 where
   par (l k : Nat) (s : String) : String := if l > k then s!"({s})" else s
   sign : CmpOp → String
@@ -92,7 +94,7 @@ def mentions : {t : DType} → Expr σ t → List (DType × Pt)
       | .eq, _, _ | .ne, _, _ => []
       | _, _, .lit (some v) | _, .lit (some v), _ => [(t, point t v)]
       | _, _, _ => []) ++ mentions a ++ mentions b
-  | _, .and a b | _, .or a b | _, .fillNull a b | _, .zip _ _ a b | _, .zipK _ _ _ a b => mentions a ++ mentions b
+  | _, .and a b | _, .or a b | _, .fillNull a b | _, .zip _ _ a b | _, .zipK _ _ _ a b | _, .zipOpt _ _ _ a b => mentions a ++ mentions b
   | _, .isNull a | _, .map _ _ a | _, .mapK _ _ _ a => mentions a
   | _, .cond c a b => mentions c ++ mentions a ++ mentions b
   | _, _ => []

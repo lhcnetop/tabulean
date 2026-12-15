@@ -120,6 +120,7 @@ def repeatEach (c : Column t n) (r : Nat) (h : n * r * 8 < USize.size) (T : Nat)
   | .float64, c => ⟨Buf.repeatEach c.data r h, valid⟩
   | .float32, c => ⟨Buf.repeatEach c.data r (by show _ * 4 < _; omega), valid⟩
   | .timestamp, c => ⟨Buf.repeatEach c.data r h, valid⟩
+  | .date, c => ⟨Buf.repeatEach c.data r (by show _ * 4 < _; omega), valid⟩
   | .utf8, c => ⟨StrBuf.take c.data (fun j => ⟨j.val / r, div_lt_of_mul j⟩) (fun _ => true) h T, valid⟩
 
 theorem get_repeatEach (c : Column t n) (r : Nat) (h) (T : Nat) (j : Fin (n * r)) :
@@ -141,6 +142,7 @@ theorem get_repeatEach (c : Column t n) (r : Nat) (h) (T : Nat) (j : Fin (n * r)
   | float64 => exact key _ (congrArg Float.ofBits (Buf.get_repeatEach _ _ _ _))
   | float32 => exact key _ (congrArg Float32.ofBits (Buf.get_repeatEach _ _ _ _))
   | timestamp => exact key _ (congrArg (fun x : UInt64 => Timestamp.mk x.toInt64) (Buf.get_repeatEach _ _ _ _))
+  | date => exact key _ (congrArg (fun x : UInt32 => Date.mk x.toInt32) (Buf.get_repeatEach _ _ _ _))
   | utf8 => exact key _ (StrBuf.load_take c.data _ _ h T j rfl)
 
 end Column

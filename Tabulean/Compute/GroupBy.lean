@@ -280,7 +280,9 @@ def groupIdx (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (T :
     | .float32, d, some v => some (GroupIdx.build (fun i => DType.keyF32 d i) (fun i => v.get i) T h)
     | .float32, d, none => some (GroupIdx.build (fun i => DType.keyF32 d i) (fun _ => true) T h)
     | .timestamp, d, some v => some (GroupIdx.build (fun i => DType.keyI64 d i) (fun i => v.get i) T h)
+    | .date, d, some v => some (GroupIdx.build (fun i => DType.keyI32 d i) (fun i => v.get i) T h)
     | .timestamp, d, none => some (GroupIdx.build (fun i => DType.keyI64 d i) (fun _ => true) T h)
+    | .date, d, none => some (GroupIdx.build (fun i => DType.keyI32 d i) (fun _ => true) T h)
     | .utf8, _, _ => none
   else none
 

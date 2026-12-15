@@ -1,4 +1,4 @@
-import Tabulean.Api.Syntax
+import Tabulean.Api.Expr
 import Tabulean.Compute.DateInt
 
 /-! # Data e hora: `e.dt.…` (o `.dt` do polars)
@@ -253,8 +253,14 @@ end DtKern
 structure DtExpr (σ : Schema) where
   e : Expr σ .timestamp
 
+/-- Os tipos que têm `.dt`, e o espaço de nomes de cada um: `DtExpr` para `timestamp` e `DateExpr` para `date`. -/
+class DtT (t : DType) (Ns : outParam (Schema → Type)) where
+  ns : {σ : Schema} → Expr σ t → Ns σ
+
+instance : DtT .timestamp DtExpr := ⟨fun e => ⟨e⟩⟩
+
 /-- `pl.col(x).dt`. -/
-def Expr.dt {σ : Schema} (e : Expr σ .timestamp) : DtExpr σ := ⟨e⟩
+def Expr.dt {σ : Schema} {t : DType} {Ns : Schema → Type} [I : DtT t Ns] (e : Expr σ t) : Ns σ := I.ns e
 
 namespace DtExpr
 variable {σ : Schema}

@@ -69,6 +69,7 @@ namespace DType
   | .utf8, n, f, h => StrBuf.build n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
   | .float32, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).toBits) (by show _ * 4 < _; omega)
   | .timestamp, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).micros.toUInt64) (by show _ * 8 < _; omega)
+  | .date, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).days.toUInt32) (by show _ * 4 < _; omega)
 
 theorem buildIx_eq (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → t.Val) (g : Fin n → t.Val)
     (e : ∀ k h, f k h = g ⟨k.toNat, h⟩) (h : n * 8 < USize.size) : t.buildIx n f h = t.build n g h := by
@@ -94,6 +95,7 @@ theorem load_buildIx (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → 
   | .utf8, _, s, o, _, _, k, h => StrBuf.load s ⟨o + k.toNat, h⟩
   | .float32, _, s, o, oU, ho, k, h => Float32.ofBits (Buf.getOff s o oU ho k h)
   | .timestamp, _, s, o, oU, ho, k, h => ⟨(Buf.getOff s o oU ho k h).toInt64⟩
+  | .date, _, s, o, oU, ho, k, h => ⟨(Buf.getOff s o oU ho k h).toInt32⟩
 
 theorem loadOff_eq (t : DType) {N : Nat} (s : t.Store N) (o : Nat) (oU : USize) (ho : oU = USize.ofNat o) (k : USize) (h : o + k.toNat < N) :
     t.loadOff s o oU ho k h = t.load s ⟨o + k.toNat, h⟩ := by

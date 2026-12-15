@@ -272,6 +272,7 @@ def DType.shiftWin : (t : DType) → {N : Nat} → t.Store N → (up down q len 
   | .float64, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
   | .float32, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
   | .timestamp, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
+  | .date, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
   | .utf8, N, s, up, down, q, len, h =>
     StrBuf.build len (fun i => if hi : 8 * q + i.val + down - up < N then s.load ⟨_, hi⟩ else "") h
 
@@ -286,6 +287,7 @@ theorem DType.load_shiftWin (t : DType) {N : Nat} (s : t.Store N) (up down q len
   case float64 => exact congrArg Float.ofBits (Buf.get_shiftWin (α := UInt64) s up down _ len h i hi)
   case float32 => exact congrArg Float32.ofBits (Buf.get_shiftWin (α := UInt32) s up down _ len (by show _ * 4 < _; omega) i hi)
   case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_shiftWin (α := UInt64) s up down _ len h i hi)
+  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_shiftWin (α := UInt32) s up down _ len (by show _ * 4 < _; omega) i hi)
 
 /-- Os bits de validade da coluna deslocada. Só há bitmap se `v` é um ou se falta alguma origem. -/
 def shiftValid {N : Nat} (v : Option (Bitmap N)) (up down q len : Nat) (h : len * 8 < USize.size) : Option (Bitmap len) :=
