@@ -467,8 +467,11 @@ theorem colWF_evalColT {σ : Schema} {df : DataFrame σ} (hd : DfWF df) {t : DTy
   unfold Expr.evalColT
   split
   · exact colWF_getIdx _ hd
-  · exact colWF_blocks df.small (fun q len hq => colWF_toCol _ (opdWF_evalO (v := .block df q len hq)
-      (fun ix => colWF_getIdx ix hd) _ h)) (colWF_evalAll hd h)
+  · have hb := fun q len hq => colWF_toCol (Expr.View.block df q len hq).small (opdWF_evalO (v := .block df q len hq) (fun ix => colWF_getIdx ix hd) _ h)
+    simp only
+    split
+    · exact colWF_blocks df.small hb (colWF_evalAll hd h)
+    · exact colWF_blocksAt df.small hb (colWF_evalAll hd h)
 
 theorem colsWF_evalColsT {σ : Schema} {df : DataFrame σ} (hd : DfWF df) (T : Nat) : ∀ {τ : Schema} {es : Exprs σ τ}, ExprsWF es →
     EachCol ColWF (es.evalColsT df T)

@@ -1,0 +1,147 @@
+import Tabulean
+open Tabulean DataFrame
+
+/-! Testes das distâncias entre textos (`.str.levenshtein` e afins), contra uma referência escrita aqui: a tabela inteira, caractere a
+caractere. Os textos são sorteados com semente fixa: só ASCII, com acentos, e com caracteres de 3 e 4 bytes; vazios, curtos, perto de
+64 e de 128 caracteres (as bordas dos blocos) e longos. Os argumentos que `scripts/check.sh` passa são ignorados. -/
+
+def check (nome : String) (ok : Bool) : IO Bool := do
+  IO.println s!"{if ok then "ok    " else "FALHOU"} {nome}"
+  return ok
+
+/-! ## Sorteio -/
+
+structure Rnd where
+  s : UInt64
+
+def Rnd.next (r : Rnd) (n : Nat) : Nat × Rnd :=
+  let x := r.s
+  let x := x ^^^ (x <<< 13)
+  let x := x ^^^ (x >>> 7)
+  let x := x ^^^ (x <<< 17)
+  ((x >>> 11).toNat % (max n 1), ⟨x⟩)
+
+def alphabets : List (List Char) := ["abC ".toList, "aáeéçãÃ ".toList, "aãж漢😀𝄞é".toList]
+
+def randText (r : Rnd) (alpha : List Char) (len : Nat) : List Char × Rnd := Id.run do
+  let mut r := r
+  let mut l := []
+  for _ in [0:len] do
+    let (k, r') := r.next alpha.length
+    r := r'
+    l := alpha.getD k 'a' :: l
+  return (l, r)
+
+/-- Até `n` inserções, remoções e trocas. -/
+def edit (r : Rnd) (alpha : List Char) (l : List Char) (n : Nat) : List Char × Rnd := Id.run do
+  let mut r := r
+  let mut l := l
+  for _ in [0:n] do
+    let (i, r1) := r.next (l.length + 1)
+    let (op, r2) := r1.next 3
+    let (k, r3) := r2.next alpha.length
+    r := r3
+    let c := alpha.getD k 'a'
+    l := l.take i ++ (if op == 0 then c :: l.drop i else if op == 1 then l.drop (i + 1) else c :: l.drop (i + 1))
+  return (l, r)
+
+/-- Pares de textos de vários tamanhos: metade editada a partir do primeiro, metade sorteada. -/
+def pairs (seed : UInt64) (n : Nat) (lens : List Nat) (alpha : List Char) : List (String × String) := Id.run do
+  let mut r : Rnd := ⟨seed⟩
+  let mut out := []
+  for i in [0:n] do
+    let (k, r1) := r.next lens.length
+    let (a, r2) := randText r1 alpha (lens.getD k 0)
+    let (e, r3) := r2.next 5
+    let (b, r4) := if i % 2 == 0 then edit r3 alpha a e else
+      let (k, r) := r3.next lens.length
+      randText r alpha (lens.getD k 0)
+    r := r4
+    out := (String.ofList a, String.ofList b) :: out
+  return out
+
+def lens : List Nat := [0, 1, 2, 5, 9, 17, 31, 62, 63, 64, 65, 66, 100, 127, 128, 129, 200]
+
+/-! ## Referência -/
+
+def levRef (a b : String) : Nat := Id.run do
+  let x := a.toList.toArray
+  let y := b.toList.toArray
+  let mut p := Array.range (y.size + 1)
+  for i in [0:x.size] do
+    let mut q := #[i + 1]
+    for j in [0:y.size] do
+      q := q.push (min (min (p[j + 1]! + 1) (q[j]! + 1)) (p[j]! + if x[i]! == y[j]! then 0 else 1))
+    p := q
+  return p[y.size]!
+
+/-! ## Colunas -/
+
+abbrev P : Schema := [("a", .utf8), ("b", .utf8)]
+
+/-- Uma linha nula a cada `gap`, alternando os lados. -/
+def frame (ps : Array (String × String)) (gap : Nat) : DataFrame P :=
+  ofRows P (ps.toList.zipIdx.map fun (p, i) => (if i % gap == 3 then none else some p.1, if i % gap == 5 then none else some p.2, ()))
+
+/-- Uma coluna contra a função valor a valor, por todos os caminhos: 1 tarefa, várias, e um trecho no meio da tabela. -/
+def checkPair {t : DType} [BEq t.Val] (nome : String) (df : DataFrame P) (e : Expr P t) (f : Option String → Option String → Option t.Val) : IO Bool := do
+  let want := df.toRows.map fun r => f r.1 r.2.1
+  let mut ok := true
+  for T in [1, 2, 7, 16] do
+    let c := e.evalColT df T
+    ok := (List.ofFn c.get == want) && ok
+  let cut := df.filterE ((col "a").str.lenChars >. 1)
+  ok := (List.ofFn (e.evalCol cut).get == cut.toRows.map fun r => f r.1 r.2.1) && ok
+  check nome ok
+
+def both {β : Type} (f : String → String → β) : Option String → Option String → Option β
+  | some a, some b => some (f a b)
+  | _, _ => none
+
+def levenshtein : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    let ps := (pairs (UInt64.ofNat (77 + k)) 1500 lens alpha).toArray
+    ok := (← check s!"levenshtein, alfabeto {k}" (ps.all fun (a, b) => Text.levenshtein a b == levRef a b)) && ok
+    ok := (← check s!"levenshteinAtMost, alfabeto {k}"
+      (ps.all fun (a, b) => [0, 1, 2, 3, 4, 10, 64, 150].all fun k => Text.levenshteinAtMost k a b == decide (levRef a b ≤ k))) && ok
+    let df := frame ps 11
+    ok := (← checkPair (t := .int64) s!"str.levenshtein, duas colunas, alfabeto {k}" df ((col "a").str.levenshtein (col "b"))
+      (both fun a b => Int64.ofNat (levRef a b))) && ok
+    for k in [0, 1, 3, 12] do
+      ok := (← checkPair (t := .bool) s!"str.levenshteinAtMost {k}, duas colunas" df ((col "a").str.levenshteinAtMost (col "b") k)
+        (both fun a b => decide (levRef a b ≤ k))) && ok
+    for y in ["", "abC", "São 漢😀", ps[7]!.1] do
+      ok := (← checkPair (t := .int64) s!"str.levenshtein com texto fixo, {y.length} caracteres" df ((col "a").str.levenshtein (lit y))
+        (fun a _ => a.map fun a => Int64.ofNat (levRef a y))) && ok
+      ok := (← checkPair (t := .int64) s!"texto fixo à esquerda, {y.length} caracteres" df ((lit y : Expr P .utf8).str.levenshtein (col "b"))
+        (fun _ b => b.map fun b => Int64.ofNat (levRef y b))) && ok
+  let df := frame #[("a", "b"), ("a", "b")] 11
+  ok := (← checkPair (t := .int64) "str.levenshtein com nulo fixo" df ((col "a").str.levenshtein Expr.null) (fun _ _ => none)) && ok
+  ok := (← checkPair (t := .int64) "str.levenshtein de dois textos fixos" df ((lit "kitten" : Expr P .utf8).str.levenshtein (lit "sitting")) (fun _ _ => some 3)) && ok
+  -- `é` num caractere só, e `e` com o acento separado
+  ok := (← check "acento composto e decomposto" (Text.levenshtein "café" "café" == 2 && Text.levenshtein "café" "cafe" == 1
+    && Text.levenshtein "café" "cafe" == 1)) && ok
+  return ok
+
+/-- Textos longos só no começo da tabela: os cortes por bytes não mudam o resultado, com qualquer número de tarefas. -/
+def balance : IO Bool := do
+  let alpha := alphabets.getD 1 []
+  let ps := (pairs 5 400 [600, 900, 1500] alpha ++ pairs 6 3000 [0, 3, 8] alpha).toArray
+  let df := frame ps 13
+  let e : Expr P .bool := (col "a").str.levenshteinAtMost (col "b") 4
+  let w := e.textBytes df
+  let cuts := Column.spans df.nrows (fun q => Column.seek w (w (8 * q) + 65536) 14 (q + 1) (q + 8192)) 0 |>.map (·.len)
+  let mut ok ← check s!"cortes por bytes: {cuts.length} trechos" (8 ≤ cuts.length && cuts.sum == df.nrows && 2 * cuts.head! < cuts.foldl max 0)
+  ok := (← checkPair (t := .bool) "levenshteinAtMost em textos longos e curtos" df e (both fun a b => decide (levRef a b ≤ 4))) && ok
+  return ok
+
+#print axioms StrExpr.eval_levenshtein
+#print axioms StrExpr.eval_levenshteinAtMost
+#print axioms Expr.get_evalColT
+
+def main (_ : List String) : IO UInt32 := do
+  let mut ok ← levenshtein
+  ok := (← balance) && ok
+  IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
+  return if ok then 0 else 1
