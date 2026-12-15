@@ -338,7 +338,167 @@ def bench (regions : Bool) (atom : List (Field wide) → Gen (Pred wide)) : IO U
     IO.println s!"{n} cases: check {total / 20000} µs on average, {worst / 1000} µs at most; 10 regions {totalR / 20000} µs, {worstR / 1000} µs at most"
     (← IO.getStdout).flush
 
+/-! ## Several tables -/
+
+abbrev Invoices : Schema := [("client", .int64), ("date", .int64)]
+abbrev Contracts : Schema := [("client", .int64), ("start", .int64), ("end", .int64)]
+abbrev Billing : Fin 2 → Schema := fun | 0 => Invoices | 1 => Contracts
+
+namespace Example8
+abbrev Pair : Schema := [("client", .int64), ("date", .int64), ("client", .int64), ("start", .int64), ("end", .int64)]
+
+def client : Expr Pair .int64 := .col .here
+def date : Expr Pair .int64 := .col (.there .here)
+def client' : Expr Pair .int64 := .col (.there (.there .here))
+def start : Expr Pair .int64 := .col (.there (.there (.there .here)))
+def end_ : Expr Pair .int64 := .col (.there (.there (.there (.there .here))))
+
+def ofClient : Pred Pair := mkCmp .eq client' client
+def inForce : Pred Pair := allOf [ofClient, mkCmp .le start date, mkCmp .le date end_]
+def ended : Pred Pair := allOf [ofClient, mkCmp .lt end_ date]
+
+def related (n : Nat) (e : Pred Pair) : Cond Billing 0 := .atLeast n 1 (joinCols Invoices Contracts) e
+
+def cases : List (String × Cond Billing 0) := [
+  ("active", .and (related 1 inForce) (.not (related 2 inForce))),
+  ("expired", .and (.not (related 1 inForce)) (related 1 ended))]
+
+def given : List ((b : Fin 2) × Cond Billing b) :=
+  let i : Pred Invoices := allOf [notNull (col "client" : Expr Invoices .int64), notNull (col "date" : Expr Invoices .int64)]
+  let c : Pred Contracts := allOf [notNull (col "client" : Expr Contracts .int64), notNull (col "start" : Expr Contracts .int64),
+    notNull (col "end" : Expr Contracts .int64)]
+  let order : Pred Contracts := (col "start" : Expr Contracts .int64) <=. col "end"
+  [⟨0, .row i⟩, ⟨1, .row c⟩, ⟨1, .row order⟩]
+
+def names : Names Billing 0 where
+  table := fun | 0 => "invoices" | 1 => "contracts"
+  sets := [⟨1, inForce, "contracts in force"⟩, ⟨1, ofClient, "contracts of the client"⟩]
+
+def run : IO Bool := do
+  let has : (b : Fin 2) × Cond Billing b := ⟨0, related 1 ofClient⟩
+  let mut ok := true
+  ok := (← same "example 8" (explainWorld names (given ++ [has]) cases)
+    "✘ 2 missing cases
+  1. all contracts of the client have start > invoices.date
+     invoices:    client=0, date=-1
+     contracts:   client=0, start=0, end=0
+  2. two or more contracts in force
+     invoices:    client=0, date=0
+     contracts:   client=0, start=0, end=0
+                  client=0, start=0, end=0") && ok
+  ok := (← same "example 8, without `has`" (explainWorld names given cases)
+    "✘ 3 missing cases
+  1. no contracts of the client
+     invoices:    client=0, date=0
+  2. all contracts of the client have start > invoices.date
+     invoices:    client=0, date=-1
+     contracts:   client=0, start=0, end=0
+  3. two or more contracts in force
+     invoices:    client=0, date=0
+     contracts:   client=0, start=0, end=0
+                  client=0, start=0, end=0") && ok
+  let rest : List (String × Cond Billing 0) := [("overlap", related 2 inForce), ("future", .and (.not (related 1 inForce)) (.not (related 1 ended)))]
+  ok := (← same "example 8, closed" (explainWorld names (given ++ [has]) (cases ++ rest))
+    "✔ complete: every row that meets the assumptions falls in a case") && ok
+  -- every contract needs an invoice and every invoice a contract: the links go around, so "complete" is out of reach
+  let back : (b : Fin 2) × Cond Billing b := ⟨1, .atLeast 1 0 (joinCols Contracts Invoices) (mkCmp .eq (.col .here) (.col (.there (.there (.there .here)))))⟩
+  let around := worldEngine.check (given ++ [has, back]) (cases ++ rest |>.map (·.2))
+  ok := (← same "links that go around" (match around with | .possiblyMissing s => s | .complete => "complete" | .missing .. => "missing")
+    "the assumptions lead from one table to another and back, or need too many rows") && ok
+  return ok
+end Example8
+
+abbrev Three : Fin 3 → Schema := fun | 0 => [("k", .int64), ("x", .int64)] | 1 => [("k", .int64), ("y", .int64)] | 2 => [("k", .int64), ("z", .int64)]
+
+def counted (i j : Fin 3) : Gen (Cond Three i) := do
+  let fs := fieldsOf (Three i ++ Three j)
+  let es ← (List.range (1 + (← below 2))).mapM fun _ => atom fs
+  return .atLeast (1 + (← below 2)) j (joinCols _ _) (allOf es)
+
+/-- A condition about table `i` that counts rows of the tables after it. -/
+def worldCond (i : Fin 3) : Nat → Gen (Cond Three i)
+  | 0 => do
+    let later := (List.finRange 3).filter (i < ·)
+    match later[← below (later.length + 1)]? with
+    | some j => counted i j
+    | none => return .row (← atom (fieldsOf (Three i)))
+  | n + 1 => do match ← below 4 with
+    | 0 => return .not (← worldCond i n)
+    | 1 => return .and (← worldCond i n) (← worldCond i n)
+    | 2 => return .or (← worldCond i n) (← worldCond i n)
+    | _ => worldCond i n
+
+def worldTests (n seed : Nat) : IO Bool := do
+  let values : (t : DType) → List (Option t.Val) := fun | .int64 => [none, some 0, some 1] | _ => [none]
+  let rows (i : Fin 3) := rowsOf (Three i) values
+  let upTo2 {α : Type} (l : List α) : List (List α) := [] :: l.map ([·]) ++ (List.range l.length).flatMap fun i => (l[i]?).toList.flatMap fun a => (l.drop i).map ([a, ·])
+  let bs := upTo2 (rows 1)
+  let cs' := [] :: (rows 2).map ([·])
+  let mut g := mkStdGen seed
+  let mut full := 0
+  let mut partly := 0
+  let mut many := 0
+  for i in List.range n do
+    let gen : Gen (List ((b : Fin 3) × Cond Three b) × List (Cond Three 0)) := do
+      let as ← (List.range (← below 3)).mapM fun _ => do
+        let b : Fin 3 := if (← below 2) == 0 then 0 else 1
+        return (⟨b, ← worldCond b (← below 2)⟩ : (b : Fin 3) × Cond Three b)
+      let cs ← (List.range (1 + (← below 3))).mapM fun _ => do worldCond 0 (← below 3)
+      return (as, cs)
+    let ((as, cs), g') := gen.run g
+    g := g'
+    let gap (w : World Three) (r : Row (Three 0)) : Bool := as.all (fun a => (w a.1).all fun r => a.2.holds w r) && !cs.any (·.holds w r)
+    let found := (rows 0).any fun r => bs.any fun b => cs'.any fun c => gap (fun | 0 => [r] | 1 => b | 2 => c) r
+    let bad ← match worldEngine.check as cs with
+      | .complete => do full := full + 1; pure (if found then some "complete, with a gap" else none)
+      | .missing w r => pure (if gap w r then none else some "not a gap")
+      | .possiblyMissing s => if (toTry as [] cs).2 then pure (some s) else do many := many + 1; pure none
+    if let some e := bad then IO.eprintln s!"several tables, test {i}: {e}"; return false
+    if i < n / 10 then
+      let R := worldReport as cs
+      unless R.all && R.gaps.all (·.whole) do partly := partly + 1
+  IO.println s!"ok  {n} random sets over three tables, {full} of them complete, {many} with too many rows; {partly} of {n / 10} reports not whole"
+  return true
+
+/-- `n` cases that leave nothing out, about invoices and their contracts. -/
+def worldTree : (fuel n : Nat) → List (Cond Billing 0) → Gen (List (Cond Billing 0))
+  | 0, _, path => return [allOfC path]
+  | fuel + 1, n, path => do
+    if n ≤ 1 then return [allOfC path]
+    let pool := [Example8.related 1 Example8.inForce, Example8.related 2 Example8.inForce, Example8.related 1 Example8.ended, Example8.related 1 Example8.ofClient]
+    let (yes, no) : Cond Billing 0 × Cond Billing 0 ← match pool[← below 8]? with
+      | some c => pure (c, .not c)
+      | none => do
+        let a : Pred Invoices ← atom (fieldsOf Invoices)
+        pure (.row a, .row (.or (.not a) (.isNull a)))
+    let k := 1 + (← below (n - 1))
+    return (← worldTree fuel k (path ++ [yes])) ++ (← worldTree fuel (n - k) (path ++ [no]))
+
+def benchWorld : IO Unit := do
+  for n in [10, 20, 40] do
+    let mut g := mkStdGen 7
+    let mut worst := (0, 0)
+    let mut total := (0, 0)
+    let mut open_ := 0
+    for _ in List.range 10 do
+      let (cs, g') := (worldTree n n []).run g
+      g := g'
+      let t0 ← IO.monoNanosNow
+      match worldEngine.check Example8.given cs with | .complete => pure () | _ => IO.println "wrong answer"
+      let t1 ← IO.monoNanosNow
+      match worldEngine.check Example8.given (cs.drop 1) with | .missing .. => open_ := open_ + 1 | _ => pure ()
+      let t2 ← IO.monoNanosNow
+      worst := (max worst.1 (t1 - t0), max worst.2 (t2 - t1)); total := (total.1 + (t1 - t0), total.2 + (t2 - t1))
+    IO.println s!"{n} cases, two tables: complete {total.1 / 10000} µs on average, {worst.1 / 1000} µs at most; without the first case {total.2 / 10000} µs, {worst.2 / 1000} µs at most ({open_} of 10 with a gap)"
+    (← IO.getStdout).flush
+  let t0 ← IO.monoNanosNow
+  let s := explainWorld Example8.names Example8.given Example8.cases
+  if s.isEmpty then IO.println ""
+  IO.println s!"example 8, the whole report: {((← IO.monoNanosNow) - t0) / 1000} µs"
+
 def main (args : List String) : IO UInt32 := do
+  if args.contains "--tables" then return if (← worldTests 300 11) then 0 else 1
+  if args.contains "--bench-tables" then benchWorld; return 0
   if args.contains "--bench" then 
     unless args.contains "--diff" do bench (!args.contains "--check") atom
     IO.println "with differences:"
@@ -347,6 +507,8 @@ def main (args : List String) : IO UInt32 := do
   let mut ok ← examples
   ok := (← limits) && ok
   ok := (← differences) && ok
+  ok := (← Example8.run) && ok
+  ok := (← worldTests 300 11) && ok
   ok := (← randomTests [("a", .int64), ("b", .int64)] 1500 1 []) && ok
   ok := (← randomTests [("a", .int32), ("s", .utf8), ("f", .bool)] 1500 2 []) && ok
   ok := (← randomTests [("x", .float64), ("t", .timestamp)] 1500 3 []) && ok
