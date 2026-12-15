@@ -12,6 +12,7 @@
 - `unique` de colunas inteiras de faixa pequena ficou 6 vezes mais rápido com 1 thread e 2 vezes com 16, e `std` por grupo, 2,5 vezes com 1 thread e cerca de um quarto menos tempo com 16.
 - `rank` ficou 4 vezes mais rápido com 1 thread e 3,5 vezes com 16, e `rank` com `over`, quase 2 vezes com 1 thread e um terço menos tempo com 16. `group_by` de duas chaves inteiras de faixa pequena leva um terço menos tempo com 1 thread e cerca de 40% menos com 16, e `unique` de colunas assim, 20% menos com 1 thread.
 - `sort` passou a conferir a ordem pelos valores lidos uma vez por linha. Por uma coluna `float64` leva 12% menos tempo que na v0.1 com 1 thread (antes levava 7% a 11% mais) e 37% menos com 16; por duas chaves, cerca de 40% menos com 1 e com 16 threads. `shift` com `over` ficou 2 vezes mais rápido com 1 thread e 3 vezes com 16, e `diff` com `over` leva 46% e 62% menos tempo.
+- `slice`, `head` e `tail` passaram a copiar o texto em bytes, em vez de remontar cada valor: 1 milhão de linhas com texto levam 4,7 ms em vez de 180. As linhas de `sort` por texto e de cinco funções `.str` conferem o resultado com `head`, e é daí que vem o ganho delas: `sort` por texto leva 43% menos tempo com 1 thread e 74% menos com 16, e as funções `.str`, 15% a 33% e 45% a 65% menos.
 - Piorou com 1 thread: `filter` com `is_in` (5% a 6%), desde que as linhas de cada coluna são copiadas em blocos paralelos (PR #119). Com 16 threads, ficou mais rápido.
 - `value_counts` com 1 thread foi de 4,9 para 5,3 ms, mas isso vem do lugar do código no executável: com os laços alinhados em 64 bytes, as duas versões levam 5,3 ms. O mesmo efeito move outros laços curtos de 6% a 13%.
 
@@ -32,6 +33,8 @@ Medidas de novo em 14/12/2026: `unique` de duas colunas `int64`; `group_by` de u
 Medidas de novo em 14/12/2026: `group_by` de duas chaves `int64`: `len`, `sum`; `unique` de duas colunas `int64`; `rank` (`min`) de uma coluna `float64`; `rank` (`min`) com `over(...)` por zona.
 
 Medidas de novo em 14/12/2026: `sort` decrescente por uma coluna `float64`; `sort` por uma coluna de texto (3 colunas); `top_k` de 1000 linhas por uma coluna `float64`; `shift(1).over(...)` por zona.
+
+Medidas de novo em 14/12/2026: `sort` por uma coluna de texto (3 colunas); `filter` por igualdade de texto (3 colunas); `str.to_uppercase` em texto ASCII; `str.to_uppercase` em texto com acentos; `str.replace_all` (literal) em texto ASCII; `str.strip_chars` com 2 caracteres; `str.head` em texto com acentos.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão | Tabulean na v0.1 (1 e 16) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -56,8 +59,8 @@ Medidas de novo em 14/12/2026: `sort` decrescente por uma coluna `float64`; `sor
 | `unique` de duas colunas `int64` | 21 | 23 | 0.9× | 9.6 | 11 | 0.9× | 161 e 24 |
 | `value_counts` de uma coluna `int64` | 5.3 | 6.0 | 0.9× | 0.7 | 7.1 | 0.1× | 4.9 e 0.7 |
 | `sort` decrescente por uma coluna `float64` | 299 | 105 | 2.8× | 66 | 69 | 0.9× | 334 e 108 |
-| `sort` por uma coluna de texto (3 colunas) | 440 | 417 | 1.1× | 236 | 82 | 2.9× | 417 e 266 |
-| `filter` por igualdade de texto (3 colunas) | 19 | 3.6 | 5.3× | 5.1 | 2.0 | 2.5× | 61 e 11 |
+| `sort` por uma coluna de texto (3 colunas) | 249 | 418 | 0.6× | 62 | 81 | 0.8× | 417 e 266 |
+| `filter` por igualdade de texto (3 colunas) | 19 | 3.8 | 5.1× | 5.3 | 2.0 | 2.6× | 61 e 11 |
 | `concat` do frame com ele mesmo | 49 | 23 | 2.1× | 21 | 22 | 1.0× | 50 e 22 |
 | `str.len_chars` | 14 | 5.4 | 2.6× | 4.4 | 5.3 | 0.8× | 15 e 4.4 |
 | `str.contains` (literal) em texto ASCII | 53 | 31 | 1.7× | 8.0 | 31 | 0.3× | 53 e 8.0 |
@@ -80,11 +83,11 @@ Medidas de novo em 14/12/2026: `sort` decrescente por uma coluna `float64`; `sor
 | `unpivot` de 3 colunas `float64` | 40 | 14 | 2.8× | 23 | 14 | 1.6× | 120 e 76 |
 | `join` semi com 6 zonas | 46 | 22 | 2.1× | 18 | 9.3 | 1.9× | 47 e 17 |
 | `join` semi por texto, com `nulls_equal` | 26 | 12 | 2.1× | 8.3 | 5.5 | 1.5× | 110 e 45 |
-| `str.to_uppercase` em texto ASCII | 54 | 46 | 1.2× | 27 | 46 | 0.6× | 57 e 29 |
-| `str.to_uppercase` em texto com acentos | 125 | 85 | 1.5× | 41 | 85 | 0.5× | 126 e 42 |
-| `str.replace_all` (literal) em texto ASCII | 88 | 48 | 1.8× | 31 | 48 | 0.6× | 91 e 33 |
-| `str.strip_chars` com 2 caracteres | 75 | 36 | 2.1× | 32 | 36 | 0.9× | 79 e 33 |
-| `str.head` em texto com acentos | 92 | 11 | 8.6× | 34 | 11 | 3.1× | 96 e 34 |
+| `str.to_uppercase` em texto ASCII | 36 | 46 | 0.8× | 9.5 | 46 | 0.2× | 57 e 29 |
+| `str.to_uppercase` em texto com acentos | 109 | 87 | 1.2× | 22 | 85 | 0.3× | 126 e 42 |
+| `str.replace_all` (literal) em texto ASCII | 71 | 49 | 1.5× | 15 | 49 | 0.3× | 91 e 33 |
+| `str.strip_chars` com 2 caracteres | 59 | 37 | 1.6× | 14 | 36 | 0.4× | 79 e 33 |
+| `str.head` em texto com acentos | 78 | 11 | 7.1× | 18 | 11 | 1.6× | 96 e 34 |
 | `dt.second` | 11 | 27 | 0.4× | 3.9 | 27 | 0.1× | 13 e 3.8 |
 | `dt.ordinal_day` | 35 | 24 | 1.5× | 6.0 | 23 | 0.3× | 36 e 6.0 |
 | `shift(1)` sem `over` | 5.5 | 0.2 | 26.5× | 2.9 | 0.2 | 12.9× | 16 e 13 |
