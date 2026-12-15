@@ -8,6 +8,8 @@ consulta: o melhor tempo de até `reps` repetições (para antes se passar de 4 
 resultado, que o script confere com as do polars. `LEAN_NUM_THREADS` limita as tarefas, e
 `API_BENCH_SO=rank,sort` mede só essas consultas.
 
+`api-bench --text short.parquet long.parquet [reps]` mede as funções de dois textos, com os arquivos de `scripts/bench_text.py`.
+
 Só entra aqui o que um usuário chamaria; os kernels de `Tabulean/Compute` são medidos em
 `Tests/TaxiBench.lean`. -/
 
@@ -64,7 +66,25 @@ def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
 @[noinline] def le (k : Nat) (bs : ByteArray) : Except String (DataFrame Trips) :=
   if k == 123456789 then .error "" else Parquet.readBytes Trips bs
 
+/-- Pares de textos, sem e com acentos (`scripts/bench_text.py` grava os arquivos). -/
+abbrev Pairs : Schema := [("a", .utf8), ("b", .utf8), ("ua", .utf8), ("ub", .utf8)]
+
+/-- `api-bench --text short.parquet long.parquet [reps]`: funções de dois textos, que o polars não tem. -/
+def text (shortPath longPath : String) (reps : Nat) : IO Unit := do
+  for (size, path) in [("short", shortPath), ("long", longPath)] do
+    let df ← Parquet.read Pairs path
+    for (kind, a, b) in [("ascii", (col "a" : Expr Pairs .utf8), (col "b" : Expr Pairs .utf8)), ("accents", col "ua", col "ub")] do
+      let nm := fun q => s!"{q}_{size}_{kind}"
+      medir (nm "levenshtein") reps (fun _ => df.select sel![k := a.str.levenshtein b]) (somaI "k")
+      medir (nm "levenshtein_at_most_2") reps (fun _ => df.select sel![k := (a.str.levenshteinAtMost b 2).cast .int64]) (somaI "k")
+      medir (nm "levenshtein_at_most_10") reps (fun _ => df.select sel![k := (a.str.levenshteinAtMost b 10).cast .int64]) (somaI "k")
+      if size == "short" then
+        medir (nm "levenshtein_lit") reps (fun _ => df.select sel![k := a.str.levenshtein (lit "MARIA APARECIDA DA SILVA")]) (somaI "k")
+
 def main (args : List String) : IO UInt32 := do
+  if let "--text" :: shortPath :: longPath :: resto := args then
+    text shortPath longPath ((resto.head?.bind String.toNat?).getD 5)
+    return 0
   let trips :: zonesPath :: f32Path :: resto := args
     | IO.eprintln "uso: api-bench trips.parquet zones.parquet f32.parquet [reps]"; return 2
   let reps := (resto.head?.bind String.toNat?).getD 5
