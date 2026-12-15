@@ -301,33 +301,100 @@ theorem findGap_exact {as cs : List (Pred σ)} (h : ∀ e ∈ as ++ cs, Exact e)
   rw [gapForm_ok as cs [] (agree_rowOf hu g)] at e
   simp [acceptGap, e]
 
-/-! Which conditions are exact: columns, constants, comparisons, `is_in`, `is_null`, `is_nan`, `fill_null`, `when/then`, and
-`&`, `|`, `~` of them. -/
+/-! Which conditions are exact: columns, constants, `a - b` and `total_days` of two columns, sums with a constant,
+comparisons, `is_in`, `is_null`, `is_nan`, `fill_null`, `when/then`, and `&`, `|`, `~` of them. A comparison may have two
+unknowns in all: `a - b <= 30`, `a < b + 2`, but not `a - b < c`. -/
+
+/-- How many unknowns a value may have: none, one, `x - y`, or the days of `x - y`. -/
+inductive Kind where
+  | const | one | diff | days
+  deriving DecidableEq, Repr
+
+def Kind.max : Kind → Kind → Kind
+  | .days, _ | _, .days => .days
+  | .diff, _ | _, .diff => .diff
+  | .one, _ | _, .one => .one
+  | .const, .const => .const
+
+/-- Can the two be compared? -/
+def Kind.fits : Kind → Kind → Bool
+  | .const, _ | _, .const | .one, .one => true
+  | _, _ => false
+
+/-- The kind of a sum, and of a difference. -/
+def Kind.add : Kind → Kind → Option Kind
+  | .days, _ | _, .days => none
+  | .const, k | k, .const => some k
+  | _, _ => none
+def Kind.sub : Kind → Kind → Option Kind
+  | .days, _ | _, .days => none
+  | k, .const => some k
+  | .const, _ | .one, .one => some .diff
+  | _, _ => none
+
+def Kind.arith {t u v : DType} {f : t.Val → u.Val → Option v.Val} : Tag2 f → Kind → Kind → Option Kind
+  | .add64, a, b | .add32, a, b => a.add b
+  | .sub64, a, b | .sub32, a, b => a.sub b
+  | .totalDays, a, b => (a.sub b).map fun _ => .days
+  | .mul64, _, _ | .mul32, _, _ => none
+
+/-- Is there a rule for the function? -/
+def hasRule {t u : DType} {f : t.Val → Option u.Val} : Option (Tag1 f) → Bool
+  | some (.isIn _) | some .isNaN | some .isNotNaN => true
+  | _ => false
+
+/-- The kind of an expression; `none` if a step of it has no rule. -/
+def kindOf : {t : DType} → Expr σ t → Option Kind
+  | _, .col _ => some .one
+  | _, .lit _ => some .const
+  | _, .cmp _ _ _ _ a b => match kindOf a, kindOf b with
+    | some j, some k => if j.fits k then some .const else none
+    | _, _ => none
+  | _, .and a b | _, .or a b => match kindOf a, kindOf b with
+    | some _, some _ => some .const
+    | _, _ => none
+  | _, .fillNull a b => match kindOf a, kindOf b with
+    | some j, some k => some (j.max k)
+    | _, _ => none
+  | _, .isNull a => (kindOf a).map fun _ => .const
+  | _, .cond c a b => match kindOf c, kindOf a, kindOf b with
+    | some _, some j, some k => some (j.max k)
+    | _, _, _ => none
+  | _, .map (t := t) _ _ a => if t = .bool then (kindOf a).map fun _ => .const else none
+  | _, .mapK (t := t) _ _ K a =>
+    if t = .bool ∨ hasRule K.tag = true then (kindOf a).map fun _ => .const
+    else none
+  | _, .zipK _ _ K a b => match K.tag, kindOf a, kindOf b with
+    | some T, some j, some k => Kind.arith T j k
+    | _, _, _ => none
+  | _, .zip .. | _, .zipOpt .. => none
 
 /-- The engine has a rule for each step of the expression. -/
-def handled : {t : DType} → Expr σ t → Bool
-  | _, .col _ | _, .lit _ => true
-  | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => handled a && handled b
-  | _, .isNull a => handled a
-  | _, .cond c a b => handled c && handled a && handled b
-  | _, .map (t := t) _ _ a => handled a && decide (t = .bool)
-  | _, .mapK (t := t) _ _ K a => handled a && (decide (t = .bool) || match K.tag with | some (.isIn _) | some .isNaN | some .isNotNaN => true | _ => false)
-  | _, .zip .. | _, .zipK .. | _, .zipOpt .. => false
+def handled {t : DType} (e : Expr σ t) : Bool := (kindOf e).isSome
 
-/-- Each possible value has at most one unknown. -/
-def Plain (S : Cases) : Prop := ∀ c ∈ S, ∀ l, c.2 = .int l → l.neg = none
+/-- The value is of the kind. -/
+def Kind.Has : Kind → Tm → Prop
+  | .days, _ => True
+  | _, .days _ => False
+  | .const, .int l => l.pos = none ∧ l.neg = none
+  | .one, .int l => l.neg = none
+  | _, _ => True
+
+def Of (k : Kind) (S : Cases) : Prop := ∀ c ∈ S, k.Has c.2
+
+theorem Kind.Has.max_left {j k : Kind} {t : Tm} (h : j.Has t) : (j.max k).Has t := by
+  cases j <;> cases k <;> cases t <;> first | exact h | exact h.2 | exact h.elim | exact True.intro
+theorem Kind.Has.max_right {j k : Kind} {t : Tm} (h : k.Has t) : (j.max k).Has t := by
+  cases j <;> cases k <;> cases t <;> first | exact h | exact h.2 | exact h.elim | exact True.intro
 
 theorem cancel_one (a b : Option Nat) : (side (cancel a.toList b.toList).1).isSome ∧ (side (cancel a.toList b.toList).2).isSome := by
   rcases a with _ | a <;> rcases b with _ | b <;> try exact ⟨rfl, rfl⟩
   by_cases h : a = b <;> simp [cancel, side, h]
 
-theorem leTm_plain {a b : Tm} (ha : ∀ l, a = .int l → l.neg = none) (hb : ∀ l, b = .int l → l.neg = none) (strict : Bool) :
-    leTm strict a b ≠ none := by
-  unfold leTm; split <;> (try (intro h; cases h; done))
-  rename_i a b
-  have ha := ha a rfl; have hb := hb b rfl
-  have := cancel_one a.pos b.pos
-  unfold leLin; rw [ha, hb]; simp only [Option.toList, List.append_nil]
+theorem leLin_some {a b : Lin} (x y : Option Nat) (hx : a.pos.toList ++ b.neg.toList = x.toList) (hy : b.pos.toList ++ a.neg.toList = y.toList)
+    (d : Int) : leLin a d b ≠ none := by
+  have := cancel_one x y
+  unfold leLin; rw [hx, hy]; dsimp only
   split
   · intro h; cases h
   · intro h; cases h
@@ -337,6 +404,31 @@ theorem leTm_plain {a b : Tm} (ha : ∀ l, a = .int l → l.neg = none) (hb : �
     obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp h2
     exact absurd hy (h x y hx)
 
+theorem leLin_const_right (a : Lin) (d k : Int) : leLin a d { k } ≠ none := leLin_some a.pos a.neg (by simp) (by simp) d
+theorem leLin_const_left (b : Lin) (d k : Int) : leLin { k } d b ≠ none := leLin_some b.neg b.pos (by simp) (by simp) d
+
+theorem leTm_some {j k : Kind} {a b : Tm} (ha : j.Has a) (hb : k.Has b) (h : j.fits k = true) (strict : Bool) : leTm strict a b ≠ none := by
+  unfold leTm; split <;> (try (intro h; cases h; done))
+  · next a b =>
+    obtain ⟨p, n, c⟩ := a; obtain ⟨q, m, d⟩ := b
+    cases j <;> cases k <;> simp only [Kind.fits, Bool.false_eq_true] at h <;> simp only [Kind.Has] at ha hb
+    all_goals
+      first
+      | (obtain ⟨rfl, rfl⟩ := ha; exact leLin_const_left _ _ _)
+      | (obtain ⟨rfl, rfl⟩ := hb; exact leLin_const_right _ _ _)
+      | (obtain rfl := ha; obtain rfl := hb; exact leLin_some p q (by simp) (by simp) _)
+  · next a b =>
+    have : b.isConst = true := by
+      cases j <;> cases k <;> simp only [Kind.fits, Bool.false_eq_true] at h <;> simp only [Kind.Has] at ha hb
+      all_goals simp [Lin.isConst, hb]
+    rw [ite_eq_left this]; exact leLin_const_right _ _ _
+  · next a b =>
+    have : a.isConst = true := by
+      cases j <;> cases k <;> simp only [Kind.fits, Bool.false_eq_true] at h <;> simp only [Kind.Has] at ha hb
+      all_goals simp [Lin.isConst, ha]
+    rw [ite_eq_left this]; exact leLin_const_left _ _ _
+  · cases j <;> cases k <;> simp only [Kind.fits, Bool.false_eq_true] at h <;> simp only [Kind.Has] at ha hb
+
 theorem seq_ne_none {α : Type} {l : List (Option α)} (h : none ∉ l) : Cases.seq l ≠ none := by
   induction l with
   | nil => intro h; cases h
@@ -345,152 +437,278 @@ theorem seq_ne_none {α : Type} {l : List (Option α)} (h : none ∉ l) : Cases.
     | none => simp at h
     | some a => simp only [Cases.seq, ne_eq, Option.map_eq_none_iff]; exact ih fun k => h (List.mem_cons_of_mem _ k)
 
-theorem le_plain {A B : Cases} (hA : Plain A) (hB : Plain B) (strict : Bool) : A.le strict B ≠ none := by
+theorem le_some {j k : Kind} {A B : Cases} (hA : Of j A) (hB : Of k B) (h : j.fits k = true) (strict : Bool) : ∃ f, A.le strict B = some f := by
+  rw [← Option.ne_none_iff_exists']
   simp only [Cases.le, ne_eq, Option.map_eq_none_iff]
-  refine seq_ne_none fun h => ?_
-  obtain ⟨a, ha, h⟩ := List.mem_flatMap.mp h
-  obtain ⟨b, hb, h⟩ := List.mem_map.mp h
-  exact leTm_plain (hA a ha) (hB b hb) strict (Option.map_eq_none_iff.mp h)
+  refine seq_ne_none fun e => ?_
+  obtain ⟨a, ha, e⟩ := List.mem_flatMap.mp e
+  obtain ⟨b, hb, e⟩ := List.mem_map.mp e
+  exact leTm_some (hA a ha) (hB b hb) h strict (Option.map_eq_none_iff.mp e)
 
-theorem plain_const (g : Form2) (p : Option Pt) : Plain [(g, .ofPt p)] := by
-  intro c hc l e
+theorem of_const (g : Form2) (p : Option Pt) : Of .const [(g, .ofPt p)] := by
+  intro c hc
   cases List.mem_singleton.mp hc
-  rcases p with _ | _ | _ <;> cases e <;> rfl
+  rcases p with _ | _ | _ <;> first | exact True.intro | exact ⟨rfl, rfl⟩
 
-theorem plain_bool (t f : Form2) : Plain (.bool t f) := by
-  intro c hc l e
+theorem of_bool (t f : Form2) : Of .const (.bool t f) := by
+  intro c hc
   simp only [Cases.bool, List.mem_cons, List.not_mem_nil, or_false] at hc
-  rcases hc with rfl | rfl <;> cases e <;> rfl
+  rcases hc with rfl | rfl <;> exact ⟨rfl, rfl⟩
 
-theorem plain_unk (g : Form2) (t : DType) (i : Nat) : Plain [(g, unk t i)] := by
-  intro c hc l e
+theorem of_unk (g : Form2) (t : DType) (i : Nat) : Of .one [(g, unk t i)] := by
+  intro c hc
   cases List.mem_singleton.mp hc
-  unfold unk at e; split at e <;> cases e; rfl
+  unfold unk; split
+  · exact True.intro
+  · exact rfl
 
-theorem plain_guard {A B : Cases} (g h : Form2) (hA : Plain A) (hB : Plain B) : Plain (.guard g A ++ .guard h B) := by
-  intro c hc l e
+theorem of_guard {j k : Kind} {A B : Cases} (g h : Form2) (hA : Of j A) (hB : Of k B) : Of (j.max k) (.guard g A ++ .guard h B) := by
+  intro c hc
   rcases List.mem_append.mp hc with hc | hc <;> obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hc
-  · exact hA d hd l e
-  · exact hB d hd l e
+  · exact (hA d hd).max_left
+  · exact (hB d hd).max_right
 
-theorem parts_plain {S : Cases} (h : Plain S) : ∃ p, S.parts = some p := by
+theorem fits_const (k : Kind) : k.fits .const = true ∧ Kind.const.fits k = true := by cases k <;> exact ⟨rfl, rfl⟩
+theorem fits_comm (j k : Kind) : j.fits k = k.fits j := by cases j <;> cases k <;> rfl
+
+theorem le_const {k : Kind} {A : Cases} (h : Of k A) (p : Option Pt) (strict : Bool) :
+    (∃ f, A.le strict [(.tt, .ofPt p)] = some f) ∧ ∃ f, Cases.le strict [(.tt, .ofPt p)] A = some f :=
+  ⟨le_some h (of_const _ _) (fits_const k).1 _, le_some (of_const _ _) h (fits_const k).2 _⟩
+
+theorem parts_some {k : Kind} {S : Cases} (h : Of k S) : ∃ p, S.parts = some p := by
   unfold Cases.parts; split
   · exact ⟨_, rfl⟩
   · split
     · exact ⟨_, rfl⟩
     · next hn =>
-      obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp (le_plain (plain_const .tt (some (.int 1))) h false)
-      obtain ⟨y, hy⟩ := Option.ne_none_iff_exists'.mp (le_plain h (plain_const .tt (some (.int 0))) false)
+      obtain ⟨x, hx⟩ := (le_const h (some (.int 1)) false).2
+      obtain ⟨y, hy⟩ := (le_const h (some (.int 0)) false).1
       exact absurd hy (hn x y hx)
 
-theorem cmp_plain {A B : Cases} (hA : Plain A) (hB : Plain B) (op : CmpOp) : ∃ C, A.cmp op B = some C ∧ Plain C := by
-  obtain ⟨a, ha⟩ := Option.ne_none_iff_exists'.mp (le_plain hA hB true)
-  obtain ⟨b, hb⟩ := Option.ne_none_iff_exists'.mp (le_plain hA hB false)
-  obtain ⟨c, hc⟩ := Option.ne_none_iff_exists'.mp (le_plain hB hA true)
-  obtain ⟨d, hd⟩ := Option.ne_none_iff_exists'.mp (le_plain hB hA false)
-  cases op <;> simp only [Cases.cmp, ha, hb, hc, hd] <;> exact ⟨_, rfl, plain_bool _ _⟩
+/-- There is a result, and it is of the kind. -/
+def Gives (o : Option Cases) (k : Kind) : Prop := ∃ C, o = some C ∧ Of k C
+theorem Gives.of {o : Option Cases} {k : Kind} {C : Cases} (h : Gives o k) (e : o = some C) : Of k C := by
+  obtain ⟨_, e', hp⟩ := h; cases e'.symm.trans e; exact hp
+theorem Gives.ne {o : Option Cases} {k : Kind} (h : Gives o k) (e : o = none) : False := by
+  obtain ⟨_, e', _⟩ := h; cases e'.symm.trans e
 
-theorem isIn_plain {A : Cases} (hA : Plain A) (ps : List Pt) : ∃ C, A.isIn ps = some C ∧ Plain C := by
+theorem cmp_gives {j k : Kind} {A B : Cases} (hA : Of j A) (hB : Of k B) (h : j.fits k = true) (op : CmpOp) : Gives (A.cmp op B) .const := by
+  obtain ⟨a, ha⟩ := le_some hA hB h true
+  obtain ⟨b, hb⟩ := le_some hA hB h false
+  obtain ⟨c, hc⟩ := le_some hB hA (fits_comm j k ▸ h) true
+  obtain ⟨d, hd⟩ := le_some hB hA (fits_comm j k ▸ h) false
+  cases op <;> simp only [Cases.cmp, ha, hb, hc, hd] <;> exact ⟨_, rfl, of_bool _ _⟩
+
+theorem isIn_gives {k : Kind} {A : Cases} (hA : Of k A) (ps : List Pt) : Gives (A.isIn ps) .const := by
   have : Cases.seq (ps.map fun p => do some (Form.mkAnd (← A.le false [(.tt, .ofPt (some p))]) (← Cases.le false [(.tt, .ofPt (some p))] A))) ≠ none := by
     refine seq_ne_none fun h => ?_
     obtain ⟨p, _, h⟩ := List.mem_map.mp h
-    obtain ⟨b, hb⟩ := Option.ne_none_iff_exists'.mp (le_plain hA (plain_const .tt (some p)) false)
-    obtain ⟨d, hd⟩ := Option.ne_none_iff_exists'.mp (le_plain (plain_const .tt (some p)) hA false)
+    obtain ⟨⟨b, hb⟩, ⟨d, hd⟩⟩ := le_const hA (some p) false
     simp [hb, hd] at h
   obtain ⟨fs, hf⟩ := Option.ne_none_iff_exists'.mp this
-  exact ⟨_, by unfold Cases.isIn; rw [hf]; rfl, plain_bool _ _⟩
+  exact ⟨_, by unfold Cases.isIn; rw [hf]; rfl, of_bool _ _⟩
 
-theorem isNaN_plain {A : Cases} (hA : Plain A) : ∃ C, A.isNaN = some C ∧ Plain C := by
-  obtain ⟨b, hb⟩ := Option.ne_none_iff_exists'.mp (le_plain hA (plain_const .tt (some (.int (inf64 + 1)))) true)
-  obtain ⟨d, hd⟩ := Option.ne_none_iff_exists'.mp (le_plain (plain_const .tt (some (.int (inf64 + 1)))) hA false)
-  exact ⟨_, by simp only [Cases.isNaN, hb, hd]; rfl, plain_bool _ _⟩
+theorem isNaN_gives {k : Kind} {A : Cases} (hA : Of k A) : Gives A.isNaN .const := by
+  obtain ⟨b, hb⟩ := (le_const hA (some (.int (inf64 + 1))) true).1
+  obtain ⟨d, hd⟩ := (le_const hA (some (.int (inf64 + 1))) false).2
+  exact ⟨_, by simp only [Cases.isNaN, hb, hd]; rfl, of_bool _ _⟩
 
-theorem onBool_plain {u : DType} {f : DType.Val .bool → Option u.Val} {A : Cases} (hA : Plain A) : ∃ C, onBool f A = some C ∧ Plain C := by
-  obtain ⟨p, hp⟩ := parts_plain hA
-  refine ⟨_, by simp only [onBool, hp]; rfl, fun c hc l e => ?_⟩
+theorem onBool_gives {k : Kind} {u : DType} {f : DType.Val .bool → Option u.Val} {A : Cases} (hA : Of k A) : Gives (onBool f A) .const := by
+  obtain ⟨p, hp⟩ := parts_some hA
+  refine ⟨_, by simp only [onBool, hp]; rfl, fun c hc => ?_⟩
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
   rcases hc with rfl | rfl
-  · exact plain_const p.1 _ _ (List.mem_singleton.mpr rfl) l e
-  · exact plain_const p.2 _ _ (List.mem_singleton.mpr rfl) l e
+  · exact of_const p.1 _ _ (List.mem_singleton.mpr rfl)
+  · exact of_const p.2 _ _ (List.mem_singleton.mpr rfl)
 
-theorem isNotNaN_plain {A : Cases} (hA : Plain A) : ∃ C, known1 .isNotNaN A = some C ∧ Plain C := by
-  obtain ⟨B, hB, h⟩ := isNaN_plain hA
-  obtain ⟨C, hC, h⟩ := onBool_plain (u := .bool) (f := fun b => some (!b)) h
+theorem isNotNaN_gives {k : Kind} {A : Cases} (hA : Of k A) : Gives (known1 .isNotNaN A) .const := by
+  obtain ⟨B, hB, h⟩ := isNaN_gives hA
+  obtain ⟨C, hC, h⟩ := onBool_gives (u := .bool) (f := fun b => some (!b)) h
   exact ⟨C, by simp only [known1, hB]; exact hC, h⟩
 
-theorem plain_of {o : Option Cases} {C : Cases} (h : ∃ C, o = some C ∧ Plain C) (e : o = some C) : Plain C := by
-  obtain ⟨_, e', hp⟩ := h; cases e'.symm.trans e; exact hp
-theorem not_none_of {o : Option Cases} (h : ∃ C, o = some C ∧ Plain C) (e : o = none) : False := by
-  obtain ⟨_, e', _⟩ := h; cases e'.symm.trans e
+theorem rule_kind {t u : DType} {f : t.Val → Option u.Val} {o : Option (Tag1 f)} {k : Kind} {A C : Cases} (hA : Of k A)
+    (h : o.bind (known1 · A) = some C) : Of .const C := by
+  obtain ⟨T, _, hT⟩ := Option.bind_eq_some_iff.mp h
+  cases T <;> simp only [known1] at hT
+  case isIn => exact (isIn_gives hA _).of hT
+  case isNaN => exact (isNaN_gives hA).of hT
+  case isNotNaN => exact (isNotNaN_gives hA).of hT
+  all_goals cases hT
 
-theorem handled_ok {t : DType} (e : Expr σ t) (h : handled e = true) (u : Table σ) (hu : OnlyCols u) :
-    OnlyCols (comp e u).2 ∧ Plain (comp e u).1 := by
-  induction e generalizing u with
-  | col i => exact ⟨hu.intern i, plain_unk _ _ _⟩
-  | lit v => exact ⟨hu, plain_const _ _⟩
+theorem rule_gives {t u : DType} {f : t.Val → Option u.Val} {o : Option (Tag1 f)} {k : Kind} {A : Cases} (hA : Of k A)
+    (h : hasRule o = true) : Gives (o.bind (known1 · A)) .const := by
+  rcases o with _ | T
+  · cases h
+  · cases T <;> simp only [hasRule, Bool.false_eq_true] at h
+    · exact isIn_gives hA _
+    · exact isNaN_gives hA
+    · exact isNotNaN_gives hA
+
+theorem make_one (x y : Option Nat) (k : Int) : ∃ l, Lin.make x.toList y.toList k = some l ∧ (y = none → l.neg = none) ∧
+    (x = none → y = none → l.pos = none) := by
+  rcases x with _ | x <;> rcases y with _ | y <;> try exact ⟨_, rfl, by simp, by simp⟩
+  by_cases h : x = y
+  · subst h; exact ⟨{ k }, by simp [Lin.make, cancel], by simp, by simp⟩
+  · exact ⟨{ pos := some x, neg := some y, k }, by simp [Lin.make, cancel, h], by simp, by simp⟩
+
+theorem sum_gives {minus days : Bool} {H : Int} {i j k : Kind} {A B : Cases} (hA : Of i A) (hB : Of j B)
+    (h : (if minus then i.sub j else i.add j) = some k) : Gives (Cases.sum minus days H A B) (if days then .days else k) := by
+  -- the sum of two terms has a result, of the kind `k`
+  have join : ∀ l m : Lin, i.Has (.int l) → j.Has (.int m) → ∃ r, Lin.join minus l m = some r ∧ ∀ c, k.Has (.int { r with k := c }) := by
+    intro l m hl hm
+    obtain ⟨p, n, c⟩ := l; obtain ⟨q, o, d⟩ := m
+    cases minus <;> cases i <;> cases j <;>
+      simp only [Kind.add, Kind.sub, Bool.false_eq_true, ite_false, ite_true, reduceCtorEq, Option.some.injEq] at h <;>
+      subst h <;> simp only [Kind.Has] at hl hm <;> simp only [Lin.join, Bool.false_eq_true, ite_false, ite_true]
+    all_goals (try obtain ⟨rfl, rfl⟩ := hl) <;> (try obtain ⟨rfl, rfl⟩ := hm) <;> (try obtain rfl := hl) <;> (try obtain rfl := hm)
+    all_goals simp only [Option.toList_none, List.append_nil, List.nil_append]
+    all_goals
+      first
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one p n _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one q o _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one o q _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one p q _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one p none _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one none q _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one q none _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+      | (obtain ⟨r, hr, h1, h2⟩ := make_one none none _; exact ⟨r, hr, fun _ => by simp_all [Kind.Has]⟩)
+  have noDays : (∀ l, ¬ i.Has (.days l)) ∧ ∀ l, ¬ j.Has (.days l) := by
+    cases minus <;> cases i <;> cases j <;> simp_all [Kind.add, Kind.sub, Kind.Has]
+  have one : ∀ a ∈ A, ∀ b ∈ B, ∃ C, Cases.sum2 minus days H a b = some C ∧ Of (if days then .days else k) C := by
+    intro a ha b hb
+    have ka := hA a ha; have kb := hB b hb
+    unfold Cases.sum2
+    split
+    · next l m el em =>
+      rw [el] at ka; rw [em] at kb
+      obtain ⟨r, hr, hk⟩ := join l m ka kb
+      obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp (leLin_const_left r 0 H)
+      obtain ⟨y, hy⟩ := Option.ne_none_iff_exists'.mp (leLin_const_right r 1 (-H))
+      refine ⟨_, by unfold Cases.sum1; rw [hr]; simp only [Option.bind_eq_bind, Option.bind_some, hx, hy]; rfl, fun c hc => ?_⟩
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+      cases days
+      · rcases hc with rfl | rfl | rfl
+        · exact hk r.k
+        · exact hk _
+        · exact hk _
+      · exact True.intro
+    · next l el => rw [el] at ka; exact (noDays.1 l ka).elim
+    · next l el _ => rw [el] at kb; exact (noDays.2 l kb).elim
+    · exact ⟨[], rfl, by intro c hc; cases hc⟩
+  have ok : Cases.seq (A.flatMap fun a => B.map (Cases.sum2 minus days H a)) ≠ none := by
+    refine seq_ne_none fun e => ?_
+    obtain ⟨a, ha, e⟩ := List.mem_flatMap.mp e
+    obtain ⟨b, hb, e⟩ := List.mem_map.mp e
+    obtain ⟨C, hC, _⟩ := one a ha b hb
+    cases hC.symm.trans e
+  obtain ⟨Cs, hs⟩ := Option.ne_none_iff_exists'.mp ok
+  refine ⟨Cs.flatten, by unfold Cases.sum; rw [hs]; rfl, fun c hc => ?_⟩
+  obtain ⟨D, hD, hc⟩ := List.mem_flatten.mp hc
+  obtain ⟨a, ha, hD⟩ := List.mem_flatMap.mp ((Cases.mem_seq hs).mp hD)
+  obtain ⟨b, hb, hD⟩ := List.mem_map.mp hD
+  obtain ⟨C, hC, hk⟩ := one a ha b hb
+  cases hC.symm.trans hD
+  exact hk c hc
+
+theorem known2_gives {t u v : DType} {f : t.Val → u.Val → Option v.Val} {T : Tag2 f} {i j k : Kind} {A B : Cases} (hA : Of i A) (hB : Of j B)
+    (h : Kind.arith T i j = some k) : Gives (known2 T A B) k := by
+  cases T <;> simp only [Kind.arith] at h
+  case add64 => exact sum_gives (minus := false) (days := false) hA hB h
+  case add32 => exact sum_gives (minus := false) (days := false) hA hB h
+  case sub64 => exact sum_gives (minus := true) (days := false) hA hB h
+  case sub32 => exact sum_gives (minus := true) (days := false) hA hB h
+  case totalDays =>
+    obtain ⟨k', hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact sum_gives (minus := true) (days := true) hA hB hk
+  all_goals cases h
+
+theorem handled_ok {t : DType} (e : Expr σ t) {k : Kind} (h : kindOf e = some k) (u : Table σ) (hu : OnlyCols u) :
+    OnlyCols (comp e u).2 ∧ Of k (comp e u).1 := by
+  induction e generalizing u k with
+  | col i => cases h; exact ⟨hu.intern i, of_unk _ _ _⟩
+  | lit v => cases h; exact ⟨hu, of_const _ _⟩
   | map n f a ih =>
-    simp only [handled, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨h, rfl⟩ := h
-    obtain ⟨h1, h2⟩ := ih h u hu
-    obtain ⟨C, hC, hp⟩ := onBool_plain (f := f) h2
-    simp only [comp, hC]; exact ⟨h1, hp⟩
+    simp only [kindOf] at h; split at h
+    · next ht =>
+      subst ht
+      obtain ⟨k', hk, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨h1, h2⟩ := ih hk u hu
+      obtain ⟨C, hC, hp⟩ := onBool_gives (f := f) h2
+      simp only [comp, hC]; exact ⟨h1, hp⟩
+    · cases h
   | mapK n f K a ih =>
-    simp only [handled, Bool.and_eq_true] at h
-    obtain ⟨h1, h2⟩ := ih h.1 u hu
-    have : ∃ C, (K.tag.bind (known1 · (comp a u).1)).or (onBool f (comp a u).1) = some C ∧ Plain C := by
-      cases hk : K.tag.bind (known1 · (comp a u).1) with
-      | some C =>
-        refine ⟨C, rfl, ?_⟩
-        obtain ⟨T, _, hT⟩ := Option.bind_eq_some_iff.mp hk
-        cases T <;> simp only [known1] at hT
-        case isIn => exact plain_of (isIn_plain h2 _) hT
-        case isNaN => exact plain_of (isNaN_plain h2) hT
-        case isNotNaN => exact plain_of (isNotNaN_plain h2) hT
-        all_goals cases hT
-      | none =>
-        rcases (Bool.or_eq_true _ _).mp h.2 with hb | ht
-        · obtain rfl := of_decide_eq_true hb
-          obtain ⟨C, hC, hp⟩ := onBool_plain (f := f) h2
-          exact ⟨C, hC, hp⟩
-        · split at ht
-          · next e => rw [e] at hk; exact (not_none_of (isIn_plain h2 _) hk).elim
-          · next e => rw [e] at hk; exact (not_none_of (isNaN_plain h2) hk).elim
-          · next e => rw [e] at hk; exact (not_none_of (isNotNaN_plain h2) hk).elim
-          · cases ht
-    obtain ⟨C, hC, hp⟩ := this
-    simp only [comp, hC]; exact ⟨h1, hp⟩
-  | zip | zipK | zipOpt => cases h
+    simp only [kindOf] at h; split at h
+    · next ht =>
+      obtain ⟨k', hk, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨h1, h2⟩ := ih hk u hu
+      have : Gives ((K.tag.bind (known1 · (comp a u).1)).or (onBool f (comp a u).1)) .const := by
+        rcases ht with rfl | ht
+        · cases hk : K.tag.bind (known1 · (comp a u).1) with
+          | some C => exact ⟨C, rfl, rule_kind h2 hk⟩
+          | none => obtain ⟨C, hC, hp⟩ := onBool_gives (f := f) h2; exact ⟨C, hC, hp⟩
+        · obtain ⟨C, hC, hp⟩ := rule_gives h2 ht; exact ⟨C, by rw [hC]; rfl, hp⟩
+      obtain ⟨C, hC, hp⟩ := this
+      simp only [comp, hC]; exact ⟨h1, hp⟩
+    · cases h
+  | zip | zipOpt => cases h
+  | zipK n f K a b iha ihb =>
+    simp only [kindOf] at h; split at h
+    · next T i j hT ha hb =>
+      obtain ⟨h1, h2⟩ := iha ha u hu
+      obtain ⟨h3, h4⟩ := ihb hb _ h1
+      obtain ⟨C, hC, hp⟩ := known2_gives h2 h4 h
+      have : K.tag.bind (known2 · (comp a u).1 (comp b (comp a u).2).1) = some C := by rw [hT]; exact hC
+      simp only [comp, this]; exact ⟨h3, hp⟩
+    · cases h
   | cmp n op f hf a b iha ihb =>
-    simp only [handled, Bool.and_eq_true] at h
-    obtain ⟨h1, h2⟩ := iha h.1 u hu
-    obtain ⟨h3, h4⟩ := ihb h.2 _ h1
-    obtain ⟨C, hC, hp⟩ := cmp_plain h2 h4 op
-    simp only [comp, hC]; exact ⟨h3, hp⟩
+    simp only [kindOf] at h; split at h
+    · next i j ha hb =>
+      split at h
+      · next hf =>
+        cases h
+        obtain ⟨h1, h2⟩ := iha ha u hu
+        obtain ⟨h3, h4⟩ := ihb hb _ h1
+        obtain ⟨C, hC, hp⟩ := cmp_gives h2 h4 hf op
+        simp only [comp, hC]; exact ⟨h3, hp⟩
+      · cases h
+    · cases h
   | and a b iha ihb | or a b iha ihb =>
-    simp only [handled, Bool.and_eq_true] at h
-    obtain ⟨h1, h2⟩ := iha h.1 u hu
-    obtain ⟨h3, h4⟩ := ihb h.2 _ h1
-    obtain ⟨p, hp⟩ := parts_plain h2
-    obtain ⟨q, hq⟩ := parts_plain h4
-    simp only [comp, hp, hq]; exact ⟨h3, plain_bool _ _⟩
-  | isNull a ih => exact ⟨(ih h u hu).1, plain_bool _ _⟩
+    simp only [kindOf] at h; split at h
+    · next i j ha hb =>
+      cases h
+      obtain ⟨h1, h2⟩ := iha ha u hu
+      obtain ⟨h3, h4⟩ := ihb hb _ h1
+      obtain ⟨p, hp⟩ := parts_some h2
+      obtain ⟨q, hq⟩ := parts_some h4
+      simp only [comp, hp, hq]; exact ⟨h3, of_bool _ _⟩
+    · cases h
+  | isNull a ih =>
+    obtain ⟨k', hk, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact ⟨(ih hk u hu).1, of_bool _ _⟩
   | fillNull a b iha ihb =>
-    simp only [handled, Bool.and_eq_true] at h
-    obtain ⟨h1, h2⟩ := iha h.1 u hu
-    obtain ⟨h3, h4⟩ := ihb h.2 _ h1
-    exact ⟨h3, plain_guard _ _ h2 h4⟩
+    simp only [kindOf] at h; split at h
+    · next i j ha hb =>
+      cases h
+      obtain ⟨h1, h2⟩ := iha ha u hu
+      obtain ⟨h3, h4⟩ := ihb hb _ h1
+      exact ⟨h3, of_guard _ _ h2 h4⟩
+    · cases h
   | cond c a b ihc iha ihb =>
-    simp only [handled, Bool.and_eq_true] at h
-    obtain ⟨h1, h2⟩ := ihc h.1.1 u hu
-    obtain ⟨h3, h4⟩ := iha h.1.2 _ h1
-    obtain ⟨h5, h6⟩ := ihb h.2 _ h3
-    obtain ⟨p, hp⟩ := parts_plain h2
-    simp only [comp, hp]; exact ⟨h5, plain_guard _ _ h4 h6⟩
+    simp only [kindOf] at h; split at h
+    · next l i j hc ha hb =>
+      cases h
+      obtain ⟨h1, h2⟩ := ihc hc u hu
+      obtain ⟨h3, h4⟩ := iha ha _ h1
+      obtain ⟨h5, h6⟩ := ihb hb _ h3
+      obtain ⟨p, hp⟩ := parts_some h2
+      simp only [comp, hp]; exact ⟨h5, of_guard _ _ h4 h6⟩
+    · cases h
 
 /-- **The answers are exact** for these conditions: never `possiblyMissing`. -/
 theorem exact_of_handled {e : Pred σ} (h : handled e = true) : Exact e := fun u hu => by
-  obtain ⟨h1, h2⟩ := handled_ok e h u hu
-  obtain ⟨p, hp⟩ := parts_plain h2
+  obtain ⟨k, hk⟩ := Option.isSome_iff_exists.mp h
+  obtain ⟨h1, h2⟩ := handled_ok e hk u hu
+  obtain ⟨p, hp⟩ := parts_some h2
   simp only [truth, hp]; exact h1
 
 end Tabulean.Guarantees

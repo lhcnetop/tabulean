@@ -44,7 +44,7 @@ variable {σ : Schema}
 /-- `(a - b).dt.total_days()`: dias inteiros, na direção do zero. Nulo se alguma das datas for nula. -/
 def totalDays (d : DurationDtExpr σ) : Expr σ .int64 :=
   .zipK (t := .timestamp) (u := .timestamp) (v := .int64) "total_days" (fun a b => some (Timestamp.totalDays a b))
-    (.total (t := .timestamp) (u := .timestamp) (v := .int64) Timestamp.totalDays) d.d.a d.d.b
+    ((Kern2.total (t := .timestamp) (u := .timestamp) (v := .int64) Timestamp.totalDays).tagged .totalDays) d.d.a d.d.b
 
 /-- **Especificação de `totalDays`**. -/
 theorem eval_totalDays (a b : Expr σ .timestamp) (r : Row σ) :
