@@ -25,6 +25,7 @@ igualdade (`DType.code_eq`). -/
   | .float64, x => FloatKey.bkey64 x.toBits
   | .float32, x => (FloatKey.bkey32 x.toBits).toUInt64
   | .timestamp, x => x.micros.toUInt64
+  | .date, x => x.days.toInt64.toUInt64
   | .utf8, x => x.hash
 
 theorem DType.code_eq (t : DType) (ht : t ≠ .utf8) (a b : t.Val) : (t.code a == t.code b) = (a == b) := by
@@ -50,6 +51,7 @@ def Column.codes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size)
   | .timestamp, d => d
   | .bool, d => Buf.ofFn n (fun i => DType.code .bool (DType.load .bool d i)) h
   | .int32, d => Buf.ofFn n (fun i => DType.code .int32 (DType.load .int32 d i)) h
+  | .date, d => Buf.ofFn n (fun i => DType.code .date (DType.load .date d i)) h
   | .float64, d => Buf.ofFn n (fun i => DType.code .float64 (DType.load .float64 d i)) h
   | .float32, d => Buf.ofFn n (fun i => DType.code .float32 (DType.load .float32 d i)) h
   | .utf8, d => Buf.ofFn n (fun i => DType.code .utf8 (DType.load .utf8 d i)) h
@@ -292,7 +294,8 @@ def Column.eqRow : {t : DType} → {n : Nat} → Column t n → Fin n → Fin n 
       | .int64, d => DType.code .int64 (DType.load .int64 d i) == DType.code .int64 (DType.load .int64 d j)
       | .float64, d => DType.code .float64 (DType.load .float64 d i) == DType.code .float64 (DType.load .float64 d j)
       | .float32, d => DType.code .float32 (DType.load .float32 d i) == DType.code .float32 (DType.load .float32 d j)
-      | .timestamp, d => DType.code .timestamp (DType.load .timestamp d i) == DType.code .timestamp (DType.load .timestamp d j))
+      | .timestamp, d => DType.code .timestamp (DType.load .timestamp d i) == DType.code .timestamp (DType.load .timestamp d j)
+      | .date, d => DType.code .date (DType.load .date d i) == DType.code .date (DType.load .date d j))
     else !c.validAt j
 
 theorem Column.eqRow_eq {t : DType} {n : Nat} (c : Column t n) (i j : Fin n) : c.eqRow i j = (c.get i == c.get j) := by
@@ -313,6 +316,7 @@ theorem Column.eqRow_eq {t : DType} {n : Nat} (c : Column t n) (i j : Fin n) : c
     | float64 => exact DType.code_eq .float64 (by decide) _ _
     | float32 => exact DType.code_eq .float32 (by decide) _ _
     | timestamp => exact DType.code_eq .timestamp (by decide) _ _
+    | date => exact DType.code_eq .date (by decide) _ _
 
 def Cols.eqRow : {κ : Schema} → {n : Nat} → Cols κ n → Fin n → Fin n → Bool
   | [], _, .nil, _, _ => true

@@ -615,6 +615,7 @@ def store? : (t : DType) → Pieces t.Store → (m : Nat) → Option (t.Store m)
   | .utf8, ps, m => catStr? ps m
   | .float32, ps, m => cat? (α := UInt32) ps m
   | .timestamp, ps, m => cat? (α := UInt64) ps m
+  | .date, ps, m => cat? (α := UInt32) ps m
 
 theorem map_bufL {α β : Type} [Word α] [WordAppend α] (g : α → β) {ps : Pieces (Buf α)} {m : Nat} {b : Buf α m}
     (h : cat? ps m = some b) : List.ofFn (fun i => g (b.get i)) = ps.flatMap (fun p => List.ofFn (fun i => g (p.2.get i))) := by
@@ -633,6 +634,7 @@ theorem loadL_store? {t : DType} {ps : Pieces t.Store} {m : Nat} (hm : m * 8 < U
   case float64 => exact map_bufL Float.ofBits h
   case float32 => exact map_bufL Float32.ofBits h
   case timestamp => exact map_bufL (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) h
+  case date => exact map_bufL (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) h
 
 end Cat
 

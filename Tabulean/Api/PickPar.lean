@@ -36,6 +36,7 @@ def Column.pickB {t : DType} (c : Column t n) (b : Buf UInt32 m) (hb : ∀ j, (b
   | .float64, c => c.gatherT (fun j => pickRow b hb j) h T
   | .float32, c => c.gatherT (fun j => pickRow b hb j) h T
   | .timestamp, c => c.gatherT (fun j => pickRow b hb j) h T
+  | .date, c => c.gatherT (fun j => pickRow b hb j) h T
 
 theorem Column.get_pickB {t : DType} (c : Column t n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat)
     (j : Fin m) : (c.pickB b hb h T).get j = c.get (pickRow b hb j) := by

@@ -381,7 +381,7 @@ namespace Tabulean.DType
 
 /-- Ida e volta pelo armazenamento é a identidade em todos os tipos. -/
 theorem canon_id : (t : DType) → ∀ x : t.Val, t.canon x = x
-  | .bool, _ | .int32, _ | .int64, _ | .utf8, _ | .timestamp, _ => rfl
+  | .bool, _ | .int32, _ | .int64, _ | .utf8, _ | .timestamp, _ | .date, _ => rfl
   | .float64, x => Float.ofBits_toBits x
   | .float32, x => FloatKey.ofBits_toBits32 x
 
@@ -413,6 +413,18 @@ theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt
     show keyI32 s i = keyI32 s j ↔ (((Buf.get s i).toInt32 == (Buf.get s j).toInt32) = true)
     unfold keyI32
     rw [xor_inj, beq_iff_eq]
+    constructor
+    · intro h
+      have h : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by simpa using congrArg UInt64.toInt64 h
+      have h := h _ _ ‹_›
+      apply Int32.toInt_inj.mp
+      rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
+    · intro h; rw [h]
+  | date =>
+    cases hk
+    show keyI32 s i = keyI32 s j ↔ (((⟨(Buf.get s i).toInt32⟩ : Date) == ⟨(Buf.get s j).toInt32⟩) = true)
+    unfold keyI32
+    rw [xor_inj, beq_iff_eq, Date.mk.injEq]
     constructor
     · intro h
       have h : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by simpa using congrArg UInt64.toInt64 h
@@ -462,6 +474,7 @@ def enc : (t : DType) → t.Val → UInt64 ⊕ String
   | .float64, x => .inl (FloatKey.bkey64 x.toBits)
   | .float32, x => .inl (FloatKey.bkey32 x.toBits).toUInt64
   | .timestamp, x => .inl x.micros.toUInt64
+  | .date, x => .inl x.days.toInt64.toUInt64
   | .utf8, x => .inr x
 
 theorem enc_spec (t : DType) (a b : t.Val) : (a == b) = (t.enc a == t.enc b) := by
@@ -473,6 +486,15 @@ theorem enc_spec (t : DType) (a b : t.Val) : (a == b) = (t.enc a == t.enc b) := 
   | int32 =>
     show ((a : Int32) == b) = true ↔ Sum.inl (Int32.toInt64 a).toUInt64 = Sum.inl (Int32.toInt64 b).toUInt64
     rw [beq_iff_eq]
+    refine ⟨fun h => by rw [h], fun h => ?_⟩
+    have h := U _ _ (Sum.inl.inj h)
+    apply Int32.toInt_inj.mp
+    rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
+  | date =>
+    obtain ⟨a⟩ := a
+    obtain ⟨b⟩ := b
+    show ((⟨a⟩ : Date) == ⟨b⟩) = true ↔ Sum.inl (Int32.toInt64 a).toUInt64 = Sum.inl (Int32.toInt64 b).toUInt64
+    rw [beq_iff_eq, Date.mk.injEq]
     refine ⟨fun h => by rw [h], fun h => ?_⟩
     have h := U _ _ (Sum.inl.inj h)
     apply Int32.toInt_inj.mp

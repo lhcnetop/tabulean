@@ -127,6 +127,7 @@ def DType.slice : (t : DType) → {n : Nat} → t.Store n → (q len : Nat) → 
   | .utf8, _, s, q, len, h => StrBuf.sub s (8 * q) len h
   | .float32, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .timestamp, _, s, q, len, h => Buf.slice s (8 * q) len h
+  | .date, _, s, q, len, h => Buf.slice s (8 * q) len h
 
 theorem DType.load_slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h : 8 * q + len ≤ n) (i : Fin len) :
     t.load (t.slice s q len h) i = t.load s ⟨8 * q + i.val, by omega⟩ := by
@@ -138,6 +139,7 @@ theorem DType.load_slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h 
   case float64 => exact congrArg Float.ofBits (Buf.get_slice (α := UInt64) s _ len h i)
   case float32 => exact congrArg Float32.ofBits (Buf.get_slice (α := UInt32) s _ len h i)
   case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_slice (α := UInt64) s _ len h i)
+  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_slice (α := UInt32) s _ len h i)
 
 namespace Column
 variable {t : DType} {n : Nat}
@@ -195,6 +197,93 @@ theorem get_blocks (hn : n * 8 < USize.size) (f : (q len : Nat) → 8 * q + len 
     | some c =>
       have e := (toL_cat? hn hc).trans (toL_pieces f T _ hf)
       exact ofFn_fun e i
+
+/-! ## Cortes escolhidos por quem chama -/
+
+/-- As linhas `8 * q … 8 * q + len - 1`. -/
+structure Span8 (n : Nat) where
+  q : Nat
+  len : Nat
+  h : 8 * q + len ≤ n
+
+/-- Trechos que cobrem as linhas a partir de `8 * q`. `next q` diz onde termina o trecho que começa em `q`; todo trecho tem de 8 a
+`blockSize` linhas (o último pode ter menos), seja qual for a resposta. -/
+def spans (n : Nat) (next : Nat → Nat) (q : Nat) : List (Span8 n) :=
+  if h : n ≤ 8 * q then []
+  else
+    let q' := max (q + 1) (min (next q) (q + 8192))
+    if h' : n ≤ 8 * q' then [⟨q, n - 8 * q, by omega⟩]
+    else ⟨q, 8 * (q' - q), by omega⟩ :: spans n next q'
+termination_by n - 8 * q
+
+theorem spans_cover {β : Type} {n : Nat} (g : Fin n → β) (next : Nat → Nat) (q : Nat) :
+    (spans n next q).flatMap (fun p => List.ofFn fun i : Fin p.len => g ⟨8 * p.q + i.val, by have := p.h; omega⟩) = (List.ofFn g).drop (8 * q) := by
+  induction q using spans.induct (n := n) (next := next) with
+  | case1 q h => unfold spans; rw [dite_eq_left h]; symm; simpa using h
+  | case2 q h q' h' =>
+    unfold spans; rw [dite_eq_right h]
+    simp only
+    rw [dite_eq_left h']
+    apply List.ext_getElem
+    · simp
+    · intro i h1 h2; simp
+  | case3 q h q' h' ih =>
+    unfold spans; rw [dite_eq_right h]
+    simp only
+    rw [dite_eq_right h', List.flatMap_cons, ih]
+    have hq : q < q' := by simp only [q']; omega
+    have e : (List.ofFn fun i : Fin (8 * (q' - q)) => g ⟨8 * q + i.val, by omega⟩) = ((List.ofFn g).drop (8 * q)).take (8 * (q' - q)) := by
+      apply List.ext_getElem
+      · simp; omega
+      · intro i h1 h2; simp
+    show List.ofFn (fun i : Fin (8 * (q' - q)) => g ⟨8 * q + i.val, _⟩) ++ _ = _
+    rw [e, show 8 * q' = 8 * q + 8 * (q' - q) by omega, ← List.drop_drop, List.take_append_drop]
+
+/-- Um trecho calculado. -/
+@[inline] def spanCol (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (p : Span8 n) : (m : Nat) × Column t m := ⟨p.len, f p.q p.len p.h⟩
+
+/-- A coluna `seq ()` calculada em `T` filas, nos trechos de `spans`. -/
+def blocksAt (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (next : Nat → Nat) (T : Nat) (seq : Unit → Column t n) : Column t n :=
+  if T ≤ 1 then seq ()
+  else
+    let ps := (spans n next 0).toArray
+    (catT? (lanes ps.size T fun b => spanCol f ps[b]) n).getD (seq ())
+
+theorem lanes_spans {β : Type} (ps : Array (Span8 n)) (T : Nat) (r : Span8 n → β) : (lanes ps.size T fun b => r ps[b]).map Task.get = ps.toList.map r := by
+  rw [lanes_get]
+  apply List.ext_getElem
+  · simp
+  · intro i h1 h2; simp
+
+/-- **Especificação de `blocksAt`**: nem os cortes nem o número de tarefas mudam os valores. -/
+theorem get_blocksAt (hn : n * 8 < USize.size) (f : (q len : Nat) → 8 * q + len ≤ n → Column t len) (next : Nat → Nat) (T : Nat)
+    (seq : Unit → Column t n) (hf : ∀ q len h i, (f q len h).get i = (seq ()).get ⟨8 * q + i.val, by omega⟩) (i : Fin n) :
+    (blocksAt f next T seq).get i = (seq ()).get i := by
+  unfold blocksAt
+  split
+  · rfl
+  · simp only
+    rw [catT?_eq, lanes_spans]
+    cases hc : cat? ((spans n next 0).toArray.toList.map (spanCol f)) n with
+    | none => rfl
+    | some c =>
+      have e := toL_cat? hn hc
+      rw [List.flatMap_map] at e
+      have k := spans_cover (seq ()).get next 0
+      rw [Nat.mul_zero, List.drop_zero] at k
+      refine ofFn_fun (e.trans (Eq.trans ?_ k)) i
+      congr 1
+      funext p
+      exact congrArg List.ofFn (funext fun j => hf p.q p.len p.h j)
+
+/-- O menor `q` de `lo` a `hi` com `goal ≤ w (8 * q)`, para `w` crescente; `hi` se nenhum serve. -/
+def seek (w : Nat → Nat) (goal : Nat) : Nat → Nat → Nat → Nat
+  | 0, _, hi => hi
+  | k + 1, lo, hi =>
+    if lo < hi then
+      let m := (lo + hi) / 2
+      if goal ≤ w (8 * m) then seek w goal k lo m else seek w goal k (m + 1) hi
+    else hi
 
 end Column
 end Tabulean

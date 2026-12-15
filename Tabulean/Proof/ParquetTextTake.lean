@@ -156,6 +156,21 @@ theorem colWF_blocks {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len 
       obtain ⟨b, rfl⟩ := List.mem_ofFn.mp hp
       exact hf ..
 
+/-- O mesmo com os trechos de `Column.blocksAt`. -/
+theorem colWF_blocksAt {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len : Nat) → 8 * q + len ≤ n → Column t len} {next : Nat → Nat} {T : Nat}
+    {seq : Unit → Column t n} (hf : ∀ q len hq, ColWF t len (f q len hq)) (hs : ColWF t n (seq ())) : ColWF t n (Column.blocksAt f next T seq) := by
+  unfold Column.blocksAt
+  split
+  · exact hs
+  · simp only
+    rw [Column.catT?_eq, Column.lanes_spans]
+    cases hc : Column.cat? ((Column.spans n next 0).toArray.toList.map (Column.spanCol f)) n with
+    | none => exact hs
+    | some c =>
+      refine colWF_cat? h (fun p hp => ?_) hc
+      obtain ⟨b, _, rfl⟩ := List.mem_map.mp hp
+      exact hf ..
+
 theorem colWF_takeFn {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) :
     ColWF t m (c.takeFn idx h T) := by
   cases t <;> try exact trivial
