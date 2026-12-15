@@ -81,6 +81,7 @@ import Tabulean.Proof.ParquetTextVerbs
 import Tabulean.Proof.ParquetTextWF
 import Tabulean.Proof.ParquetTextConcat
 import Tabulean.IO.ParquetWrite
+import Tabulean.IO.ParquetSchemaOf
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
 import Tabulean.Proof.ParquetSkip
@@ -99,3 +100,7 @@ import Tabulean.Proof.ParquetGroupsRows
 import Tabulean.Proof.ParquetConcat
 import Tabulean.Proof.ConcGraph
 import Tabulean.Proof.ConcShapes
+import Tabulean.Dyn.Json
+import Tabulean.Dyn.Schema
+import Tabulean.Dyn.Expr
+import Tabulean.Dyn.Plan
