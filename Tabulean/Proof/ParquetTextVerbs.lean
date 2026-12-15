@@ -471,10 +471,54 @@ theorem colsWF_pick {m n : Nat} (ix : Fin m → Fin n) (h : m * 8 < USize.size) 
   | [], .nil => trivial
   | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_pick ix h rest⟩
 
+/-- Em `pickB`, o texto só é copiado em bytes depois de conferido, então nada se pede da coluna que entra. -/
+theorem colWF_pickB {t : DType} {m n : Nat} (c : Column t n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat) : ColWF t m (c.pickB b hb h T) := by
+  cases t <;> try exact trivial
+  show TextWF (c.pickText b hb h T)
+  unfold Column.pickText
+  simp only
+  split
+  · rename_i hk
+    simp only [Bool.and_eq_true] at hk
+    have hcl := TextBest.clean_of_cleanT hk.1.2
+    have hv : ∀ j, c.validAt (pickRow b hb j) = true → (c.data.data.extract (c.data.start (pickRow b hb j)) (c.data.stop (pickRow b hb j))).IsValidUTF8 := fun j hj => by
+      have := allRows_spec _ _ hk.2 j
+      rw [hj] at this
+      rw [← StrBuf.toByteArray_load hcl (by simpa using this)]
+      exact String.isValidUTF8 _
+    unfold Column.takeText
+    apply colWF_blocks (t := .utf8) h
+    · intro q len hq; exact lookBase_wf_of _ _ (fun _ j hj => hv _ hj) _ fun _ _ => rfl
+    · exact lookBase_wf_of _ _ (fun _ j hj => hv _ hj) _ fun _ _ => rfl
+  · exact textWF_ofFn _ h
+
+theorem colsWF_pickB {m n : Nat} (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat) : ∀ {κ : Schema} (cs : Cols κ n), EachCol ColWF (cs.pickB b hb h T)
+  | [], .nil => trivial
+  | _ :: _, .cons _ c rest => ⟨colWF_pickB c b hb h T, colsWF_pickB b hb h T rest⟩
+
 theorem colsWF_slowCols (df : DataFrame σ) (gs : Array (Fin df.nrows × List (Fin df.nrows))) (h : gs.size * 8 < USize.size) : ∀ {α : Schema} (as : Aggs σ α),
     EachCol ColWF (as.slowCols df gs h)
   | [], .nil => trivial
   | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_slowCols df gs h rest⟩
+
+theorem colWF_reader {df : DataFrame σ} {t u : DType} {c : Column t df.nrows} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev)
+    (b : Tab df c) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : ColWF u m (r.col df c b m h T) := by
+  have key : ∀ (w : Words u df.nrows) (acc : ByteArray) o len h, ColWF u len (w.piece acc w.full o len h) := by
+    intro w acc o len h; rw [w.piece_eq]; unfold Kern.pieceOf; split <;> exact colWF_ofFn _ h
+  unfold Reader.col
+  split
+  · rename_i w _
+    unfold wordsCol
+    exact colWF_blocks h (fun _ _ _ => key w _ _ _ _) (key w _ _ _ _)
+  split
+  · rename_i x hx
+    obtain ⟨s, _, hx⟩ := Option.bind_eq_some_iff.mp hx
+    unfold FirstPick.col at hx
+    simp only at hx
+    split at hx
+    · cases hx; exact colWF_pickB ..
+    · cases hx
+  · exact colWF_ofFn _ h
 
 theorem colsWF_fast {df : DataFrame σ} {t : DType} {c : Column t df.nrows} (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α)
     (tabs : List (Tab df c)) {r}, as.fast df c hn X T tabs = some r → ∀ b m hm, EachCol ColWF (r.2.1 b m hm)
@@ -487,7 +531,7 @@ theorem colsWF_fast {df : DataFrame σ} {t : DType} {c : Column t df.nrows} (hn 
       · cases h
       · rename_i he
         cases h
-        exact ⟨colWF_ofFn _ hm, colsWF_fast hn X T rest _ he b m hm⟩
+        exact ⟨colWF_reader _ b m hm T, colsWF_fast hn X T rest _ he b m hm⟩
 
 theorem colsWF_whole {df : DataFrame σ} (hn : df.nrows < 2 ^ 31) (T : Nat) : ∀ {α : Schema} (as : Aggs σ α) (ps : List (Pass df)),
     EachCol ColWF (as.whole df hn T ps).1
@@ -517,7 +561,7 @@ theorem aggKernel_wf (g : GroupBy σ κ) {t : DType} (c : Column t g.df.nrows) (
     split at h
     · cases h
     · cases h
-      exact W.wf (colsWF_pick ..) (colsWF_fast _ _ _ as _ hf _ _ _)
+      exact W.wf (colsWF_pickB ..) (colsWF_fast _ _ _ as _ hf _ _ _)
 
 theorem aggCoded_wf (g : GroupBy σ κ) (as : Aggs σ α) (T : Nat) {d} (h : g.aggCoded as T = some d) : DfWF d.1 := by
   unfold GroupBy.aggCoded at h
