@@ -520,9 +520,12 @@ theorem aggKernel_wf (g : GroupBy σ κ) {t : DType} (c : Column t g.df.nrows) (
 theorem aggCoded_wf (g : GroupBy σ κ) (as : Aggs σ α) (T : Nat) {d} (h : g.aggCoded as T = some d) : DfWF d.1 := by
   unfold GroupBy.aggCoded at h
   split at h
-  · split at h
+  · simp only at h
+    split at h
     · exact aggKernel_wf _ _ _ _ _ _ h
-    · cases h
+    · split at h
+      · exact aggKernel_wf _ _ _ _ _ _ h
+      · cases h
   · cases h
 
 /-- **`group_by(…).agg(…)`**: chaves e agregados são colunas novas. -/
