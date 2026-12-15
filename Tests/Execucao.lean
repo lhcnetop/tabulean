@@ -1389,6 +1389,21 @@ def testaEscolha (p : IO.Ref Placar) : IO Unit := do
         let r := x.takeFn ix h T
         confere p s!"escolha texto {nome} T={T}" ((List.finRange n).all fun i => r.get i == x.get (ix i))
 
+/-- `slice`, `head'` e `tail` de frames com texto, inteiros e `float64`, com e sem nulos, contra `drop` e `take` das linhas:
+começos e tamanhos em volta de 8, além do fim e vazios. -/
+def testaFatias (p : IO.Ref Placar) (n : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let df : DataFrame [("s", .utf8), ("i", .int64), ("f", .float64), ("b", .bool)] :=
+      ⟨n, .cons "s" (coluna .utf8 n 30 3 nulos h) (.cons "i" (coluna .int64 n 50 1 nulos h)
+        (.cons "f" (coluna .float64 n 40 5 nulos h) (.cons "b" (coluna .bool n 2 7 nulos h) .nil))), h⟩
+    let ls := df.toRows
+    for o in [0, 1, 7, 8, 9, n / 2, n - 1, n, n + 5] do
+      for len in [0, 1, 8, 9, 63, n / 3, n, n + 1] do
+        confere p s!"slice {o} {len} n={n} nulos={nulos}" (tudoIgual (df.slice o len).toRows ((ls.drop o).take len))
+    for k in [0, 1, 5, n - 1, n, n + 2] do
+      confere p s!"head' {k} n={n} nulos={nulos}" (tudoIgual (df.head' k).toRows (ls.take k))
+      confere p s!"tail {k} n={n} nulos={nulos}" (tudoIgual (df.tail k).toRows (ls.drop (n - k)))
+
 /-- Comparação de textos pelos bytes contra a definição: prefixos comuns de vários tamanhos, textos vazios,
 bytes fora de UTF-8 e linhas que cortam um caractere ao meio (nessas, o valor é o texto decodificado). -/
 def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
@@ -1799,6 +1814,8 @@ def testes : IO UInt32 := do
     for n in [0, 1, 2, 9, 600] do
       for nulos in [true, false] do testaDeslocaOver p t n nulos
   for n in [0, 1, 2, 9, 600] do testaTextoBytes p n
+  for n in [0, 1, 9, 17, 700, 70001] do
+    for nulos in [true, false] do testaFatias p n nulos
   testaTextoLiteral p
   for nulos in [true, false] do
     for n in [0, 1, 2, 9, 64, 301] do testaRola p n nulos [0, 1, 2, 3, 7, 8, 63, 100, n, n + 5]
