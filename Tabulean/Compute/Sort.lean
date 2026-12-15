@@ -50,6 +50,7 @@ def sortKey : (t : DType) → Option ({n : Nat} → t.Store n → Fin n → UInt
   | .float64 => some keyF64
   | .float32 => some keyF32
   | .timestamp => some keyI64
+  | .date => some keyI32
   | .utf8 => none
 
 end DType
@@ -178,7 +179,9 @@ def argsortFast (c : Column t n) (descending : Bool := false) : Option ByteArray
     | .float32, d, some v => some (Radix.argsort (fun i => DType.keyF32 d i) (fun i => v.get i) descending h)
     | .float32, d, none => some (Radix.argsort (fun i => DType.keyF32 d i) (fun _ => true) descending h)
     | .timestamp, d, some v => some (Radix.argsort (fun i => DType.keyI64 d i) (fun i => v.get i) descending h)
+    | .date, d, some v => some (Radix.argsort (fun i => DType.keyI32 d i) (fun i => v.get i) descending h)
     | .timestamp, d, none => some (Radix.argsort (fun i => DType.keyI64 d i) (fun _ => true) descending h)
+    | .date, d, none => some (Radix.argsort (fun i => DType.keyI32 d i) (fun _ => true) descending h)
     | .utf8, _, _ => none
   else none
 

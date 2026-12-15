@@ -43,4 +43,27 @@ def toIso (t : Timestamp) : String :=
 instance : ToString Timestamp := ⟨toIso⟩
 
 end Timestamp
+
+/-- Dia do calendário (`date32` do Arrow; Parquet INT32 DATE). -/
+structure Date where
+  /-- Dias desde 1970-01-01. -/
+  days : Int32
+  deriving BEq, DecidableEq, Inhabited, Repr, Hashable, ReflBEq, LawfulBEq
+
+namespace Date
+
+instance : LE Date := ⟨fun a b => a.days ≤ b.days⟩
+instance : LT Date := ⟨fun a b => a.days < b.days⟩
+instance (a b : Date) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.days ≤ b.days))
+instance (a b : Date) : Decidable (a < b) := inferInstanceAs (Decidable (a.days < b.days))
+
+/-- `AAAA-MM-DD`. -/
+def toIso (t : Date) : String :=
+  let (y, m, d) := Timestamp.civil t.days.toInt
+  let ys := if y ≥ 0 then Timestamp.pad 4 y.toNat else "-" ++ Timestamp.pad 4 (-y).toNat
+  s!"{ys}-{Timestamp.pad 2 m}-{Timestamp.pad 2 d}"
+
+instance : ToString Date := ⟨toIso⟩
+
+end Date
 end Tabulean

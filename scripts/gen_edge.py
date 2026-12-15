@@ -29,6 +29,7 @@ def table(n):
         "s_hicard": pa.array([f"id-{i * 7919 % 1000003:08d}" for i in range(n)]),
         "s_allnull": pa.array([None] * n, type=pa.string()),
         "ts": pa.array(rng.integers(-10**15, 10**15, n), type=pa.timestamp("us"), mask=mask(n, 0.3)),
+        "d": pa.array(rng.integers(-719162, 2932897, n).astype(np.int32), mask=mask(n, 0.3)).cast(pa.date32()),
     })
 
 for n in [0, 1, 7, 8, 9, 1000, 200003]:

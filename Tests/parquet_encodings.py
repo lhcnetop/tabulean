@@ -36,6 +36,7 @@ def case_delta(n, p):
         for k, xs in ints(bits, n).items():
             cols[f"{k}_{bits}"] = pa.array(with_nulls(xs, p), t)
     cols["ts"] = pa.array(with_nulls([1_700_000_000_000_000 + 1_000_003 * i for i in range(n)], p), pa.timestamp("us"))
+    cols["d"] = pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())
     return pa.table(cols), "DELTA_BINARY_PACKED"
 
 
@@ -43,7 +44,8 @@ def case_split(n, p):
     cols = {"f32": pa.array(with_nulls([struct.unpack("f", struct.pack("f", rng.uniform(-1e6, 1e6)))[0] for _ in range(n)], p), pa.float32()),
             "f64": pa.array(with_nulls([rng.choice([rng.uniform(-1, 1), float("inf"), -0.0, 5e-324]) for _ in range(n)], p), pa.float64()),
             "i32": pa.array(with_nulls(ints(32, n)["full"], p), pa.int32()), "i64": pa.array(with_nulls(ints(64, n)["full"], p), pa.int64()),
-            "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us"))}
+            "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us")),
+            "d": pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())}
     return pa.table(cols), "BYTE_STREAM_SPLIT"
 
 
@@ -65,6 +67,11 @@ CASES = {"delta": case_delta, "bytes": case_split, "tamanhos": case_text("DELTA_
 
 def copy(src, out, *opts):
     return subprocess.run([exe, src, out, *opts], capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+
+def values(col):
+    # o `date` do Python só vai do ano 1 ao 9999
+    return (col.cast(pa.int32()) if pa.types.is_date32(col.type) else col).to_pylist()
 
 
 def main():
@@ -95,7 +102,7 @@ def main():
             if table.num_rows and pq.ParquetFile(out).metadata.row_group(0).column(0).compression != codec:
                 return f"{f.name}: não está em {codec}"
             for c in table.column_names:
-                if got[c].to_pylist() != table[c].to_pylist():
+                if got[c].type != table[c].type or values(got[c]) != values(table[c]):
                     return f"{f.name} {codec}: coluna {c} difere"
         return None
 
