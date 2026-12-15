@@ -41,6 +41,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # com -I, a pasta do script fica fora
 sys.dont_write_bytecode = True
 import bench_h2o  # noqa: E402
+import bench_parquet  # noqa: E402
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
 EXE = RAIZ / ".lake/build/bin" / ("api-bench.exe" if os.name == "nt" else "api-bench")
@@ -60,6 +61,7 @@ class Consulta(NamedTuple):
 DADOS = {
     "taxi": ("um mês de viagens de táxi da NYC TLC", ["-"], None),
     "h2o": ("H2O db-benchmark, de `gen_h2o.py`", ["1e7", "1e8"], bench_h2o),
+    "parquet": ("arquivos sintéticos, de `gen_parquet.py`", ["-"], bench_parquet),
 }
 
 ETIQUETAS = {
@@ -392,18 +394,24 @@ def confere(a):
         for nome, f, _ in modulo.polars(a.onde, a.tamanho, so):
             if nome not in so:
                 continue
-            certo, ks = f(), modulo.chaves(nome)
+            certo, ks, bytes_polars = f(), modulo.chaves(nome), None
+            if isinstance(certo, io.BytesIO):   # gravação: vale o que se lê de volta
+                bytes_polars = certo.tell()
+                certo.seek(0)
+                certo = pl.read_parquet(certo)
             for t in a.threads:
                 roda([str(EXE), a.dados, a.onde, a.tamanho], {"LEAN_NUM_THREADS": str(t), "API_BENCH_SO": nome, "API_BENCH_GRAVA": tmp})
                 arq = pathlib.Path(tmp) / f"{nome}.parquet"
                 nosso = pl.read_parquet(arq, memory_map=False)
+                tamanhos = f"; {arq.stat().st_size} bytes, polars {bytes_polars}" if bytes_polars else ""
                 arq.unlink()
                 if nosso.columns != certo.columns:
                     sys.exit(f"DIFERE: {nome}: colunas {nosso.columns} != polars {certo.columns}")
                 # contagens são `int64` aqui e `UInt32` no polars
-                assert_frame_equal(nosso.sort(ks), certo.with_columns(pl.col(pl.UInt32).cast(pl.Int64)).sort(ks),
+                certo = certo.with_columns(pl.col(pl.UInt32).cast(pl.Int64))
+                assert_frame_equal(nosso.sort(ks) if ks else nosso, certo.sort(ks) if ks else certo,
                                    rel_tol=1e-9, abs_tol=1e-9)
-                print(f"{nome}, {t} thread(s): {certo.height} linhas iguais", flush=True)
+                print(f"{nome}, {t} thread(s): {certo.height} linhas iguais{tamanhos}", flush=True)
 
 
 def run(a):
@@ -503,6 +511,7 @@ O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o comple
 - `--conjunto completo`, ou nenhuma dessas opções, mede tudo e, com `--saida`, reescreve esta página inteira, inclusive os textos. É para antes de uma versão.
 - `--rodadas 3` mede três vezes, fica com o melhor tempo e avisa o que variou.
 - `--dados h2o` mede as consultas do H2O db-benchmark: a tabela e os comandos estão em [desempenho-h2o.md](desempenho-h2o.md).
+- `--dados parquet` mede a leitura e a gravação de arquivos sintéticos: veja [desempenho-parquet.md](desempenho-parquet.md).
 """
 
 if __name__ == "__main__":

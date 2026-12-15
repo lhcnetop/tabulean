@@ -1,5 +1,6 @@
 import Tests.ApiBench.Comum
 import Tests.ApiBench.H2O
+import Tests.ApiBench.ParquetSint
 open Tabulean DataFrame
 
 /-! Tempos da API pública, para `scripts/bench.py` comparar com o polars.
@@ -12,7 +13,8 @@ resultado, que o script confere com as do polars. `LEAN_NUM_THREADS` limita as t
 Só entra aqui o que um usuário chamaria; os kernels de `Tabulean/Compute` são medidos em
 `Tests/TaxiBench.lean`.
 
-`api-bench h2o PASTA 1e7 [reps]` mede as consultas de `Tests/ApiBench/H2O.lean`. -/
+`api-bench h2o PASTA 1e7 [reps]` mede as consultas de `Tests/ApiBench/H2O.lean`, e `api-bench parquet
+PASTA - [reps]`, as de `Tests/ApiBench/ParquetSint.lean`. -/
 
 abbrev Trips : Schema :=
   [("VendorID", .int64), ("tpep_pickup_datetime", .timestamp), ("passenger_count", .float64),
@@ -40,6 +42,7 @@ def contaK {σ : Schema} (v : String) [HasIdx σ "k" .utf8] (df : DataFrame σ) 
 
 def main (args : List String) : IO UInt32 := do
   if args.head? == some "h2o" then return ← H2O.main args.tail
+  if args.head? == some "parquet" then return ← ParquetSint.main args.tail
   let trips :: zonesPath :: f32Path :: resto := args
     | IO.eprintln "uso: api-bench trips.parquet zones.parquet f32.parquet [reps]"; return 2
   let reps := (resto.head?.bind String.toNat?).getD 5

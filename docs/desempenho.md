@@ -124,3 +124,4 @@ O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o comple
 - `--conjunto completo`, ou nenhuma dessas opções, mede tudo e, com `--saida`, reescreve esta página inteira, inclusive os textos. É para antes de uma versão.
 - `--rodadas 3` mede três vezes, fica com o melhor tempo e avisa o que variou.
 - `--dados h2o` mede as consultas do H2O db-benchmark: a tabela e os comandos estão em [desempenho-h2o.md](desempenho-h2o.md).
+- `--dados parquet` mede a leitura e a gravação de arquivos sintéticos: veja [desempenho-parquet.md](desempenho-parquet.md).
