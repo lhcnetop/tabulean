@@ -49,12 +49,6 @@ theorem ChainP.chain {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} {bs
   | nil s => exact .nil s
   | cons pre suf hse _ hb hd hp ht _ ih => exact .cons pre suf hse hb hd hp ht ih
 
-theorem Chain.chainP {o : WriteOpts} {c : RawCol} {bs : ByteArray} {s r : Nat} {js : List Job}
-    (h : Chain o c bs s js r) : ChainP (fun _ _ => True) o c bs s js r := by
-  induction h with
-  | nil s => exact .nil s
-  | cons pre suf hse hb hd hp ht _ ih => exact .cons pre suf hse trivial hb hd hp ht ih
-
 theorem ChainP.append {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} {bs : ByteArray} {s m r : Nat} {js ks : List Job}
     (h : ChainP P o c bs s js m) (h' : ChainP P o c bs m ks r) : ChainP P o c bs s (js ++ ks) r := by
   induction h with
@@ -170,18 +164,6 @@ theorem recordAll_chainP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : Writ
       rw [this]
       exact ⟨#[], by simp [recordAll], .nil s⟩
 
-/-- As páginas de um chunk, registradas em sequência, cobrem `[s, b)`. -/
-theorem recordAll_chain {o : WriteOpts} {c : RawCol} {bs : ByteArray} {pr b : Nat} (hpr : 0 < pr) (mk : Page → Job)
-    (hmk : ∀ p, (mk p).1.get = .ok none ∧ (mk p).2.1 = p ∧ (mk p).2.2.get = pageBuf true bs o.codec.id p) :
-    ∀ (f s : Nat) (pre suf : ByteArray) (acc : Array Page), s ≤ b → b - s < f * pr →
-      let ps := (boundsFrom pr b f s).map fun x => plainPage o c x.1 x.2
-      bs = pre ++ pagesBytes ps ++ suf →
-      ∃ recs, recordAll ps pre.size s none acc = (none, acc ++ recs) ∧ Chain o c bs s (recs.toList.map mk) b := by
-  intro f s pre suf acc h1 h2 ps h3
-  obtain ⟨recs, k1, k2⟩ := recordAll_chainP (P := fun _ _ => True) (I := fun _ => True) hpr (fun _ _ => trivial) (fun _ _ _ _ => trivial)
-    mk hmk f s pre suf acc trivial h1 h2 h3
-  exact ⟨recs, k1, k2.chain⟩
-
 /-- Sem compressão, o tamanho declarado é o do corpo. -/
 theorem plainPage_usize {o : WriteOpts} (hc : o.codec = .uncompressed) (c : RawCol) (s e : Nat) :
     (plainPage o c s e).usize = (plainPage o c s e).body.size := by
@@ -201,19 +183,6 @@ theorem size_pagesBytes_mem {ps : List WPage} {p : WPage} (h : p ∈ ps) : p.byt
     rcases h with rfl | h
     · omega
     · have := ih h; omega
-
-/-- Os limites das páginas saem do tamanho do arquivo. -/
-theorem plainPages_fits {o : WriteOpts} (hc : o.codec = .uncompressed) (c : RawCol) {a b : Nat} (hb : b < 2 ^ 64)
-    (hs : (pagesBytes (plainPages o c a b)).size < 2 ^ 64) : ∀ p ∈ plainPages o c a b, p.Fits := by
-  intro p hp
-  have h1 := size_pagesBytes_mem hp
-  obtain ⟨_, h2⟩ := pageBounds_spec (pr := max 8 (o.pageRows / 8 * 8)) (by omega) a b
-  simp only [plainPages, List.mem_map] at hp
-  obtain ⟨x, hx, rfl⟩ := hp
-  have h3 := h2 x hx
-  have h4 : (plainPage o c x.1 x.2).body.size < 2 ^ 64 := by
-    simp only [WPage.bytes, ByteArray.size_append] at h1; omega
-  exact plainPage_fits (by omega) (by rw [plainPage_usize hc]; exact h4) h4
 
 /-- Toda página do intervalo satisfaz `P`, se `I` vale em todo início de página. -/
 theorem boundsFrom_P {P : Nat → Nat → Prop} {I : Nat → Prop} {pr b : Nat} (hpr : 0 < pr) (hI : ∀ s, I s → I (s + pr))
@@ -269,18 +238,6 @@ theorem scanChunk_chainP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : Writ
   dsimp only at h1
   rw [← hbs, k1] at h1
   simpa using h1
-
-/-- O chunk das linhas `[a, b)`, lido pelo `scanChunk`, dá a cadeia `[a, b)`. -/
-theorem scanChunk_chain {o : WriteOpts} {c : RawCol} {bs : ByteArray} (hc : o.codec = .uncompressed) (hd : o.dictionary = false)
-    (mk : Page → Job)
-    (hmk : ∀ p, (mk p).1.get = .ok none ∧ (mk p).2.1 = p ∧ (mk p).2.2.get = pageBuf true bs o.codec.id p) {a b : Nat}
-    (hab : a ≤ b) (hus : bs.size < USize.size) (hb : b < 2 ^ 64) (pre suf : ByteArray)
-    (hbs : bs = pre ++ joined (encodeChunk o c a b).pieces.toList ++ suf) :
-    ∃ recs, scanChunk bs (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) =
-        .ok { codec := o.codec.id, dict := none, pages := recs } ∧ Chain o c bs a (recs.toList.map mk) b := by
-  obtain ⟨recs, k1, k2⟩ := scanChunk_chainP (P := fun _ _ => True) (I := fun _ => True) (fun _ _ => trivial) (fun _ _ _ _ => trivial)
-    hd mk hmk (usizeOK_plain hc) trivial hab hus hb pre suf hbs
-  exact ⟨recs, k1, k2.chain⟩
 
 /-! ## A coluna no row group -/
 
@@ -379,26 +336,6 @@ theorem groups_loopP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : WriteOpt
       have : l = [] := by simp [l, boundsFrom]
       rw [this]
       exact ⟨jobs, rfl, hch⟩
-
-/-- O laço de `columnTask` sobre os row groups: junta os chunks da coluna numa cadeia só. -/
-theorem groups_loop {o : WriteOpts} {cols : Array RawCol} {c : RawCol} {l1 l2 : List RawCol} {bs : ByteArray}
-    (hc : o.codec = .uncompressed) (hd : o.dictionary = false) (hcols : cols.toList = l1 ++ c :: l2)
-    (hne : ∀ x ∈ l1, x.name ≠ c.name) (hus : bs.size < USize.size) (mk : Page → Job)
-    (hmk : ∀ p, (mk p).1.get = .ok none ∧ (mk p).2.1 = p ∧ (mk p).2.2.get = pageBuf true bs o.codec.id p)
-    {F : Nat × Array ColMeta → Array Job × Nat → Except String (ForInStep (Array Job × Nat))}
-    (hF : ∀ rows cms jobs row cm recs, cms.find? (·.name == c.name) = some cm →
-      scanChunk bs cm row rows = .ok { codec := o.codec.id, dict := none, pages := recs } →
-      F (rows, cms) (jobs, row) = .ok (.yield (jobs ++ recs.map mk, row + rows))) {pr n : Nat} (hpr : 0 < pr)
-    (hn : n < 2 ^ 64) :
-    ∀ (f s : Nat) (pre suf : ByteArray) (jobs : Array Job), s ≤ n → n - s < f * pr →
-      let l := (boundsFrom pr n f s).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2)
-      bs = pre ++ joined (l.flatMap fun x => groupPieces o x.1.1 x.1.2 cols.toList) ++ suf →
-      Chain o c bs 0 jobs.toList s →
-      ∃ jobs', forIn (groupSpec cols o.codec l pre.size) (jobs, s) F = .ok (jobs', n) ∧ Chain o c bs 0 jobs'.toList n := by
-  intro f s pre suf jobs h1 h2 l h3 h4
-  obtain ⟨jobs', k1, k2⟩ := groups_loopP (P := fun _ _ => True) (I := fun _ => True) (fun _ _ => trivial) (fun _ _ _ _ => trivial)
-    hd hcols hne hus mk hmk hF hpr (fun _ _ => trivial) hn (usizeOK_plain hc) f s pre suf jobs trivial h1 h2 h3 h4.chainP
-  exact ⟨jobs', k1, k2.chain⟩
 
 /-! ## `columnTask` -/
 
