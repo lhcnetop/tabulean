@@ -11,7 +11,8 @@
 - Também melhoraram, nas contas por grupo e com `over` por zona: `n_unique` de inteiros de faixa pequena (7 a 8 vezes com 1 thread, e 4 a 5 com 16), `quantile` (5 a 6 vezes e 3 vezes), `median` (6 e 3 vezes) e, com `over`, `cum_sum` (um terço menos tempo), `shift` (um quarto e um quinto menos) e `rank` (5% e 13% menos).
 - `unique` de colunas inteiras de faixa pequena ficou 6 vezes mais rápido com 1 thread e 2 vezes com 16, e `std` por grupo, 2,5 vezes com 1 thread e cerca de um quarto menos tempo com 16.
 - `rank` ficou 4 vezes mais rápido com 1 thread e 3,5 vezes com 16, e `rank` com `over`, quase 2 vezes com 1 thread e um terço menos tempo com 16. `group_by` de duas chaves inteiras de faixa pequena leva um terço menos tempo com 1 thread e cerca de 40% menos com 16, e `unique` de colunas assim, 20% menos com 1 thread.
-- Piorou com 1 thread: `sort` por `float64` (7% a 11%) e `filter` com `is_in` (5% a 6%), desde que as linhas de cada coluna são copiadas em blocos paralelos (PR #119). Com 16 threads, os dois ficaram mais rápidos.
+- `sort` passou a conferir a ordem pelos valores lidos uma vez por linha. Por uma coluna `float64` leva 12% menos tempo que na v0.1 com 1 thread (antes levava 7% a 11% mais) e 37% menos com 16; por duas chaves, cerca de 40% menos com 1 e com 16 threads. `shift` com `over` ficou 2 vezes mais rápido com 1 thread e 3 vezes com 16, e `diff` com `over` leva 46% e 62% menos tempo.
+- Piorou com 1 thread: `filter` com `is_in` (5% a 6%), desde que as linhas de cada coluna são copiadas em blocos paralelos (PR #119). Com 16 threads, ficou mais rápido.
 - `value_counts` com 1 thread foi de 4,9 para 5,3 ms, mas isso vem do lugar do código no executável: com os laços alinhados em 64 bytes, as duas versões levam 5,3 ms. O mesmo efeito move outros laços curtos de 6% a 13%.
 
 **Onde ainda estamos longe do polars com 16 threads:** `shift` sem `over` (13 vezes), `abs` e `ceil` (5).
