@@ -11,7 +11,7 @@ atende só o pedido desse arquivo e sai com código 1 se houve erro.
 * `{"command": "schema", "path": p}`: as colunas do arquivo e as que a biblioteca não lê.
 * `{"command": "check", "inputs": [{"schema": s}], "steps": [...]}`: o schema de cada passo, sem ler arquivos.
 * `{"command": "run", "inputs": [{"path": p, "schema": s}], "steps": [...], "outputs": [{"step": i, "path": p}]}`:
-  roda e grava. Sem `schema`, o do arquivo. `"optimize": false` lê todas as colunas.
+  roda e grava. Cada saída aceita `compression`, `row_group_size` e `dictionary`. Sem `schema`, o do arquivo. `"optimize": false` lê todas as colunas.
 
 Resposta: `{"ok": true, ...}` ou `{"ok": false, "error": {"code": c, "message": m}}`. Os passos estão em
 `Tabulean/Dyn/Plan.lean` e as expressões em `Tabulean/Dyn/Expr.lean`. -/
@@ -62,13 +62,14 @@ structure Output where
   opts : Parquet.WriteOpts
 
 def parseOutput (j : Json) : Res Output := do
-  fields "outputs" j ["step", "path", "compression", "row_group_size"]
+  fields "outputs" j ["step", "path", "compression", "row_group_size", "dictionary"]
   let codec ← match ← strArg "outputs" (fieldOr j "compression" (.str "snappy")) with
     | "snappy" => pure .snappy | "zstd" => pure .zstd | "uncompressed" => pure .uncompressed
     | c => fail "unsupported" s!"unsupported compression: {c.quote}; use \"snappy\", \"zstd\" or \"uncompressed\""
   let rows ← optArg (natArg "outputs") (fieldOr j "row_group_size" .null)
   if rows == some 0 then fail "invalid_argument" "row_group_size must be positive"
-  let opts : Parquet.WriteOpts := { codec }
+  let dictionary ← boolArg "outputs" (fieldOr j "dictionary" (.bool true))
+  let opts : Parquet.WriteOpts := { codec, dictionary }
   .ok { step := ← natArg "outputs" (← field "outputs" j "step"), path := ← strArg "outputs" (← field "outputs" j "path"),
         opts := { opts with rowGroupRows := rows.getD opts.rowGroupRows } }
 
