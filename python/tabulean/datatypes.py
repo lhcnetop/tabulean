@@ -1,0 +1,52 @@
+"""Column types."""
+
+import datetime as _dt
+
+from .exceptions import UnsupportedError
+
+
+class DataType:
+    """A column type. The instances below are the only ones."""
+
+    __slots__ = ("name", "engine")
+
+    def __init__(self, name, engine):
+        self.name = name
+        self.engine = engine
+
+    def __repr__(self):
+        return self.name
+
+    def __call__(self, time_unit="us", time_zone=None):
+        # `Datetime("us")`, as in polars
+        if self.engine != "timestamp":
+            raise TypeError(f"{self.name} takes no arguments")
+        if time_unit != "us" or time_zone is not None:
+            raise UnsupportedError("only Datetime in microseconds and without time zone is supported")
+        return self
+
+    def __reduce__(self):
+        return self.name
+
+
+Boolean = DataType("Boolean", "bool")
+Int32 = DataType("Int32", "int32")
+Int64 = DataType("Int64", "int64")
+Float32 = DataType("Float32", "float32")
+Float64 = DataType("Float64", "float64")
+String = DataType("String", "utf8")
+Utf8 = String
+Date = DataType("Date", "date")
+Datetime = DataType("Datetime", "timestamp")
+
+BY_ENGINE = {t.engine: t for t in (Boolean, Int32, Int64, Float32, Float64, String, Date, Datetime)}
+_PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime}
+
+
+def parse(t):
+    """A type given as `tabulean.Int64` or as a Python type."""
+    if isinstance(t, DataType):
+        return t
+    if isinstance(t, type) and t in _PYTHON:
+        return _PYTHON[t]
+    raise TypeError(f"expected a tabulean type, got {t!r}; types: {', '.join(x.name for x in BY_ENGINE.values())}")

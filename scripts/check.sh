@@ -70,6 +70,10 @@ passo "motor contra polars" "$PY" -I Tests/engine_diff.py $B/tabulean-engine
 [ "$(wc -c < "$(ls $B/tabulean-engine $B/tabulean-engine.exe 2>/dev/null | head -1)")" -lt 40000000 ] \
   || { echo "FALHOU: o tabulean-engine passou de 40 MB; algum módulo importa o compilador"; exit 1; }
 
+# o pacote Python: o mesmo código no polars e no tabulean, e os erros, arquivos e conversões
+passo "pacote Python contra polars" "$PY" -I -B python/tests/test_polars.py
+passo "pacote Python" "$PY" -I -B python/tests/test_package.py
+
 # Examples/Taxi.lean: dados sintéticos sempre; os meses reais quando há arquivos de táxi
 exemplo() { # NOME ZONAS MÊS...
   local nome=$1 zonas=$2; shift 2
