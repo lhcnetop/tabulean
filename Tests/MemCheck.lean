@@ -80,7 +80,7 @@ def check (errs : IO.Ref (Array String)) (name : String) (ok : Bool) : IO Unit :
 def floatEq (a b : Float) : Bool := a == b || (a - b).abs ≤ 1e-9 * (max 1.0 (max a.abs b.abs))
 
 /-- Os valores não nulos de `b` nas `k` linhas de `topK`. -/
-def topVals {σ : Schema} [HasIdx σ "b" .float64] (df : DataFrame σ) (k T : Nat) : List Float :=
+def topVals {σ : Schema} [HasIdx σ "b" .float64] [HasCol σ "b" .float64] (df : DataFrame σ) (k T : Nat) : List Float :=
   (List.ofFn ((df.topK k [DataFrame.key (col "b")] T).col "b").get).filterMap id
 
 def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 < USize.size) : IO Unit := do
