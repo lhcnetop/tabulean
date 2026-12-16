@@ -89,8 +89,7 @@ theorem encO_spec (a b : Option t.Val) : (a == b) = (encO a == encO b) := by
   · rfl
   · exact t.enc_spec _ _
 
-local instance : Hashable (UInt64 ⊕ String) where
-  hash | .inl a => mixHash 11 (hash a) | .inr b => mixHash 13 (hash b)
+attribute [local instance] DType.encHash
 
 /-- Os valores não nulos de `nm` não se repetem. As violações são **todas** as linhas com valor
 repetido (como `is_duplicated` do polars), não só da segunda em diante. -/

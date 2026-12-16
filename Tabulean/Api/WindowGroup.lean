@@ -31,8 +31,6 @@ theorem get_spread (p : Parts n) {u : DType} (vs : Column u p.ng) (h : n * 8 < U
   · rw [Column.get_takeIx, Array.getElem_ofFn]
   · rw [Column.get_gatherT]
 
-theorem rowsOf_g (p : Parts n) (i : Fin n) : p.rowsOf (p.g i) = p.rows i := rfl
-
 end Parts
 
 namespace WinKern

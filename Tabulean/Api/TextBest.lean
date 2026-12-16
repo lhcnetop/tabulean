@@ -400,7 +400,7 @@ theorem asciiT_spec {d : ByteArray} {h : d.size < 2 ^ 32} {T : Nat} (ha : asciiT
 
 /-- `StrBuf.clean`, com o teste de ASCII em paralelo. -/
 def cleanT (s : StrBuf n) (T : Nat) : Bool :=
-  s.boxed.isNone && ((if h : s.data.size < 2 ^ 32 then asciiT s.data h T else false) || s.data.validateUTF8)
+  s.boxed.isNone && ((if h : s.data.size < 2 ^ 32 then asciiT s.data h T else false) || Utf8.validate s.data)
 
 theorem clean_of_cleanT {s : StrBuf n} {T : Nat} (h : cleanT s T = true) : s.clean = true := by
   unfold cleanT at h
@@ -415,9 +415,9 @@ theorem clean_of_cleanT {s : StrBuf n} {T : Nat} (h : cleanT s T = true) : s.cle
         rw [e2] at hl
         exact ByteArray.validateUTF8_eq_true_iff.mpr hl
       · cases h
-    · exact h
+    · rwa [Utf8.validate_eq] at h
   unfold StrBuf.clean Utf8.valid
-  rw [h.1, v]
+  rw [h.1, Utf8.validate_eq, v]
   split <;> simp
 
 /-! ## A coluna toda -/

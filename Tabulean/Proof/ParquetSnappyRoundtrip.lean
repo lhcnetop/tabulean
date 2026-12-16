@@ -65,7 +65,7 @@ theorem decompress_mid {t : ByteArray} (A B : ByteArray) (ht : t.size ≤ 2 ^ 31
 theorem decompress_zstd_mid (t A B : ByteArray) :
     decompress 6 (A ++ Zstd.compress t ++ B) A.size (A.size + (Zstd.compress t).size) t.size = .ok (t, 0, t.size) := by
   have e : (A ++ Zstd.compress t ++ B).extract A.size (A.size + (Zstd.compress t).size) = Zstd.compress t := by
-    refine Zstd.ext_gb (by simp only [ByteArray.size_extract, ByteArray.size_append]; omega) fun i => ?_
+    refine Snappy.ext_gb (by simp only [ByteArray.size_extract, ByteArray.size_append]; omega) fun i => ?_
     rw [gb_extract', gb_append, gb_append]; simp only [ByteArray.size_append]
     split
     · rw [ite_eq_right (by omega)]; congr 1; omega
@@ -163,16 +163,6 @@ theorem pageBuf_packed {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} 
         rw [ite_eq_left (by omega), ite_eq_left (by omega), ite_eq_right (by omega)]; congr 1; omega
       · dsimp only; rw [Nat.zero_add]
 
-/-- Uma página gravada com Snappy, V1 ou V2. -/
-theorem pageBuf_snappy {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} (hc : o.codec = .snappy)
-    (hf : c.vals = .fixed w src) (s e : Nat) (pre suf : ByteArray)
-    (hbs : (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size) (row : Nat)
-    (hL : (E.defLevels c.valid s e (E.countValid c.valid s e)).size ≤ 2 ^ 24 + 16)
-    (hV : (E.compactFixed w src c.valid s e (E.countValid c.valid s e)).size ≤ 2 ^ 30) :
-    ∃ pb, pageBuf true (pre ++ (plainPage o c s e).bytes ++ suf) o.codec.id (plainRec o c s e pre.size row) = .ok pb ∧
-      Located pb (E.defLevels c.valid s e (E.countValid c.valid s e)) (E.compactFixed w src c.valid s e (E.countValid c.valid s e)) :=
-  pageBuf_packed (by rw [hc]; decide) hf s e pre suf hbs row hL hV
-
 /-- Gravação com compressão. -/
 theorem codecOK_packed {o : WriteOpts} (n : Nat) (hc : o.codec ≠ .uncompressed) (hpg : o.pageRows ≤ 2 ^ 27) : CodecOK o n PageSmall where
   page s e h1 h2 := ⟨h1, by omega⟩
@@ -187,10 +177,6 @@ theorem codecOK_packed {o : WriteOpts} (n : Nat) (hc : o.codec ≠ .uncompressed
     intro c w src hF s e pre suf row hP hse hen hbu
     obtain ⟨h1, h2⟩ := sizes_small hF hP hse hen
     exact pageBuf_packed hc hF.vals s e pre suf hbu row h1 h2
-
-/-- Gravação com Snappy. -/
-theorem codecOK_snappy {o : WriteOpts} (n : Nat) (hc : o.codec = .snappy) (hpg : o.pageRows ≤ 2 ^ 27) : CodecOK o n PageSmall :=
-  codecOK_packed n (by rw [hc]; decide) hpg
 
 /-! ## O tamanho descomprimido -/
 
@@ -228,11 +214,6 @@ theorem dataPage_usize_packed {o : WriteOpts} (hc : o.codec ≠ .uncompressed) (
     simp only [packed_ne hc, Bool.false_eq_true, ↓reduceIte, pieces_size, joined, ByteArray.append_empty,
       ByteArray.size_append, size_wr32, Buf.size_replicate]; omega
 
-theorem dataPage_usize_snappy {o : WriteOpts} (hc : o.codec = .snappy) (nr nn enc : Nat) {lv vals : ByteArray}
-    (h1 : lv.size ≤ 2 ^ 24 + 16) (h2 : vals.size ≤ 2 ^ 30) :
-    (dataPage o nr nn enc lv vals).2 ≤ 64 * Pieces.size (dataPage o nr nn enc lv vals).1 :=
-  dataPage_usize_packed (by rw [hc]; decide) nr nn enc h1 h2
-
 theorem encodeChunk_usize_packed {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hd : o.dictionary = false)
     (hc : o.codec ≠ .uncompressed) (hpg : o.pageRows ≤ 2 ^ 27) (hF : Fixed c n w src) {a b : Nat} (ha : a % 8 = 0) (hb : b ≤ n) :
     (encodeChunk o c a b).usize ≤ 64 * (encodeChunk o c a b).size := by
@@ -243,11 +224,6 @@ theorem encodeChunk_usize_packed {o : WriteOpts} {c : RawCol} {n w : Nat} {src :
     (fun s e h1 h2 => ⟨h1, by omega⟩) _ a ha x hx
   obtain ⟨h1, h2⟩ := sizes_small hF x1 x2 (by omega)
   exact dataPage_usize_packed hc _ _ _ h1 h2
-
-theorem encodeChunk_usize_snappy {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hd : o.dictionary = false)
-    (hc : o.codec = .snappy) (hpg : o.pageRows ≤ 2 ^ 27) (hF : Fixed c n w src) {a b : Nat} (ha : a % 8 = 0) (hb : b ≤ n) :
-    (encodeChunk o c a b).usize ≤ 64 * (encodeChunk o c a b).size :=
-  encodeChunk_usize_packed hd (by rw [hc]; decide) hpg hF ha hb
 
 theorem sum_le_mul {α : Type} (k : Nat) (f g : α → Nat) : ∀ (l : List α), (∀ x ∈ l, f x ≤ k * g x) → (l.map f).sum ≤ k * (l.map g).sum := by
   intro l
@@ -307,9 +283,6 @@ theorem footerFits_of_packed {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (
     obtain ⟨w, src, hF⟩ := fixed_list _ h.cols df.small c hcm
     exact encodeChunk_usize_packed h.dictionary hc h.pageRows hF y1 y3
   dsimp only at hle ⊢; omega
-
-theorem footerFits_of_codec {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hc : o.codec = .snappy) (h : WritableCodec df o) :
-    FooterFits (rawCols df.cols #[]) df.nrows o := footerFits_of_packed (by rw [hc]; decide) h
 
 /-- **Ida e volta, com ou sem compressão:** gravar um dataframe de colunas de largura fixa, com ou sem nulos, em qualquer codec do
 escritor, e ler o resultado, com ou sem paralelismo, devolve as mesmas linhas, na mesma ordem. -/

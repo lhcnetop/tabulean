@@ -10,16 +10,11 @@ open Tabulean.Parquet Tabulean.IO.K
 
 /-! ## Tamanhos -/
 
-theorem size_wru8' (a : ByteArray) (i : USize) (v : UInt8) : (wru8 a i v).size = a.size := by
-  unfold wru8; split
-  · simp [← ByteArray.size_data, ByteArray.uset]
-  · rfl
-
 theorem size_go1 (o off len : USize) : ∀ (f : Nat) (j : USize) (out : ByteArray), (lzCopyU.go1 out o off j len f).size = out.size
   | 0, _, _ => rfl
   | f + 1, j, out => by
     unfold lzCopyU.go1; split
-    · rw [size_go1 o off len f, size_wru8']
+    · rw [size_go1 o off len f, size_wru8]
     · rfl
 
 theorem size_go8 (o off len : USize) : ∀ (f : Nat) (j : USize) (out : ByteArray), (lzCopyU.go8 out o off j len f).size = out.size
@@ -273,9 +268,6 @@ theorem and_m1 (x : USize) : x &&& (0 - 1) = x := by
     rcases System.Platform.numBits_eq with h | h <;> simp [USize.size, h]
   rw [h, Nat.and_two_pow_sub_one_eq_mod, Nat.mod_eq_of_lt x.toNat_lt_size]
 
-theorem and_0 (x : USize) : x &&& 0 = 0 := by
-  apply USize.toNat_inj.1; simp
-
 theorem low2 (t : UInt8) : t &&& 3 = 0 ∨ t &&& 3 = 1 ∨ t &&& 3 = 2 ∨ t &&& 3 = 3 := by
   have : ∀ k : Fin 256, UInt8.ofFin k &&& 3 = 0 ∨ UInt8.ofFin k &&& 3 = 1 ∨ UInt8.ofFin k &&& 3 = 2 ∨ UInt8.ofFin k &&& 3 = 3 := by
     decide +kernel
@@ -321,11 +313,11 @@ theorem mask_cp {c : UInt8} (b1 b2 : UInt8) (h : c &&& 3 = 1 ∨ c &&& 3 = 2) :
     have c1 : ∀ x : USize, (0 - 1) &&& x = x := fun x => by rw [USize.and_comm]; exact and_m1 x
     have x1 : (63 : USize) ^^^ 56 = 7 := by usz
     have x2 : (255 : USize) ^^^ 255 = 0 := by usz
-    simp only [e, c1, and_m1, x1, x2, and_0, beq_self_eq_true, ↓reduceIte]
+    simp only [e, c1, and_m1, x1, x2, USize.and_zero, beq_self_eq_true, ↓reduceIte]
     refine ⟨?_, by simp⟩
     rw [USize.add_assoc, show (1 : USize) + 3 = 4 by usz]; simp
   · have e : (2 : UInt8).toUSize - 2 = 0 := by usz
-    have c1 : ∀ x : USize, 0 &&& x = 0 := fun x => by rw [USize.and_comm]; exact and_0 x
+    have c1 : ∀ x : USize, 0 &&& x = 0 := fun x => by rw [USize.and_comm]; exact USize.and_zero
     have c2 : ∀ x : UInt8, x.toUSize &&& 255 = x.toUSize := fun x => by
       apply USize.toNat_inj.1
       rw [USize.toNat_and, tn 255 (by decide), UInt8.toNat_toUSize, Nat.and_two_pow_sub_one_eq_mod _ 8]
@@ -335,7 +327,7 @@ theorem mask_cp {c : UInt8} (b1 b2 : UInt8) (h : c &&& 3 = 1 ∨ c &&& 3 = 2) :
       rw [USize.toNat_and, tn 63 (by decide), Nat.and_two_pow_sub_one_eq_mod _ 6]
       exact Nat.mod_eq_of_lt (by have := nb_le c; omega)
     have x0 : ∀ x : USize, x ^^^ 0 = x := fun x => by simp
-    simp only [e, c1, x0, c2, c3, and_0, show ((2 : UInt8) == 1) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    simp only [e, c1, x0, c2, c3, USize.and_zero, show ((2 : UInt8) == 1) = false from rfl, Bool.false_eq_true, ↓reduceIte]
     exact ⟨by rw [USize.add_zero], by rw [USize.or_zero, USize.or_comm]⟩
 
 /-- `kd - 1 < 2` só aceita os tipos 1 e 2. -/
@@ -434,8 +426,8 @@ theorem loopF_eq {src : ByteArray} {stop osz : USize} (hs : stop.toNat + 64 < US
           · exact mask_not (.inr e)
           · show (((t &&& 3) + 3) >>> 2) - 1 = (0 : USize)
             rw [show t &&& 3 = _ from and3 _, e]; usz
-        have ep1 : p1 = p := by show p + (_ &&& m) = p; rw [em, and_0]; simp
-        have eo1 : o1 = o := by show o + (_ &&& m) = o; rw [em, and_0]; simp
+        have ep1 : p1 = p := by show p + (_ &&& m) = p; rw [em, USize.and_zero]; simp
+        have eo1 : o1 = o := by show o + (_ &&& m) = o; rw [em, USize.and_zero]; simp
         have h8' := h8; have h9' := h9
         rw [← e2, GE.ge, USize.le_iff_toNat_le, tn 8 (by omega)] at h8'
         rw [← e2, USize.le_iff_toNat_le, eo1] at h9'
