@@ -26,7 +26,7 @@ e `bit`, de 0 a 7, é onde está a primeira linha no primeiro byte dele. Os `lay
 * `text` e `large_text`: cada parte tem as posições, de 32 ou 64 bits. `values` tem só os bytes que elas usam, de todas as partes;
 * `view`: cada parte tem as vistas de 16 bytes (`string_view`) e os buffers a que elas se referem.
 
-**Para acrescentar um tipo de largura fixa** nada muda aqui: basta ele estar em `typeName` e em `Parquet.mkStore`. -/
+**Para acrescentar um tipo de largura fixa** nada muda aqui: basta ele estar em `typeName` e em `DType.prim`. -/
 
 namespace Tabulean.Dyn.Wire
 
