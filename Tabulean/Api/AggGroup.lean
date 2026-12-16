@@ -319,8 +319,18 @@ def chavesNaAmostra (c : Column k n) (h : n * 8 < USize.size) : Nat :=
 Só escolhe o caminho: o resultado é o mesmo. -/
 def muitasChaves (c : Column k n) (h : n * 8 < USize.size) (nv : Nat) : Bool := decide (8 * n < chavesNaAmostra c h * max nv 16)
 
-/-- Há em média até 16 linhas por grupo? Só escolhe o caminho: o resultado é o mesmo. -/
-def gruposPequenos (c : Column k n) (h : n * 8 < USize.size) : Bool := decide (n ≤ 16 * chavesNaAmostra c h)
+/-- Numa amostra, ao menos um quarto das linhas tem a chave da linha seguinte? -/
+def chavesJuntas (c : Column k n) : Bool :=
+  let m := min (n - 1) 1024
+  let iguais := (List.range m).countP fun j =>
+    let r := j * ((n - 1) / m)
+    if hr : r + 1 < n then c.eqRow ⟨r, by omega⟩ ⟨r + 1, hr⟩ else false
+  decide (m ≤ 4 * iguais)
+
+/-- Vale a pena contar os distintos pela cadeia de cada chave (`uniqCol`)? Com as linhas de cada chave juntas, sim, até uma média de 16 por
+grupo. Espalhadas, cada passo da cadeia espera a memória, e só compensa até 4. Só escolhe o caminho: o resultado é o mesmo. -/
+def gruposPequenos (c : Column k n) (h : n * 8 < USize.size) : Bool :=
+  decide (n ≤ (if chavesJuntas c then 16 else 4) * chavesNaAmostra c h)
 
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
 structure GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) (v : Column t n) where
