@@ -66,6 +66,10 @@ def text (shortPath longPath : String) (reps : Nat) : IO Unit := do
       medir (nm "jaccard_at_least_0.5") reps (fun _ => df.select sel![k := (a.str.jaccardAtLeast b 1 2).cast .int64]) (somaI "k")
       if size == "short" then
         medir (nm "cosine_lit") reps (fun _ => df.select sel![k := a.str.cosine (lit "MARIA APARECIDA DA SILVA")]) (somaF "k")
+      medir (nm "jaro_winkler") reps (fun _ => df.select sel![k := a.str.jaroWinkler b]) (somaF "k")
+      medir (nm "lcs_len") reps (fun _ => df.select sel![k := a.str.lcsLen b]) (somaI "k")
+      medir (nm "common_prefix_len") reps (fun _ => df.select sel![k := a.str.commonPrefixLen b]) (somaI "k")
+      medir (nm "hamming") reps (fun _ => df.select sel![k := (a.str.hamming b).fillNull 0]) (somaI "k")
       medir (nm "normalize") reps (fun _ => df.select sel![mx := a.str.normalize]) (contaMx "maria silva")
       medir (nm "strip_accents") reps (fun _ => df.select sel![mx := a.str.stripAccents]) (contaMx "MARIA SILVA")
       medir (nm "collapse_spaces") reps (fun _ => df.select sel![mx := a.str.collapseSpaces]) (contaMx "MARIA SILVA")
