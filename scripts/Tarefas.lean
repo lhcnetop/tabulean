@@ -1,4 +1,5 @@
 import Tabulean
+import Tabulean.Dyn
 import Lean
 
 /-! # Inventário dos usos de tarefas
