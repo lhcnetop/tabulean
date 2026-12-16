@@ -194,6 +194,100 @@ def trigrams : IO Bool := do
 #print axioms Text.cos_comm
 #print axioms Text.cos_none
 
+/-! ## Jaro-Winkler, Hamming, começo em comum e maior subsequência comum -/
+
+def lcsRef (a b : String) : Nat := Id.run do
+  let x := a.toList.toArray
+  let y := b.toList.toArray
+  let mut p := Array.replicate (y.size + 1) 0
+  for i in [0:x.size] do
+    let mut q := #[0]
+    for j in [0:y.size] do
+      q := q.push (if x[i]! == y[j]! then p[j]! + 1 else max p[j + 1]! q[j]!)
+    p := q
+  return p[y.size]!
+
+def prefixRef (a b : String) : Nat := ((a.toList.zip b.toList).takeWhile fun (x, y) => x == y).length
+
+def hammingRef (a b : String) : Option Nat :=
+  if a.length == b.length then some ((a.toList.zip b.toList).filter fun (x, y) => x != y).length else none
+
+/-- Jaro-Winkler pela receita usual, com dois vetores de marcas. -/
+def jaroRef (a b : String) : Float := Id.run do
+  let x := a.toList.toArray
+  let y := b.toList.toArray
+  if x.isEmpty && y.isEmpty then return 1
+  let w := max x.size y.size / 2 - 1
+  let mut mx := Array.replicate x.size false
+  let mut my := Array.replicate y.size false
+  let mut m := 0
+  for i in [0:x.size] do
+    for j in [i - w:min y.size (i + w + 1)] do
+      if !my[j]! && x[i]! == y[j]! then
+        mx := mx.set! i true
+        my := my.set! j true
+        m := m + 1
+        break
+  if m == 0 then return 0
+  let mut k := 0
+  let mut t := 0
+  for i in [0:x.size] do
+    if mx[i]! then
+      while !my[k]! do k := k + 1
+      if x[i]! != y[k]! then t := t + 1
+      k := k + 1
+  let s := (m.toFloat / x.size.toFloat + m.toFloat / y.size.toFloat + (m - t / 2).toFloat / m.toFloat) / 3
+  return if s > 0.7 then s + (min 4 (prefixRef a b)).toFloat * 0.1 * (1 - s) else s
+
+def more : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in (alphabets ++ ["ab".toList]).zipIdx do
+    let ps := (pairs (UInt64.ofNat (377 + k)) 1000 lens alpha ++ pairs (UInt64.ofNat (477 + k)) 400 [5] alpha).toArray
+    let df := frame ps 11
+    let a : Expr P .utf8 := col "a"
+    let b : Expr P .utf8 := col "b"
+    let run (nome : String) (a b : Expr P .utf8) (g : (String → String → Option Int64) → Option String → Option String → Option Int64)
+        (h : (String → String → Float) → Option String → Option String → Option Float) : IO Bool := do
+      let mut ok ← checkPair (t := .float64) s!"str.jaroWinkler, {nome}, alfabeto {k}" df (a.str.jaroWinkler b) (h jaroRef)
+      ok := (← checkPair (t := .int64) s!"str.lcsLen, {nome}, alfabeto {k}" df (a.str.lcsLen b) (g fun a b => some (Int64.ofNat (lcsRef a b)))) && ok
+      ok := (← checkPair (t := .int64) s!"str.commonPrefixLen, {nome}, alfabeto {k}" df (a.str.commonPrefixLen b) (g fun a b => some (Int64.ofNat (prefixRef a b)))) && ok
+      ok := (← checkPair (t := .int64) s!"str.hamming, {nome}, alfabeto {k}" df (a.str.hamming b) (g fun a b => (hammingRef a b).map Int64.ofNat)) && ok
+      return ok
+    ok := (← run "duas colunas" a b (fun f a b => (both f a b).join) both) && ok
+    for y in ["", "abC", "São 漢😀", ps[7]!.1] do
+      ok := (← run s!"texto fixo de {y.length}" a (lit y) (fun f a _ => a.bind (f · y)) (fun f a _ => a.map (f · y))) && ok
+      ok := (← run s!"texto fixo de {y.length} à esquerda" (lit y) b (fun f _ b => b.bind (f y)) (fun f _ b => b.map (f y))) && ok
+  return ok
+
+#print axioms StrExpr.eval_jaroWinkler
+#print axioms StrExpr.eval_hamming
+#print axioms StrExpr.eval_commonPrefixLen
+#print axioms StrExpr.eval_lcsLen
+#print axioms Text.lcs_sublist
+#print axioms Text.lcs_max
+
+/-- `levenshteinAtMost` em textos longos, com o limite logo abaixo, igual e logo acima da distância: a busca por diagonais e a passagem dela
+para a tabela, que depende de `k` e do comprimento. -/
+def limits : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    let mut r : Rnd := ⟨UInt64.ofNat (977 + k)⟩
+    let mut ps : Array (String × String) := #[]
+    for n in [60, 65, 66, 90, 130, 200, 400, 970] do
+      for edits in [0, 1, 4, 5, 8, 12, 25, 50, 119, 121, 130] do
+        let (a, r1) := randText r alpha n
+        let (b, r2) := edit r1 alpha a edits
+        r := r2
+        ps := ps.push (String.ofList a, String.ofList b)
+    let ds := ps.map fun (a, b) => levRef a b
+    ok := (← check s!"levenshteinAtMost perto do limite, alfabeto {k}" (ps.zip ds |>.all fun ((a, b), d) =>
+      [d - 2, d - 1, d, d + 1, d + 2, 4, 120, 121].all fun k => Text.levenshteinAtMost k a b == decide (d ≤ k) && Text.levenshteinAtMost k b a == decide (d ≤ k))) && ok
+    let df := frame ps 11
+    for q in [4, 7, 8, 9, 20, 49, 50, 51, 120, 121] do
+      ok := (← checkPair (t := .bool) s!"str.levenshteinAtMost {q} em textos longos, alfabeto {k}" df ((col "a").str.levenshteinAtMost (col "b") q)
+        (both fun a b => decide (levRef a b ≤ q))) && ok
+  return ok
+
 /-- Perto do limite do rascunho (4096 bytes), com linhas curtas e letras fora da tabela no meio: os dois caminhos no mesmo bloco. -/
 def edges : IO Bool := do
   let mut ok := true
@@ -209,7 +303,12 @@ def edges : IO Bool := do
     ok := (← checkPair (t := .bool) s!"str.cosineAtLeast perto de 4096 bytes, alfabeto {k}" df (a.str.cosineAtLeast b 8 10) (ifThree (cosGeRef 8 10))) && ok
     ok := (← checkPair (t := .float64) s!"str.jaccard perto de 4096 bytes, alfabeto {k}" df (a.str.jaccard b)
       (ifThree fun a b => let r := jaccRef a b; r.1.toFloat / r.2.toFloat)) && ok
+    ok := (← checkPair (t := .float64) s!"str.jaroWinkler perto de 4096 bytes, alfabeto {k}" df (a.str.jaroWinkler b) both_) && ok
   return ok
+where
+  both_ : Option String → Option String → Option Float
+    | some a, some b => some (jaroRef a b)
+    | _, _ => none
 
 /-! ## Acentos e espaços -/
 
@@ -256,6 +355,8 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← balance) && ok
   ok := (← normalize) && ok
   ok := (← trigrams) && ok
+  ok := (← more) && ok
   ok := (← edges) && ok
+  ok := (← limits) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

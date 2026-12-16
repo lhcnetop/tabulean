@@ -223,11 +223,28 @@ theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true :
   | extB mx | ext32 mx | ext64 mx | extT mx | extD mx | extF mx => cases mx <;> rfl
   | _ => rfl
 
+/-- `Column.ofFn` com o corpo embutido em quem chama. Com tarefas, é preciso: uma função guardada que lê um objeto compartilhado mexe no
+contador de referências dele a cada linha. -/
+@[inline] def Column.ofFnI {t : DType} (n : Nat) (f : Fin n → Option t.Val) (h : n * 8 < USize.size) : Column t n :=
+  { data := t.build n (fun i => (f i).getD default) h, valid := some (Bitmap.ofFn n (fun i => (f i).isSome) h) }
+
+/-- Os resultados dos grupos `o`, `o + 1`, …, pelas palavras deles em `acc`: número de linhas e, se `full`, as duas do acumulador (senão,
+zeros). -/
+@[inline] def Kern.pieceOf {u : DType} (out : UInt64 → UInt64 → UInt64 → Option u.Val) (acc : ByteArray) (full : Bool) (o len : Nat)
+    (h : len * 8 < USize.size) : Column u len :=
+  if full then Column.ofFnI len (fun j => out (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 2))) (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 3)))
+    (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 4)))) h
+  else Column.ofFnI len (fun j => out (Raw.rd64 acc (USize.ofNat ((o + j.val) * 5 + 2))) 0 0) h
+
 structure Kern {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) where
   kind : KernIn t
   /-- Linhas e par acumulado ↦ resultado. -/
   out : UInt64 → UInt64 → UInt64 → Option u.Val
   ok : ∀ vs, vs.length < 2 ^ 31 → ∀ s c, kind.Sees vs s c → f vs = out (UInt64.ofNat vs.length) s c
+  /-- Os resultados de um bloco de grupos. É um campo para o compilador embutir `out` no laço: chamar a função guardada em `out` a cada
+  grupo faria as tarefas disputarem o contador de referências dela. -/
+  piece : ByteArray → Bool → (o len : Nat) → len * 8 < USize.size → Column u len := fun acc full o len h => Kern.pieceOf out acc full o len h
+  piece_eq : piece = Kern.pieceOf out := by rfl
 
 theorem length_nonNull {t : DType} (vs : List (Option t.Val × Nat)) :
     (nonNull (vs.map (·.1))).length = (vs.filter fun r => r.1.isSome).length := by
@@ -614,10 +631,16 @@ def distinct {α : Type} [BEq α] (xs : List α) : List α :=
 Não são do kernel, mas também não precisam da lista de valores de cada grupo. `PerGroup f` diz qual é o
 cálculo; ele está em `Api/AggGroup.lean`. -/
 
+/-- `tf` é a conversão de um tipo inteiro: a soma pode ser feita em `Int64` (`Parts.meanInt`). -/
+inductive IntKind : (t : DType) → (t.Val → Float) → Type where
+  | i32 : IntKind .int32 (NumT.toFloat (t := .int32))
+  | i64 : IntKind .int64 (NumT.toFloat (t := .int64))
+
 /-- A conversão `tf` para `float64`, coluna a coluna. -/
 structure ToF (t : DType) (tf : t.Val → Float) where
   run : {n : Nat} → n * 8 < USize.size → Column t n → Column .float64 n
   ok : ∀ {n : Nat} (h : n * 8 < USize.size) (c : Column t n) (i : Fin n), (run h c).get i = (c.get i).map tf
+  int : Option (IntKind t tf) := none
 
 /-- Média em sequência. -/
 def meanL (ys : List Float) : Option Float :=
@@ -652,13 +675,13 @@ inductive PerGroup {t : DType} : {u : DType} → (List (Option t.Val × Nat) →
   | best (mx : Bool) {f : List (Option t.Val × Nat) → Option t.Val}
       (h : ∀ vs, f vs = GAgg.best (betterOf t mx) none (vs.filterMap (·.1))) : PerGroup (u := t) f
 
-def ToF.f64 : ToF .float64 (NumT.toFloat (t := .float64)) := ⟨fun _ c => c, fun _ c i => (Option.map_id' (x := c.get i)).symm⟩
+def ToF.f64 : ToF .float64 (NumT.toFloat (t := .float64)) := ⟨fun _ c => c, fun _ c i => (Option.map_id' (x := c.get i)).symm, none⟩
 def ToF.ofKern {t : DType} {tf : t.Val → Float} (k : Kern1 (t := t) (u := .float64) (fun x => some (tf x))) : ToF t tf :=
-  ⟨k.run, fun h c i => by rw [k.ok]; cases c.get i <;> rfl⟩
+  ⟨k.run, fun h c i => by rw [k.ok]; cases c.get i <;> rfl, none⟩
 def ToF.i64 : ToF .int64 (NumT.toFloat (t := .int64)) :=
-  .ofKern ((Kern1.total (t := .int64) (u := .float64) (fun x => f64OfI64 x)).congr (fun x => by rw [f64OfI64_eq]; rfl))
+  { ToF.ofKern ((Kern1.total (t := .int64) (u := .float64) (fun x => f64OfI64 x)).congr (fun x => by rw [f64OfI64_eq]; rfl)) with int := some .i64 }
 def ToF.i32 : ToF .int32 (NumT.toFloat (t := .int32)) :=
-  .ofKern ((Kern1.total (t := .int32) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI32_eq]; rfl))
+  { ToF.ofKern ((Kern1.total (t := .int32) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI32_eq]; rfl)) with int := some .i32 }
 
 def PerGroup.meanI64 : PerGroup (t := .int64) (u := .float64) (fun vs => Tabulean.meanI64 (vs.map (·.1))) :=
   .moments false .i64 (by intro vs; exact meanVals_eq (t := .int64) (vs.map Prod.fst))

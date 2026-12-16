@@ -143,36 +143,36 @@ theorem joinPairsOf_spec {E : Type} {t : DType} {nl nr : Nat} (cl : Column t nl)
     exact this
 
 @[inline] def lookU64 {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
-    (hl : nl * 8 < USize.size) (hr : nr < USize.size) (all : Bool) (T : Nat) : Option (Buf UInt32 nl) :=
+    (hl : nl * 8 < USize.size) (hr : nr < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
   let R := Chain.build (validOf vr) (fun r => cr.get r) (Chain.buckets nr) hr
-  Chain.look? R (validOf vl) (fun i => cl.get i) (fun k => k) (fun k r => cr.get r == k) hr hl all T
+  Chain.look? R (validOf vl) (fun i => cl.get i) (fun k => k) (fun k r => cr.get r == k) hr hl T
 
 @[inline] def lookStr {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : StrBuf nl) (vr : Option (Bitmap nr)) (cr : StrBuf nr)
-    (hl : nl * 8 < USize.size) (hr : nr < USize.size) (all : Bool) (T : Nat) : Option (Buf UInt32 nl) :=
+    (hl : nl * 8 < USize.size) (hr : nr < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
   let R := Chain.build (validOf vr) (fun r => (cr.load r).hash) (Chain.buckets nr) hr
-  Chain.look? R (validOf vl) (fun i => cl.load i) (fun k => k.hash) (fun k r => cr.load r == k) hr hl all T
+  Chain.look? R (validOf vl) (fun i => cl.load i) (fun k => k.hash) (fun k r => cr.load r == k) hr hl T
 
 /-- O par de cada linha esquerda, se nenhuma tiver mais de um (`Compute/ChainOne.lean`). -/
 def lookOf? {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size)
-    (all : Bool) (T : Nat) : Option (Buf UInt32 nl) :=
+    (T : Nat) : Option (Buf UInt32 nl) :=
   if ht : t = .utf8 then
-    lookStr cl.valid (ht ▸ cl.data : DType.Store .utf8 nl) cr.valid (ht ▸ cr.data : DType.Store .utf8 nr) hl (by omega) all T
-  else lookU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) hl (by omega) all T
+    lookStr cl.valid (ht ▸ cl.data : DType.Store .utf8 nl) cr.valid (ht ▸ cr.data : DType.Store .utf8 nr) hl (by omega) T
+  else lookU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) hl (by omega) T
 
 theorem lookOf?_spec {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size)
-    (hr32 : nr < 2 ^ 32 - 1) (all : Bool) (T : Nat) {b : Buf UInt32 nl} (h : lookOf? cl cr hl hr all T = some b) (i : Fin nl) :
+    (hr32 : nr < 2 ^ 32 - 1) (T : Nat) {b : Buf UInt32 nl} (h : lookOf? cl cr hl hr T = some b) (i : Fin nl) :
     matchRows cl cr i = Chain.rowsOf nr (b.get i) := by
   unfold lookOf? at h
   split at h
   · rename_i ht
     subst ht
     have := Chain.look?_spec (sidesStr cr.valid cr.data hr (by omega)) hr32 (validOf cl.valid) (fun i => StrBuf.load cl.data i)
-      (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) hl all T h i
+      (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) hl T h i
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k)
       (fun _ _ => rfl)] at this
   · rename_i ht
     have := Chain.look?_spec (sidesU64 cr hr (by omega)) hr32 (validOf cl.valid) (fun i => (cl.codes hl).get i)
-      (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) hl all T h i
+      (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) hl T h i
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
       (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
 
