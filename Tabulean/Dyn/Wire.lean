@@ -218,7 +218,9 @@ def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
   match c.layout with
   | "fixed" =>
     if isText || c.type == .bool then bad s!"layout fixed does not hold {typeName c.type}"
-    Parquet.mkColumn c.type n ⟨c.values, empty, valid⟩
+    match Parquet.mkColumn c.type n ⟨c.values, empty, valid⟩ with
+    | .ok col => return col
+    | .error _ => bad s!"the values have the wrong size for {n} rows of {typeName c.type}"
   | "bits" =>
     if c.type ≠ .bool then bad s!"layout bits does not hold {typeName c.type}"
     Parquet.mkColumn c.type n ⟨← joinBits n (parts.map fun p => (p.rows, p.bit, some (p.bufs.getD 0 empty))), empty, valid⟩

@@ -74,9 +74,9 @@ class Buffers(unittest.TestCase):
         self.assertEqual((values(df), df.select(tb.col("a").null_count()).item(), len(df.drop_nulls())), ([7, None], 1, 1))
 
     def test_fixed(self):
-        self.bad("", 3, "int32", "fixed", [(3, 0, None, [])], 0, [i32(1, 2)])
-        self.bad("", 2, "int32", "fixed", [(2, 0, None, [])], 0, [i32(1, 2, 3)])
-        self.bad("", 2, "int64", "fixed", [(2, 0, None, [])], 0, [i32(1, 2)])
+        self.bad("values have the wrong size", 3, "int32", "fixed", [(3, 0, None, [])], 0, [i32(1, 2)])
+        self.bad("values have the wrong size", 2, "int32", "fixed", [(2, 0, None, [])], 0, [i32(1, 2, 3)])
+        self.bad("values have the wrong size", 2, "int64", "fixed", [(2, 0, None, [])], 0, [i32(1, 2)])
         self.bad("too few", 9, "date", "fixed", [(9, 0, 0, [])], 1, [b"\xff", i32(*range(9))])
         self.bad("too few", 2, "int32", "fixed", [(2, 7, 0, [])], 1, [b"\xff", i32(1, 2)])
         self.bad("first bit", 1, "int32", "fixed", [(1, 8, 0, [])], 1, [b"\xff\xff", i32(1)])
