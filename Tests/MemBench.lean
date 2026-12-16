@@ -238,9 +238,6 @@ def main (args : List String) : IO UInt32 := do
       if want "count_y" then
         let (ns, r) ← timeBest reps fun _ => pure ((df.col "y").count T)
         report "count_y" T ns 1 { ci := r.toUInt64 }
-      if want "gidx_g" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.groupIdx "g" T)
-        report "gidx_g" T ns (r.map (·.ng)).get! {}
       if want "groupby_g" then
         let (ns, r) ← timeBest reps fun _ => pure (groupG df T)
         report "groupby_g" T ns r.nrows (dfCS (r.sort [DataFrame.asc (col "g") true]))

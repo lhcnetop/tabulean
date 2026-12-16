@@ -9,11 +9,11 @@ contagem de não nulos de uma coluna). O endereçamento é direto se a faixa de 
 do bloco for pequena (< 65536); senão é feito por hash. As tabelas locais são fundidas em
 ordem de bloco (`fuse`): em série ou, com muitos grupos, em partes por chave. Consequências:
 
-* grupos em ordem de primeira aparição, como em `groupIdx`;
+* grupos em ordem de primeira aparição;
 * resultado independente do número de tarefas `T` (`parCombine_eq`): as somas de `Float`
   seguem a semântica em blocos de `sumF64Spec`;
 * nenhum passe serial sobre as `n` linhas: a faixa de chaves é calculada por bloco, e não há
-  vetor de ids de grupo para concatenar. Era isso que impedia `groupIdx` de escalar.
+  vetor de ids de grupo para concatenar.
 
 Layout de um grupo: 5 palavras de 64 bits `[chave, 1ª linha, linhas, s, c]`, com `(s, c)`
 o par de `Op` (`GroupOp.lean`): nas somas, a soma e os não nulos.
