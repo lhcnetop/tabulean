@@ -1,0 +1,299 @@
+import Tabulean
+
+/-! # Tests of the missing cases
+
+The theorems say that the answers are right; here the **compiled code** is compared with trying every combination of a
+small domain. The domain has a value in each interval the conditions can tell apart, so it has a gap exactly when the
+engine must find one.
+
+`missing-cases` runs the tests; `missing-cases --bench` measures. -/
+
+open Tabulean Guarantees
+
+/-! ## Random conditions -/
+
+abbrev Gen := StateM StdGen
+
+def below (n : Nat) : Gen Nat := modifyGet fun g => let (k, g) := randNat g 0 (n - 1); (k, g)
+def choose {α : Type} [Inhabited α] (l : List α) : Gen α := return l[← below l.length]!
+
+/-- The columns of a schema, the constants to compare them with, and the values to try. -/
+structure Field (σ : Schema) where
+  t : DType
+  e : Expr σ t
+  consts : List t.Val
+
+instance : Inhabited CmpOp := ⟨.eq⟩
+
+instance : (t : DType) → Inhabited t.Val
+  | .bool => ⟨false⟩ | .int32 => ⟨(0 : Int32)⟩ | .int64 => ⟨(0 : Int64)⟩ | .float64 => ⟨(0.0 : Float)⟩
+  | .float32 => ⟨(0.0 : Float32)⟩ | .utf8 => ⟨""⟩ | .timestamp => ⟨(⟨0⟩ : Timestamp)⟩
+  | .date => ⟨(⟨0⟩ : Date)⟩
+
+def ops : List CmpOp := [.eq, .ne, .lt, .le, .gt, .ge]
+
+def operand {σ : Schema} (f : Field σ) : Gen (Expr σ f.t) := do
+  let c ← choose f.consts
+  match ← below 12 with
+  | 0 => return f.e.fillNull (.lit (some c))
+  | 1 => return .cond (.isNull f.e) (.lit (some c)) f.e
+  | 2 => return .cond (mkCmp .gt f.e (.lit (some c))) (.lit (some c)) f.e
+  | _ => return f.e
+
+def atom {σ : Schema} (fs : List (Field σ)) : Gen (Pred σ) := do
+  let some f := fs[← below fs.length]? | return .lit (some true)
+  let a ← operand f
+  match ← below 12 with
+  | 0 | 1 => return .isNull a
+  | 2 => return .not (.isNull a)
+  | 3 | 4 => return a.isIn [← choose f.consts, ← choose f.consts]
+  | 5 => return .and (mkCmp .ge a (.lit (some (← choose f.consts)))) (mkCmp .le a (.lit (some (← choose f.consts))))
+  | 6 => match f with
+    | ⟨.float64, e, _⟩ => if (← below 2) == 0 then return e.isNan else return e.isNotNan
+    | ⟨.bool, e, _⟩ => return e
+    | _ => return .isNull a
+  | 7 | 8 =>
+    -- two columns of the same type, or a column and itself
+    let some g := fs[← below fs.length]? | return .isNull a
+    if h : g.t = f.t then return mkCmp (← choose ops) a (h ▸ (← operand g)) else return mkCmp (← choose ops) a (.lit (some (← choose f.consts)))
+  | _ => return mkCmp (← choose ops) a (.lit (some (← choose f.consts)))
+
+def condition {σ : Schema} (fs : List (Field σ)) : Nat → Gen (Pred σ)
+  | 0 => atom fs
+  | n + 1 => do match ← below 7 with
+    | 0 | 1 => return .and (← condition fs n) (← condition fs n)
+    | 2 | 3 => return .or (← condition fs n) (← condition fs n)
+    | 4 => return .not (← condition fs n)
+    | 5 => return .cond (← condition fs n) (← condition fs n) (← condition fs n)
+    | _ => atom fs
+
+/-! ## Comparison with every combination -/
+
+def rowsOf : (σ : Schema) → ((t : DType) → List (Option t.Val)) → List (Row σ)
+  | [], _ => [()]
+  | (_, t) :: σ, d => (d t).flatMap fun v => (rowsOf σ d).map fun r => (v, r)
+
+def domain : (t : DType) → List (Option t.Val)
+  | .bool => [none, some false, some true]
+  | .int64 => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map some
+  | .int32 => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int32).map some
+  | .utf8 => none :: ["", "A", "a", "aa", "b", "c"].map some
+  | .float64 => none :: ([-1.0, 0.0, 0.5, 1.0, 2.0, 0.0 / 0.0] : List Float).map some
+  | .float32 => none :: ([-1.0, 0.0, 0.5, 1.0, 2.0, 0.0 / 0.0] : List Float32).map some
+  | .timestamp => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
+  | .date => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int32).map (some ⟨·⟩)
+
+def constants : (t : DType) → List t.Val
+  | .bool => [false, true]
+  | .int64 => ([0, 1, 2] : List Int64)
+  | .int32 => ([0, 1, 2] : List Int32)
+  | .utf8 => ["", "a", "b"]
+  | .float64 => ([0.0, -0.0, 1.0, 0.0 / 0.0] : List Float)
+  | .float32 => ([0.0, 1.0] : List Float32)
+  | .timestamp => ([0, 1, 2] : List Int64).map (⟨·⟩)
+  | .date => ([0, 1, 2] : List Int32).map (⟨·⟩)
+
+def columnsOf : (σ : Schema) → List ((t : DType) × Idx σ t)
+  | [] => []
+  | (_, t) :: σ => ⟨t, .here⟩ :: (columnsOf σ).map fun c => ⟨c.1, .there c.2⟩
+
+def fieldsOf (σ : Schema) : List (Field σ) := (columnsOf σ).map fun c => ⟨c.1, .col c.2, constants c.1⟩
+
+/-- The answer is the one found by trying every row. `exact`: a doubt is an error too. -/
+def verdict {σ : Schema} (rows : List (Row σ)) (as cs : List (Pred σ)) (exact : Bool) : Option String := Id.run do
+  let gap (r : Row σ) := isGap as cs r
+  let some_ := rows.any gap
+  match caseEngine.check as cs with
+  | .complete => if some_ then return some "complete, but there is a gap"
+  | .missing r =>
+    if !gap r then return some "the example is not a gap"
+    if exact && !some_ then return some "the domain of the test is too small"
+  | .possiblyMissing _ => if exact then return some "no answer"
+  let R := report as cs 200
+  for r in rows do
+    let n := R.gaps.countP fun g => g.region.all (·.holds r)
+    if as.all (·.holds r) then
+      if R.all && gap r && n == 0 then return some "a gap out of the regions"
+      if exact && n > 1 then return some "two regions with the same row"
+      if !gap r && R.gaps.any fun g => g.whole && g.region.all (·.holds r) then return some "a region with a row that is in a case"
+  if exact && !(R.all && R.gaps.all fun g => g.whole && g.example_.isSome) then return some "a region without proof"
+  for k in List.range cs.length do
+    if let some c := cs[k]? then
+      let reached := rows.any fun r => c.holds r && isGap as (cs.take k) r
+      let u := caseEngine.unreachable as (cs.take k) c
+      if u && reached then return some s!"case {k} is reachable"
+      if exact && !u && !reached then return some s!"case {k} is unreachable"
+  let none_ := !rows.any fun r => as.all (·.holds r)
+  let c := caseEngine.contradictory as
+  if c && !none_ then return some "the assumptions are not contradictory"
+  if exact && none_ && !c then return some "the assumptions are contradictory"
+  return none
+
+def showAll {σ : Schema} (as cs : List (Pred σ)) : String :=
+  s!"assumptions: {as.map (pretty · 0)}\ncases: {cs.map (pretty · 0)}"
+
+def randomTests (σ : Schema) (n seed : Nat) (extra : List (Pred σ)) : IO Bool := do
+  let rows := rowsOf σ domain
+  let fs := fieldsOf σ
+  let mut g := mkStdGen seed
+  let mut full := 0
+  for i in List.range n do
+    let gen : Gen (List (Pred σ) × List (Pred σ)) := do
+      let as ← (List.range (← below 3)).mapM fun _ => do condition fs (← below 2)
+      let cs ← (List.range (1 + (← below 4))).mapM fun _ => do condition fs (← below 3)
+      -- a condition the engine does not look into
+      let cs ← if extra.isEmpty then pure cs else return (as, (.or (← pick' extra) (.and (← pick' extra) (← atom fs))) :: cs)
+      return (as, cs)
+    let ((as, cs), g') := gen.run g
+    g := g'
+    if let some e := verdict rows as cs extra.isEmpty then
+      IO.eprintln s!"{σ.map (·.1)}, test {i}: {e}\n{showAll as cs}\n{explainCases as ((List.range cs.length).zip cs |>.map fun (k, c) => (s!"case {k}", c))}"
+      return false
+    unless rows.any (isGap as cs) do full := full + 1
+  IO.println s!"ok  {n} random sets over {σ.map (·.1)}, {full} of them complete"
+  return true
+where
+  pick' (l : List (Pred σ)) : Gen (Pred σ) := do return (l[← below l.length]?).getD (.lit none)
+
+/-! ## The examples of the documentation, and the limits of the types -/
+
+def same (name got want : String) : IO Bool := do
+  if got == want then IO.println s!"ok  {name}"; return true
+  IO.eprintln s!"{name}:\n{got}\nexpected:\n{want}"; return false
+
+def day (n : Int) : Timestamp := ⟨Int64.ofInt ((20454 + n) * 86400000000)⟩
+
+abbrev Entries : Schema := [("amount", .int64), ("description", .utf8), ("date", .timestamp)]
+abbrev Counts : Schema := [("exact", .int64), ("near", .int64)]
+abbrev Dates : Schema := [("date", .timestamp)]
+abbrev Days : Schema := [("due", .date)]
+abbrev Num : Schema := [("n", .int64)]
+abbrev Txt : Schema := [("s", .utf8)]
+abbrev Flt : Schema := [("x", .float64)]
+
+def notNull {σ : Schema} {t : DType} (e : Expr σ t) : Pred σ := .not (.isNull e)
+
+def examples : IO Bool := do
+  let amount : Expr Entries .int64 := col "amount"
+  let description : Expr Entries .utf8 := col "description"
+  let date : Expr Entries .timestamp := col "date"
+  let year := (date >=. lit (day 0)) &&& (date <=. lit (day 364))
+  let text := (amount >. 0) &&& (description ==. lit "")
+  let cases (nd : Pred Entries) := [("charge", (amount >. 0) &&& (description !=. lit "")), ("no_description", nd), ("refund", amount <. 0)]
+  let old := [("old_rule", date <. lit (day 0))]
+  let mut ok := true
+  ok := (← same "example 1" (explainCases [notNull amount, year] (cases text ++ old))
+    "✘ 2 missing cases
+  1. amount = 0    e.g. amount=0, description=\"\", date=2026-01-01
+  2. amount > 0 and description is null    e.g. amount=1, description=null, date=2026-01-01
+⚠ old_rule is unreachable: the assumptions require date >= 2026-01-01") && ok
+  ok := (← same "example 1, closed" (explainCases [notNull amount, year, amount !=. 0] (cases ((amount >. 0) &&& (.isNull description ||| (description ==. lit "")))))
+    "✔ complete: every row that meets the assumptions falls in a case") && ok
+  let d : Expr Dates .timestamp := col "date"
+  ok := (← same "example 3" (explainCases [] [("old", d <. lit (day 151)), ("new", d >. lit (day 151))])
+    "✘ 2 missing cases
+  1. date = 2026-06-01    e.g. date=2026-06-01
+  2. date is null    e.g. date=null") && ok
+  let due : Expr Days .date := col "due"
+  let june (n : Int32) : Expr Days .date := lit (⟨20605 + n⟩ : Date)
+  ok := (← same "example 3 with days" (explainCases [] [("old", due <. june 0), ("new", due >. june 0)])
+    "✘ 2 missing cases
+  1. due = 2026-06-01    e.g. due=2026-06-01
+  2. due is null    e.g. due=null") && ok
+  ok := (← same "days are whole" (explainCases [notNull due] [("until", due <=. june 0), ("after", due >=. june 1)])
+    "✔ complete: every row that meets the assumptions falls in a case") && ok
+  let exact : Expr Counts .int64 := col "exact"
+  let near : Expr Counts .int64 := col "near"
+  ok := (← same "example 6" (explainCases [notNull exact, notNull near, exact >=. 0, exact <=. near]
+      [("matched", exact ==. 1), ("similar", (exact ==. 0) &&& (near ==. 1)), ("unmatched", near ==. 0)])
+    "✘ 2 missing cases
+  1. exact >= 2    e.g. exact=2, near=2
+  2. exact = 0 and near >= 2    e.g. exact=0, near=2") && ok
+  return ok
+
+def limits : IO Bool := do
+  let n : Expr Num .int64 := col "n"
+  let top := lit (σ := Num) Int64.maxValue
+  let low := lit (σ := Num) Int64.minValue
+  let mut ok := true
+  ok := (← same "highest int64" (explainCases [notNull n] [("a", n <. top)]) "✘ 1 missing case\n  1. n = 9223372036854775807    e.g. n=9223372036854775807") && ok
+  ok := (← same "lowest int64" (explainCases [notNull n] [("a", n >. low)]) "✘ 1 missing case\n  1. n = -9223372036854775808    e.g. n=-9223372036854775808") && ok
+  ok := (← same "above the highest" (explainCases [notNull n] [("a", n <=. top), ("b", n >. top)])
+    "✔ complete: every row that meets the assumptions falls in a case\n⚠ b is unreachable: it is never true") && ok
+  let s : Expr Txt .utf8 := col "s"
+  ok := (← same "between two texts" (explainCases [notNull s] [("a", s <=. lit "a"), ("b", s >=. lit "a\x00")])
+    "✔ complete: every row that meets the assumptions falls in a case") && ok
+  ok := (← same "from a to b" (explainCases [notNull s] [("a", s <=. lit "a"), ("b", s >=. lit "b")])
+    "✘ 1 missing case\n  1. s > \"a\" and s < \"b\"    e.g. s=\"a\\x00\"") && ok
+  ok := (← same "any other text" (explainCases [] [("a", s ==. lit "a")])
+    "✘ 2 missing cases\n  1. s != \"a\"    e.g. s=\"\"\n  2. s is null    e.g. s=null") && ok
+  let x : Expr Flt .float64 := col "x"
+  ok := (← same "NaN" (explainCases [notNull x] [("small", x <. lit 1.0), ("large", (x >=. lit 1.0) &&& ~~~x.isNan)])
+    "✘ 1 missing case\n  1. x is NaN    e.g. x=NaN") && ok
+  ok := (← same "contradiction" (explainCases [notNull n, (n >. 3) &&& (n <. 10), n <. 2] [("a", n ==. 1)])
+    "✘ contradictory assumptions: no row can meet n > 3 and n < 2") && ok
+  return ok
+
+/-! ## Times -/
+
+def wide : Schema := (List.range 12).map fun i => (s!"c{i}", if i % 4 == 3 then .utf8 else .int64)
+
+/-- `n` cases that leave nothing out: the branches of a tree of random yes-or-no questions. -/
+def tree {σ : Schema} (fs : List (Field σ)) : (fuel n : Nat) → List (Pred σ) → Gen (List (Pred σ))
+  | 0, _, path => return [allOf path]
+  | fuel + 1, n, path => do
+    if n ≤ 1 then return [allOf path]
+    let a ← atom fs
+    let k := 1 + (← below (n - 1))
+    let yes ← tree fs fuel k (path ++ [a])
+    let no ← tree fs fuel (n - k) (path ++ [.or (.not a) (.isNull a)])
+    return yes ++ no
+
+def bench (regions : Bool) : IO Unit := do
+  let fs := fieldsOf wide
+  for n in [10, 20, 40] do
+    let mut worst := 0
+    let mut total := 0
+    let mut worstR := 0
+    let mut totalR := 0
+    let mut g := mkStdGen 7
+    for _ in List.range 20 do
+      let gen : Gen (List (Pred wide)) := (List.range n).mapM fun _ => do
+        let parts ← (List.range (1 + (← below 3))).mapM fun _ => atom fs
+        return allOf parts
+      let (cs, g') := gen.run g
+      g := g'
+      let t0 ← IO.monoNanosNow
+      let r := match caseEngine.check [] cs with | .complete => 0 | .missing _ => 1 | .possiblyMissing _ => 2
+      if r == 2 then IO.println "no answer"
+      let t1 ← IO.monoNanosNow
+      worst := max worst (t1 - t0); total := total + (t1 - t0)
+      if regions then
+        if (report [] cs 10).gaps.length == 1000 then IO.println ""
+        let t2 ← IO.monoNanosNow
+        worstR := max worstR (t2 - t1); totalR := totalR + (t2 - t1)
+    let mut worstC := 0
+    let mut totalC := 0
+    for _ in List.range 20 do
+      let (cs, g') := (tree fs n n []).run g
+      g := g'
+      let t0 ← IO.monoNanosNow
+      match caseEngine.check [] cs with | .complete => pure () | _ => IO.println "wrong answer"
+      let t1 ← IO.monoNanosNow
+      worstC := max worstC (t1 - t0); totalC := totalC + (t1 - t0)
+    IO.println s!"{n} complete cases: {totalC / 20000} µs on average, {worstC / 1000} µs at most"
+    IO.println s!"{n} cases: check {total / 20000} µs on average, {worst / 1000} µs at most; 10 regions {totalR / 20000} µs, {worstR / 1000} µs at most"
+    (← IO.getStdout).flush
+
+def main (args : List String) : IO UInt32 := do
+  if args.contains "--bench" then bench (!args.contains "--check"); return 0
+  let mut ok ← examples
+  ok := (← limits) && ok
+  ok := (← randomTests [("a", .int64), ("b", .int64)] 1500 1 []) && ok
+  ok := (← randomTests [("a", .int32), ("s", .utf8), ("f", .bool)] 1500 2 []) && ok
+  ok := (← randomTests [("x", .float64), ("t", .timestamp)] 1500 3 []) && ok
+  ok := (← randomTests [("d", .date), ("e", .date)] 1000 5 []) && ok
+  let a : Expr [("a", .int64), ("b", .int64)] .int64 := col "a"
+  let b : Expr [("a", .int64), ("b", .int64)] .int64 := col "b"
+  ok := (← randomTests _ 500 4 [a * b >. 1, a * a ==. 4, a + b * b <. 2, b * a !=. 0]) && ok
+  return if ok then 0 else 1
