@@ -100,3 +100,10 @@ lean_exe «conc-bench» where
 -- roda planos em JSON sobre arquivos Parquet: é o que o pacote Python usa
 lean_exe «tabulean-engine» where
   root := `Engine.Main
+
+-- estudo de colunas com dicionário e em blocos: protótipo, fora da biblioteca
+lean_lib Estudo where
+  roots := #[`Estudo.Colunas]
+
+lean_exe «estudo-colunas» where
+  root := `Estudo.Bench
