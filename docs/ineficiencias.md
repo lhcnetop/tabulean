@@ -96,4 +96,6 @@ O Tabulean garante a ordem dos grupos e das linhas do `join`. Os benchmarks roda
 - Em 15/12/2026, sobre o commit `8a8cdce`. Melhor de 3 execuções de cada etapa, com os dados já na memória, uma rodada só: os números são provisórios.
 - As etapas foram medidas sozinhas. A soma delas não fecha exatamente com a consulta: na q21 passa do tempo da consulta inteira (27800 ms com 1 thread).
 - "1 thread" é `LEAN_NUM_THREADS=1`: o trabalho ainda é dividido em 16 tarefas, que rodam uma depois da outra.
-- O computador é compartilhado. Uma primeira rodada do TPC-H foi descartada porque havia outro programa pesado, e refeita. Na repetição havia só um `python` quase parado.
+- **A máquina não estava livre.** Outros programas pesados rodaram nela na mesma noite, parte deles em horários que não foram anotados. Todos os tempos absolutos são suspeitos e vão ser repetidos.
+- O TPC-H foi medido duas vezes, e a tabela usa a segunda. Entre as duas, as etapas de mais de 200 ms mudaram até 46% com 1 thread e até 25% com 16. O `n_unique` maior da q21, por exemplo, deu 16200 e depois 21300 ms com 1 thread, e 4700 e 4800 com 16.
+- As três primeiras causas são diferenças de 2 a 16 vezes, maiores que essa variação. A ordem entre causas próximas na tabela pode mudar.
