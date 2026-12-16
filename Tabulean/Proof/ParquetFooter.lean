@@ -357,11 +357,6 @@ theorem chunkOK_plain {o : WriteOpts} (hd : o.dictionary = false) (c : RawCol) (
   simp at hx
   rcases hx with rfl | rfl <;> exact lt64 rfl
 
-theorem size_joined (ps : List ByteArray) : (joined ps).size = (ps.map (·.size)).sum := by
-  induction ps with
-  | nil => rfl
-  | cons p ps ih => simp [joined, ih]
-
 theorem pieces_size (p : Pieces) : Pieces.size p = (joined p.toList).size := by
   have h : ∀ (l : List ByteArray) (a : Nat), l.foldl (· + ·.size) a = a + (joined l).size := by
     intro l

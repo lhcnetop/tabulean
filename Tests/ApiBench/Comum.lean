@@ -8,10 +8,33 @@ def pedida (nome : String) : IO Bool := do
   | some so => return (so.splitOn ",").contains nome
   | none => return true
 
+/-- Mantém `x` vivo até aqui. O Lean solta cada tabela depois do último uso, e o Python, só no fim: sem isto, a memória
+de antes de cada consulta não se compara. -/
+@[noinline, nospecialize] def vivoAteAqui {α : Type} (x : α) : IO Unit := do
+  let r ← IO.mkRef (none : Option α)
+  r.set (some x)
+
+/-- Faz `f` uma vez, para `scripts/bench_mem.py` medir a memória de fora: o protocolo está lá. As entradas da consulta,
+presas em `f`, e o resultado continuam vivos até a segunda espera. -/
+@[noinline, nospecialize] def medirMemoria {α : Type} (nome : String) (f : Nat → α) (resumo : α → Nat × Float) : IO Unit := do
+  let entrada ← IO.getStdin
+  let saida ← IO.getStdout
+  let vivos ← IO.mkRef (none : Option ((Nat → α) × α))
+  saida.putStrLn s!"pronto;{nome};{← IO.Process.getPID}"
+  saida.flush
+  let _ ← entrada.getLine
+  let x := f 0
+  let r := resumo x
+  saida.putStrLn s!"fim;{nome};{r.1};{r.2}"
+  saida.flush
+  let _ ← entrada.getLine
+  vivos.set (some (f, x))
+
 /-- Mede `f`. O índice da repetição impede que o compilador tire o cálculo do laço. -/
 @[noinline, nospecialize] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α)
     (resumo : α → Nat × Float) : IO Unit := do
   unless ← pedida nome do return
+  if (← IO.getEnv "API_BENCH_MEM").isSome then return ← medirMemoria nome f resumo
   let mut melhor := 0
   let mut total := 0
   let mut r : Nat × Float := (0, 0)

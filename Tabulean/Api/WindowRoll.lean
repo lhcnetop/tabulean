@@ -38,8 +38,6 @@ theorem getElem?_rollList (agg : List α → Option β) (w m : Nat) (xs : List (
   simp only [List.take_nil, List.append_nil] at this
   rw [this]
 
-theorem length_rollList (agg : List α → Option β) (w m : Nat) (xs : List (Option α)) : (rollList agg w m xs).length = xs.length := length_scanList ..
-
 end
 
 /-! ## A linha anterior na partição -/

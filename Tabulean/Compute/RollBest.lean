@@ -84,9 +84,6 @@ end RollLaw
 section
 open Float.Model FloatLt
 
-theorem isNaN_unpack {u : UnpackedFloat} : (tkey u).1 = 3 ↔ u.isNaN = true := by
-  unfold tkey; have := key_lt_three u; split <;> simp_all; omega
-
 theorem tkey_low {u : UnpackedFloat} (h : ¬ lex (tkey (.infinity .negative)) (tkey u)) : u = .infinity .negative := by
   rcases u with (_ | _) | _ | (_ | _) | ⟨_ | _, m, e, h'⟩ <;>
     first | rfl | (exfalso; revert h; simp [tkey, UnpackedFloat.isNaN, key, lex]; done)

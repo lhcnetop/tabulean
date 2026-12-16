@@ -82,10 +82,6 @@ where
     | 0 => out
     | f + 1 => if v < 128 then out.push v.toUInt8 else go (out.push ((v % 128) + 128).toUInt8) (v / 128) f
 
-def pushLE (out : ByteArray) (v : UInt64) : Nat → ByteArray
-  | 0 => out
-  | k + 1 => pushLE (out.push v.toUInt8) (v >>> 8) k
-
 /-! ## Níveis de definição (largura 1) -/
 
 /-- Níveis de definição das linhas `[a, b)` (`a` múltiplo de 8) no híbrido RLE/bit-packed:
