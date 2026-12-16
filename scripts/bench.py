@@ -6,6 +6,7 @@
   python -I scripts/bench.py run VIAGENS.parquet --conjunto rapido --etiqueta str [--antes docs/desempenho.md --versao main]
   python -I scripts/bench.py run VIAGENS.parquet --so rank rank_over --saida docs/desempenho.md
   python -I scripts/bench.py run PASTA --dados h2o [--tamanho 1e7] [as mesmas opções]
+  python -I scripts/bench.py run PASTA --dados h2o --memoria [--saida docs/desempenho-memoria.md] [as mesmas opções]
   python -I scripts/bench.py confere PASTA --dados h2o [--tamanho 1e7] [--so k100_q1]
   python -I scripts/bench.py listar [--dados taxi] [--conjunto rapido] [--etiqueta str]
 
@@ -22,16 +23,22 @@ janeiro de 2023. Cada combinação de motor e número de threads roda num proces
 para com erro se um resultado do Tabulean diferir do polars (linhas e soma de uma coluna). `confere` não mede:
 compara o resultado inteiro, linha a linha, com o do polars (todos os conjuntos, menos o de táxi).
 
+Com `--memoria`, mede a memória em vez do tempo, numa execução separada: cada consulta roda uma vez, num processo só
+dela, e vale a mediana das `--rodadas`. O método está em `bench_mem.py`, e `--dados calibra` (no lugar da pasta, `-`) o
+confere com alocações de tamanho conhecido. A tabela da página fica entre `<!-- memoria DADOS TAMANHO -->` e `<!-- fim -->`.
+
 Fora do de táxi, `--saida` troca na página só a tabela entre `<!-- tabela DADOS TAMANHO -->` e `<!-- fim -->`.
 """
 import argparse
 import datetime
 import io
+import json
 import math
 import os
 import pathlib
 import platform
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -41,6 +48,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # com -I, a pasta do script fica fora
 sys.dont_write_bytecode = True
 import bench_h2o  # noqa: E402
+import bench_mem  # noqa: E402
 import bench_parquet  # noqa: E402
 import bench_tpch  # noqa: E402
 
@@ -64,9 +72,11 @@ DADOS = {
     "h2o": ("H2O db-benchmark, de `gen_h2o.py`", ["1e7", "1e8"], bench_h2o),
     "parquet": ("arquivos sintéticos, de `gen_parquet.py`", ["-"], bench_parquet),
     "tpch": ("TPC-H, de `gen_tpch.py`", ["sf1", "sf10"], bench_tpch),
+    "calibra": ("alocações de tamanho conhecido, para conferir `--memoria`", ["-"], bench_mem),
 }
 
 ETIQUETAS = {
+    "calibra": "alocações de tamanho conhecido",
     "io": "ler e gravar Parquet",
     "filtro": "`filter`",
     "aritmetica": "contas por linha",
@@ -301,6 +311,9 @@ def mede(consultas, reps, so):
     for nome, f, resumo in consultas:
         if so and nome not in so:
             continue
+        if os.environ.get("API_BENCH_MEM"):
+            bench_mem.faz(nome, f, resumo)
+            continue
         melhor, total = math.inf, 0.0
         for k in range(reps):
             if k and total > 4:
@@ -445,6 +458,119 @@ def confere(a):
                 print(f"{nome}, {t} thread(s): {certo.height} linhas iguais{tamanhos}", flush=True)
 
 
+def mb(x):
+    return f"{x / 1e6:.0f}"
+
+
+def razao(x, y):
+    """Com menos de `RUIDO` dos dois lados, a razão não diz nada."""
+    if max(x, y) < RUIDO:
+        return "-"
+    return f"{x / y:.1f}×" if y >= 1e6 else f">{x / 1e6:.0f}×"   # menos de 1 MB conta como 1 MB
+
+
+RUIDO = 10e6   # bytes
+
+
+def linha_memoria(q, res, ths, tabela):
+    """`tabela` é "pico" ou "fim" (o que sobra com o resultado vivo): o total e, entre parênteses, o que passa do de antes."""
+    cel = []
+    for t in ths:
+        x, y = res["tabulean", t, q], res["polars", t, q]
+        (xt, xd), (yt, yd) = [(m.pico if tabela == "pico" else m.depois, m.antes) for m in (x, y)]
+        cel += [f"{mb(xt)} (+{mb(max(0, xt - xd))})", f"{mb(yt)} (+{mb(max(0, yt - yd))})",
+                f"{razao(xt, yt)} ({razao(xt - xd, yt - yd)})"]
+    return f"| {CONSULTAS[q].descricao} | " + " | ".join(cel) + " |"
+
+
+def e_leitura(q):
+    return q == "read_parquet" or q.startswith("pq_le_")
+
+
+def run_memoria(a):
+    """Mede a memória: um processo por consulta, motor e número de threads."""
+    consultas, medidas = escolhe(a), {}
+    with tempfile.TemporaryDirectory() as tmp:
+        nossos, do_polars = argumentos(a, tmp)
+        for rodada in range(a.rodadas):
+            for q in consultas:
+                for t in a.threads:
+                    for motor, cmd, env in comandos(a, nossos, do_polars, q, t):
+                        nome, m = bench_mem.mede(cmd, env, devolve=a.alocador == "devolve")
+                        if nome != q:
+                            sys.exit(f"FALHOU: pedi {q}, e veio {nome}")
+                        medidas.setdefault((motor, t, q), []).append(m)
+                        print(f"rodada {rodada + 1}: {q}, {motor}, {t} thread(s): antes {mb(m.antes)} MB, pico "
+                              f"+{mb(m.pico - m.antes)}{'' if m.exato else ' (amostragem)'}, fim {m.depois / 1e6 - m.antes / 1e6:+.0f}",
+                              file=sys.stderr, flush=True)
+    res = {}
+    for (motor, t, q), ms in medidas.items():
+        certo = medidas["polars", a.threads[0], q][0]
+        for m in ms:
+            if a.dados != "calibra" and (m.linhas != certo.linhas or not math.isclose(m.soma, certo.soma, rel_tol=1e-9, abs_tol=1e-6)):
+                sys.exit(f"DIFERE: {q}, {motor} com {t} threads: {(m.linhas, m.soma)} != polars {(certo.linhas, certo.soma)}")
+        res[motor, t, q] = sorted(ms, key=lambda m: m.pico - m.antes)[(len(ms) - 1) // 2]
+        extras = [m.pico - m.antes for m in ms]
+        if max(extras) - min(extras) > max(RUIDO, 0.1 * statistics.median(extras)):
+            print(f"variou: {q}, {motor}, {t} thread(s): +{', +'.join(map(mb, extras))} MB", file=sys.stderr)
+    if a.json:
+        linhas = [{"consulta": q, "motor": motor, "threads": t, **m._asdict()} for (motor, t, q), ms in medidas.items() for m in ms]
+        pathlib.Path(a.json).write_text(json.dumps(linhas, indent=0), encoding="utf8")
+    grupos = {"pico": consultas, "fim": [q for q in consultas if e_leitura(q) or a.dados == "calibra"]}
+    data = datetime.date.today().strftime("%d/%m/%Y")
+    if a.saida:
+        return troca_memoria(a, {k: {CONSULTAS[q].descricao: linha_memoria(q, res, a.threads, k) for q in qs} for k, qs in grupos.items()}, data)
+    antiga = pathlib.Path(a.antes).read_text(encoding="utf8").split(marca_memoria(a), 1)[-1].split("<!-- fim -->")[0] if a.antes else None
+    for k, qs in grupos.items():
+        if qs:
+            tabela = "\n".join([cabecalho(a.threads)] + [linha_memoria(q, res, a.threads, k) for q in qs])
+            if antiga is not None:
+                # a página tem as duas tabelas: a do fim vem depois de `FIM_DA_LEITURA`
+                parte = antiga.split(FIM_DA_LEITURA)[min(k == "fim", antiga.count(FIM_DA_LEITURA))]
+                tabela = poe_antes(tabela, parte, a.versao, a.threads)
+            print(("" if k == "pico" else f"\n{FIM_DA_LEITURA}\n\n") + tabela)
+
+
+FIM_DA_LEITURA = "Com o resultado pronto, em MB:"
+
+
+def marca_memoria(a):
+    return f"<!-- memoria {a.dados} {a.tamanho} -->\n"
+
+
+def troca_memoria(a, novas, data):
+    """Troca na página as linhas medidas agora; as outras do mesmo conjunto de dados ficam."""
+    arq, marca = pathlib.Path(a.saida), marca_memoria(a)
+    texto = arq.read_text(encoding="utf8")
+    if marca not in texto:
+        sys.exit(f"{arq}: falta {marca}")
+    antes, resto = texto.split(marca, 1)
+    velho, depois = resto.split("<!-- fim -->", 1)
+    cab = cabecalho(a.threads)
+    if velho.strip() and cab not in velho:
+        sys.exit(f"{arq}: a tabela não tem as mesmas colunas (threads {a.threads})")
+    partes = (velho.split(FIM_DA_LEITURA) + [""])[:2]
+    todas = [c.descricao for c in CONSULTAS.values() if c.dados == a.dados]
+    tabelas, parcial = [], False
+    for parte, linhas in zip(partes, novas.values()):
+        velhas = {li.split(" | ")[0].removeprefix("| "): li for li in parte.split("\n") if li.startswith("| ") and li not in cab}
+        parcial = parcial or bool(velhas.keys() - linhas.keys())
+        juntas = velhas | linhas
+        tabelas.append("\n".join([cab] + [juntas[d] for d in todas if d in juntas]) if juntas else "")
+    cabeca = "**{data}**, {so}, {cpus} processadores lógicos, Lean {toolchain}, polars {polars}; mediana de {n}.".format(
+        data=data, n="1 execução" if a.rodadas == 1 else f"{a.rodadas} execuções", **maquina()) + (f" {a.nota}" if a.nota else "")
+    if parcial:   # a linha de antes continua valendo para as outras
+        cabeca = velho.strip().split("\n\n")[0] + f"\n\nMedidas de novo em {data}: {'; '.join(novas['pico'])}."
+    fim = f"\n\n{FIM_DA_LEITURA}\n\n{tabelas[1]}" if tabelas[1] else ""
+    arq.write_text(f"{antes}{marca}{cabeca}\n\n{tabelas[0]}{fim}\n\n<!-- fim -->{depois}", encoding="utf8", newline="\n")
+
+
+def comandos(a, nossos, do_polars, so, t):
+    """(motor, comando, ambiente) de cada lado, para as consultas `so` (separadas por vírgula; vazio é todas)."""
+    return [("tabulean", [str(EXE), *nossos, str(a.reps)], {"LEAN_NUM_THREADS": str(t), **({"API_BENCH_SO": so} if so else {})}),
+            ("polars", [sys.executable, "-I", __file__, "polars", a.dados, *do_polars, str(a.reps), so], {"POLARS_MAX_THREADS": str(t)})]
+
+
 def run(a):
     import polars as pl
     consultas = escolhe(a)
@@ -456,11 +582,7 @@ def run(a):
         so = ",".join(a.so)
         for rodada in range(a.rodadas):
             for t in a.threads:
-                for motor, cmd, env in [
-                    ("tabulean", [str(EXE), *nossos, str(a.reps)],
-                     {"LEAN_NUM_THREADS": str(t), **({"API_BENCH_SO": so} if so else {})}),
-                    ("polars", [sys.executable, "-I", __file__, "polars", a.dados, *do_polars, str(a.reps), so],
-                     {"POLARS_MAX_THREADS": str(t)})]:
+                for motor, cmd, env in comandos(a, nossos, do_polars, so, t):
                     for q, v in roda(cmd, env).items():
                         medidas.setdefault((motor, t), {}).setdefault(q, []).append(v)
                     print(f"rodada {rodada + 1}: {motor}, {t} thread(s): ok", file=sys.stderr)
@@ -544,6 +666,7 @@ O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o comple
 - `--dados h2o` mede as consultas do H2O db-benchmark: a tabela e os comandos estão em [desempenho-h2o.md](desempenho-h2o.md).
 - `--dados parquet` mede a leitura e a gravação de arquivos sintéticos: veja [desempenho-parquet.md](desempenho-parquet.md).
 - `--dados tpch` mede 20 das 22 consultas do TPC-H: veja [desempenho-tpch.md](desempenho-tpch.md).
+- `--memoria` mede a memória em vez do tempo, com as mesmas opções: veja [desempenho-memoria.md](desempenho-memoria.md).
 """
 
 if __name__ == "__main__":
@@ -569,6 +692,10 @@ if __name__ == "__main__":
         p.add_argument("--conjunto", choices=["rapido", "completo"])
         p.add_argument("--etiqueta", nargs="+", choices=list(ETIQUETAS), default=[], metavar="ETIQUETA")
         p.add_argument("--threads", type=int, nargs="+", default=[1, 16])
+        p.add_argument("--memoria", action="store_true", help="mede a memória em vez do tempo")
+        p.add_argument("--alocador", choices=["devolve", "padrao"], default="devolve",
+                       help="com --memoria: devolve a memória solta na hora (padrão) ou fica como de fábrica")
+        p.add_argument("--json", metavar="ARQUIVO", help="com --memoria, grava também cada medição")
         p.add_argument("--nota", default="")
         p.add_argument("--antes", metavar="ANTIGA.md")
         p.add_argument("--versao", default="versão anterior")
@@ -578,8 +705,14 @@ if __name__ == "__main__":
         else:
             a.dados = a.dados or "taxi"
             a.tamanho = a.tamanho or DADOS[a.dados][1][0]
+            if a.dados == "calibra":
+                a.onde = a.onde or "-"
+            if a.json and not a.memoria:
+                p.error("--json: só com --memoria")
             if not a.onde or a.tamanho not in DADOS[a.dados][1]:
                 p.error("falta o arquivo de viagens ou a pasta dos dados, ou o tamanho não existe")
-            if a.cmd == "confere" and a.dados == "taxi":
-                p.error("confere: só fora do conjunto de táxi")
-            (run if a.cmd == "run" else confere)(a)
+            if a.cmd == "confere" and a.dados in ("taxi", "calibra"):
+                p.error("confere: não há para este conjunto de dados")
+            if a.dados == "calibra" and not a.memoria:
+                p.error("--dados calibra: só com --memoria")
+            (confere if a.cmd == "confere" else run_memoria if a.memoria else run)(a)
