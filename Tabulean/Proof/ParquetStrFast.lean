@@ -63,9 +63,6 @@ theorem wr64_split {a : ByteArray} {p : Nat} (v : UInt64) (hs : a.size < USize.s
       congr 1; show _ = 32 % 64 + _; omega
     · rw [ite_eq_right (by omega), ite_eq_right c', ite_eq_right c]
 
-theorem size_wr8x64 (a : ByteArray) (o : USize) (v0 v1 v2 v3 v4 v5 v6 v7 : UInt64) : (wr8x64 a o v0 v1 v2 v3 v4 v5 v6 v7).size = a.size := by
-  rw [wr8x64_eq]; simp only [size_wr64']
-
 /-- `wr8x64` num cursor `Nat`, como 8 escritas. -/
 theorem wr8x64_at (a : ByteArray) {p : Nat} (h : p + 64 < USize.size) (v0 v1 v2 v3 v4 v5 v6 v7 : UInt64) : wr8x64 a p.toUSize v0 v1 v2 v3 v4 v5 v6 v7 =
     wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 a p.toUSize v0) (p + 8).toUSize v1) (p + 16).toUSize v2) (p + 24).toUSize v3)
