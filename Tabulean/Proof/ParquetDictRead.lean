@@ -9,12 +9,6 @@ namespace Tabulean.Parquet
 open Tabulean.IO Tabulean.Thrift
 open IO.K
 
-theorem ext_gb {a b : ByteArray} (hs : a.size = b.size) (h : ∀ i, gb a i = gb b i) : a = b := by
-  apply ByteArray.ext_getElem hs
-  intro i h1 h2
-  have := h i
-  rwa [gb_lt h1, gb_lt h2] at this
-
 /-! ## Onde estão os bytes de uma página -/
 
 /-- Descomprimir o corpo gravado dá um buffer com o texto original `T` a partir de alguma posição. -/
@@ -140,7 +134,7 @@ theorem decodeDict_head {o : WriteOpts} {t : DType} {d : E.DictOut} {w : Nat} (h
   rw [ByteArray.size_append] at d1
   have hb : (headPage o d).body = compressBody o.codec d.vals := rfl
   have hx : b.extract p (p + d.n * w) = d.vals := by
-    apply ext_gb
+    apply Snappy.ext_gb
     · simp; omega
     · intro i
       by_cases c : i < d.vals.size

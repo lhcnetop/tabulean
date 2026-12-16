@@ -19,19 +19,14 @@ namespace Tabulean
 
 /-! ## Bits de um byte -/
 
-theorem bit8_eq (x : UInt8) (r : Nat) (hr : r < 8) : bit8 x r = x.toBitVec.getLsbD r := by
-  have h : ∀ k : Fin 256, ∀ r : Fin 8, bit8 (UInt8.ofNat k.val) r.val = (UInt8.ofNat k.val).toBitVec.getLsbD r.val := by
-    decide +kernel
-  simpa using h ⟨x.toNat, x.toNat_lt⟩ ⟨r, hr⟩
-
 theorem bit8_and (x y : UInt8) (r : Nat) (hr : r < 8) : bit8 (x &&& y) r = (bit8 x r && bit8 y r) := by
-  simp [bit8_eq _ _ hr]
+  simp [Cat.bit8_eq _ _ hr]
 
 theorem bit8_or (x y : UInt8) (r : Nat) (hr : r < 8) : bit8 (x ||| y) r = (bit8 x r || bit8 y r) := by
-  simp [bit8_eq _ _ hr]
+  simp [Cat.bit8_eq _ _ hr]
 
 theorem bit8_not (x : UInt8) (r : Nat) (hr : r < 8) : bit8 (~~~x) r = !bit8 x r := by
-  simp [bit8_eq _ _ hr, hr]
+  simp [Cat.bit8_eq _ _ hr, hr]
 
 namespace Bitmap
 variable {n : Nat}
@@ -146,7 +141,7 @@ def nulls (t : DType) (n : Nat) (h : n * 8 < USize.size) : Column t n :=
 
 theorem get_nulls (h : n * 8 < USize.size) (i : Fin n) : (nulls t n h).get i = none := by
   rw [Column.get_eq_vget]
-  simp [nulls, vget, Bitmap.get_ofBytes, bit8_eq _ _ (Bitmap.mod8 _)]
+  simp [nulls, vget, Bitmap.get_ofBytes, Cat.bit8_eq _ _ (Bitmap.mod8 _)]
 
 def toCol (h : n * 8 < USize.size) : Opd t n → Column t n
   | .win c q h => winCol c q h
@@ -441,7 +436,7 @@ theorem get_isNullCol {t : DType} (h : n * 8 < USize.size) (c : Column t n) (i :
   cases v with
   | none =>
     show some (Bitmap.get (Bitmap.ofBytes n h _) i) = _
-    rw [Bitmap.get_ofBytes]; simp [bit8_eq _ _ (Bitmap.mod8 _), Column.get]
+    rw [Bitmap.get_ofBytes]; simp [Cat.bit8_eq _ _ (Bitmap.mod8 _), Column.get]
   | some b =>
     show some (Bitmap.get (Bitmap.ofBytes n h _) i) = _
     rw [Bitmap.get_ofBytes, bit8_not _ _ (Bitmap.mod8 _), ← Bitmap.get_eq]

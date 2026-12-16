@@ -65,7 +65,7 @@ theorem decompress_mid {t : ByteArray} (A B : ByteArray) (ht : t.size ≤ 2 ^ 31
 theorem decompress_zstd_mid (t A B : ByteArray) :
     decompress 6 (A ++ Zstd.compress t ++ B) A.size (A.size + (Zstd.compress t).size) t.size = .ok (t, 0, t.size) := by
   have e : (A ++ Zstd.compress t ++ B).extract A.size (A.size + (Zstd.compress t).size) = Zstd.compress t := by
-    refine Zstd.ext_gb (by simp only [ByteArray.size_extract, ByteArray.size_append]; omega) fun i => ?_
+    refine Snappy.ext_gb (by simp only [ByteArray.size_extract, ByteArray.size_append]; omega) fun i => ?_
     rw [gb_extract', gb_append, gb_append]; simp only [ByteArray.size_append]
     split
     · rw [ite_eq_right (by omega)]; congr 1; omega

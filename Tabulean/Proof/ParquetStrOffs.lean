@@ -87,11 +87,6 @@ theorem total_mono {b : ByteArray} {stop : UInt64} : ∀ (K : Nat) (p tot : UInt
       have := ih _ _ T (by rw [e]; omega) h
       omega
 
-theorem toUSize_add64 (a b : UInt64) : (a + b).toUSize = a.toUSize + b.toUSize := by
-  apply USize.toNat_inj.1
-  have hd : 2 ^ System.Platform.numBits ∣ 2 ^ 64 := Nat.pow_dvd_pow 2 (by rcases System.Platform.numBits_eq with h | h <;> omega)
-  rw [UInt64.toNat_toUSize, UInt64.toNat_add, USize.toNat_add, UInt64.toNat_toUSize, UInt64.toNat_toUSize, Nat.mod_mod_of_dvd _ hd, ← Nat.add_mod]
-
 /-- **PLAIN:** os offsets de uma página de textos. `K` é quantas linhas válidas faltam. -/
 theorem plainStrs_offs {b pv : ByteArray} {all : Bool} {stop : UInt64} {n T D : Nat} (hn : n * 8 < USize.size) (hT : T < 2 ^ 31) (hD : T ≤ D)
     (hpv : all = true ∨ pv.size < USize.size) :
@@ -148,7 +143,7 @@ theorem plainStrs_offs {b pv : ByteArray} {all : Bool} {stop : UInt64} {n T D : 
       have eo : o.toUSize + len.toUSize = (o + len.toNat).toUSize := by
         rw [← ofN_add (by omega)]; congr 1; apply USize.toNat_inj.1; rw [tl, toUSize_toNat (by omega)]
       have ep : p.toUSize + 4 + len.toUSize = (p + 4 + len.toUInt64).toUSize := by
-        rw [toUSize_add64, toUSize_add64, hl2]; congr 2
+        rw [UInt64.toUSize_add, UInt64.toUSize_add, hl2]; congr 2
       rw [eo, ep]
       refine ih (r + 1) K' (o + len.toNat) _ _ _ _ _ (by omega) hK2 e (by omega) (hO.step (by omega) hn (by omega)) ?_ h
       rw [size_copyBytes (by rw [tl, toUSize_toNat (by omega)]; omega), hd]
