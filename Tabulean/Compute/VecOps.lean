@@ -19,19 +19,14 @@ namespace Tabulean
 
 /-! ## Bits de um byte -/
 
-theorem bit8_eq (x : UInt8) (r : Nat) (hr : r < 8) : bit8 x r = x.toBitVec.getLsbD r := by
-  have h : ∀ k : Fin 256, ∀ r : Fin 8, bit8 (UInt8.ofNat k.val) r.val = (UInt8.ofNat k.val).toBitVec.getLsbD r.val := by
-    decide +kernel
-  simpa using h ⟨x.toNat, x.toNat_lt⟩ ⟨r, hr⟩
-
 theorem bit8_and (x y : UInt8) (r : Nat) (hr : r < 8) : bit8 (x &&& y) r = (bit8 x r && bit8 y r) := by
-  simp [bit8_eq _ _ hr]
+  simp [Cat.bit8_eq _ _ hr]
 
 theorem bit8_or (x y : UInt8) (r : Nat) (hr : r < 8) : bit8 (x ||| y) r = (bit8 x r || bit8 y r) := by
-  simp [bit8_eq _ _ hr]
+  simp [Cat.bit8_eq _ _ hr]
 
 theorem bit8_not (x : UInt8) (r : Nat) (hr : r < 8) : bit8 (~~~x) r = !bit8 x r := by
-  simp [bit8_eq _ _ hr, hr]
+  simp [Cat.bit8_eq _ _ hr, hr]
 
 namespace Bitmap
 variable {n : Nat}
@@ -146,7 +141,7 @@ def nulls (t : DType) (n : Nat) (h : n * 8 < USize.size) : Column t n :=
 
 theorem get_nulls (h : n * 8 < USize.size) (i : Fin n) : (nulls t n h).get i = none := by
   rw [Column.get_eq_vget]
-  simp [nulls, vget, Bitmap.get_ofBytes, bit8_eq _ _ (Bitmap.mod8 _)]
+  simp [nulls, vget, Bitmap.get_ofBytes, Cat.bit8_eq _ _ (Bitmap.mod8 _)]
 
 def toCol (h : n * 8 < USize.size) : Opd t n → Column t n
   | .win c q h => winCol c q h
@@ -234,7 +229,7 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
     rw [Column.get_eq_vget, Column.get_eq_vget]
     simp only
     rw [Buf.ofFnIx_eq _ _ (fun i => w (Buf.get c.data i)) (fun k hk => by simp only [Buf.getOff_eq, Nat.zero_add])]
-    simp only [DType.load, Buf.get_ofFn, e]
+    simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, Buf.get_ofFn, e]
     cases vget c.valid i <;> rfl
 
 /-- `bits64` para `float32`. -/
@@ -245,7 +240,7 @@ def Kern2.slow {t u v : DType} (f : t.Val → u.Val → Option v.Val) : Kern2 f 
     rw [Column.get_eq_vget, Column.get_eq_vget]
     simp only
     rw [Buf.ofFnIx_eq _ _ (fun i => w (Buf.get c.data i)) (fun k hk => by simp only [Buf.getOff_eq, Nat.zero_add])]
-    simp only [DType.load, Buf.get_ofFn, e]
+    simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, Buf.get_ofFn, e]
     cases vget c.valid i <;> rfl
 
 /-- Função total de dois operandos: um laço por forma (coluna com coluna, coluna com literal, …). -/
@@ -441,7 +436,7 @@ theorem get_isNullCol {t : DType} (h : n * 8 < USize.size) (c : Column t n) (i :
   cases v with
   | none =>
     show some (Bitmap.get (Bitmap.ofBytes n h _) i) = _
-    rw [Bitmap.get_ofBytes]; simp [bit8_eq _ _ (Bitmap.mod8 _), Column.get]
+    rw [Bitmap.get_ofBytes]; simp [Cat.bit8_eq _ _ (Bitmap.mod8 _), Column.get]
   | some b =>
     show some (Bitmap.get (Bitmap.ofBytes n h _) i) = _
     rw [Bitmap.get_ofBytes, bit8_not _ _ (Bitmap.mod8 _), ← Bitmap.get_eq]
@@ -534,18 +529,27 @@ theorem get_trueBits (h : n * 8 < USize.size) (c : Column .bool n) (i : Fin n) :
     exact this _ _
 
 @[inline] def pickData (t : DType) (h : n * 8 < USize.size) (m : Bitmap n) (a b : t.Store n) : t.Store n :=
-  t.build n (fun i => if m.get i then t.load a i else t.load b i) h
+  go t.layout a b
+where
+  go : (l : Layout) → l.Store n → l.Store n → l.Store n
+  | .bit, a, b => Bitmap.ofFn n (fun i => if m.get i then Bitmap.get a i else Bitmap.get b i) h
+  | .w32, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 4 < _; omega)
+  | .w64, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 8 < _; omega)
+  | .str, a, b => StrBuf.build n (fun i => if m.get i then StrBuf.load a i else StrBuf.load b i) h
 
-/-- `a` onde a máscara vale, `b` no resto: um laço por tipo. -/
-def pickCol (h : n * 8 < USize.size) (m : Bitmap n) : {t : DType} → (a b : Column t n) → Column t n
-  | .bool, a, b => ⟨pickData .bool h m a.data b.data, vs a.valid b.valid⟩
-  | .int32, a, b => ⟨pickData .int32 h m a.data b.data, vs a.valid b.valid⟩
-  | .int64, a, b => ⟨pickData .int64 h m a.data b.data, vs a.valid b.valid⟩
-  | .float64, a, b => ⟨pickData .float64 h m a.data b.data, vs a.valid b.valid⟩
-  | .float32, a, b => ⟨pickData .float32 h m a.data b.data, vs a.valid b.valid⟩
-  | .timestamp, a, b => ⟨pickData .timestamp h m a.data b.data, vs a.valid b.valid⟩
-  | .date, a, b => ⟨pickData .date h m a.data b.data, vs a.valid b.valid⟩
-  | .utf8, a, b => ⟨pickData .utf8 h m a.data b.data, vs a.valid b.valid⟩
+theorem load_pickData (t : DType) (h : n * 8 < USize.size) (m : Bitmap n) (a b : t.Store n) (i : Fin n) :
+    t.load (pickData t h m a b) i = if m.get i then t.load a i else t.load b i := by
+  have go : ∀ (l : Layout) (a b : l.Store n), l.load (pickData.go h m l a b) i = if m.get i then l.load a i else l.load b i := fun l a b => by
+    cases l
+    case bit => exact Bitmap.get_ofFn _ _ h _
+    case w32 => exact Buf.get_ofFn _ _ (by show _ * 4 < _; omega) _
+    case w64 => exact Buf.get_ofFn _ _ (by show _ * 8 < _; omega) _
+    case str => exact StrBuf.load_build _ _ h _
+  rw [DType.load_eq, DType.load_eq, DType.load_eq, pickData, go]; split <;> rfl
+
+/-- `a` onde a máscara vale, `b` no resto: um laço por forma. -/
+def pickCol (h : n * 8 < USize.size) (m : Bitmap n) {t : DType} (a b : Column t n) : Column t n :=
+  ⟨pickData t h m a.data b.data, vs a.valid b.valid⟩
 where
   vs : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)
     | none, none => none
@@ -566,13 +570,9 @@ theorem vget_vs (h : n * 8 < USize.size) (m : Bitmap n) (va vb : Option (Bitmap 
 
 theorem get_pickCol (h : n * 8 < USize.size) (m : Bitmap n) {t : DType} (a b : Column t n) (i : Fin n) :
     (pickCol h m a b).get i = if m.get i then a.get i else b.get i := by
-  have : ∀ (d : t.Store n), t.load d i = t.canon (if m.get i then t.load a.data i else t.load b.data i) →
-      (⟨d, pickCol.vs h m a.valid b.valid⟩ : Column t n).get i = if m.get i then a.get i else b.get i := by
-    intro d hd
-    rw [Column.get_eq_vget, Column.get_eq_vget, Column.get_eq_vget]
-    simp only [vget_vs, hd, t.canon_id]
-    cases m.get i <;> rfl
-  cases t <;> exact this _ (DType.load_build ..)
+  rw [Column.get_eq_vget, Column.get_eq_vget, Column.get_eq_vget]
+  simp only [pickCol, vget_vs, load_pickData]
+  cases m.get i <;> rfl
 
 end
 end Tabulean

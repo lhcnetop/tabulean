@@ -30,13 +30,7 @@ referências disputado pelas tarefas a cada linha: com 16, a cópia ficava oito 
 def Column.pickB {t : DType} (c : Column t n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat) : Column t m :=
   match t, c with
   | .utf8, c => c.pickText b hb h T
-  | .bool, c => c.gatherT (fun j => pickRow b hb j) h T
-  | .int32, c => c.gatherT (fun j => pickRow b hb j) h T
-  | .int64, c => c.gatherT (fun j => pickRow b hb j) h T
-  | .float64, c => c.gatherT (fun j => pickRow b hb j) h T
-  | .float32, c => c.gatherT (fun j => pickRow b hb j) h T
-  | .timestamp, c => c.gatherT (fun j => pickRow b hb j) h T
-  | .date, c => c.gatherT (fun j => pickRow b hb j) h T
+  | _, c => c.gatherT (fun j => pickRow b hb j) h T
 
 theorem Column.get_pickB {t : DType} (c : Column t n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat)
     (j : Fin m) : (c.pickB b hb h T).get j = c.get (pickRow b hb j) := by

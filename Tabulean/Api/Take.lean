@@ -257,18 +257,12 @@ end StrBuf
 namespace Column
 variable {t : DType} {n m : Nat}
 
-/-- As linhas `ix[0], ix[1], …`. Um caso por tipo, para o compilador gerar um laço para cada um. -/
+/-- As linhas `ix[0], ix[1], …`. -/
 def takeIx (c : Column t n) (ix : Array (Fin n)) (hm : ix.size = m) (h : m * 8 < USize.size) (T : Nat) : Column t m :=
   match t, c with
   | .utf8, c => { data := StrBuf.take c.data (fun j => ix[j.val]'(hm ▸ j.isLt)) (fun _ => true) h T,
                   valid := c.valid.map (·.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h) }
-  | .bool, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
-  | .int32, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
-  | .int64, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
-  | .float64, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
-  | .float32, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
-  | .timestamp, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
-  | .date, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
+  | _, c => c.gather (fun j => ix[j.val]'(hm ▸ j.isLt)) h
 
 theorem get_takeIx (c : Column t n) (ix : Array (Fin n)) (hm : ix.size = m) (h) (T : Nat) (j : Fin m) :
     (c.takeIx ix hm h T).get j = c.get (ix[j.val]'(hm ▸ j.isLt)) := by
@@ -294,13 +288,7 @@ def takeOpt (c : Column t n) (ix : Array Nat) (hm : ix.size = m) (h : m * 8 < US
     | .utf8, c =>
       { data := StrBuf.take c.data (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h T,
         valid := some (Bitmap.ofFn m (fun j => ix[j.val]'(hm ▸ j.isLt) < n && c.validAt (orZero hn (ix[j.val]'(hm ▸ j.isLt)))) h) }
-    | .bool, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
-    | .int32, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
-    | .int64, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
-    | .float64, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
-    | .float32, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
-    | .timestamp, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
-    | .date, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
+    | _, c => c.gatherOpt (fun j => orZero hn (ix[j.val]'(hm ▸ j.isLt))) (fun j => ix[j.val]'(hm ▸ j.isLt) < n) h
   else ofFn m (fun _ => none) h
 
 theorem get_takeOpt (c : Column t n) (ix : Array Nat) (hm : ix.size = m) (h) (T : Nat) (j : Fin m) :

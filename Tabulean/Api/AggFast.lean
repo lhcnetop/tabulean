@@ -38,21 +38,9 @@ theorem groupAggWith_spec {t : DType} {n : Nat} (c : Column t n) :
     (∀ op vv vx T, c.groupAggWith op vv vx T = none) ∨
     ∃ key valid, (∀ i j, (c.get i == c.get j) = (rowKey key valid i == rowKey key valid j)) ∧
       ∀ op vv vx T, c.groupAggWith op vv vx T = some (GroupAgg.build op key valid vv vx T) := by
-  obtain ⟨d, v⟩ := c
-  have go : ∀ {t : DType} (d : t.Store n) (v : Option (Bitmap n))
-      (k : {n : Nat} → t.Store n → Fin n → UInt64), t.sortKey = some @k →
-      ∀ i j, ((⟨d, v⟩ : Column t n).get i == (⟨d, v⟩ : Column t n).get j) =
-        (rowKey (k d) (Column.validAt ⟨d, v⟩) i == rowKey (k d) (Column.validAt ⟨d, v⟩) j) :=
-    fun d v k hk => rowKey_spec ⟨d, v⟩ (k d) (DType.sortKey_spec _ k hk d)
-  cases t with
-  | utf8 => exact Or.inl fun _ _ _ _ => by cases v <;> rfl
-  | bool => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
-  | int32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
-  | int64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
-  | float64 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
-  | float32 => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
-  | timestamp => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
-  | date => right; cases v <;> exact ⟨_, _, go d _ _ rfl, fun _ _ _ _ => rfl⟩
+  rcases c.withKey_spec with h | ⟨key, h1, h2⟩
+  · exact .inl fun _ _ _ _ => h _
+  · exact .inr ⟨key, c.validAt, rowKey_spec c key h1, fun _ _ _ _ => h2 _⟩
 
 /-! ## Os grupos de uma coluna -/
 
@@ -260,16 +248,55 @@ theorem Idx.eq_of_toNat {σ : Schema} {t u : DType} (a : Idx σ t) (b : Idx σ u
 section
 variable {σ : Schema} {k : DType}
 
+/-- Tabela de `min` ou `max` (`mx`) de uma coluna de tipo exato: um laço por representação. -/
+def tabExt {n : Nat} (c : Column k n) (mx : Bool) {t : DType} (v : Column t n) (T : Nat) : Option (GroupAgg n) := go t.prim v.data
+where
+  go : (p : Prim) → p.layout.Store n → Option (GroupAgg n)
+  | .bool, d => c.groupAggBool (.extU mx) ⟨d, v.valid⟩ T
+  | .int32, d => c.groupAggI32 (.extU mx) 0x8000000000000000 ⟨d, v.valid⟩ T
+  | .int64, d => c.groupAggI64 (.extU mx) 0x8000000000000000 ⟨d, v.valid⟩ T
+  | _, _ => none
+
+theorem tabExt_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {t : DType} (ht : t.prim.exact = true) (v : Column t n)
+    (T : Nat) (g : GroupAgg n) (h : tabExt c mx v T = some g) :
+    GroupOf c (.extU mx) (fun i => (v.get i).map fun x => t.prim.ordCode (t.toRaw x)) g := by
+  have key : ∀ (p : Prim) (d : p.layout.Store n), p.exact = true → tabExt.go c mx v T p d = some g →
+      GroupOf c (.extU mx) (fun i => if v.validAt i then some (p.ordCode (p.layout.load d i)) else none) g := by
+    intro p d hp h
+    have fim : ∀ (w w' : Fin n → Option UInt64), w = w' → GroupOf c (.extU mx) w g → GroupOf c (.extU mx) w' g := fun _ _ e H => e ▸ H
+    cases p with
+    | bool =>
+      refine fim _ _ (funext fun i => ?_) (groupAggBool_spec c hn _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i with
+      | false => rfl
+      | true => show some (Bool.toUInt64 (Bitmap.get d i)) = some (if Bitmap.get d i then 1 else 0); cases Bitmap.get d i <;> rfl
+    | int32 =>
+      refine fim _ _ (funext fun i => ?_) (groupAggI32_spec c hn _ _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i <;> rfl
+    | int64 =>
+      refine fim _ _ (funext fun i => ?_) (groupAggI64_spec c hn _ _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i <;> rfl
+    | _ => cases hp
+  have e : (fun i => (v.get i).map fun x => t.prim.ordCode (t.toRaw x)) =
+      fun i => if v.validAt i then some (t.prim.ordCode (t.layout.load v.data i)) else none := funext fun i => by
+    rw [Column.get_eq_validAt, t.load_eq]
+    cases v.validAt i with
+    | false => rfl
+    | true => show some (t.prim.ordCode (t.toRaw (t.ofRaw _))) = _; rw [t.toRaw_ofRaw ht]; rfl
+  rw [e]; exact key _ _ ht h
+
 /-- Tabela do kernel para a coluna de valores `v`. -/
 def tabOf {n : Nat} (c : Column k n) : {t : DType} → KernIn t → Column t n → Nat → Option (GroupAgg n)
   | _, .sumF, v, T => c.groupAggVal v T
   | _, .sum64, v, T => c.groupAggI64 .sumI 0 v T
   | _, .sum32, v, T => c.groupAggI32 .sumI 0 v T
-  | _, .extB mx, v, T => c.groupAggBool (.extU mx) v T
-  | _, .ext32 mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 v T
-  | _, .ext64 mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 v T
-  | _, .extT mx, v, T => c.groupAggI64 (.extU mx) 0x8000000000000000 ⟨v.data, v.valid⟩ T
-  | _, .extD mx, v, T => c.groupAggI32 (.extU mx) 0x8000000000000000 ⟨v.data, v.valid⟩ T
+  | _, .ext mx _, v, T => tabExt c mx v T
   | _, .extF mx, v, T => c.groupAggF64 (.extF mx) v T
   | _, .valid, v, T | _, .none, v, T => c.groupAggValid v.valid T
 
@@ -285,29 +312,7 @@ theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (k
     have h := groupAggI32_spec c hn _ 0 v T g h
     simp only [UInt64.add_zero] at h
     exact h
-  | extB mx => exact groupAggBool_spec c hn _ v T g h
-  | ext32 mx => exact groupAggI32_spec c hn _ _ v T g h
-  | ext64 mx => exact groupAggI64_spec c hn _ _ v T g h
-  | extT mx =>
-    -- um `timestamp` é o `int64` dos microssegundos
-    have G := groupAggI64_spec c hn _ _ _ T g h
-    refine G.congr fun i p j => ?_
-    obtain ⟨d, b⟩ := v
-    cases b with
-    | none => rfl
-    | some b =>
-      show GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j) = GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j)
-      cases b.get i <;> rfl
-  | extD mx =>
-    -- uma `date` é o `int32` dos dias
-    have G := groupAggI32_spec c hn _ _ _ T g h
-    refine G.congr fun i p j => ?_
-    obtain ⟨d, b⟩ := v
-    cases b with
-    | none => rfl
-    | some b =>
-      show GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j) = GAgg.Op.addO _ p (Option.map _ (if b.get i then _ else _), j)
-      cases b.get i <;> rfl
+  | ext mx ht => exact tabExt_spec c hn mx ht v T g h
   | extF mx => exact groupAggF64_spec c hn mx v T g h
   | valid => exact groupAggValid_spec c hn v T g h
   | none => exact groupAggValid_spec c hn v T g h

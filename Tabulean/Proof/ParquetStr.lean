@@ -115,10 +115,6 @@ theorem sOff_eq {offs : ByteArray} {i : Nat} (h : i * 4 < USize.size) : E.sOff o
   rw [rdu32_off h]
   exact u32_usize _ (Nat.lt_of_lt_of_le (UInt32.toNat_lt _) hU)
 
-theorem usize_sub {a b : Nat} (h : b ≤ a) (ha : a < USize.size) : a.toUSize - b.toUSize = (a - b).toUSize := by
-  apply USize.toNat_inj.1
-  rw [USize.toNat_sub_of_le _ _ ((ofN_le (by omega) ha).2 h), toUSize_toNat ha, toUSize_toNat (by omega), toUSize_toNat (by omega)]
-
 /-! ## Escrita em sequência -/
 
 /-- Copiar um trecho de outro buffer para o fim do que já foi escrito. -/
@@ -168,7 +164,7 @@ theorem plain_put {offs data : ByteArray} {n : Nat} (h : OffsOK offs data n) {i 
   have h4 := h.last
   have h5 := h.dsize
   have e4 : (4 : USize) = (4 : Nat).toUSize := rfl
-  rw [sOff_eq (by omega), sOff_eq (by omega), usize_sub h1 (by omega), ← hz, e4, ofN_add (by omega), ofN_add (by omega),
+  rw [sOff_eq (by omega), sOff_eq (by omega), ofN_sub h1 (by omega), ← hz, e4, ofN_add (by omega), ofN_add (by omega),
     toUSize_toNat (by omega), toUSize_toNat (by omega), toUSize_toNat (by omega), usize_u32 (by omega)]
   refine ⟨?_, by simp only [ByteArray.size_append, size_encV, Nat.add_assoc]⟩
   have w := hF.wr32 (slice offs data i).size.toUInt32 (by omega) hu
@@ -226,7 +222,7 @@ theorem plainStr_eq {valid : Option ByteArray} {offs data : ByteArray} {n a b : 
   have hc := cnt_le (vbit valid) a (b - a)
   unfold E.plainStr
   dsimp only
-  rw [sOff_eq (by omega), sOff_eq (by omega), usize_sub h1 (by omega), toUSize_toNat (by omega)]
+  rw [sOff_eq (by omega), sOff_eq (by omega), ofN_sub h1 (by omega), toUSize_toNat (by omega)]
   have := plainStr_go h hv hb (D := 4 * cnt (vbit valid) a (b - a) + (offAt offs b - offAt offs a)) (by omega) (b - a + 1) a
     (ByteArray.replicate (4 * cnt (vbit valid) a (b - a) + (offAt offs b - offAt offs a)) 0) .empty hab (by omega)
     ⟨Buf.size_replicate _ _, by simp, by simp⟩ (by rw [size_encVs, hl]; simp; omega)

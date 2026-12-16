@@ -9,11 +9,11 @@ contagem de não nulos de uma coluna). O endereçamento é direto se a faixa de 
 do bloco for pequena (< 65536); senão é feito por hash. As tabelas locais são fundidas em
 ordem de bloco (`fuse`): em série ou, com muitos grupos, em partes por chave. Consequências:
 
-* grupos em ordem de primeira aparição, como em `groupIdx`;
+* grupos em ordem de primeira aparição;
 * resultado independente do número de tarefas `T` (`parCombine_eq`): as somas de `Float`
   seguem a semântica em blocos de `sumF64Spec`;
 * nenhum passe serial sobre as `n` linhas: a faixa de chaves é calculada por bloco, e não há
-  vetor de ids de grupo para concatenar. Era isso que impedia `groupIdx` de escalar.
+  vetor de ids de grupo para concatenar.
 
 Layout de um grupo: 5 palavras de 64 bits `[chave, 1ª linha, linhas, s, c]`, com `(s, c)`
 o par de `Op` (`GroupOp.lean`): nas somas, a soma e os não nulos.
@@ -405,22 +405,7 @@ variable {t : DType} {n : Nat}
 `none` para chave `utf8`. -/
 @[inline] def groupAggWith (c : Column t n) (op : Op) (vv : Fin n → Bool) (vx : Fin n → UInt64) (T : Nat) :
     Option (GroupAgg n) :=
-  match t, c.data, c.valid with
-  | .bool, d, none => some (GroupAgg.build op (fun i => DType.keyBool d i) (fun _ => true) vv vx T)
-  | .bool, d, some v => some (GroupAgg.build op (fun i => DType.keyBool d i) (fun i => v.get i) vv vx T)
-  | .int32, d, none => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun _ => true) vv vx T)
-  | .int32, d, some v => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun i => v.get i) vv vx T)
-  | .int64, d, none => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
-  | .int64, d, some v => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
-  | .float64, d, none => some (GroupAgg.build op (fun i => DType.keyF64 d i) (fun _ => true) vv vx T)
-  | .float64, d, some v => some (GroupAgg.build op (fun i => DType.keyF64 d i) (fun i => v.get i) vv vx T)
-  | .float32, d, none => some (GroupAgg.build op (fun i => DType.keyF32 d i) (fun _ => true) vv vx T)
-  | .float32, d, some v => some (GroupAgg.build op (fun i => DType.keyF32 d i) (fun i => v.get i) vv vx T)
-  | .timestamp, d, none => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun _ => true) vv vx T)
-  | .date, d, none => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun _ => true) vv vx T)
-  | .timestamp, d, some v => some (GroupAgg.build op (fun i => DType.keyI64 d i) (fun i => v.get i) vv vx T)
-  | .date, d, some v => some (GroupAgg.build op (fun i => DType.keyI32 d i) (fun i => v.get i) vv vx T)
-  | .utf8, _, _ => none
+  c.withKey fun key valid => GroupAgg.build op key valid vv vx T
 
 /-- Agrupa por `c` somando a coluna `v`. Os bits vão ao kernel como estão no buffer: `toBits` não é
 expandido em linha e custaria uma chamada por linha. -/

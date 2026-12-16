@@ -9,8 +9,9 @@ acha colunas pelo nome; o polars nem deixa criar um frame assim). Por isso a ser
 total: `writeBytes_eq` prova que o escritor não tem como falhar num frame aceito aqui.
 
 **Garantia de conteúdo.** O que se espera do arquivo é `Parquet.RoundTrips df o`: ler os bytes
-gravados devolve as mesmas linhas. Hoje isso é **testado** (pyarrow e ida e volta), não provado:
-o teorema `∀ df o, RoundTrips df o` é da frente Parquet (`docs/parquet-ida-e-volta.md`). -/
+gravados devolve as mesmas linhas. `Parquet.read_write_wf` (`Proof/ParquetTextWF.lean`) prova isso para os
+frames criados pela API, dentro dos limites de tamanho de `WriteLimits`. Que outras ferramentas leem o
+arquivo é testado, não provado (`docs/parquet-ida-e-volta.md`). -/
 
 namespace Tabulean
 

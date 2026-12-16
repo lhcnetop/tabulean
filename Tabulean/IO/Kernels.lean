@@ -225,10 +225,6 @@ def bpRun (b : ByteArray) (bw mask : UInt64) (d : ByteArray) (dn : UInt64) (w : 
     | .error e => .error e
   else bpGather b bw mask d dn w out (8 * q).toUInt64 o c
 
-def rleFill (out : ByteArray) (w : USize) (v : UInt64) (o stop : USize) : Nat → ByteArray
-  | 0 => out
-  | f + 1 => if o < stop then rleFill (putVal out w o v) w v (o + w) stop f else out
-
 def hybGather (b : ByteArray) (stop bw : Nat) (mask : UInt64) (d : ByteArray) (dn : Nat) (w : Nat) :
     (fuel p k n : Nat) → ByteArray → Except String ByteArray
   | 0, _, _, _, _ => .error "híbrido RLE: combustível esgotado"

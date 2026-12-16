@@ -97,28 +97,26 @@ def gatherBlock : Nat := 8192
   rw [← get_ofFn n f h i]
   simp only [get, ofFnT, ofFn, Buf.get_ofFnBy, Buf.get_ofFn]
 
-/-- `DType.gather` em `T` tarefas. O texto tem o seu próprio caminho (`Column.gatherT`). -/
-@[inline] def DType.gatherT : (t : DType) → {n m : Nat} → t.Store n → (Fin m → Fin n) → m * 8 < USize.size → Nat → t.Store m
-  | .bool, _, m, s, idx, h, T => Bitmap.ofFnT m (fun i => Bitmap.get s (idx i)) h T
-  | .int32, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
-  | .int64, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
-  | .float64, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
-  | .float32, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
-  | .timestamp, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
-  | .date, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
-  | .utf8, _, _, s, idx, h, _ => DType.gather .utf8 s idx h
+/-- `Layout.gather` em `T` tarefas. O texto tem o seu próprio caminho (`Column.gatherT`). -/
+@[inline] def Layout.gatherT : (l : Layout) → {n m : Nat} → l.Store n → (Fin m → Fin n) → m * 8 < USize.size → Nat → l.Store m
+  | .bit, _, m, s, idx, h, T => Bitmap.ofFnT m (fun i => Bitmap.get s (idx i)) h T
+  | .w32, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
+  | .w64, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
+  | .str, _, _, s, idx, h, _ => Layout.gather .str s idx h
+
+theorem Layout.load_gatherT (l : Layout) {n m : Nat} (s : l.Store n) (idx : Fin m → Fin n) (h) (T : Nat) (i : Fin m) :
+    l.load (l.gatherT s idx h T) i = l.load s (idx i) := by
+  cases l
+  case str => exact Layout.load_gather .str s idx h i
+  case bit => exact Bitmap.get_ofFnT _ _ h _ _
+  all_goals exact Buf.get_ofFnBy ..
+
+@[inline] def DType.gatherT (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : t.Store m :=
+  t.layout.gatherT s idx h T
 
 theorem DType.load_gatherT (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h) (T : Nat) (i : Fin m) :
     t.load (t.gatherT s idx h T) i = t.load s (idx i) := by
-  cases t
-  case utf8 => exact DType.load_gather .utf8 s idx h i
-  case bool => exact Bitmap.get_ofFnT _ _ h _ _
-  case int32 => exact congrArg UInt32.toInt32 (Buf.get_ofFnBy (α := UInt32) ..)
-  case int64 => exact congrArg UInt64.toInt64 (Buf.get_ofFnBy (α := UInt64) ..)
-  case float64 => exact congrArg Float.ofBits (Buf.get_ofFnBy (α := UInt64) ..)
-  case float32 => exact congrArg Float32.ofBits (Buf.get_ofFnBy (α := UInt32) ..)
-  case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_ofFnBy (α := UInt64) ..)
-  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_ofFnBy (α := UInt32) ..)
+  rw [load_eq, load_eq, gatherT, Layout.load_gatherT]
 
 /-- `gather` em `T` tarefas, para tipos de largura fixa. -/
 @[specialize] def Column.gatherT {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : Column t m :=

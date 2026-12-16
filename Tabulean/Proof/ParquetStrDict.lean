@@ -23,14 +23,14 @@ theorem eqBytes_spec {a b : ByteArray} (ha : a.size < USize.size) (hb : b.size <
     unfold E.eqBytes at h
     rw [e8, e0] at h
     by_cases c : 8 ≤ n
-    · rw [ite_eq_left ((usize_ge (by omega) (by omega)).2 c), ofN_add (by omega), ofN_add (by omega), usize_sub c (by omega), Bool.and_eq_true,
+    · rw [ite_eq_left ((usize_ge (by omega) (by omega)).2 c), ofN_add (by omega), ofN_add (by omega), ofN_sub c (by omega), Bool.and_eq_true,
         beq_iff_eq, rdu64_eq, rdu64_eq, toUSize_toNat (by omega), toUSize_toNat (by omega)] at h
       by_cases ck : k < 8
       · rw [← rd64_byte a i k ck, ← rd64_byte b j k ck, h.1]
       · have := ih (i + 8) (j + 8) (n - 8) h.2 (by omega) (by omega) (by omega) (k - 8) (by omega)
         rwa [show i + 8 + (k - 8) = i + k by omega, show j + 8 + (k - 8) = j + k by omega] at this
     · rw [ite_eq_right (fun h => c ((usize_ge (by omega) (by omega)).1 h)), ite_eq_left ((ofN_lt (by omega) (by omega)).2 (show 0 < n by omega)),
-        usize_succ (by omega), usize_succ (by omega), show (1 : USize) = (1 : Nat).toUSize from rfl, usize_sub (by omega) (by omega), Bool.and_eq_true,
+        usize_succ (by omega), usize_succ (by omega), show (1 : USize) = (1 : Nat).toUSize from rfl, ofN_sub (by omega) (by omega), Bool.and_eq_true,
         beq_iff_eq, gbu_eq _ ha, gbu_eq _ hb, toUSize_toNat (by omega), toUSize_toNat (by omega)] at h
       by_cases ck : k = 0
       · rw [ck]; exact h.1
@@ -196,7 +196,7 @@ theorem sameAs_slice {doffs ddata offs data : ByteArray} {j r : Nat} (hj : offAt
   have hz : (slice offs data r).size = offAt offs (r + 1) - offAt offs r := by unfold slice; simp; omega
   rw [hz] at h
   unfold sameAs at h
-  rw [usize_succ (by omega), sOff_eq (by omega), sOff_eq (by omega), usize_sub hj (by omega), Bool.and_eq_true, beq_iff_eq, toUSize_toNat (by omega)] at h
+  rw [usize_succ (by omega), sOff_eq (by omega), sOff_eq (by omega), ofN_sub hj (by omega), Bool.and_eq_true, beq_iff_eq, toUSize_toNat (by omega)] at h
   have e := congrArg USize.toNat h.1
   rw [toUSize_toNat (by omega), toUSize_toNat (by omega)] at e
   exact slice_ext hj hj2 hr hr2 e fun k hk => eqBytes_spec (by omega) hs _ _ _ _ h.2 (by omega) (by omega) (by omega) k (by omega)
@@ -246,7 +246,7 @@ theorem sdictGo_spec {valid : Option ByteArray} {offs data : ByteArray} {n b lim
       have r4 := h.last
       have r5 := h.dsize
       have hWl : W.length < A.length := by rw [← hW]; simp
-      rw [sOff_eq (by omega), sOff_eq (by omega), usize_sub r1 (by omega), ← hz] at hd
+      rw [sOff_eq (by omega), sOff_eq (by omega), ofN_sub r1 (by omega), ← hz] at hd
       obtain ⟨x, x1, x2⟩ := hash_lt (E.hashBytes data (offAt offs r).toUSize ((offAt offs r).toUSize + (slice offs data r).size.toUSize)
         ((slice offs data r).size.toUSize.toUInt64 * 0x100000001B3) ((slice offs data r).size.toUSize.toNat / 8 + 2)) h0 (by omega)
       obtain ⟨z, z1, z2⟩ := exists_free (p := busy tab) (n := 2 ^ bits) (by omega)

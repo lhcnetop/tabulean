@@ -266,6 +266,28 @@ def more : IO Bool := do
 #print axioms Text.lcs_sublist
 #print axioms Text.lcs_max
 
+/-- `levenshteinAtMost` em textos longos, com o limite logo abaixo, igual e logo acima da distância: a busca por diagonais e a passagem dela
+para a tabela, que depende de `k` e do comprimento. -/
+def limits : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    let mut r : Rnd := ⟨UInt64.ofNat (977 + k)⟩
+    let mut ps : Array (String × String) := #[]
+    for n in [60, 65, 66, 90, 130, 200, 400, 970] do
+      for edits in [0, 1, 4, 5, 8, 12, 25, 50, 119, 121, 130] do
+        let (a, r1) := randText r alpha n
+        let (b, r2) := edit r1 alpha a edits
+        r := r2
+        ps := ps.push (String.ofList a, String.ofList b)
+    let ds := ps.map fun (a, b) => levRef a b
+    ok := (← check s!"levenshteinAtMost perto do limite, alfabeto {k}" (ps.zip ds |>.all fun ((a, b), d) =>
+      [d - 2, d - 1, d, d + 1, d + 2, 4, 120, 121].all fun k => Text.levenshteinAtMost k a b == decide (d ≤ k) && Text.levenshteinAtMost k b a == decide (d ≤ k))) && ok
+    let df := frame ps 11
+    for q in [4, 7, 8, 9, 20, 49, 50, 51, 120, 121] do
+      ok := (← checkPair (t := .bool) s!"str.levenshteinAtMost {q} em textos longos, alfabeto {k}" df ((col "a").str.levenshteinAtMost (col "b") q)
+        (both fun a b => decide (levRef a b ≤ q))) && ok
+  return ok
+
 /-- Perto do limite do rascunho (4096 bytes), com linhas curtas e letras fora da tabela no meio: os dois caminhos no mesmo bloco. -/
 def edges : IO Bool := do
   let mut ok := true
@@ -327,6 +349,29 @@ def normalize : IO Bool := do
 #print axioms StrExpr.eval_levenshtein
 #print axioms StrExpr.eval_levenshteinAtMost
 #print axioms Expr.get_evalColT
+#print axioms Utf8.validate_eq
+
+/-- A validação de 8 em 8 bytes contra a do Lean: todo par de bytes em cada posição da palavra, e textos com um byte trocado. -/
+def utf8 : IO Bool := do
+  let mut bad := 0
+  for at_ in [0:10] do
+    for x in [0:256] do
+      for y in [0:256] do
+        let mut b := "abcdefghijklmnopqr".toByteArray
+        b := (b.set! at_ x.toUInt8).set! (at_ + 1) y.toUInt8
+        if Utf8.validate b != b.validateUTF8 then bad := bad + 1
+  let ok ← check "validação UTF-8, todo par de bytes" (bad == 0)
+  bad := 0
+  for (s, k) in ["A solução não é trivial, porém há opções.", "Привет мир", "数据框架 abc", "ok 😀 é 👍 ção", "ééééééééééééé"].zipIdx do
+    let b := (s ++ s ++ s).toByteArray
+    unless Utf8.validate b do bad := bad + 1
+    for i in [0:b.size] do
+      if Utf8.validate (b.extract i b.size) != (b.extract i b.size).validateUTF8 then bad := bad + 1
+      if Utf8.validate (b.extract 0 i) != (b.extract 0 i).validateUTF8 then bad := bad + 1
+      for v in [0x00, 0x41, 0x7F, 0x80, 0xBF, 0xC0, 0xC1, 0xC2, 0xC3, 0xDF, 0xE0, 0xED, 0xF0, 0xF4, 0xF5, 0xFF, k] do
+        let c := b.set! i v.toUInt8
+        if Utf8.validate c != c.validateUTF8 then bad := bad + 1
+  return (← check "validação UTF-8, textos cortados e com um byte trocado" (bad == 0)) && ok
 
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
@@ -335,5 +380,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← trigrams) && ok
   ok := (← more) && ok
   ok := (← edges) && ok
+  ok := (← limits) && ok
+  ok := (← utf8) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

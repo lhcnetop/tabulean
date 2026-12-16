@@ -4,7 +4,7 @@ import Tabulean.Compute.GroupBy
 
 `GroupFind.build` acha as chaves de 64 bits diferentes, e `find` dá o número de uma chave: de `0` a `ng - 1`, um por chave.
 A tarefa `t` cuida só das chaves da parte `t`, numa tabela dela, e depois todas as linhas procuram o seu número ao mesmo tempo.
-Assim nada é fundido em série, como em `GroupIdx.build`, que com um grupo por linha passa quase todo o tempo fundindo.
+Assim nada é fundido em série: com um grupo por linha, fundir levaria quase todo o tempo.
 
 **Nada se prova sobre a tabela**: quem usa (`Api/GroupCode.lean`) confere os números. O que ajuda a prova é `find` ser uma função:
 chaves iguais têm o mesmo número, qualquer que seja a tabela. -/

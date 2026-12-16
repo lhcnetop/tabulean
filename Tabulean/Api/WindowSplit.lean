@@ -129,20 +129,11 @@ theorem rowsOk_spec {src : Buf UInt32 m} {g : Fin n → Bool} (h : rowsOk src g 
     simp only [hlt, dite_true, hq, Bool.and_eq_true, decide_eq_true_eq] at this
     exact UInt32.lt_iff_toNat_lt.mp this.2
 
-/-- `gather`, com um ramo por tipo. -/
-def take {t : DType} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
-  match t, c with
-  | .bool, c => c.gather ix h
-  | .int32, c => c.gather ix h
-  | .int64, c => c.gather ix h
-  | .float64, c => c.gather ix h
-  | .float32, c => c.gather ix h
-  | .timestamp, c => c.gather ix h
-  | .date, c => c.gather ix h
-  | .utf8, c => c.gather ix h
+/-- `gather`, fora de linha. -/
+def take {t : DType} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m := c.gather ix h
 
-theorem get_take {t : DType} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.size) (l : Fin m) : (take c ix h).get l = c.get (ix l) := by
-  cases t <;> exact Column.get_gather _ _ _ _
+theorem get_take {t : DType} (c : Column t n) (ix : Fin m → Fin n) (h : m * 8 < USize.size) (l : Fin m) : (take c ix h).get l = c.get (ix l) :=
+  Column.get_gather _ _ _ _
 
 /-- Aplica `K` às linhas `src`. Com `one`, espera que sejam todas da mesma partição. `none` se algo não confere. -/
 def piece {t u : DType} {f : List (Option t.Val × Nat) → List (Option u.Val)} (K : WinKern f) (c : Column t n) (p : Parts n) (tab : ByteArray)
@@ -219,10 +210,10 @@ theorem get_back {u : DType} (c : Column u n) (dst : ByteArray) (h : n * 8 < USi
   cases u with
   | int64 =>
     obtain ⟨d, v⟩ := c
-    cases v <;> simp [back, Column.get, DType.load]
+    cases v <;> simp [back, Column.get, DType.load, DType.splitMap, DType.ofRaw, Layout.load]
   | float64 =>
     obtain ⟨d, v⟩ := c
-    cases v <;> simp [back, Column.get, DType.load]
+    cases v <;> simp [back, Column.get, DType.load, DType.splitMap, DType.ofRaw, Layout.load]
   | _ => exact get_take _ _ _ _
 
 /-! ## A distribuição das linhas (nada aqui é provado) -/

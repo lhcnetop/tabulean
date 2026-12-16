@@ -33,11 +33,6 @@ def insL (rep : List α) : Option Nat → List α → List α
   | n, [] => if more n then rep else []
   | n, c :: l => if more n then rep ++ c :: insL rep (less n) l else c :: l
 
-theorem repL_stop (pat rep l : List α) : repL pat rep (some 0) l = l := by
-  induction l with
-  | nil => rw [repL]
-  | cons c l ih => rw [repL, ite_eq_right (by simp [more]), ih]
-
 theorem repL_short (pat rep : List α) (n : Option Nat) (l : List α) (h : l.length < pat.length) : repL pat rep n l = l := by
   induction l generalizing n with
   | nil => rw [repL]

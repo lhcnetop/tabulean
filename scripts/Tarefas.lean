@@ -1,4 +1,5 @@
 import Tabulean
+import Tabulean.Dyn
 import Lean
 
 /-! # Inventário dos usos de tarefas
@@ -57,7 +58,6 @@ def usos : List Uso := [
   ⟨``GroupFind.build, 2, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
   -- duas levas
   ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .conferido ``DataFrame.toRows_sort⟩,
-  ⟨``GroupIdx.build, 2, ``twoPhase_yields, .semTeorema "kernel antigo (`DataFrame.groupIdx`), que a API não usa mais"⟩,
   ⟨``Split.plan, 1, ``twoPhase_yields, .conferido ``Split.run_ok⟩,
   -- leitura de Parquet
   ⟨``Parquet.spawnIf, 1, ``pages_yields, .igual ``Parquet.spawnIf_get⟩,

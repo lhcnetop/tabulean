@@ -1,3 +1,4 @@
+import Tests.ApiBench.Calibra
 import Tests.ApiBench.Comum
 import Tests.ApiBench.H2O
 import Tests.ApiBench.ParquetSint
@@ -17,7 +18,9 @@ Só entra aqui o que um usuário chamaria; os kernels de `Tabulean/Compute` são
 `Tests/TaxiBench.lean`.
 
 `api-bench h2o PASTA 1e7 [reps]` mede as consultas de `Tests/ApiBench/H2O.lean`, `api-bench parquet PASTA -
-[reps]`, as de `Tests/ApiBench/ParquetSint.lean`, e `api-bench tpch PASTA sf1 [reps]`, as de `Tests/ApiBench/Tpch.lean`. -/
+[reps]`, as de `Tests/ApiBench/ParquetSint.lean`, e `api-bench tpch PASTA sf1 [reps]`, as de `Tests/ApiBench/Tpch.lean`.
+
+Com `API_BENCH_MEM`, cada consulta roda uma vez e espera o processo que mede a memória: veja `scripts/bench_mem.py`. -/
 
 abbrev Trips : Schema :=
   [("VendorID", .int64), ("tpep_pickup_datetime", .timestamp), ("passenger_count", .float64),
@@ -75,6 +78,7 @@ def text (shortPath longPath : String) (reps : Nat) : IO Unit := do
       medir (nm "collapse_spaces") reps (fun _ => df.select sel![mx := a.str.collapseSpaces]) (contaMx "MARIA SILVA")
 
 def main (args : List String) : IO UInt32 := do
+  if args.head? == some "calibra" then return ← Calibra.main args.tail
   if args.head? == some "h2o" then return ← H2O.main args.tail
   if args.head? == some "parquet" then return ← ParquetSint.main args.tail
   if args.head? == some "tpch" then return ← Tpch.main args.tail
@@ -191,4 +195,5 @@ def main (args : List String) : IO UInt32 := do
   medir "abs_diff_le" reps (fun _ => df.select sel![k := (col "PULocationID" - col "DOLocationID").abs <=. 30]) contaB
   medir "min_horizontal" reps (fun _ => df.select sel![k := minHorizontal [col "PULocationID", col "DOLocationID"]]) (somaI "k")
   medir "total_days" reps (fun _ => horas.select sel![k := (col "tpep_dropoff_datetime" - col "tpep_pickup_datetime").dt.totalDays]) (somaI "k")
+  vivoAteAqui (bs, df, zones, nomes, porNome, pares, regioes, minusculas, f32, horas, origemDestino)
   return 0
