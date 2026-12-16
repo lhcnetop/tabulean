@@ -344,7 +344,7 @@ theorem dictStrs_read {doffs ddata idx pv : ByteArray} {all : Bool} {n T dn E : 
       change ∃ o d, dictStrs doffs ddata idx pv all _ _ _ ((txt L).size.toUSize + ((offAt doffs (ix.toNat + 1)).toUSize - (offAt doffs ix.toNat).toUSize))
         (wru32 offs _ ((txt L).size.toUSize + ((offAt doffs (ix.toNat + 1)).toUSize - (offAt doffs ix.toNat).toUSize)).toUInt32)
         (copyBytes ddata (offAt doffs ix.toNat).toUSize data (txt L).size.toUSize ((offAt doffs (ix.toNat + 1)).toUSize - (offAt doffs ix.toNat).toUSize)) _ = _ ∧ _
-      rw [usize_sub e1 (by omega), ← e3, ofN_add (by omega)]
+      rw [ofN_sub e1 (by omega), ← e3, ofN_add (by omega)]
       have hf := hB.data.copyBytes (v := v) (src := ddata) (s := offAt doffs ix.toNat) (by omega) hds (by omega) (by omega) hv
       have B := hB.step hn (by omega) (by omega) (some v) (by rw [txt_one]; exact hf)
       have := ih (L ++ [some v]) (k + 1) _ _ (by simp; omega) B ht hP.tail (by omega) hp'

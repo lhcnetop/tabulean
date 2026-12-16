@@ -139,8 +139,7 @@ theorem DataFrame.rowsIdx_eq {σ : Schema} (df : DataFrame σ) :
 namespace WinExpr
 variable {σ : Schema} {u : DType}
 
-local instance : Hashable (UInt64 ⊕ String) where
-  hash | .inl a => mixHash 11 (hash a) | .inr b => mixHash 13 (hash b)
+attribute [local instance] DType.encHash
 
 /-- Valores da janela em todas as linhas. -/
 def evalArr (w : WinExpr σ u) (df : DataFrame σ) : Array (Option u.Val) :=
