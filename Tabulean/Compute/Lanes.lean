@@ -68,18 +68,18 @@ theorem catT?_eq {α : Type} [Word α] (ts : List (Task ((n : Nat) × Buf α n))
   simp only [e]
 
 /-- `store?` de blocos que ainda estão sendo calculados. -/
-def storeT? : (t : DType) → List (Task ((n : Nat) × t.Store n)) → (m : Nat) → Option (t.Store m)
-  | .int32, ts, m => catT? (α := UInt32) ts m
-  | .int64, ts, m => catT? (α := UInt64) ts m
-  | .float64, ts, m => catT? (α := UInt64) ts m
-  | .float32, ts, m => catT? (α := UInt32) ts m
-  | .timestamp, ts, m => catT? (α := UInt64) ts m
-  | .date, ts, m => catT? (α := UInt32) ts m
-  | t, ts, m => store? t (ts.map Task.get) m
+def storeT? (t : DType) (ts : List (Task ((n : Nat) × t.Store n))) (m : Nat) : Option (t.Store m) := go t.layout ts
+where
+  go : (l : Layout) → List (Task ((n : Nat) × l.Store n)) → Option (l.Store m)
+    | .w32, ts => catT? (α := UInt32) ts m
+    | .w64, ts => catT? (α := UInt64) ts m
+    | l, ts => storeL? l (ts.map Task.get) m
 
 theorem storeT?_eq (t : DType) (ts : List (Task ((n : Nat) × t.Store n))) (m : Nat) :
     storeT? t ts m = store? t (ts.map Task.get) m := by
-  cases t <;> first | rfl | exact catT?_eq ts m
+  have key : ∀ (l : Layout) (ts : List (Task ((n : Nat) × l.Store n))), storeT?.go m l ts = storeL? l (ts.map Task.get) m := fun l ts => by
+    cases l <;> first | rfl | exact catT?_eq ts m
+  exact key _ ts
 
 /-- `catBits?` lido de outra lista com os mesmos tamanhos e bytes. -/
 theorem catBits?_map {P Q : Type} (f : P → Q) (ps : List P) (len : Q → Nat) (src : Q → ByteArray) (m : Nat) :

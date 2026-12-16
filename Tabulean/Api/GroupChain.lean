@@ -16,53 +16,67 @@ hash nem número de tarefas. -/
 
 namespace Tabulean
 
-/-- Código de um valor: valores iguais na API têm o mesmo código. Fora de `utf8`, o código decide a
+/-- Código de um valor como está no buffer: valores iguais na API têm o mesmo código. Fora de `utf8`, o código decide a
 igualdade (`DType.code_eq`). -/
-@[inline] def DType.code : (t : DType) → t.Val → UInt64
+@[inline] def Prim.code : (p : Prim) → p.layout.Raw → UInt64
   | .bool, x => if x then 1 else 0
-  | .int32, x => x.toInt64.toUInt64
-  | .int64, x => x.toUInt64
-  | .float64, x => FloatKey.bkey64 x.toBits
-  | .float32, x => (FloatKey.bkey32 x.toBits).toUInt64
-  | .timestamp, x => x.micros.toUInt64
-  | .date, x => x.days.toInt64.toUInt64
+  | .int32, x => x.toInt32.toInt64.toUInt64
+  | .int64, x => x
+  | .float64, x => FloatKey.bkey64 x
+  | .float32, x => (FloatKey.bkey32 x).toUInt64
   | .utf8, x => x.hash
 
-theorem DType.code_eq (t : DType) (ht : t ≠ .utf8) (a b : t.Val) : (t.code a == t.code b) = (a == b) := by
+theorem Prim.code_eq (p : Prim) (hp : p ≠ .utf8) (a b : p.layout.Raw) : (p.code a == p.code b) = p.beq a b := by
   have e : ∀ x y : UInt64, ((Sum.inl x : UInt64 ⊕ String) == Sum.inl y) = (x == y) := fun x y => by
     rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq, Sum.inl.injEq]
-  rw [t.enc_spec]
-  cases t with
-  | utf8 => exact absurd rfl ht
+  rw [p.enc_spec]
+  cases p with
+  | utf8 => exact absurd rfl hp
   | _ => exact (e _ _).symm
 
-theorem DType.code_of_eq (t : DType) (a b : t.Val) (h : (a == b) = true) : t.code a = t.code b := by
-  by_cases ht : t = .utf8
-  · subst ht
+theorem Prim.code_of_beq (p : Prim) {a b : p.layout.Raw} (h : p.beq a b = true) : p.code a = p.code b := by
+  by_cases hp : p = .utf8
+  · subst hp
     have : a = b := (beq_iff_eq (α := String)).mp h
     rw [this]
-  · exact beq_iff_eq.mp ((t.code_eq ht a b).trans h)
+  · exact beq_iff_eq.mp ((p.code_eq hp a b).trans h)
 
-/-- `DType.code` de todas as linhas (o valor sob um nulo não importa). `int64` e `timestamp` usam
-o próprio buffer da coluna. -/
-def Column.codes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) : Buf UInt64 n :=
-  match t, c.data with
-  | .int64, d => d
-  | .timestamp, d => d
-  | .bool, d => Buf.ofFn n (fun i => DType.code .bool (DType.load .bool d i)) h
-  | .int32, d => Buf.ofFn n (fun i => DType.code .int32 (DType.load .int32 d i)) h
-  | .date, d => Buf.ofFn n (fun i => DType.code .date (DType.load .date d i)) h
-  | .float64, d => Buf.ofFn n (fun i => DType.code .float64 (DType.load .float64 d i)) h
-  | .float32, d => Buf.ofFn n (fun i => DType.code .float32 (DType.load .float32 d i)) h
-  | .utf8, d => Buf.ofFn n (fun i => DType.code .utf8 (DType.load .utf8 d i)) h
+@[inline] def DType.code (t : DType) (x : t.Val) : UInt64 := t.prim.code (t.toRaw x)
+
+theorem DType.prim_ne {t : DType} (h : t ≠ .utf8) : t.prim ≠ .utf8 := by cases t <;> simp_all
+
+theorem DType.code_eq (t : DType) (ht : t ≠ .utf8) (a b : t.Val) : (t.code a == t.code b) = (a == b) := by
+  rw [t.beq_eq_prim]; exact t.prim.code_eq (DType.prim_ne ht) _ _
+
+theorem DType.code_of_eq (t : DType) (a b : t.Val) (h : (a == b) = true) : t.code a = t.code b :=
+  t.prim.code_of_beq ((t.beq_eq_prim a b).symm.trans h)
+
+/-- `Prim.code` de todos os valores. Um inteiro de 64 bits é o próprio código: devolve o buffer. Um caso por representação: com um só,
+para `p` qualquer, o laço testaria `p` e criaria um objeto em cada linha. -/
+def Prim.codes : (p : Prim) → {n : Nat} → p.layout.Store n → n * 8 < USize.size → Buf UInt64 n
+  | .int64, _, d, _ => d
+  | .bool, n, d, h => Buf.ofFn n (fun i => Prim.code .bool (Bitmap.get d i)) h
+  | .int32, n, d, h => Buf.ofFn n (fun i => Prim.code .int32 (Buf.get d i)) h
+  | .float64, n, d, h => Buf.ofFn n (fun i => Prim.code .float64 (Buf.get d i)) h
+  | .float32, n, d, h => Buf.ofFn n (fun i => Prim.code .float32 (Buf.get d i)) h
+  | .utf8, n, d, h => Buf.ofFn n (fun i => Prim.code .utf8 (StrBuf.load d i)) h
+
+theorem Prim.get_codes (p : Prim) {n : Nat} (d : p.layout.Store n) (h : n * 8 < USize.size) (i : Fin n) :
+    (p.codes d h).get i = p.code (p.layout.load d i) := by
+  cases p with
+  | int64 => rfl
+  | _ => exact Buf.get_ofFn n _ h i
+
+/-- `DType.code` de todas as linhas (o valor sob um nulo não importa). -/
+def Column.codes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) : Buf UInt64 n := t.prim.codes c.data h
 
 theorem Column.get_codes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i : Fin n) :
     (c.codes h).get i = t.code (t.load c.data i) := by
-  obtain ⟨d, v⟩ := c
-  cases t with
-  | int64 => show Buf.get d i = (Buf.get d i).toInt64.toUInt64; simp
-  | timestamp => show Buf.get d i = (Buf.get d i).toInt64.toUInt64; simp
-  | _ => exact Buf.get_ofFn n _ h i
+  refine (t.prim.get_codes c.data h i).trans ?_
+  have := (t.prim.code_of_beq (a := t.layout.load c.data i) (b := t.toRaw (t.load c.data i)))
+  refine this ?_
+  rw [← t.beq_ofRaw, t.ofRaw_toRaw', t.load_eq]
+  exact t.beq_self _
 
 /-- Validade sem `Column` (um objeto a menos nos laços). -/
 @[inline] def validOf {n : Nat} (v : Option (Bitmap n)) (i : Fin n) : Bool :=
@@ -284,39 +298,31 @@ theorem matchIdx_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t 
 
 /-! ## 1ª ocorrência de cada linha -/
 
+/-- A igualdade da API, pelos códigos fora de textos. -/
+@[inline] def Prim.same : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
+  | .utf8, a, b => a == b
+  | p, a, b => p.code a == p.code b
+
+theorem Prim.same_eq (p : Prim) (a b : p.layout.Raw) : p.same a b = p.beq a b := by
+  cases p with
+  | utf8 => rfl
+  | _ => exact Prim.code_eq _ (by decide) a b
+
 /-- Igualdade das linhas `i` e `j` (nulo = nulo), sem montar valores `Option`. -/
-def Column.eqRow : {t : DType} → {n : Nat} → Column t n → Fin n → Fin n → Bool
-  | t, _, c, i, j =>
-    if c.validAt i then c.validAt j && (match t, c.data with
-      | .utf8, d => DType.load .utf8 d i == DType.load .utf8 d j
-      | .bool, d => DType.code .bool (DType.load .bool d i) == DType.code .bool (DType.load .bool d j)
-      | .int32, d => DType.code .int32 (DType.load .int32 d i) == DType.code .int32 (DType.load .int32 d j)
-      | .int64, d => DType.code .int64 (DType.load .int64 d i) == DType.code .int64 (DType.load .int64 d j)
-      | .float64, d => DType.code .float64 (DType.load .float64 d i) == DType.code .float64 (DType.load .float64 d j)
-      | .float32, d => DType.code .float32 (DType.load .float32 d i) == DType.code .float32 (DType.load .float32 d j)
-      | .timestamp, d => DType.code .timestamp (DType.load .timestamp d i) == DType.code .timestamp (DType.load .timestamp d j)
-      | .date, d => DType.code .date (DType.load .date d i) == DType.code .date (DType.load .date d j))
-    else !c.validAt j
+def Column.eqRow {t : DType} {n : Nat} (c : Column t n) (i j : Fin n) : Bool :=
+  if c.validAt i then
+    c.validAt j && t.prim.split (C := fun p => p.layout.Store n → Bool) (fun p d => p.same (p.layout.load d i) (p.layout.load d j)) c.data
+  else !c.validAt j
 
 theorem Column.eqRow_eq {t : DType} {n : Nat} (c : Column t n) (i j : Fin n) : c.eqRow i j = (c.get i == c.get j) := by
-  rw [Column.get_eq_validAt, Column.get_eq_validAt, Column.eqRow.eq_def]
-  simp only
+  rw [Column.get_eq_validAt, Column.get_eq_validAt, Column.eqRow, Prim.split_eq, Prim.same_eq]
   cases hi : c.validAt i <;> cases hj : c.validAt j
   · rfl
   · rfl
   · rfl
   · simp only [ite_true, Bool.true_and]
     show _ = (t.load c.data i == t.load c.data j)
-    obtain ⟨d, v⟩ := c
-    cases t with
-    | utf8 => rfl
-    | bool => exact DType.code_eq .bool (by decide) _ _
-    | int32 => exact DType.code_eq .int32 (by decide) _ _
-    | int64 => exact DType.code_eq .int64 (by decide) _ _
-    | float64 => exact DType.code_eq .float64 (by decide) _ _
-    | float32 => exact DType.code_eq .float32 (by decide) _ _
-    | timestamp => exact DType.code_eq .timestamp (by decide) _ _
-    | date => exact DType.code_eq .date (by decide) _ _
+    rw [t.load_eq, t.load_eq, t.beq_ofRaw]
 
 def Cols.eqRow : {κ : Schema} → {n : Nat} → Cols κ n → Fin n → Fin n → Bool
   | [], _, .nil, _, _ => true

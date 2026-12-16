@@ -119,27 +119,24 @@ theorem load_sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i
 end StrBuf
 
 /-- Os valores `8 * q … 8 * q + len - 1`. -/
-def DType.slice : (t : DType) → {n : Nat} → t.Store n → (q len : Nat) → 8 * q + len ≤ n → t.Store len
-  | .bool, _, s, q, len, h => Bitmap.slice s q len h
-  | .int32, _, s, q, len, h => Buf.slice s (8 * q) len h
-  | .int64, _, s, q, len, h => Buf.slice s (8 * q) len h
-  | .float64, _, s, q, len, h => Buf.slice s (8 * q) len h
-  | .utf8, _, s, q, len, h => StrBuf.sub s (8 * q) len h
-  | .float32, _, s, q, len, h => Buf.slice s (8 * q) len h
-  | .timestamp, _, s, q, len, h => Buf.slice s (8 * q) len h
-  | .date, _, s, q, len, h => Buf.slice s (8 * q) len h
+def Layout.slice : (l : Layout) → {n : Nat} → l.Store n → (q len : Nat) → 8 * q + len ≤ n → l.Store len
+  | .bit, _, s, q, len, h => Bitmap.slice s q len h
+  | .w32, _, s, q, len, h => Buf.slice s (8 * q) len h
+  | .w64, _, s, q, len, h => Buf.slice s (8 * q) len h
+  | .str, _, s, q, len, h => StrBuf.sub s (8 * q) len h
+
+theorem Layout.load_slice (l : Layout) {n : Nat} (s : l.Store n) (q len : Nat) (h : 8 * q + len ≤ n) (i : Fin len) :
+    l.load (l.slice s q len h) i = l.load s ⟨8 * q + i.val, by omega⟩ := by
+  cases l
+  case bit => exact Bitmap.get_slice s q len h i
+  case str => exact StrBuf.load_sub s _ len h i
+  all_goals exact Buf.get_slice s _ len h i
+
+def DType.slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h : 8 * q + len ≤ n) : t.Store len := t.layout.slice s q len h
 
 theorem DType.load_slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h : 8 * q + len ≤ n) (i : Fin len) :
     t.load (t.slice s q len h) i = t.load s ⟨8 * q + i.val, by omega⟩ := by
-  cases t
-  case bool => exact Bitmap.get_slice s q len h i
-  case utf8 => exact StrBuf.load_sub s _ len h i
-  case int32 => exact congrArg UInt32.toInt32 (Buf.get_slice (α := UInt32) s _ len h i)
-  case int64 => exact congrArg UInt64.toInt64 (Buf.get_slice (α := UInt64) s _ len h i)
-  case float64 => exact congrArg Float.ofBits (Buf.get_slice (α := UInt64) s _ len h i)
-  case float32 => exact congrArg Float32.ofBits (Buf.get_slice (α := UInt32) s _ len h i)
-  case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_slice (α := UInt64) s _ len h i)
-  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_slice (α := UInt32) s _ len h i)
+  rw [load_eq, load_eq, slice, Layout.load_slice]
 
 namespace Column
 variable {t : DType} {n : Nat}

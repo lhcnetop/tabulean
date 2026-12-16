@@ -35,18 +35,34 @@ namespace DType
     else if b &&& 0x7FFFFFFF > 0x7F800000 then 0x7FC00000 else b
   (if b >>> 31 == 1 then ~~~b else b ||| 0x80000000).toUInt64
 
-/-- Chave de ordenação de 64 bits (`none` = tipo sem chave numérica). -/
-def sortKey : (t : DType) → Option ({n : Nat} → t.Store n → Fin n → UInt64)
-  | .bool => some keyBool
-  | .int32 => some keyI32
-  | .int64 => some keyI64
-  | .float64 => some keyF64
-  | .float32 => some keyF32
-  | .timestamp => some keyI64
-  | .date => some keyI32
+end DType
+
+/-- Chave de ordenação de 64 bits (`none` = textos, que usam `sortBy`). -/
+def Prim.sortKey : (p : Prim) → Option ({n : Nat} → p.layout.Store n → Fin n → UInt64)
+  | .bool => some DType.keyBool
+  | .int32 => some DType.keyI32
+  | .int64 => some DType.keyI64
+  | .float64 => some DType.keyF64
+  | .float32 => some DType.keyF32
   | .utf8 => none
 
-end DType
+def DType.sortKey (t : DType) : Option ({n : Nat} → t.Store n → Fin n → UInt64) := t.prim.sortKey
+
+/-- `f` aplicada à chave, com um ramo para cada uma: num laço especializado em `f`, a chave fica dentro do laço. `none` em textos. -/
+@[inline] def Prim.withKey {β : Type} {n : Nat} (p : Prim) (s : p.layout.Store n) (f : (Fin n → UInt64) → β) : Option β :=
+  match p, s with
+  | .bool, s => some (f fun i => DType.keyBool s i)
+  | .int32, s => some (f fun i => DType.keyI32 s i)
+  | .int64, s => some (f fun i => DType.keyI64 s i)
+  | .float64, s => some (f fun i => DType.keyF64 s i)
+  | .float32, s => some (f fun i => DType.keyF32 s i)
+  | .utf8, _ => none
+
+/-- `f` aplicada à chave e à validade de uma coluna. `none` em textos. -/
+@[inline] def Column.withKey {β : Type} {t : DType} {n : Nat} (c : Column t n) (f : (Fin n → UInt64) → (Fin n → Bool) → β) : Option β :=
+  match c.valid with
+  | none => t.prim.withKey c.data fun key => f key fun _ => true
+  | some v => t.prim.withKey c.data fun key => f key fun i => v.get i
 
 namespace Radix
 

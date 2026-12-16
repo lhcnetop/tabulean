@@ -288,9 +288,10 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
 /-! ## Dicionário e fragmentos -/
 
 /-- Largura em bytes do valor físico (0 = bits ou variável). -/
-def width : DType → Nat
-  | .int32 | .float32 | .date => 4
-  | .int64 | .float64 | .timestamp => 8
+def width (t : DType) : Nat :=
+  match t.prim with
+  | .int32 | .float32 => 4
+  | .int64 | .float64 => 8
   | _ => 0
 
 structure Dict where
@@ -368,12 +369,12 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
 /-- Converte para PLAIN os encodings que não são nem PLAIN nem dicionário: devolve a encoding a seguir e onde estão os valores
 (`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
 def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
-  match enc, t with
-  | 5, .int32 | 5, .int64 | 5, .timestamp | 5, .date =>
+  match enc, t.prim with
+  | 5, .int32 | 5, .int64 =>
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
-  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 | 9, .timestamp | 9, .date =>
+  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | _, _ => .ok (enc, b, s, e)
 
@@ -497,17 +498,19 @@ def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
     row := row + f.nv
   pure { vals := data, offs, valid := if anyNull then some valid else none }
 
-def mkStore : (t : DType) → (n : Nat) → ColBufs → Except String (t.Store n)
-  | .bool, n, c =>
+def mkStore (t : DType) (n : Nat) (c : ColBufs) : Except String (t.Store n) := go t.layout
+where
+  go : (l : Layout) → Except String (l.Store n)
+  | .bit =>
     if hv : c.vals.size = (n + 7) / 8 * 1 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer bool com tamanho errado"
-  | .int32, n, c | .float32, n, c | .date, n, c =>
+  | .w32 =>
     if hv : c.vals.size = n * 4 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer de 32 bits com tamanho errado"
-  | .int64, n, c | .float64, n, c | .timestamp, n, c =>
+  | .w64 =>
     if hv : c.vals.size = n * 8 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer de 64 bits com tamanho errado"
-  | .utf8, n, c =>
+  | .str =>
     if hv : c.offs.size = (n + 1) * 4 ∧ c.offs.size < USize.size then
       pure { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals }
     else throw "offsets utf8 com tamanho errado"

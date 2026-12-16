@@ -389,139 +389,161 @@ instance : LawfulBEq Timestamp where
   rfl {a} := by cases a; simp [BEq.beq, instBEqTimestamp.beq]
   eq_of_beq {a b} h := by cases a; cases b; simpa [BEq.beq, instBEqTimestamp.beq] using h
 
-/-- **A chave do kernel (`sortKey`) decide a igualdade da API**, para todo tipo que a tem. -/
-theorem sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt64) (hk : t.sortKey = some @k)
-    {n : Nat} (s : t.Store n) (i j : Fin n) :
-    (k s i == k s j) = (t.load s i == t.load s j) := by
-  rw [Bool.eq_iff_iff, beq_iff_eq]
+end Tabulean.DType
+
+namespace Tabulean
+
+/-- A igualdade da API entre dois valores, vistos como estão no buffer. -/
+def Prim.beq : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
+  | .bool, a, b => a == b
+  | .int32, a, b => a == b
+  | .int64, a, b => a == b
+  | .float32, a, b => DType.float32Eq (Float32.ofBits a) (Float32.ofBits b)
+  | .float64, a, b => DType.floatEq (Float.ofBits a) (Float.ofBits b)
+  | .utf8, a, b => a == b
+
+theorem DType.ofRaw_toRaw' (t : DType) (x : t.Val) : t.ofRaw (t.toRaw x) = x := (t.ofRaw_toRaw x).trans (t.canon_id x)
+
+/-- Uma conversão sem perda preserva a igualdade. -/
+theorem beq_map {α β : Type} [BEq α] [LawfulBEq α] [BEq β] [LawfulBEq β] (f : β → α) (g : α → β) (h : ∀ x, g (f x) = x) (x y : β) :
+    (f x == f y) = (x == y) := by
+  rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+  exact ⟨fun e => by rw [← h x, e, h], fun e => by rw [e]⟩
+
+theorem DType.beq_ofRaw (t : DType) (x y : t.layout.Raw) : (t.ofRaw x == t.ofRaw y) = t.prim.beq x y := by
   cases t with
+  | bool | utf8 | float32 | float64 => rfl
+  | int32 => exact beq_map (α := Int32) (β := UInt32) UInt32.toInt32 Int32.toUInt32 (fun _ => rfl) x y
+  | int64 => exact beq_map (α := Int64) (β := UInt64) UInt64.toInt64 Int64.toUInt64 (fun _ => rfl) x y
+  | date => exact beq_map (α := Date) (β := UInt32) (fun x => ⟨x.toInt32⟩) (fun d => d.days.toUInt32) (fun _ => rfl) x y
+  | timestamp => exact beq_map (α := Timestamp) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.micros.toUInt64) (fun _ => rfl) x y
+
+theorem DType.beq_eq_prim (t : DType) (a b : t.Val) : (a == b) = t.prim.beq (t.toRaw a) (t.toRaw b) := by
+  rw [← t.beq_ofRaw, t.ofRaw_toRaw', t.ofRaw_toRaw']
+
+theorem Prim.sextInj {a b : UInt32} : a.toInt32.toInt64.toUInt64 = b.toInt32.toInt64.toUInt64 ↔ a = b := by
+  refine ⟨fun h => ?_, fun h => by rw [h]⟩
+  have h : a.toInt32.toInt64 = b.toInt32.toInt64 := by simpa using congrArg UInt64.toInt64 h
+  have h : a.toInt32 = b.toInt32 := by
+    apply Int32.toInt_inj.mp
+    rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
+  simpa using congrArg Int32.toUInt32 h
+
+theorem Prim.sortKey_spec (p : Prim) (k : {n : Nat} → p.layout.Store n → Fin n → UInt64) (hk : p.sortKey = some @k)
+    {n : Nat} (s : p.layout.Store n) (i j : Fin n) : (k s i == k s j) = p.beq (p.layout.load s i) (p.layout.load s j) := by
+  rw [Bool.eq_iff_iff, beq_iff_eq]
+  cases p with
   | utf8 => cases hk
   | bool =>
     cases hk
-    show keyBool s i = keyBool s j ↔ ((Bitmap.get s i == Bitmap.get s j) = true)
-    unfold keyBool
+    show DType.keyBool s i = DType.keyBool s j ↔ ((Bitmap.get s i == Bitmap.get s j) = true)
+    unfold DType.keyBool
     cases Bitmap.get s i <;> cases Bitmap.get s j <;> decide
   | int32 =>
     cases hk
-    show keyI32 s i = keyI32 s j ↔ (((Buf.get s i).toInt32 == (Buf.get s j).toInt32) = true)
-    unfold keyI32
-    rw [UInt64.xor_left_inj, beq_iff_eq]
-    constructor
-    · intro h
-      have h : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by simpa using congrArg UInt64.toInt64 h
-      have h := h _ _ ‹_›
-      apply Int32.toInt_inj.mp
-      rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
-    · intro h; rw [h]
-  | date =>
-    cases hk
-    show keyI32 s i = keyI32 s j ↔ (((⟨(Buf.get s i).toInt32⟩ : Date) == ⟨(Buf.get s j).toInt32⟩) = true)
-    unfold keyI32
-    rw [UInt64.xor_left_inj, beq_iff_eq, Date.mk.injEq]
-    constructor
-    · intro h
-      have h : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by simpa using congrArg UInt64.toInt64 h
-      have h := h _ _ ‹_›
-      apply Int32.toInt_inj.mp
-      rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
-    · intro h; rw [h]
+    show DType.keyI32 s i = DType.keyI32 s j ↔ ((Buf.get s i == Buf.get s j) = true)
+    unfold DType.keyI32
+    rw [UInt64.xor_left_inj, beq_iff_eq, sextInj]
   | int64 =>
     cases hk
-    show keyI64 s i = keyI64 s j ↔ (((Buf.get s i).toInt64 == (Buf.get s j).toInt64) = true)
-    unfold keyI64
+    show DType.keyI64 s i = DType.keyI64 s j ↔ ((Buf.get s i == Buf.get s j) = true)
+    unfold DType.keyI64
     rw [UInt64.xor_left_inj, beq_iff_eq]
-    constructor
-    · intro h; rw [h]
-    · intro h; simpa using congrArg Int64.toUInt64 h
-  | timestamp =>
-    cases hk
-    show keyI64 s i = keyI64 s j ↔ (((⟨(Buf.get s i).toInt64⟩ : Timestamp) == ⟨(Buf.get s j).toInt64⟩) = true)
-    unfold keyI64
-    rw [UInt64.xor_left_inj, beq_iff_eq]
-    constructor
-    · intro h; rw [h]
-    · intro h; simpa using congrArg (fun t => Int64.toUInt64 (Timestamp.micros t)) h
   | float64 =>
     cases hk
     exact FloatKey.bkey_eq_iff64 (Buf.get s i) (Buf.get s j)
   | float32 =>
     cases hk
-    show keyF32 s i = keyF32 s j ↔ _
-    have e : ∀ i, keyF32 s i = (FloatKey.bkey32 (Buf.get s i)).toUInt64 := fun _ => rfl
+    show DType.keyF32 s i = DType.keyF32 s j ↔ _
+    have e : ∀ i, DType.keyF32 s i = (FloatKey.bkey32 (Buf.get s i)).toUInt64 := fun _ => rfl
     rw [e, e]
     refine Iff.trans ⟨fun h => ?_, fun h => by rw [h]⟩ (FloatKey.bkey_eq_iff32 (Buf.get s i) (Buf.get s j))
     apply UInt32.toNat_inj.mp
     simpa using congrArg UInt64.toNat h
 
-end Tabulean.DType
+/-- **A chave do kernel (`sortKey`) decide a igualdade da API**, para todo tipo que a tem. -/
+theorem DType.sortKey_spec (t : DType) (k : {n : Nat} → t.Store n → Fin n → UInt64) (hk : t.sortKey = some @k)
+    {n : Nat} (s : t.Store n) (i j : Fin n) :
+    (k s i == k s j) = (t.load s i == t.load s j) := by
+  rw [t.load_eq, t.load_eq, t.beq_ofRaw]; exact Prim.sortKey_spec t.prim k hk s i j
+
+/-- `withKey` não muda o resultado: em textos é `none`, e nos outros tipos é `f` de uma chave que decide a igualdade. -/
+theorem Column.withKey_spec {t : DType} {n : Nat} (c : Column t n) :
+    (∀ {β : Type} (f : (Fin n → UInt64) → (Fin n → Bool) → β), c.withKey f = none) ∨
+    ∃ key, (∀ i j, (key i == key j) = (t.load c.data i == t.load c.data j)) ∧
+      ∀ {β : Type} (f : (Fin n → UInt64) → (Fin n → Bool) → β), c.withKey f = some (f key c.validAt) := by
+  obtain ⟨d, v⟩ := c
+  have go : (∀ {β : Type} (f : (Fin n → UInt64) → β), t.prim.withKey d f = none) ∨
+      ∃ key, (∀ i j, (key i == key j) = t.prim.beq (t.layout.load d i) (t.layout.load d j)) ∧
+        ∀ {β : Type} (f : (Fin n → UInt64) → β), t.prim.withKey d f = some (f key) := by
+    have : ∀ (p : Prim) (d : p.layout.Store n), (∀ {β : Type} (f : (Fin n → UInt64) → β), p.withKey d f = none) ∨
+        ∃ key, (∀ i j, (key i == key j) = p.beq (p.layout.load d i) (p.layout.load d j)) ∧
+          ∀ {β : Type} (f : (Fin n → UInt64) → β), p.withKey d f = some (f key) := fun p d => by
+      cases p with
+      | utf8 => exact .inl fun _ => rfl
+      | _ => exact .inr ⟨_, Prim.sortKey_spec _ _ rfl d, fun _ => rfl⟩
+    exact this _ d
+  rcases go with h | ⟨key, h1, h2⟩
+  · exact .inl fun f => by
+      cases v with
+      | none => exact h fun key => f key fun _ => true
+      | some v => exact h fun key => f key fun i => v.get i
+  · refine .inr ⟨key, fun i j => by rw [h1, t.load_eq, t.load_eq, t.beq_ofRaw], fun f => ?_⟩
+    cases v with
+    | none => exact h2 fun key => f key fun _ => true
+    | some v => exact h2 fun key => f key fun i => v.get i
+
+end Tabulean
 
 /-! ## Chave codificada, para todo tipo (inclusive `utf8`) -/
 
 namespace Tabulean.DType
 
-/-- Código de um valor cuja igualdade (estrutural) é a igualdade da API. -/
-def enc : (t : DType) → t.Val → UInt64 ⊕ String
+/-- Código de um valor, como está no buffer, cuja igualdade (estrutural) é a igualdade da API. -/
+def _root_.Tabulean.Prim.enc : (p : Prim) → p.layout.Raw → UInt64 ⊕ String
   | .bool, x => .inl (if x then 1 else 0)
-  | .int32, x => .inl x.toInt64.toUInt64
-  | .int64, x => .inl x.toUInt64
-  | .float64, x => .inl (FloatKey.bkey64 x.toBits)
-  | .float32, x => .inl (FloatKey.bkey32 x.toBits).toUInt64
-  | .timestamp, x => .inl x.micros.toUInt64
-  | .date, x => .inl x.days.toInt64.toUInt64
+  | .int32, x => .inl x.toInt32.toInt64.toUInt64
+  | .int64, x => .inl x
+  | .float64, x => .inl (FloatKey.bkey64 x)
+  | .float32, x => .inl (FloatKey.bkey32 x).toUInt64
   | .utf8, x => .inr x
 
 /-- O hash das chaves de `enc`. Quem agrupa por hash o liga com `attribute [local instance]`. -/
 @[instance_reducible] def encHash : Hashable (UInt64 ⊕ String) where
   hash | .inl a => mixHash 11 (hash a) | .inr b => mixHash 13 (hash b)
 
-theorem enc_spec (t : DType) (a b : t.Val) : (a == b) = (t.enc a == t.enc b) := by
-  have U : ∀ a b : Int64, a.toUInt64 = b.toUInt64 → a = b := fun a b h => by
-    simpa using congrArg UInt64.toInt64 h
-  rw [Bool.eq_iff_iff, beq_iff_eq (a := t.enc a)]
-  cases t with
+theorem _root_.Tabulean.Prim.enc_spec (p : Prim) (a b : p.layout.Raw) : p.beq a b = (p.enc a == p.enc b) := by
+  rw [Bool.eq_iff_iff, beq_iff_eq (a := p.enc a)]
+  cases p with
   | bool => cases a <;> cases b <;> decide
   | int32 =>
-    show ((a : Int32) == b) = true ↔ Sum.inl (Int32.toInt64 a).toUInt64 = Sum.inl (Int32.toInt64 b).toUInt64
-    rw [beq_iff_eq]
-    refine ⟨fun h => by rw [h], fun h => ?_⟩
-    have h := U _ _ (Sum.inl.inj h)
-    apply Int32.toInt_inj.mp
-    rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
-  | date =>
-    obtain ⟨a⟩ := a
-    obtain ⟨b⟩ := b
-    show ((⟨a⟩ : Date) == ⟨b⟩) = true ↔ Sum.inl (Int32.toInt64 a).toUInt64 = Sum.inl (Int32.toInt64 b).toUInt64
-    rw [beq_iff_eq, Date.mk.injEq]
-    refine ⟨fun h => by rw [h], fun h => ?_⟩
-    have h := U _ _ (Sum.inl.inj h)
-    apply Int32.toInt_inj.mp
-    rw [← Int32.toInt_toInt64, ← Int32.toInt_toInt64, h]
+    show ((a : UInt32) == b) = true ↔ Sum.inl _ = Sum.inl _
+    rw [beq_iff_eq, Sum.inl.injEq]; exact Prim.sextInj.symm
   | int64 =>
-    show ((a : Int64) == b) = true ↔ Sum.inl (Int64.toUInt64 a) = Sum.inl (Int64.toUInt64 b)
-    rw [beq_iff_eq]
-    exact ⟨fun h => by rw [h], fun h => U _ _ (Sum.inl.inj h)⟩
-  | timestamp =>
-    show ((a : Timestamp) == b) = true ↔ Sum.inl (Timestamp.micros a).toUInt64 = Sum.inl (Timestamp.micros b).toUInt64
-    rw [beq_iff_eq]
-    refine ⟨fun h => by rw [h], fun h => ?_⟩
-    have h := U _ _ (Sum.inl.inj h)
-    cases a; cases b; exact congrArg Timestamp.mk h
+    show ((a : UInt64) == b) = true ↔ Sum.inl _ = Sum.inl _
+    rw [beq_iff_eq, Sum.inl.injEq]
   | utf8 =>
-    show ((a : String) == b) = true ↔ Sum.inr a = Sum.inr b
-    rw [beq_iff_eq]
-    exact ⟨fun h => by rw [h], fun h => Sum.inr.inj h⟩
+    show ((a : String) == b) = true ↔ Sum.inr _ = Sum.inr _
+    rw [beq_iff_eq, Sum.inr.injEq]
   | float64 =>
-    show DType.floatEq a b = true ↔ Sum.inl (FloatKey.bkey64 (Float.toBits a)) = Sum.inl (FloatKey.bkey64 (Float.toBits b))
-    have := FloatKey.bkey_eq_iff64 (Float.toBits a) (Float.toBits b)
-    rw [Float.ofBits_toBits, Float.ofBits_toBits] at this
-    exact this.symm.trans ⟨fun h => by rw [h], fun h => Sum.inl.inj h⟩
+    show _ ↔ Sum.inl _ = Sum.inl _
+    rw [Sum.inl.injEq]; exact (FloatKey.bkey_eq_iff64 a b).symm
   | float32 =>
-    show DType.float32Eq a b = true ↔
-      Sum.inl (FloatKey.bkey32 (Float32.toBits a)).toUInt64 = Sum.inl (FloatKey.bkey32 (Float32.toBits b)).toUInt64
-    have := FloatKey.bkey_eq_iff32 (Float32.toBits a) (Float32.toBits b)
-    rw [FloatKey.ofBits_toBits32, FloatKey.ofBits_toBits32] at this
-    refine this.symm.trans ⟨fun h => by rw [h], fun h => ?_⟩
+    show _ ↔ Sum.inl _ = Sum.inl _
+    rw [Sum.inl.injEq]
+    refine (FloatKey.bkey_eq_iff32 a b).symm.trans ⟨fun h => by rw [h], fun h => ?_⟩
     apply UInt32.toNat_inj.mp
-    simpa using congrArg UInt64.toNat (Sum.inl.inj h)
+    simpa using congrArg UInt64.toNat h
+
+/-- Código de um valor cuja igualdade (estrutural) é a igualdade da API. -/
+def enc (t : DType) (x : t.Val) : UInt64 ⊕ String := t.prim.enc (t.toRaw x)
+
+theorem enc_spec (t : DType) (a b : t.Val) : (a == b) = (t.enc a == t.enc b) := by
+  rw [t.beq_eq_prim]; exact t.prim.enc_spec _ _
+
+theorem beq_self (t : DType) (a : t.Val) : (a == a) = true := by rw [enc_spec]; exact beq_self_eq_true _
+
+theorem toRaw_ofRaw (t : DType) (h : t.prim.exact = true) (x : t.layout.Raw) : t.toRaw (t.ofRaw x) = x := by
+  cases t <;> first | rfl | cases h
 
 end Tabulean.DType

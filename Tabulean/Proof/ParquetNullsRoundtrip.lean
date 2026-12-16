@@ -264,11 +264,11 @@ theorem mkColumn_got {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 
       | (simp [width] at hw; done)
       | (refine ⟨⟨st.vals, z1, hl2⟩, ?_, fun i hi => ?_⟩
          · exact dite_eq_left (show st.vals.size = n * _ ∧ _ from ⟨z1, hl2⟩)
-         · simp only [DType.load]
+         · simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load]
            rw [buf32_get (⟨st.vals, z1, hl2⟩ : Buf UInt32 n) c.data i (key i hi)])
       | (refine ⟨⟨st.vals, z1, hl2⟩, ?_, fun i hi => ?_⟩
          · exact dite_eq_left (show st.vals.size = n * _ ∧ _ from ⟨z1, hl2⟩)
-         · simp only [DType.load]
+         · simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load]
            rw [buf64_get (⟨st.vals, z1, hl2⟩ : Buf UInt64 n) c.data i (key i hi)])
   refine ⟨⟨d, vd⟩, hv2 d hd1, fun i => ?_⟩
   rw [Column.get_eq_validAt, Column.get_eq_validAt, hv1]
