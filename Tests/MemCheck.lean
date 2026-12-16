@@ -359,7 +359,7 @@ def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n 
     check errs s!"big topK {tag}" ((topVals df 1000 T).map (·.toBits) == topB)
     check errs s!"big topK espalhado {tag}" ((topVals dw 1000 T).map (·.toBits) == topW)
     check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == sumB)
-    let ap := ((df.groupBy ["e"]).agg aggs![n := len, s := (col "b").sum] T).toRows
+    let ap := ((df.groupBy ["e"]).agg (ρ := [("e", .int64), ("n", .int64), ("s", .float64)]) aggs![n := len, s := (col "b").sum] T).toRows
     check errs s!"big API group keys {tag}" (ap.map (·.1) == gkeys)
     check errs s!"big API group len {tag}" (ap.map (·.2.1) == gsize)
     check errs s!"big API group sum = blockSumF {tag}" (ap.map (·.2.2.1.map Float.toBits) == gsumB)
