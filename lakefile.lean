@@ -5,8 +5,10 @@ package tabulean where
   version := v!"0.1.0"
   leanOptions := #[⟨`autoImplicit, false⟩]
 
+-- `Tabulean.Dyn`, o motor do pacote Python, é compilado junto, mas `import Tabulean` não o traz
 @[default_target]
-lean_lib Tabulean
+lean_lib Tabulean where
+  globs := #[.one `Tabulean, .one `Tabulean.Dyn]
 
 lean_exe «tabulean-tests» where
   root := `Tests.Main
