@@ -1,4 +1,5 @@
 import Tabulean
+import Tabulean.Dyn
 import Lean
 
 /-! # Confere em que as provas se apoiam
@@ -11,7 +12,8 @@ Falha (código de saída 1) se:
 2. alguma declaração tiver `@[implemented_by]` ou `@[extern]`, ou for `unsafe`;
 3. uma palavra de `proibidas` aparecer no código-fonte, fora de comentários e textos. Isto pega o
    que não vira declaração, como um `example`;
-4. um arquivo de `Tabulean/` não for importado por `Tabulean.lean`: ele escaparia das regras 1 e 2.
+4. um arquivo de `Tabulean/` não for importado por `Tabulean.lean` nem por `Tabulean/Dyn.lean`: ele escaparia das regras 1 e 2;
+5. a biblioteca importar o motor, `Tabulean.Dyn`, que deve ficar fora de `import Tabulean`.
 
 `@[csimp]` é permitido: exige um teorema de igualdade, que passa pela regra 1. As rotinas do próprio
 Lean (`ByteArray`, `Float`, `Task`, …) continuam implementadas em C e são confiadas. -/
@@ -112,14 +114,16 @@ run_cmd
   let env ← getEnv
   let mods := env.header.moduleNames
   let mut erros : Array String := #[]
-  -- regra 4 e regra 3
+  -- regras 3, 4 e 5
   let mut arquivos : Array System.FilePath := #["Tabulean.lean"]
   for f in ← System.FilePath.walkDir "Tabulean" do
     if f.extension == some "lean" then arquivos := arquivos.push f
   for f in arquivos do
     let m := (f.withExtension "").components.foldl Name.mkStr Name.anonymous
-    unless mods.contains m do erros := erros.push s!"{f}: não é importado por Tabulean.lean"
-    for (w, l) in achadas (← IO.FS.readFile f) do
+    unless mods.contains m do erros := erros.push s!"{f}: não é importado por Tabulean.lean nem por Tabulean/Dyn.lean"
+    let src ← IO.FS.readFile f
+    if !(`Tabulean.Dyn).isPrefixOf m && src.contains "import Tabulean.Dyn" then erros := erros.push s!"{f}: importa o motor, Tabulean.Dyn"
+    for (w, l) in achadas src do
       erros := erros.push s!"{f}:{l}: `{w}` no código"
   -- regras 1 e 2
   let mut decls : Array Name := #[]
