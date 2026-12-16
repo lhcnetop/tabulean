@@ -73,6 +73,7 @@ passo "motor contra polars" "$PY" -I Tests/engine_diff.py $B/tabulean-engine
 # o pacote Python: o mesmo código no polars e no tabulean, e os erros, arquivos e conversões
 passo "pacote Python contra polars" "$PY" -I -B python/tests/test_polars.py
 passo "pacote Python" "$PY" -I -B python/tests/test_package.py
+passo "pacote Python, tabelas na memória" "$PY" -I -B python/tests/test_memory.py
 
 # Examples/Taxi.lean: dados sintéticos sempre; os meses reais quando há arquivos de táxi
 exemplo() { # NOME ZONAS MÊS...

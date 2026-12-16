@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import tabulean as tb
-from tabulean import _engine, _parquet, expr as _expr
+from tabulean import _engine, _values, expr as _expr
 
 try:
     import polars as pl
@@ -237,15 +237,15 @@ class Expressions(unittest.TestCase):
         # columns become Python values only in from_dict and in to_dict and the like: the only value read here is the number of rows
         n = 1000
         df = tb.DataFrame({"k": [str(i % 7) for i in range(n)], "x": range(n), "d": [dt.date(2020, 1, 1)] * n})
-        read, made = _parquet._values, _parquet.column
+        read, made = _values._values, _values.column
 
-        def few(data, pos, count, t):
+        def few(t, count, offsets, data):
             self.assertEqual(count, 1)
-            return read(data, pos, count, t)
+            return read(t, count, offsets, data)
 
         def none(*args):
             self.fail("a column was built from Python values")
-        _parquet._values, _parquet.column = few, none
+        _values._values, _values.column = few, none
         try:
             with tempfile.TemporaryDirectory() as d:
                 path = os.path.join(d, "x.parquet")
@@ -257,7 +257,7 @@ class Expressions(unittest.TestCase):
                 if pl:
                     self.assertEqual(tb.from_polars(got.to_polars()).to_arrow().num_rows, n - 6)
         finally:
-            _parquet._values, _parquet.column = read, made
+            _values._values, _values.column = read, made
         self.assertFalse(any(hasattr(tb.Expr, f) for f in ("map_elements", "map_batches", "apply")))
 
 
@@ -267,8 +267,10 @@ class Process(unittest.TestCase):
         len(df.filter(tb.lit(True)))
         _engine.engine._proc.kill()
         _engine.engine._proc.wait()
-        self.assertRaises(tb.EngineError, lambda: df.select("a"))
-        self.assertEqual(df.select("a").rows(), [(1,), (2,), (None,)])
+        # checking a plan needs no data; running it does
+        plan = df.select("a")
+        self.assertRaises(tb.DataLostError, plan.rows)
+        self.assertEqual(frame().select("a").rows(), [(1,), (2,), (None,)])
 
     def test_threads(self):
         out = []
@@ -282,23 +284,6 @@ class Process(unittest.TestCase):
         for t in ts:
             t.join()
         self.assertEqual(out, [True] * 24)
-
-    def test_temporary_files_go_away(self):
-        gc.collect()
-        frame().to_dict()
-        before = len(os.listdir(_engine._tmp))
-        for _ in range(5):
-            df = frame().filter(tb.col("a") > 0)
-            df.to_dict()
-            repr(df)
-        del df
-        gc.collect()
-        self.assertLessEqual(len(os.listdir(_engine._tmp)), before)
-        code = "import sys; sys.path.insert(0, sys.argv[1]); import tabulean as tb; from tabulean import _engine; " \
-               "tb.DataFrame({'a': [1]}).head().rows(); print(_engine._tmp)"
-        root = str(pathlib.Path(__file__).resolve().parents[1])
-        tmp = subprocess.run([sys.executable, "-I", "-c", code, root], capture_output=True, text=True, check=True).stdout.strip()
-        self.assertTrue(tmp and not os.path.exists(tmp))
 
     def test_no_dependencies(self):
         code = "import sys; sys.path.insert(0, sys.argv[1]); import tabulean as tb; tb.DataFrame({'a': [1]}).head().rows(); " \
