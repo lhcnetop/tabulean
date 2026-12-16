@@ -1,4 +1,5 @@
 import Tabulean.Text.LevLoop
+import Tabulean.Text.Wave
 import Tabulean.Text.Span
 
 /-! # `Text.levenshtein` e `Text.levenshteinAtMost`
@@ -10,7 +11,8 @@ A distância de Levenshtein entre dois textos, em caracteres Unicode, e o teste 
 
 As duas tiram primeiro o começo comum. A distância completa é calculada com 64 linhas da tabela por palavra (`gridU`). O teste para
 antes: se os comprimentos diferem em mais de `k`; para `k ≤ 3`, só experimenta as edições que cabem em `k`, na faixa de `k` diagonais
-em volta da principal (`nearU`); para `k` maior, deixa a tabela assim que a distância não pode mais voltar a `k`. -/
+em volta da principal (`nearU`); para `k` maior, em textos longos, guarda até onde se chega em cada diagonal com cada número de edições
+(`waveU`), e nos outros deixa a tabela assim que a distância não pode mais voltar a `k`. -/
 
 namespace Tabulean.Text
 open Utf8
@@ -256,11 +258,6 @@ def nearU (a b : ByteArray) (pe qe : USize) (ha : pe.toNat ≤ a.size) (hb : qe.
             (decide ((d + 1).natAbs ≤ k) && nearU a b pe qe ha hb sa sb k p q' (d + 1)))
     else false
 
-theorem diff_le (l r : List Char) : ((l.length : Int) - r.length).natAbs ≤ lev l r := by
-  have h1 := lev_lower l r
-  have h2 := lev_lower r l
-  rw [lev_comm r l] at h2; omega
-
 theorem nearU_ok {a b : ByteArray} {pe qe : USize} {ha hb sa sb} (ea : edge a pe.toNat = true) (eb : edge b qe.toNat = true) (k : Nat) :
     ∀ (p q : USize) (d : Int) (l r : List Char), Span a p pe l → Span b q qe r → d = (l.length : Int) - r.length → d.natAbs ≤ k →
       nearU a b pe qe ha hb sa sb k p q d = decide (lev l r ≤ k) := by
@@ -344,7 +341,10 @@ theorem closeU_ok {k : Nat} {a b : ByteArray} {asc : Bool} {p pe q qe : USize} {
 @[simp] theorem Tab.said_say (t : Tab) (b : Bool) : (t.say b).said = b := by
   unfold said say; rw [res_put]; cases b <;> rfl
 
-/-- A distância é no máximo `k`? Para qualquer `k`, com a tabela. A resposta fica no rascunho. -/
+/-- A busca por diagonais compensa? Ela custa cerca de `k²` passos, e a tabela, `n² / 64`. Medido: empatam com `k` perto de `n / 6`. -/
+@[inline] def worth (k : Nat) (n : USize) : Bool := 64 < n && 8 * k ≤ n.toNat
+
+/-- A distância é no máximo `k`? Para qualquer `k`, pelas diagonais ou com a tabela. A resposta fica no rascunho. -/
 @[inline] def atMostU (k : Nat) (a b : ByteArray) (asc : Bool) (p pe q qe : USize) (ha : RowAt a asc p pe) (hb : RowAt b asc q qe) (t : Tab) : Tab :=
   let m := lenU a asc p pe ha.size
   let n := lenU b asc q qe hb.size
@@ -353,6 +353,9 @@ theorem closeU_ok {k : Nat} {a b : ByteArray} {asc : Bool} {p pe q qe : USize} {
   else if m.toNat ≤ k && n.toNat ≤ k then t.say true
   else
     let i := stripU a b p pe q qe ha.le hb.le ha.size hb.size (size_lt ha.small) (size_lt hb.small)
+    if hk : k ≤ 120 ∧ worth k (minLen (p + i) pe (q + i) qe) = true then
+      waveU k hk.1 a b (p + i) pe (q + i) qe ha.size hb.size (size_lt ha.small) (size_lt hb.small) m.toNat n.toNat t
+    else
     let m := lenU a asc (p + i) pe ha.size
     let n := lenU b asc (q + i) qe hb.size
     if h : fits pe m = true ∧ fits qe n = true then
@@ -378,9 +381,18 @@ theorem atMostU_ok {k : Nat} {a b : ByteArray} {asc : Bool} {p pe q qe : USize} 
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h3
       have := lev_upper l r
       rw [Tab.said_say]; simp; omega
-    · obtain ⟨c, l', r', rfl, rfl, sl, sr, _⟩ := strip_span hl hr ha.edge hb.edge (size_lt ha.small) (size_lt hb.small)
+    · obtain ⟨c, l', r', rfl, rfl, sl, sr, hne⟩ := strip_span hl hr ha.edge hb.edge (size_lt ha.small) (size_lt hb.small)
       have l1 := sl.length_le; have l2 := sr.length_le
       have z1 := sl.size; have z2 := sr.size
+      split
+      · rename_i hw
+        simp only [List.length_append] at h1 df ⊢
+        have w := waveU_ok (k := k) (hk := hw.1) (t := t) sl sr s1 s2 (sa' := size_lt s1) (sb' := size_lt s2) ha.edge hb.edge hne
+          (m := c.length + l'.length) (n := c.length + r'.length) (by omega) (by omega)
+        rw [lev_append_left]
+        unfold Tab.said
+        rw [w]
+        split <;> simp [*]
       rw [dite_eq_left ⟨fits_of s1 ha.ascii sl, fits_of s2 hb.ascii sr⟩, lev_append_left, Tab.said_say]
       have ek : (UInt64.ofNat (min k 2147483648)).toNat = min k 2147483648 := UInt64.toNat_ofNat_of_lt' (by show _ < 2 ^ 64; omega)
       have u := orderU_ok sl sr (k := UInt64.ofNat (min k 2147483648)) (lenU_ok ha.ascii sl (by omega)) (lenU_ok hb.ascii sr (by omega))
