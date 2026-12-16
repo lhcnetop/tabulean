@@ -1456,7 +1456,9 @@ def colIgualT {σ : Schema} {t : DType} (d : DataFrame σ) (e : Expr σ t) : Boo
 /-- `%`, `tdiv`, `floorMod` e `floorDiv` pelos kernels contra a definição, e contra as contas de `Int`: todos os pares de valores de borda, divisor zero numa linha só, em todas ou em nenhuma,
 e literais dos dois lados. -/
 def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.Val) (menor maior : Int) : IO Unit := do
-  let vs : Array Int := #[menor, menor + 1, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, maior - 1, maior]
+  -- os valores em volta de `2 ^ 31` são o limite da divisão por multiplicação (`Compute/DivConst.lean`)
+  let vs : Array Int := #[menor, menor + 1, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, maior - 1, maior, -1000003, 641, 65536,
+    -2 ^ 32, -2 ^ 31 - 1, -2 ^ 31, 2 ^ 31 - 1, 2 ^ 31, 2 ^ 31 + 1, 2 ^ 32 + 7].filter fun v => menor ≤ v && v ≤ maior
   let k := vs.size
   let com (nome : String) (n : Nat) (f : Nat → Option Int × Option Int) : IO Unit := do
     if h : n * 8 < USize.size then
@@ -1483,7 +1485,7 @@ def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.V
       um "b, a" b a
       um "a, nulo" a (.lit none)
       um "nulo, b" (.lit none) b
-      if n < 1000 then
+      if n < 3000 then
         um "nulo, zero" (.lit none) (.lit (some (de 0)))
         for v in vs do
           um s!"a, {v}" a (.lit (some (de v)))
