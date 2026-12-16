@@ -1,7 +1,7 @@
 """Dataframes with the names of polars and an engine written in Lean."""
 
 from .datatypes import Boolean, DataType, Date, Datetime, Float32, Float64, Int32, Int64, String, Utf8
-from .exceptions import (ColumnNotFoundError, DuplicateError, EngineError, EngineIOError, InvalidArgumentError,
+from .exceptions import (ColumnNotFoundError, DataLostError, DuplicateError, EngineError, EngineIOError, InvalidArgumentError,
                          InvalidOperationError, ParquetError, SchemaError, SourceChangedError, TabuleanError,
                          UnsupportedError)
 from .expr import (Expr, all, coalesce, col, count, exclude, first, last, len, lit, max, mean, median, min, n_unique,
