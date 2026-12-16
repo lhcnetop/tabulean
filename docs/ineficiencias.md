@@ -53,6 +53,20 @@ A soma de `float64` ganha menos porque o resultado é definido por blocos de lin
 
 **10. Memória.** As mesmas medidas, com `MIMALLOC_PURGE_DELAY=-1`: o `join` q1 vai de 206 para 156 ms com 16 threads e de 555 para 526 com 1. Páginas grandes (`MIMALLOC_ALLOW_LARGE_OS_PAGES=1`) não mudaram nada de forma consistente.
 
+## E a memória
+
+Medida à parte, em [desempenho-memoria.md](desempenho-memoria.md). No pico total, o Tabulean costuma ocupar menos que o polars (0,8 vez em SF10). O que a consulta gasta **além dos dados** é que passa, e os piores casos são os das causas 1 e 2:
+
+| Consulta | Causa | Tabulean | polars |
+|---|---|---:|---:|
+| H2O q6, K=10 mil | 1 | 2,1 GB | 0,8 a 0,9 GB |
+| H2O q5, K=100 | 1 | 400 a 450 MB | 70 a 80 MB |
+| TPC-H q21, SF10 | 2 | 3,3 a 3,5 GB | 2,1 a 2,8 GB |
+
+Que a causa do gasto de memória seja a mesma do tempo é **hipótese**, ainda não testada.
+
+O ajuste da causa 10 tem um preço: o processo deixa de devolver a memória solta. Quanto isso aumenta o pico não foi medido.
+
 ## As cinco pistas sobre o `join`
 
 | Pista | Veredito |
