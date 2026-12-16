@@ -8,8 +8,7 @@ Num join por chave única do outro lado, cada linha da esquerda tem um par ou ne
 linhas da esquerda saem na ordem em que já estão.
 
 `look?` procura todas as linhas em blocos e devolve `none` se alguma tiver dois pares. Uma amostra de
-1024 linhas é testada antes, para que um join de muitos para muitos desista cedo; com `all`, também desiste se alguma
-delas não tiver par (um join interno que descarta linhas não ganha com este caminho). `look?_spec` liga o buffer à
+1024 linhas é testada antes, para que um join de muitos para muitos desista cedo. `look?_spec` liga o buffer à
 definição (`matchesOf`). -/
 
 namespace Tabulean
@@ -125,12 +124,12 @@ theorem allT_iff (p : Fin nl → Bool) (T : Nat) : allT p T = true ↔ ∀ i, p 
 
 /-- Os códigos de todas as linhas, em `T` tarefas; `none` se alguma tem mais de um par. -/
 @[specialize] def look? (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K) (hash : K → UInt64) (same : K → Fin nr → Bool)
-    (hr : nr < USize.size) (hl : nl * 8 < USize.size) (all : Bool) (T : Nat) : Option (Buf UInt32 nl) :=
+    (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
   let step := nl / 1024
   if allGo (nl := 1024) (fun i =>
       if h : i.val * step < nl then
         let c := oneAt R valid key hash same hr ⟨i.val * step, h⟩
-        c != DUP && !(all && c == 0)
+        c != DUP
       else true) 0 1024 then
     let b := Buf.ofFnT nl (oneAt R valid key hash same hr) (by show nl * 4 < _; omega) T
     if allT (fun i => b.get i != DUP) T then some b
@@ -140,8 +139,8 @@ theorem allT_iff (p : Fin nl → Bool) (T : Nat) : allT p T = true ↔ ∀ i, p 
 /-- **Os códigos são os pares da definição.** -/
 theorem look?_spec {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K → UInt64} {same : K → Fin nr → Bool}
     (S : Sides validR hashR hash same) (hr32 : nr < 2 ^ 32 - 1) (validL : Fin nl → Bool) (key : Fin nl → K)
-    (M : Nat) (hM : 0 < M) (hMs : M * 4 < USize.size) (hr : nr < USize.size) (hl : nl * 8 < USize.size) (all : Bool) (T : Nat) {b : Buf UInt32 nl}
-    (h : look? (build validR hashR M hr) validL key hash same hr hl all T = some b) (i : Fin nl) :
+    (M : Nat) (hM : 0 < M) (hMs : M * 4 < USize.size) (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) {b : Buf UInt32 nl}
+    (h : look? (build validR hashR M hr) validL key hash same hr hl T = some b) (i : Fin nl) :
     matchesOf validL key validR same i = rowsOf nr (b.get i) := by
   unfold look? at h
   simp only at h

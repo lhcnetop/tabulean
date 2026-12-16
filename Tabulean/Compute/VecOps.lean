@@ -163,10 +163,34 @@ end Opd
 
 /-! ## Núcleos de uma função -/
 
+/-- Funções que o motor de casos (`Guarantees/`) reconhece. `f` é uma função qualquer do Lean, que não se pode olhar por
+dentro; a etiqueta diz qual é, e o tipo garante que não mente. Não muda a execução. -/
+inductive Tag1 : {t u : DType} → (t.Val → Option u.Val) → Type where
+  | isIn {t : DType} (vs : List t.Val) : Tag1 (t := t) (u := .bool) (fun x => some (vs.contains x))
+  | isNaN : Tag1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x))
+  | isNotNaN : Tag1 (t := .float64) (u := .bool) (fun x => some (!Float.isNaN x))
+  | contains (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).contains p))
+  | startsWith (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).startsWith p))
+  | endsWith (p : String) : Tag1 (t := .utf8) (u := .bool) (fun x => some ((x : String).endsWith p))
+  | lenChars : Tag1 (t := .utf8) (u := .int64) (fun x => some (Int64.ofNat (x : String).length))
+
+/-- O mesmo para funções de dois operandos. `totalDays`: dias inteiros entre dois instantes, na direção do zero. -/
+inductive Tag2 : {t u v : DType} → (t.Val → u.Val → Option v.Val) → Type where
+  | add64 : Tag2 (t := .int64) (u := .int64) (v := .int64) (fun x y => some ((x : Int64) + y))
+  | sub64 : Tag2 (t := .int64) (u := .int64) (v := .int64) (fun x y => some ((x : Int64) - y))
+  | mul64 : Tag2 (t := .int64) (u := .int64) (v := .int64) (fun x y => some ((x : Int64) * y))
+  | add32 : Tag2 (t := .int32) (u := .int32) (v := .int32) (fun x y => some ((x : Int32) + y))
+  | sub32 : Tag2 (t := .int32) (u := .int32) (v := .int32) (fun x y => some ((x : Int32) - y))
+  | mul32 : Tag2 (t := .int32) (u := .int32) (v := .int32) (fun x y => some ((x : Int32) * y))
+  | totalDays : Tag2 (t := .timestamp) (u := .timestamp) (v := .int64)
+      (fun x y => some (((x : Timestamp).micros - (y : Timestamp).micros) / 86400000000))
+
 /-- Versão por coluna de `f` (nulo ↦ nulo). -/
 structure Kern1 {t u : DType} (f : t.Val → Option u.Val) where
   run : {n : Nat} → n * 8 < USize.size → Column t n → Column u n
   ok : ∀ {n : Nat} (h : n * 8 < USize.size) (c : Column t n) (i : Fin n), (run h c).get i = (c.get i).bind f
+  /-- Que função é `f`, se ela é uma das conhecidas. -/
+  tag : Option (Tag1 f) := none
 
 /-- Versão por coluna de `f` com dois operandos (nulo se um deles for nulo). -/
 structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
@@ -177,6 +201,8 @@ structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
   lag : {n : Nat} → n * 8 < USize.size → t.Store n → u.Store n → Nat → Option (v.Store n) := fun _ _ _ _ => none
   lagOk : ∀ {n : Nat} (h : n * 8 < USize.size) (a : t.Store n) (b : u.Store n) (up : Nat) (d : v.Store n), lag h a b up = some d →
     ∀ (i : Fin n) (_ : up ≤ i.val), f (t.load a i) (u.load b ⟨i.val - up, by omega⟩) = some (v.load d i) := by intro _ _ _ _ _ _ e; cases e
+  /-- Que função é `f`, se ela é uma das conhecidas. -/
+  tag : Option (Tag2 f) := none
 
 /-- Qualquer `f`, valor a valor. -/
 def Kern1.slow {t u : DType} (f : t.Val → Option u.Val) : Kern1 f where
@@ -332,6 +358,12 @@ bitmap, 8 linhas por vez, somar o começo do trecho a cada índice custa mais do
 def Kern2.flip {t u v : DType} {f : t.Val → u.Val → Option v.Val} (K : Kern2 f) : Kern2 (fun y x => f x y) where
   run h a b := K.run h b a
   ok h a b i := by rw [K.ok]; cases a.get i <;> cases b.get i <;> rfl
+
+/-- O mesmo núcleo, com a etiqueta. -/
+@[inline] def Kern2.tagged {t u v : DType} {f : t.Val → u.Val → Option v.Val} (K : Kern2 f) (g : Tag2 f) : Kern2 f := { K with tag := some g }
+
+/-- O mesmo núcleo, com a etiqueta. -/
+@[inline] def Kern1.tagged {t u : DType} {f : t.Val → Option u.Val} (K : Kern1 f) (g : Tag1 f) : Kern1 f := { K with tag := some g }
 
 /-- O mesmo núcleo para uma função igual. -/
 def Kern1.congr {t u : DType} {f g : t.Val → Option u.Val} (K : Kern1 f) (e : ∀ x, f x = g x) : Kern1 g where
@@ -512,6 +544,7 @@ def pickCol (h : n * 8 < USize.size) (m : Bitmap n) : {t : DType} → (a b : Col
   | .float64, a, b => ⟨pickData .float64 h m a.data b.data, vs a.valid b.valid⟩
   | .float32, a, b => ⟨pickData .float32 h m a.data b.data, vs a.valid b.valid⟩
   | .timestamp, a, b => ⟨pickData .timestamp h m a.data b.data, vs a.valid b.valid⟩
+  | .date, a, b => ⟨pickData .date h m a.data b.data, vs a.valid b.valid⟩
   | .utf8, a, b => ⟨pickData .utf8 h m a.data b.data, vs a.valid b.valid⟩
 where
   vs : Option (Bitmap n) → Option (Bitmap n) → Option (Bitmap n)

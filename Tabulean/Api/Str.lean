@@ -1,4 +1,4 @@
-import Tabulean.Api.Syntax
+import Tabulean.Api.Expr
 import Tabulean.Api.StrKern
 
 /-! # Texto: `e.str.…` (o `.str` do polars)
@@ -28,7 +28,7 @@ variable {σ : Schema}
 
 /-- `.str.len_chars()`: número de caracteres (code points), não de bytes. -/
 def lenChars (s : StrExpr σ) : Expr σ .int64 :=
-  .mapK (t := .utf8) (u := .int64) "str.len_chars" (fun (x : String) => some (Int64.ofNat x.length)) StrKern.lenChars s.e
+  .mapK (t := .utf8) (u := .int64) "str.len_chars" (fun (x : String) => some (Int64.ofNat x.length)) (StrKern.lenChars.tagged .lenChars) s.e
 
 /-- **Especificação de `lenChars`**. -/
 theorem eval_lenChars (s : StrExpr σ) (r : Row σ) :
@@ -48,7 +48,7 @@ theorem eval_lenBytes (s : StrExpr σ) (r : Row σ) :
 
 /-- `.str.starts_with(p)`: o texto começa com `p`. -/
 def startsWith (s : StrExpr σ) (p : String) : Expr σ .bool :=
-  .mapK (t := .utf8) (u := .bool) s!"str.starts_with[{p.quote}]" (fun (x : String) => some (x.startsWith p)) (StrKern.startsWith p) s.e
+  .mapK (t := .utf8) (u := .bool) s!"str.starts_with[{p.quote}]" (fun (x : String) => some (x.startsWith p)) ((StrKern.startsWith p).tagged (.startsWith p)) s.e
 
 /-- **Especificação de `startsWith`**: os caracteres de `p` são o começo do texto. -/
 theorem eval_startsWith (s : StrExpr σ) (p : String) (r : Row σ) :
@@ -60,7 +60,7 @@ theorem eval_startsWith (s : StrExpr σ) (p : String) (r : Row σ) :
 
 /-- `.str.ends_with(p)`: o texto termina com `p`. -/
 def endsWith (s : StrExpr σ) (p : String) : Expr σ .bool :=
-  .mapK (t := .utf8) (u := .bool) s!"str.ends_with[{p.quote}]" (fun (x : String) => some (x.endsWith p)) (StrKern.endsWith p) s.e
+  .mapK (t := .utf8) (u := .bool) s!"str.ends_with[{p.quote}]" (fun (x : String) => some (x.endsWith p)) ((StrKern.endsWith p).tagged (.endsWith p)) s.e
 
 /-- **Especificação de `endsWith`**: os caracteres de `p` são o fim do texto. -/
 theorem eval_endsWith (s : StrExpr σ) (p : String) (r : Row σ) :
@@ -99,7 +99,7 @@ theorem getElem?_sliceList {α : Type} (offset : Int) (n : Nat) (xs : List α)
 /-- `.str.contains(pat, literal=True)`: `pat` aparece no texto. É sempre literal: não há
 expressões regulares. -/
 def contains (s : StrExpr σ) (pat : String) : Expr σ .bool :=
-  .mapK (t := .utf8) (u := .bool) s!"str.contains[{pat.quote}]" (fun (x : String) => some (x.contains pat)) (StrKern.contains pat) s.e
+  .mapK (t := .utf8) (u := .bool) s!"str.contains[{pat.quote}]" (fun (x : String) => some (x.contains pat)) ((StrKern.contains pat).tagged (.contains pat)) s.e
 
 /-- **Especificação de `contains`**: os caracteres de `pat` são um trecho contíguo do texto. -/
 theorem eval_contains (s : StrExpr σ) (pat : String) (r : Row σ) :

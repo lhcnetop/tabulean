@@ -88,7 +88,7 @@ def perRun {t : DType} (c : Unit → Column t n) (p : Parts n) (h : n * 8 < USiz
   if hn : KernelFits n then
     let T := tasks n T
     match pg with
-    | .moments sd conv _ => some (p.spread (momentsCol p sd (conv.run h (c ())) h T) h T)
+    | .moments sd conv _ => some (p.spread (momentsOf p sd conv (c ()) h T) h T)
     | .quant q m conv _ => (p.quantCol q m (conv.run h (c ())) h hn.2 T).map fun r => p.spread r.1 h T
     | .best mx _ =>
       let c := c ()
@@ -115,7 +115,7 @@ theorem perRun_ok {t : DType} (c : Unit → Column t n) (p : Parts n) (h : n * 8
   split at e
   · rename_i f sd tf conv hf
     cases e
-    rw [p.get_spread, momentsCol_eq p sd _ h hn.2, hf]
+    rw [p.get_spread, momentsOf_eq p sd conv _ h hn.2, hf]
     exact congrArg (cond sd stdL meanL) (filterMap_toF conv h (c ()) _)
   · rename_i f q m tf conv hf
     obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp e

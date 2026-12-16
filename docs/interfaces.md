@@ -49,12 +49,18 @@ Elemento a elemento; nulo dá nulo. Todas têm versão por coluna, com a prova d
 |---|---|---|
 | `.is_between(lo, hi, closed=)` | `a.isBetween lo hi (closed := .both)` | `eval_isBetween`. `.left`, `.right` ou `.none` tira um limite ou os dois. `scanParquet` pula blocos com as quatro formas |
 | `.round(decimals, mode=)` | `a.round (decimals := 0) (mode := .halfToEven)` | `eval_round`. O meio vai para o par, como no polars: `2.5` dá `2`. `.halfAwayFromZero` dá `3` |
+| `a // b` | `a.floorDiv b` | `eval_floorDiv`: `Int.fdiv`, arredonda para baixo: `-7` por `2` dá `-4` |
+| `a % b` | `a.floorMod b` | `eval_floorMod`: `Int.fmod`, com o sinal do divisor: `-7` por `2` dá `1` |
+| (não tem) | `a.tdiv b` | `eval_tdiv`: `Int.tdiv`, trunca na direção do zero: `-7` por `2` dá `-3` |
+| (não tem) | `a % b` | `eval_mod`: `Int.tmod`, com o sinal do dividendo: `-7 % 2` dá `-1` |
 | `.abs()` | `a.abs` | `abs` de `-0.0` é `0.0`, como no polars |
 | `.clip(lo, hi)` | `a.clip lo hi` | pede os dois limites; no polars cada um é opcional |
 | `.is_in([...])` | `a.isIn [1, 2]` | `vs.contains x` |
 | `.ceil()`, `.truncate()`, `.sign()`, `.cbrt()` | `a.ceil`, `a.truncate`, `a.sign`, `a.cbrt` | `eval_ceil`, `eval_truncate`, `eval_sign`, `eval_cbrt`. `sign` vale também para inteiros; as outras, só para `float64` |
 | `.is_finite()`, `.is_infinite()`, `.is_not_nan()` | `a.isFinite`, `a.isInfinite`, `a.isNotNan` | `eval_isFinite`, `eval_isInfinite`, `eval_isNotNan` |
 | `.fill_nan(v)` | `a.fillNan v` | `eval_fillNan`: troca `NaN` por um número; o nulo continua nulo |
+
+As duas divisões inteiras e os dois restos valem para `int32` e `int64`. Divisor zero dá nulo. `minValue` por `-1` não cabe no tipo e dá `minValue` nas duas divisões, como no polars (`floorDivI64_minValue`); nos outros casos o resultado é exatamente o de `Int` (`toInt_floorDivI64`, `toInt_floorModI64` e os de `I32`). `Expr.floordiv` é o nome antigo de `tdiv` e está obsoleto.
 
 Com 23 ou 126 casas decimais, o último bit de `round` pode diferir do polars no Windows, que usa uma potência de 10 com erro de arredondamento.
 
@@ -135,6 +141,14 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | rápida (`eval_weekday`) |
 | `.dt.minute()`, `.dt.second()`, `.dt.millisecond()`, `.dt.microsecond()` | `e.dt.minute`, `e.dt.second`, `e.dt.millisecond`, `e.dt.microsecond : Expr σ .int32` | `Timestamp.time_spec`: dia, hora, minuto, segundo e microssegundo somam o instante. Os dois últimos contam desde o começo do segundo | rápida (`eval_minute`, …) |
 | `.dt.quarter()`, `.dt.ordinal_day()` | `e.dt.quarter`, `e.dt.ordinalDay : Expr σ .int32` | definidos pelo calendário provado (`civil`, `daysOf`) | rápida (`eval_quarter`, `eval_ordinalDay`) |
+
+**Colunas `date`**, em `Api/DtDate.lean`: dias desde 1970-01-01, o `Date` do polars e o `DATE` do Parquet. `.dt` tem `year`, `month`, `day`, `weekday`, `quarter`, `ordinalDay` e `truncate`, que devolve `date`; pedir `.dt.hour` de uma `date` não compila.
+
+| polars | Lean | Significado | Estado |
+|---|---|---|---|
+| `.dt.date()`, `.cast(pl.Date)` | `e.dt.date`, `e.cast .date : Expr σ .date` | `Timestamp.date`: o dia do instante. As partes do dia são as do instante (`Timestamp.date_parts`) | rápida (`eval_date`) |
+| `.cast(pl.Datetime("us"))` | `e.cast .timestamp` | a meia-noite (`Date.date_toTimestamp`); nulo além do ano ±290 000, que não cabe em `timestamp` | valor a valor |
+| `pl.date(2023, 1, 31)` | `lit (Date.ymd 2023 1 31)` | `Date.toInt_ymd`: exata. Uma data que não existe não compila | |
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 
@@ -232,7 +246,7 @@ Lista de 14/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 | `pl.any_horizontal`, `pl.sum_horizontal` | combinar colunas na mesma linha | `|||` e `+`; `sum_horizontal` ignora nulos, `+` não |
 | `pl.concat_str(...)`, `.str.split(p)` | juntar e separar textos | `split` devolve lista, que não existe em `DType` |
 | `.replace(mapa)` | trocar valores por um dicionário | `when … then … otherwise` |
-| `.dt.strftime(fmt)`, `.dt.date()` | data para texto; só a data | `truncate (.d 1)` zera a hora; não há tipo `Date` |
+| `.dt.strftime(fmt)` | data para texto | falta decidir os formatos |
 | `.is_duplicated()`, `.is_first_distinct()` | marcar repetidos | `len` com `over` dá o tamanho do grupo |
 | `.filter(cond)` dentro do `agg` | agregar só parte do grupo | `when cond then x otherwise` nulo, antes de agregar |
 
@@ -274,6 +288,10 @@ Escolhidas sem consulta, em 14/dez/2026:
 
 16. **A direção de cada chave de `topK` é `key e (reverse := true)`**, não `asc` e `desc`: em `top_k` ela já vem do verbo.
 17. **`round` arredonda o meio para o par, e `abs` de `-0.0` dá `0.0`**, como no polars. Antes, `2.5` dava `3` e `-0.0` ficava como estava.
+
+Aprovada pelo usuário em 15/dez/2026:
+
+18. **`%` e `tdiv` seguem o Lean e truncam; `floorDiv` e `floorMod` arredondam para baixo.** No pacote Python, `//` e `%` são `floorDiv` e `floorMod`, como no Python e no polars.
 
 ## Limites conhecidos
 

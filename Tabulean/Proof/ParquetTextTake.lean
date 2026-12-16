@@ -115,8 +115,9 @@ theorem colsWF_takeOpt {n m : Nat} (ix : Array Nat) (hm : ix.size = m) (h : m * 
     simp only
     split <;> exact ⟨colWF_takeOpt hc.1 ix hm h _, colsWF_takeOpt ix hm h T hc.2⟩
 
-/-- As linhas de uma coluna de texto bem formada, copiadas num laço só (`StrBuf.takeF`). -/
-theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+/-- Linhas de uma coluna de texto, copiadas num laço só (`StrBuf.takeF`): basta o UTF-8 das escolhidas. -/
+theorem lookBase_wf_of {n m : Nat} {c : Column .utf8 n} (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+    (hc : c.data.boxed = none → ∀ j, c.validAt (idx j) = true → (c.data.data.extract (c.data.start (idx j)) (c.data.stop (idx j))).IsValidUTF8)
     (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) := by
   obtain ⟨d, v⟩ := c
   show TextWF (⟨StrBuf.takeF d (span d) idx h, v.map (·.gather idx h)⟩ : Column .utf8 m)
@@ -130,11 +131,16 @@ theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : Str
       rw [StrBuf.slicesF?_eq] at e
       refine slices_wf e _ fun j hj => ?_
       rw [hs]
-      refine (hc.arrow hb).2.2.2.2 (idx j) ?_
+      refine hc hb j ?_
       cases v with
       | none => rfl
       | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
     · exact textWF_build _ h _
+
+/-- As linhas de uma coluna de texto bem formada, copiadas num laço só. -/
+theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+    (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) :=
+  lookBase_wf_of span idx (fun hb j hj => (hc.arrow hb).2.2.2.2 (idx j) hj) h hs
 
 /-- Uma coluna feita em blocos bem formados é bem formada. -/
 theorem colWF_blocks {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len : Nat) → 8 * q + len ≤ n → Column t len} {T : Nat}

@@ -9,6 +9,7 @@ import Tabulean.Compute.SelBuf
 import Tabulean.Compute.Fused
 import Tabulean.Compute.TopK
 import Tabulean.Compute.GroupAgg
+import Tabulean.Compute.GroupFind
 import Tabulean.Compute.WholeAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
@@ -18,11 +19,15 @@ import Tabulean.Compute.BitLoop
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.BufPar
 import Tabulean.Compute.TextCode
+import Tabulean.Compute.TwoCols
+import Tabulean.Compute.TextEqCols
+import Tabulean.Compute.Horizontal
 import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
 import Tabulean.Api.GroupSpec
 import Tabulean.Proof.FloatBits
+import Tabulean.Proof.FloatInt
 import Tabulean.Proof.RawWords
 import Tabulean.Proof.GroupMerge
 import Tabulean.Proof.FloatOrder
@@ -81,6 +86,7 @@ import Tabulean.Proof.ParquetTextVerbs
 import Tabulean.Proof.ParquetTextWF
 import Tabulean.Proof.ParquetTextConcat
 import Tabulean.IO.ParquetWrite
+import Tabulean.IO.ParquetSchemaOf
 import Tabulean.ParquetSchema
 import Tabulean.IO.ParquetScan
 import Tabulean.Proof.ParquetSkip
@@ -99,3 +105,6 @@ import Tabulean.Proof.ParquetGroupsRows
 import Tabulean.Proof.ParquetConcat
 import Tabulean.Proof.ConcGraph
 import Tabulean.Proof.ConcShapes
+import Tabulean.Guarantees.Regions
+import Tabulean.Guarantees.WorldRegions
+import Tabulean.Guarantees.Split

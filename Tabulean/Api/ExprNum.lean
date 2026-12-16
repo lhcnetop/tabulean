@@ -45,7 +45,8 @@ def isInfinite (a : Expr σ .float64) : Expr σ .bool :=
   .mapK (t := .float64) (u := .bool) "is_infinite" (fun x => some (Float.isInf x)) (.total (t := .float64) (u := .bool) (fun x => Float.isInf x)) a
 /-- `is_not_nan()`. -/
 def isNotNan (a : Expr σ .float64) : Expr σ .bool :=
-  .mapK (t := .float64) (u := .bool) "is_not_nan" (fun x => some (!Float.isNaN x)) (.total (t := .float64) (u := .bool) (fun x => !Float.isNaN x)) a
+  .mapK (t := .float64) (u := .bool) "is_not_nan" (fun x => some (!Float.isNaN x))
+    ((Kern1.total (t := .float64) (u := .bool) (fun x => !Float.isNaN x)).tagged .isNotNaN) a
 /-- `fill_nan(value)`: troca `NaN` por `v`. Nulo continua nulo. -/
 def fillNan (a : Expr σ .float64) (v : Float) : Expr σ .float64 :=
   .mapK (t := .float64) (u := .float64) s!"fill_nan[{v}]" (fun x => some (if Float.isNaN x then v else x))

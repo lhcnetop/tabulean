@@ -46,7 +46,7 @@ def RoundMode.roundK (mode : RoundMode) (decimals : Nat) : Kern1 (t := .float64)
     | .halfAwayFromZero => (Kern1.total (t := .float64) (u := .float64) (fun x => Float.round x)).congr fun x => by
         simp only [RoundMode.round, h0, ite_true, RoundMode.int]
   else if h1 : 308 < decimals then
-    ⟨fun _ c => c, fun _ c i => by simp only [RoundMode.round, h0, h1, ite_true, ite_false]; cases c.get i <;> rfl⟩
+    ⟨fun _ c => c, fun _ c i => by simp only [RoundMode.round, h0, h1, ite_true, ite_false]; cases c.get i <;> rfl, none⟩
   else
     let m := Float.ofScientific 1 false decimals
     match mode with

@@ -105,6 +105,7 @@ def gatherBlock : Nat := 8192
   | .float64, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
   | .float32, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
   | .timestamp, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
+  | .date, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
   | .utf8, _, _, s, idx, h, _ => DType.gather .utf8 s idx h
 
 theorem DType.load_gatherT (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h) (T : Nat) (i : Fin m) :
@@ -117,6 +118,7 @@ theorem DType.load_gatherT (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m 
   case float64 => exact congrArg Float.ofBits (Buf.get_ofFnBy (α := UInt64) ..)
   case float32 => exact congrArg Float32.ofBits (Buf.get_ofFnBy (α := UInt32) ..)
   case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_ofFnBy (α := UInt64) ..)
+  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_ofFnBy (α := UInt32) ..)
 
 /-- `gather` em `T` tarefas, para tipos de largura fixa. -/
 @[specialize] def Column.gatherT {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : Column t m :=
