@@ -79,17 +79,21 @@ def check (errs : IO.Ref (Array String)) (name : String) (ok : Bool) : IO Unit :
 
 def floatEq (a b : Float) : Bool := a == b || (a - b).abs ≤ 1e-9 * (max 1.0 (max a.abs b.abs))
 
+/-- Os valores não nulos de `b` nas `k` linhas de `topK`. -/
+def topVals {σ : Schema} [HasIdx σ "b" .float64] [HasCol σ "b" .float64] (df : DataFrame σ) (k T : Nat) : List Float :=
+  (List.ofFn ((df.topK k [DataFrame.key (col "b")] T).col "b").get).filterMap id
+
 def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 < USize.size) : IO Unit := do
   let df := mkS seed n h
   let tag := s!"seed={seed} n={n} T={T}"
-  -- sort: rápido = especificação (asc/desc, cada tipo)
-  check errs s!"sort a {tag}" (rows (df.sortByFast "a" (T := T)) == rows (df.sortBy "a"))
-  check errs s!"sort a desc {tag}" (rows (df.sortByFast "a" true T) == rows (df.sortBy "a" true))
-  check errs s!"sort b {tag}" (rows (df.sortByFast "b" (T := T)) == rows (df.sortBy "b"))
-  check errs s!"sort b desc {tag}" (rows (df.sortByFast "b" true T) == rows (df.sortBy "b" true))
-  check errs s!"sort c {tag}" (rows (df.sortByFast "c" (T := T)) == rows (df.sortBy "c"))
-  check errs s!"sort d desc {tag}" (rows (df.sortByFast "d" true T) == rows (df.sortBy "d" true))
-  check errs s!"sort e {tag}" (rows (df.sortByFast "e" (T := T)) == rows (df.sortBy "e"))
+  -- `sort` da API, com nulos no fim = `sortBy` (asc/desc, cada tipo)
+  check errs s!"sort a {tag}" (rows (df.sort [DataFrame.asc (col "a") true] T) == rows (df.sortBy "a"))
+  check errs s!"sort a desc {tag}" (rows (df.sort [DataFrame.desc (col "a") true] T) == rows (df.sortBy "a" true))
+  check errs s!"sort b {tag}" (rows (df.sort [DataFrame.asc (col "b") true] T) == rows (df.sortBy "b"))
+  check errs s!"sort b desc {tag}" (rows (df.sort [DataFrame.desc (col "b") true] T) == rows (df.sortBy "b" true))
+  check errs s!"sort c {tag}" (rows (df.sort [DataFrame.asc (col "c") true] T) == rows (df.sortBy "c"))
+  check errs s!"sort d desc {tag}" (rows (df.sort [DataFrame.desc (col "d") true] T) == rows (df.sortBy "d" true))
+  check errs s!"sort e {tag}" (rows (df.sort [DataFrame.asc (col "e") true] T) == rows (df.sortBy "e"))
   -- filtro rápido = filtro semântico
   let mask := Column.map (df.col "b") (u := .bool) (fun x => x > 0.5) df.small
   check errs s!"filterMaskT {tag}" (rows (df.filterMaskT mask T) ==
@@ -114,7 +118,7 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
   check errs s!"maxF64 {tag}" (b.maxF64 T == bvals.foldl (fun m x => some (match m with | some y => if y < x then x else y | none => x)) none)
   -- top-k = ordenar decrescente e pegar k
   for k in [1, 5, n + 3] do
-    let tk := (b.topKF64 k T).toList
+    let tk := topVals df k T
     let spec := (bvals.mergeSort (fun x y => x ≥ y)).take k
     check errs s!"topK k={k} {tag}" (tk.map (·.toBits) == spec.map (·.toBits))
   -- filtro + agregado fundido = filtrar e depois agregar
@@ -341,6 +345,7 @@ def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n 
   let topB := ((((List.ofFn b.get).filterMap id).mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits)
   -- valores espalhados: os maiores vêm de todos os blocos (em "b" há só 23 valores distintos)
   let w : Column .float64 n := Column.ofFn n (fun i => if i.val % 10 == 0 then none else (e.get i).map (·.toFloat)) h
+  let dw : DataFrame [("b", .float64)] := { nrows := n, small := h, cols := .cons "b" w .nil }
   let topW := ((((List.ofFn w.get).filterMap id).mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits)
   let sumB := (blockSumF (List.ofFn b.get).zipIdx).toBits
   -- grupos de "e" (centenas de milhares): índice por hash das chaves, em ordem de 1ª aparição
@@ -355,11 +360,11 @@ def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n 
   let gsumB := groups.toList.map fun p => some (blockSumF (p.2.toList.map fun i => (b.get i, i.val))).toBits
   for T in Ts do
     let tag := s!"seed={seed} n={n} T={T}"
-    check errs s!"big sort a {tag}" (dfEq (df.sortByFast "a" (T := T)) sortA)
-    check errs s!"big sort b desc {tag}" (dfEq (df.sortByFast "b" true T) sortB)
+    check errs s!"big sort a {tag}" (dfEq (df.sort [DataFrame.asc (col "a") true] T) sortA)
+    check errs s!"big sort b desc {tag}" (dfEq (df.sort [DataFrame.desc (col "b") true] T) sortB)
     check errs s!"big sumI64 {tag}" (a.sumI64 T == sumA)
-    check errs s!"big topK {tag}" ((b.topKF64 1000 T).toList.map (·.toBits) == topB)
-    check errs s!"big topK espalhado {tag}" ((w.topKF64 1000 T).toList.map (·.toBits) == topW)
+    check errs s!"big topK {tag}" ((topVals df 1000 T).map (·.toBits) == topB)
+    check errs s!"big topK espalhado {tag}" ((topVals dw 1000 T).map (·.toBits) == topW)
     check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == sumB)
     match df.groupIdx "e" T with
     | some g =>

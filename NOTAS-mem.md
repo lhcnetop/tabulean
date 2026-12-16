@@ -64,11 +64,6 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
 
 ### Funções novas sem prova (teste diferencial + checksum; ver dívidas)
 
-* `Tabulean/Compute/Sort.lean` — `DataFrame.sortByFast` / `Column.argsortFast`: argsort radix
-  LSD estável sobre chaves de 64 bits (inteiro: bit de sinal invertido; float: truque IEEE,
-  `-0.0` normalizado; descendente = complemento). Redução `k - min`, só as passadas de 11
-  bits necessárias, passadas com um único dígito são puladas. Nulos no fim, em ordem.
-  Gather final paralelo (`T`).
 * `Tabulean/Compute/GroupBy.lean` — `DataFrame.groupIdx` → `GroupIdx` (gid `UInt32` por linha,
   grupos em ordem de 1ª aparição, `first` = linha da 1ª ocorrência; nulos = um grupo).
   Endereçamento direto quando `max - min < 2²⁰` (caso NY taxi: passenger_count,
@@ -106,8 +101,8 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
   `maintain_order=False` não garante ordem — o benchmark ordena os dois lados pela chave).
 * **Join**: chaves nulas não casam (polars `nulls_equal=False`), a não ser com `nullsEqual := true` em `joinWith`;
   colunas repetidas da direita ganham o sufixo `_right`.
-* **Sort de float com NaN**: `sortBy` usa `≤` de `Float` (não é ordem total com NaN);
-  `sortByFast` põe NaN positivo depois de +∞. Sem NaN, os dois coincidem (testado).
+* **Sort de float com NaN**: `sortBy` usa `≤` de `Float` (não é ordem total com NaN); o `sort` da API põe todo
+  NaN depois de +∞, como o polars. Sem NaN, e com os nulos no fim, os dois coincidem (testado).
 
 ## Benchmarks
 
@@ -117,11 +112,11 @@ ruidosos; melhor de N). Tempos em ms. "Lean 8t" = parâmetro `T = 8`.
 Operações: `filter_gt` = `filterMaskT (x > 50)` (≈ 50% das linhas, 7 colunas);
 `filter_eq` = `g == 11` (≈ 0,4%); `take` = permutação aleatória de todas as linhas;
 `sort_k` (int64, sem nulos), `sort_x_desc` (float64 desc), `sort_y` (float64 com nulos)
-= `sortByFast`; `sum/mean/min/max/count` = agregações de coluna; `groupby_g` (≈ 265
+= `sort`; `sum/mean/min/max/count` = agregações de coluna; `groupby_g` (≈ 265
 grupos, int64) e `groupby_p` (int32 com nulos, poucos grupos) = `groupIdx` + soma/média/
 contagem; `join_inner`/`join_left` = chave int64, direita com n/8 linhas; `map_x`/`zip_xy`
 = `Column.map`/`zipWith` (sem versão paralela: "-"). As tabelas abaixo são de antes de o `mem-bench`
-medir `groupby_*` e `join_*` pela API (`groupBy`, `joinWith`); as agregações e os joins medidos nesses casos foram removidos.
+medir `sort_*`, `groupby_*` e `join_*` pela API (`sort`, `groupBy`, `joinWith`); os kernels medidos nesses casos foram removidos.
 
 ### 1M linhas
 
@@ -185,7 +180,7 @@ count 4,0×, groupby 2,1–2,5×, join 1,8–2,4×, filtro 1,2–1,4×.
 |---|---|---|---|
 | filter (k par, `tabulean-tests`) | 48 ms | 11 ms | — |
 | sortBy (spec, `tabulean-tests`) | 461 ms | 399 (comparador sem `Option`, `sortBy_eq_sortByF`) ms | — |
-| sort (radix, `sortByFast`) | — | ver tabela | ver tabela |
+| sort (radix, kernel removido) | — | ver tabela | ver tabela |
 
 ## Join da API por hash (provado)
 
@@ -587,15 +582,11 @@ Tempos e limites de cada item estão na descrição do PR. Os enunciados `toRows
 
 ## Dívidas de prova
 
-1. `sortByFast`/`argsortFast` (radix LSD) ≠ teorema. O `sort` da API não depende disso: confere a
-   permutação em tempo de execução (acima).
-2. `GroupIdx` (hash/endereçamento direto, fusão paralela) ≠ teorema.
+1. `GroupIdx` (hash/endereçamento direto, fusão paralela) ≠ teorema.
    Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
-3. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
+2. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
    (`parCombine_eq`); falta ligar a uma especificação por listas (min/max de `Int64` precisam
    de lemas de associatividade de `min` que o core não tem).
-4. `takePerm` lê permutações de `ByteArray` com "clamp" (índice inválido
-   vira 0): correto por construção, sem teorema.
 
 Todas as dívidas têm teste diferencial em `Tests/MemCheck.lean` (40 sementes × T ∈ {1, 3},
 tamanhos 1–300, com nulos/repetidos/negativos; e casos de 200 003 linhas com T ∈ {1, 4}
@@ -603,15 +594,13 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
 
 ## Próximos passos
 
-* Sort paralelo: particionar pelo dígito mais alto (MSD) e ordenar baldes em paralelo (LSD
-  dentro do balde); hoje só o gather final é paralelo.
 * Filter: a máscara e a seleção ainda custam ~3,5 ms/1M em 1 thread; um "compress" por
   coluna direto da máscara (sem array de índices) e `popcount` por byte.
 * `count` por `popcount` de bytes (hoje bit a bit) — precisa de lema byte↔bits (decidível
   sobre 256 valores).
 * `ofFn` paralelo com lema `read_append` na classe `Word` (concatenação de blocos): daria
   `map`/`zipWith`/gather de uma coluna em paralelo com prova por denotação.
-* Provar as dívidas 1 e 2 (ordem sugerida: groupBy endereçamento direto, radix).
+* Provar a dívida 1.
 
 ## Riscos de merge
 
@@ -621,8 +610,8 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
 * `Column.validAt`/`maskAt` foram para `Tabulean/Column.lean`; `DataFrame.lean` importa
   `Tabulean.Compute.Loop`.
 * `match t with` exaustivos (precisam de um ramo por construtor novo de `DType`):
-  `DType.sortKey`, `Column.argsortFast`, `DataFrame.groupIdx`, e
+  `DType.sortKey`, `SortCol.step`, `DataFrame.groupIdx`, e
   `valBits` no benchmark. Para tipos sem chave de 64 bits (utf8), `sortKey` deve devolver
-  `none` (cai em `sortBy`) e `groupIdx` precisaria de um caminho por hash de bytes.
+  `none` e `groupIdx` precisaria de um caminho por hash de bytes.
 * `filterMask` mudou de definição (agora via `maskAt`), com `filterMask_spec` provando o
   significado antigo. `toRows_filter` intacto.
