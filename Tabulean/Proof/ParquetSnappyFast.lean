@@ -317,7 +317,7 @@ theorem mask_cp {c : UInt8} (b1 b2 : UInt8) (h : c &&& 3 = 1 ∨ c &&& 3 = 2) :
     refine ⟨?_, by simp⟩
     rw [USize.add_assoc, show (1 : USize) + 3 = 4 by usz]; simp
   · have e : (2 : UInt8).toUSize - 2 = 0 := by usz
-    have c1 : ∀ x : USize, 0 &&& x = 0 := fun x => by rw [USize.and_comm]; exact USize.and_zero x
+    have c1 : ∀ x : USize, 0 &&& x = 0 := fun x => by rw [USize.and_comm]; exact USize.and_zero
     have c2 : ∀ x : UInt8, x.toUSize &&& 255 = x.toUSize := fun x => by
       apply USize.toNat_inj.1
       rw [USize.toNat_and, tn 255 (by decide), UInt8.toNat_toUSize, Nat.and_two_pow_sub_one_eq_mod _ 8]
