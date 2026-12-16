@@ -77,6 +77,13 @@ def narrow (src out : ByteArray) (lo len : UInt64) (base : UInt32) (d j : USize)
     let x := rdu64 src (j <<< 3) - lo
     narrow src (wru32 out ((d + j) <<< 2) (x.toUInt32 + base)) lo len base d (j + 1) (ok && x ≤ len) f
 
+/-- `xs.map f`, com uma tarefa por elemento. É o único lugar daqui que cria tarefas. -/
+def mapT {α β : Type} (f : α → β) (xs : List α) : List β :=
+  (xs.map fun a => Task.spawn fun _ => f a).map Task.get
+
+theorem mapT_eq {α β : Type} (f : α → β) (xs : List α) : mapT f xs = xs.map f := by
+  simp [mapT, Task.spawn, Function.comp_def]
+
 /-- `[0, n)` em trechos de pelo menos 2¹⁶ linhas, no máximo 16. -/
 def chunks (n : Nat) : List (Nat × Nat) :=
   let size := max 65536 ((n + 15) / 16)
@@ -95,8 +102,7 @@ def checkText (offs data : ByteArray) (n : Nat) : Except String Unit :=
   if !ascii && !data.validateUTF8 then bad "the text is not valid UTF-8"
   else
     let rows (p : Nat × Nat) : Bool := rowsOk ascii offs data (p.1 + 1).toUSize (rd32 offs (4 * p.1)) (p.2 - p.1)
-    let tasks := (chunks n).map fun p => Task.spawn fun _ => rows p
-    if offs.size = 4 * (n + 1) ∧ rd32 offs 0 = 0 ∧ (rd32 offs (4 * n)).toNat = data.size ∧ tasks.all (·.get) then .ok ()
+    if offs.size = 4 * (n + 1) ∧ rd32 offs 0 = 0 ∧ (rd32 offs (4 * n)).toNat = data.size ∧ (mapT rows (chunks n)).all id then .ok ()
     else bad "the offsets of the text do not increase, go past the end of the data, or split a character"
 
 def tooLong (tot : Nat) : Except String Unit :=
@@ -178,15 +184,14 @@ def viewText (p : Part) (valid : Option ByteArray) (row a b : Nat) : Except Stri
 
 /-- Cada trecho vira texto comum numa tarefa, e depois `text` junta todos. -/
 def views (n : Nat) (parts : List Part) (valid : Option ByteArray) : Except String (ByteArray × ByteArray) := do
-  let mut tasks := #[]
+  let mut todo := #[]
   let mut row := 0
   for p in parts do
     if (p.bufs.getD 0 .empty).size ≠ 16 * p.rows then bad "the views have the wrong size"
-    let start := row
     for (a, b) in chunks p.rows do
-      tasks := tasks.push (Task.spawn fun _ => viewText p valid start a b)
+      todo := todo.push (p, row, a, b)
     row := row + p.rows
-  let done ← tasks.toList.mapM (·.get)
+  let done ← (mapT (fun (p, row, a, b) => viewText p valid row a b) todo.toList).mapM id
   let size (p : Part) : Nat := (p.bufs.getD 1 .empty).size
   let tot := done.foldl (fun a p => a + size p) 0
   tooLong tot
@@ -245,11 +250,11 @@ def parseCol (bufs : Array ByteArray) (j : Json) : Res Col := do
         layout := ← strArg "table" (← get j "layout"), parts := ← (← arrArg "table" (← get j "parts")).toList.mapM (parsePart buf),
         values := (← optArg buf (← get j "values")).getD .empty }
 
-/-- Espera as colunas, na ordem. -/
-def gather (n : Nat) : (cs : List ((c : Col) × Task (Except String (Column c.type n)))) → Res ((σ : Schema) × Cols σ n)
+/-- Junta as colunas, na ordem. O erro é o da primeira que falhou. -/
+def gather (n : Nat) : (cs : List ((c : Col) × Except String (Column c.type n))) → Res ((σ : Schema) × Cols σ n)
   | [] => .ok ⟨[], .nil⟩
-  | ⟨c, t⟩ :: cs => do
-    match t.get with
+  | ⟨c, r⟩ :: cs => do
+    match r with
     | .error e => fail "invalid_argument" s!"column {c.name.quote}: {e}"
     | .ok col =>
       let ⟨σ, rest⟩ ← gather n cs
@@ -262,7 +267,7 @@ def table (j : Json) (bufs : Array ByteArray) : Res Frame := do
   if cs.isEmpty then fail "unsupported" "a dataframe needs at least one column"
   let _ ← distinct (cs.map fun c => (c.name, c.type))
   if h : n * 8 < USize.size then
-    let ⟨σ, cols⟩ ← gather n (cs.map fun c => ⟨c, Task.spawn fun _ => build n c⟩)
+    let ⟨σ, cols⟩ ← gather n (mapT (fun c => ⟨c, build n c⟩) cs)
     .ok ⟨σ, { nrows := n, cols, small := h }⟩
   else fail "invalid_argument" "too many rows"
 
@@ -282,10 +287,9 @@ def column (n : Nat) (c : Parquet.RawCol) : Nat × Option ByteArray × Option By
 /-- Para cada coluna, `[nulos, validade, posições, valores]`, com o tamanho de cada buffer (`null`: não há), e os buffers na mesma ordem. -/
 def send (f : Frame) : Json × Array ByteArray :=
   let n := f.2.nrows
-  let cs := (Parquet.rawCols f.2.cols #[]).map fun c => Task.spawn fun _ => column n c
+  let cs := mapT (column n) (Parquet.rawCols f.2.cols #[]).toList
   let size (b : Option ByteArray) : Json := match b with | none => .null | some b => .int b.size
-  cs.foldl (fun (js, out) t =>
-    let (nulls, v, o, d) := t.get
+  cs.foldl (fun (js, out) (nulls, v, o, d) =>
     (js.push (.arr #[.int nulls, size v, size o, .int d.size]), out ++ v.toArray ++ o.toArray |>.push d)) ((#[] : Array Json), #[])
   |> fun (js, out) => (.arr js, out)
 
