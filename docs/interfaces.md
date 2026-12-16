@@ -49,12 +49,18 @@ Elemento a elemento; nulo dá nulo. Todas têm versão por coluna, com a prova d
 |---|---|---|
 | `.is_between(lo, hi, closed=)` | `a.isBetween lo hi (closed := .both)` | `eval_isBetween`. `.left`, `.right` ou `.none` tira um limite ou os dois. `scanParquet` pula blocos com as quatro formas |
 | `.round(decimals, mode=)` | `a.round (decimals := 0) (mode := .halfToEven)` | `eval_round`. O meio vai para o par, como no polars: `2.5` dá `2`. `.halfAwayFromZero` dá `3` |
+| `a // b` | `a.floorDiv b` | `eval_floorDiv`: `Int.fdiv`, arredonda para baixo: `-7` por `2` dá `-4` |
+| `a % b` | `a.floorMod b` | `eval_floorMod`: `Int.fmod`, com o sinal do divisor: `-7` por `2` dá `1` |
+| (não tem) | `a.tdiv b` | `eval_tdiv`: `Int.tdiv`, trunca na direção do zero: `-7` por `2` dá `-3` |
+| (não tem) | `a % b` | `eval_mod`: `Int.tmod`, com o sinal do dividendo: `-7 % 2` dá `-1` |
 | `.abs()` | `a.abs` | `abs` de `-0.0` é `0.0`, como no polars |
 | `.clip(lo, hi)` | `a.clip lo hi` | pede os dois limites; no polars cada um é opcional |
 | `.is_in([...])` | `a.isIn [1, 2]` | `vs.contains x` |
 | `.ceil()`, `.truncate()`, `.sign()`, `.cbrt()` | `a.ceil`, `a.truncate`, `a.sign`, `a.cbrt` | `eval_ceil`, `eval_truncate`, `eval_sign`, `eval_cbrt`. `sign` vale também para inteiros; as outras, só para `float64` |
 | `.is_finite()`, `.is_infinite()`, `.is_not_nan()` | `a.isFinite`, `a.isInfinite`, `a.isNotNan` | `eval_isFinite`, `eval_isInfinite`, `eval_isNotNan` |
 | `.fill_nan(v)` | `a.fillNan v` | `eval_fillNan`: troca `NaN` por um número; o nulo continua nulo |
+
+As duas divisões inteiras e os dois restos valem para `int32` e `int64`. Divisor zero dá nulo. `minValue` por `-1` não cabe no tipo e dá `minValue` nas duas divisões, como no polars (`floorDivI64_minValue`); nos outros casos o resultado é exatamente o de `Int` (`toInt_floorDivI64`, `toInt_floorModI64` e os de `I32`). `Expr.floordiv` é o nome antigo de `tdiv` e está obsoleto.
 
 Com 23 ou 126 casas decimais, o último bit de `round` pode diferir do polars no Windows, que usa uma potência de 10 com erro de arredondamento.
 
@@ -282,6 +288,10 @@ Escolhidas sem consulta, em 14/dez/2026:
 
 16. **A direção de cada chave de `topK` é `key e (reverse := true)`**, não `asc` e `desc`: em `top_k` ela já vem do verbo.
 17. **`round` arredonda o meio para o par, e `abs` de `-0.0` dá `0.0`**, como no polars. Antes, `2.5` dava `3` e `-0.0` ficava como estava.
+
+Aprovada pelo usuário em 15/dez/2026:
+
+18. **`%` e `tdiv` seguem o Lean e truncam; `floorDiv` e `floorMod` arredondam para baixo.** No pacote Python, `//` e `%` são `floorDiv` e `floorMod`, como no Python e no polars.
 
 ## Limites conhecidos
 

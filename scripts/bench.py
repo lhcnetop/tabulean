@@ -148,6 +148,8 @@ CONSULTAS = {
     "sub_2_cols": Consulta("`a - b` entre duas colunas `int64`", "taxi", "duas-colunas"),
     "mod_2_cols": Consulta("`a % b` entre duas colunas `int64`", "taxi", "duas-colunas", rapida=True),
     "floordiv_2_cols": Consulta("`a // b` entre duas colunas `int64`", "taxi", "duas-colunas"),
+    "mod_const": Consulta("`a % 7` de uma coluna `int64`", "taxi", "aritmetica"),
+    "floordiv_const": Consulta("`a // 7` de uma coluna `int64`", "taxi", "aritmetica"),
     "lt_2_cols": Consulta("`a < b` entre duas colunas `int64`", "taxi", "duas-colunas", rapida=True),
     "lt_2_cols_f64": Consulta("`a < b` entre duas colunas `float64`", "taxi", "duas-colunas"),
     "lt_2_cols_ts": Consulta("`a < b` entre duas colunas de data e hora", "taxi", "duas-colunas"),
@@ -282,6 +284,8 @@ def motor_polars(trips, zonas, reps, so):
         "sub_2_cols": (lambda: df.select(k=c("PULocationID") - c("DOLocationID")), soma("k")),
         "mod_2_cols": (lambda: df.select(k=c("PULocationID") % c("DOLocationID")), soma("k")),
         "floordiv_2_cols": (lambda: df.select(k=c("PULocationID") // c("DOLocationID")), soma("k")),
+        "mod_const": (lambda: df.select(k=c("PULocationID") % 7), soma("k")),
+        "floordiv_const": (lambda: df.select(k=c("PULocationID") // 7), soma("k")),
         "lt_2_cols": (lambda: df.select(k=c("PULocationID") < c("DOLocationID")), soma("k")),
         "lt_2_cols_f64": (lambda: df.select(k=c("tip_amount") < c("trip_distance")), soma("k")),
         "lt_2_cols_ts": (lambda: horas.select(k=c("tpep_pickup_datetime") < c("tpep_dropoff_datetime")), soma("k")),
@@ -522,7 +526,7 @@ Tempos em milissegundos, o melhor de até {reps} execuções. "Razão" é Tabule
 
 ## Como medir
 
-Cada consulta tem um conjunto de dados e etiquetas: `io`, `filtro`, `aritmetica`, `agregacao`, `group_by`, `join`, `unique`, `ordenacao`, `remodelar`, `str`, `dt`, `janela`, `texto` e `nulos`. `python -I scripts/bench.py listar` mostra todas.
+Cada consulta tem um conjunto de dados e etiquetas: `io`, `filtro`, `aritmetica`, `agregacao`, `group_by`, `join`, `unique`, `ordenacao`, `remodelar`, `str`, `dt`, `janela`, `texto`, `duas-colunas` e `nulos`. `python -I scripts/bench.py listar` mostra todas.
 
 A cada PR que mexe em desempenho, basta o conjunto rápido, com ao menos uma consulta de cada família, mais as etiquetas que o PR toca:
 

@@ -7,6 +7,7 @@ import Tabulean.Compute.Blocks
 import Tabulean.Compute.IsIn
 import Tabulean.Compute.Round
 import Tabulean.Compute.TwoCols
+import Tabulean.Compute.FloorDiv
 import Tabulean.Compute.TextEqCols
 import Tabulean.Compute.Horizontal
 
@@ -93,25 +94,66 @@ instance : NumT .float64 where
   divK := .total (t := .float64) (u := .float64) (v := .float64) (fun x y => x / y)
   negK := .total (t := .float64) (u := .float64) (fun x => -x)
 
-/-- Tipos inteiros: divisão inteira e resto (divisor zero ↦ nulo, como no polars). -/
+/-- Troca, na condição e no resultado, a conta do tipo pela de `Int`. -/
+theorem guard_eq {α : Type} [BEq α] [OfNat α 0] (y : α) (toInt : α → Int) (h0 : (y == 0) = true ↔ toInt y = 0) {a b : α}
+    (h : toInt y ≠ 0 → a = b) : (if y == 0 then none else some a) = if toInt y = 0 then none else some b := by
+  by_cases e : toInt y = 0
+  · rw [if_pos (h0.mpr e), if_pos e]
+  · rw [if_neg (fun h => e (h0.mp h)), if_neg e, h e]
+
+/-- Tipos inteiros: as duas divisões inteiras e os dois restos. Divisor zero ↦ nulo. `div` e `mod` truncam na direção do zero, como `/` e `%`
+de `Int64`; `floorDiv` e `floorMod` arredondam para baixo, como no Python e no polars. `ofInt` dá a volta no que não cabe no tipo: só
+`minValue` por `-1` nas divisões. -/
 class IntT (t : DType) where
   div : t.Val → t.Val → Option t.Val
   mod : t.Val → t.Val → Option t.Val
   /-- As mesmas operações por coluna; sem elas, valem valor a valor. -/
   divK : Kern2 (t := t) (u := t) (v := t) div := .slow _
   modK : Kern2 (t := t) (u := t) (v := t) mod := .slow _
+  floorDiv : t.Val → t.Val → Option t.Val
+  floorMod : t.Val → t.Val → Option t.Val
+  floorDivK : Kern2 (t := t) (u := t) (v := t) floorDiv := .slow _
+  floorModK : Kern2 (t := t) (u := t) (v := t) floorMod := .slow _
+  toInt : t.Val → Int
+  ofInt : Int → t.Val
+  div_eq : ∀ x y, div x y = if toInt y = 0 then none else some (ofInt ((toInt x).tdiv (toInt y)))
+  mod_eq : ∀ x y, mod x y = if toInt y = 0 then none else some (ofInt ((toInt x).tmod (toInt y)))
+  floorDiv_eq : ∀ x y, floorDiv x y = if toInt y = 0 then none else some (ofInt ((toInt x).fdiv (toInt y)))
+  floorMod_eq : ∀ x y, floorMod x y = if toInt y = 0 then none else some (ofInt ((toInt x).fmod (toInt y)))
 
 instance : IntT .int32 where
   div x y := if y == 0 then none else some (x / y)
   mod x y := if y == 0 then none else some (x % y)
   divK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) (· / ·)
   modK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) (· % ·)
+  floorDiv x y := if y == 0 then none else some (floorDivI32 x y)
+  floorMod x y := if y == 0 then none else some (floorModI32 x y)
+  toInt := Int32.toInt
+  ofInt := Int32.ofInt
+  floorDivK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) floorDivI32
+  floorModK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) floorModI32
+  div_eq x y := guard_eq y Int32.toInt (by simp [← Int32.toInt_inj]) fun _ => by
+    rw [Int32.ofInt_tdiv x.minValue_le_toInt x.toInt_le y.minValue_le_toInt y.toInt_le, Int32.ofInt_toInt, Int32.ofInt_toInt]
+  mod_eq x y := guard_eq y Int32.toInt (by simp [← Int32.toInt_inj]) fun _ => by rw [← Int32.toInt_mod, Int32.ofInt_toInt]
+  floorDiv_eq x y := guard_eq y Int32.toInt (by simp [← Int32.toInt_inj]) (floorDivI32_eq x y)
+  floorMod_eq x y := guard_eq y Int32.toInt (by simp [← Int32.toInt_inj]) fun _ => floorModI32_eq x y
 
 instance : IntT .int64 where
   div x y := if y == 0 then none else some (x / y)
   mod x y := if y == 0 then none else some (x % y)
   divK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) (· / ·)
   modK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) (· % ·)
+  floorDiv x y := if y == 0 then none else some (floorDivI64 x y)
+  floorMod x y := if y == 0 then none else some (floorModI64 x y)
+  toInt := Int64.toInt
+  ofInt := Int64.ofInt
+  floorDivK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) floorDivI64
+  floorModK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) floorModI64
+  div_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) fun _ => by
+    rw [Int64.ofInt_tdiv x.minValue_le_toInt x.toInt_le y.minValue_le_toInt y.toInt_le, Int64.ofInt_toInt, Int64.ofInt_toInt]
+  mod_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) fun _ => by rw [← Int64.toInt_mod, Int64.ofInt_toInt]
+  floorDiv_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) (floorDivI64_eq x y)
+  floorMod_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) fun _ => floorModI64_eq x y
 
 /-- `a < b` na ordem do tipo. Em floats é a do polars: `NaN` é igual a si mesmo e maior que todos os
 outros valores; `-0.0` e `0.0` são iguais. Em textos, a dos códigos Unicode, que é a dos bytes. -/
@@ -824,8 +866,16 @@ def isIn (a : Expr σ t) (vs : List t.Val) : Expr σ .bool := .mapK "is_in" (fun
 /-- Divisão verdadeira (sempre `float64`, como `/` no polars). -/
 def truediv [NumT t] (a b : Expr σ t) : Expr σ .float64 :=
   .zipK "/" (fun x y => some (NumT.toFloat x / NumT.toFloat y)) NumT.divK a b
-/-- Divisão inteira (`//`); divisor zero ↦ nulo. -/
-def floordiv [IntT t] (a b : Expr σ t) : Expr σ t := .zipK "//" IntT.div IntT.divK a b
+/-- Divisão inteira que trunca na direção do zero, como `/` de `Int64` e `Int.tdiv`: `-7` por `2` dá `-3`. Divisor zero dá nulo, e `minValue`
+por `-1` dá `minValue`. O resto dela é `%`. Para arredondar para baixo, como `//` no Python e no polars, use `floorDiv`. -/
+def tdiv [IntT t] (a b : Expr σ t) : Expr σ t := .zipK "tdiv" IntT.div IntT.divK a b
+@[deprecated "use `tdiv` for the same result, or `floorDiv` to round down like `//` in Python and polars" (since := "2026-12-15")]
+def floordiv [IntT t] (a b : Expr σ t) : Expr σ t := a.tdiv b
+/-- Divisão inteira que arredonda para baixo, como `//` no Python e no polars: `-7` por `2` dá `-4`. Divisor zero dá nulo, e `minValue` por `-1`
+dá `minValue`, porque o quociente não cabe no tipo. -/
+def floorDiv [IntT t] (a b : Expr σ t) : Expr σ t := .zipK "floor_div" IntT.floorDiv IntT.floorDivK a b
+/-- O resto de `floorDiv`, com o sinal do divisor, como `%` no Python e no polars: `-7` por `2` dá `1`. Divisor zero dá nulo. -/
+def floorMod [IntT t] (a b : Expr σ t) : Expr σ t := .zipK "floor_mod" IntT.floorMod IntT.floorModK a b
 /-- `abs()`: valor absoluto. Em floats, `-0.0` vira `0.0`. -/
 def abs [AbsT t] (a : Expr σ t) : Expr σ t := .mapK "abs" (fun x => some (AbsT.abs x)) AbsT.absK a
 /-- `clip(lo, hi)`. Como no polars, um valor `NaN` fica como está e um limite `NaN` não limita. Se `hi < lo`, um valor menor que
@@ -856,8 +906,29 @@ instance [NumT t] : Add (Expr σ t) := ⟨.zipK "+" (fun x y => some (NumT.add x
 instance [NumT t] : Sub (Expr σ t) := ⟨.zipK "-" (fun x y => some (NumT.sub x y)) NumT.subK⟩
 instance [NumT t] : Mul (Expr σ t) := ⟨.zipK "*" (fun x y => some (NumT.mul x y)) NumT.mulK⟩
 instance [NumT t] : Neg (Expr σ t) := ⟨.mapK "neg" (fun x => some (NumT.neg x)) NumT.negK⟩
+/-- `a % b` é o resto de `tdiv`, com o sinal do dividendo, como `%` de `Int64` e `Int.tmod`: `-7 % 2` dá `-1`. Divisor zero dá nulo. Para o
+resto com o sinal do divisor, como no Python e no polars, use `floorMod`. -/
 instance [IntT t] : Mod (Expr σ t) := ⟨.zipK "%" IntT.mod IntT.modK⟩
 instance : Div (Expr σ .float64) := ⟨truediv⟩
+
+/-- Uma conta que só dá valor onde os dois lados têm valor e o divisor não é zero. -/
+def intOp [IntT t] (f : Int → Int → Int) : Option t.Val → Option t.Val → Option t.Val
+  | some x, some y => if IntT.toInt y = 0 then none else some (IntT.ofInt (f (IntT.toInt x) (IntT.toInt y)))
+  | _, _ => none
+/-- **Especificação de `tdiv`**: `Int.tdiv` nos inteiros. -/
+theorem eval_tdiv [IntT t] (a b : Expr σ t) (r : Row σ) : (a.tdiv b).eval r = intOp Int.tdiv (a.eval r) (b.eval r) := by
+  simp only [tdiv, eval]; cases a.eval r <;> cases b.eval r <;> first | rfl | exact IntT.div_eq ..
+/-- **Especificação de `%`**: `Int.tmod` nos inteiros. -/
+theorem eval_mod [IntT t] (a b : Expr σ t) (r : Row σ) : (a % b).eval r = intOp Int.tmod (a.eval r) (b.eval r) := by
+  simp only [HMod.hMod, Mod.mod, eval]; cases a.eval r <;> cases b.eval r <;> first | rfl | exact IntT.mod_eq ..
+/-- **Especificação de `floorDiv`**: `Int.fdiv` nos inteiros. O quociente cabe no tipo, menos o de `minValue` por `-1`
+(`toInt_floorDivI64`, `floorDivI64_minValue`). -/
+theorem eval_floorDiv [IntT t] (a b : Expr σ t) (r : Row σ) : (a.floorDiv b).eval r = intOp Int.fdiv (a.eval r) (b.eval r) := by
+  simp only [floorDiv, eval]; cases a.eval r <;> cases b.eval r <;> first | rfl | exact IntT.floorDiv_eq ..
+/-- **Especificação de `floorMod`**: `Int.fmod` nos inteiros, que sempre cabe no tipo (`toInt_floorModI64`). -/
+theorem eval_floorMod [IntT t] (a b : Expr σ t) (r : Row σ) : (a.floorMod b).eval r = intOp Int.fmod (a.eval r) (b.eval r) := by
+  simp only [floorMod, eval]; cases a.eval r <;> cases b.eval r <;> first | rfl | exact IntT.floorMod_eq ..
+
 instance {n : Nat} [NumT t] : OfNat (Expr σ t) n := ⟨.lit (some (NumT.ofNat n))⟩
 instance : OfScientific (Expr σ .float64) := ⟨fun m s e => .lit (some (OfScientific.ofScientific m s e))⟩
 instance : AndOp (Expr σ .bool) := ⟨.and⟩

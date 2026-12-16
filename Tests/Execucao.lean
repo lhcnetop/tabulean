@@ -1433,7 +1433,7 @@ def colIgualT {σ : Schema} {t : DType} (d : DataFrame σ) (e : Expr σ t) : Boo
     let c := e.evalColT d T
     (List.finRange d.nrows).all fun i => (c.get i).map (bits t) == (f i).map (bits t)
 
-/-- `%` e `//` pelos kernels contra a definição: todos os pares de valores de borda, divisor zero numa linha só, em todas ou em nenhuma,
+/-- `%`, `tdiv`, `floorMod` e `floorDiv` pelos kernels contra a definição, e contra as contas de `Int`: todos os pares de valores de borda, divisor zero numa linha só, em todas ou em nenhuma,
 e literais dos dois lados. -/
 def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.Val) (menor maior : Int) : IO Unit := do
   let vs : Array Int := #[menor, menor + 1, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, maior - 1, maior]
@@ -1445,7 +1445,20 @@ def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.V
       let b : Expr [("a", t), ("b", t)] t := col "b"
       let um (rot : String) (x y : Expr [("a", t), ("b", t)] t) : IO Unit := do
         confere p s!"resto {nomeTipo t} {nome} {rot}" (colIgual d (x % y) && colIgualT d (x % y))
-        confere p s!"divisão {nomeTipo t} {nome} {rot}" (colIgual d (x.floordiv y) && colIgualT d (x.floordiv y))
+        confere p s!"divisão {nomeTipo t} {nome} {rot}" (colIgual d (x.tdiv y) && colIgualT d (x.tdiv y))
+        confere p s!"resto para baixo {nomeTipo t} {nome} {rot}" (colIgual d (x.floorMod y) && colIgualT d (x.floorMod y))
+        confere p s!"divisão para baixo {nomeTipo t} {nome} {rot}" (colIgual d (x.floorDiv y) && colIgualT d (x.floorDiv y))
+        let contas : List (String × Expr [("a", t), ("b", t)] t × (Int → Int → Int)) :=
+          [("tdiv", x.tdiv y, Int.tdiv), ("%", x % y, Int.tmod), ("floorDiv", x.floorDiv y, Int.fdiv), ("floorMod", x.floorMod y, Int.fmod)]
+        for (op, e, f) in contas do
+          let (cx, cy, ce) := (x.evalColT d 1, y.evalColT d 1, e.evalColT d 1)
+          confere p s!"{op} como em Int {nomeTipo t} {nome} {rot}" ((List.finRange n).all fun i =>
+            (ce.get i).map IntT.toInt == match cx.get i, cy.get i with
+              | some u, some v =>
+                let (u, v) := (IntT.toInt u, IntT.toInt v)
+                -- `minValue` por `-1` não cabe e dá a volta
+                if v == 0 then none else some (if u == menor && v == -1 && (op == "tdiv" || op == "floorDiv") then menor else f u v)
+              | _, _ => none)
       um "a, b" a b
       um "b, a" b a
       um "a, nulo" a (.lit none)

@@ -95,7 +95,7 @@ Notação: `e`, `e₁`… são `Expr`. `df` é `DataFrame σ`. Itens com † ain
 | 41 | — | `df.lazy()` … `.collect()` | `df.lazy` … `.run` (otimiza) / `.run (opt := false)` |
 | 42 | — | `lf.explain()` | `plan.explain` |
 | 43 | `df.a.abs()`, `.clip(l,h)`, `.round()` | idem | `.abs`, `.clip l h`, `.round` |
-| 44 | `a / b`, `a // b`, `a % b` | idem | `/` (sempre float64), `.floordiv`, `%` |
+| 44 | `a / b`, `a // b`, `a % b` | idem | `/` (sempre float64), `.floorDiv`, `.floorMod`; `.tdiv` e `%` truncam, como no Lean |
 | 45 | `pd.concat([a,b])` | `pl.concat([a,b])` | † |
 | 46 | `df.pivot`, `df.melt` | `pivot`, `unpivot` | † |
 | 47 | `.rolling(..)`, `.cumsum()`, `.shift()` | idem / `.over(..)` | † (janelas) |
