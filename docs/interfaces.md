@@ -104,7 +104,7 @@ O outro lado é uma expressão: `(col "a").str.levenshtein (col "b")` ou `(col "
 | Lean | `f` no teorema | Estado |
 |---|---|---|
 | `e.str.levenshtein o : Expr σ .int64` | `Text.lev`, a definição recursiva sobre as listas de caracteres | rápida (`eval_levenshtein`) |
-| `e.str.levenshteinAtMost o k : Expr σ .bool` | `decide (Text.lev x.toList y.toList ≤ k)`. Para assim que o limite passa; prefira a `levenshtein o ≤ k` | rápida (`eval_levenshteinAtMost`) |
+| `e.str.levenshteinAtMost o k : Expr σ .bool` | `decide (Text.lev x.toList y.toList ≤ k)`. Em textos longos, o custo depende de `k`, não do comprimento; prefira a `levenshtein o ≤ k` | rápida (`eval_levenshteinAtMost`) |
 | `e.str.cosine o : Expr σ .float64` | `Text.cosValue`: `dot a b / √(dot a a · dot b b)` sobre as contagens de trigramas | rápida (`eval_cosine`) |
 | `e.str.cosineAtLeast o p q : Expr σ .bool` | `Text.cosGe p q`: cosseno ≥ `p / q`, só com inteiros | rápida (`eval_cosineAtLeast`) |
 | `e.str.jaccard o : Expr σ .float64` | `Text.jaccValue`: trigramas distintos em comum, divididos pelos que estão em algum dos dois | rápida (`eval_jaccard`) |
