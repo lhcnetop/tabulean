@@ -148,23 +148,9 @@ de referência, atômicos entre tarefas, anulariam o paralelismo). -/
 @[inline] def withCmp {β : Type} (k : SortCol n) (f : (Fin n → Fin n → Ordering) → β) : β :=
   let d := k.descending
   let l := k.nullsLast
-  match k.t, k.col.data, k.col.valid with
-  | .bool, s, none => f fun i j => cmpAt .bool s (fun _ => true) d l i j
-  | .bool, s, some v => f fun i j => cmpAt .bool s (fun i => v.get i) d l i j
-  | .int32, s, none => f fun i j => cmpAt .int32 s (fun _ => true) d l i j
-  | .int32, s, some v => f fun i j => cmpAt .int32 s (fun i => v.get i) d l i j
-  | .int64, s, none => f fun i j => cmpAt .int64 s (fun _ => true) d l i j
-  | .int64, s, some v => f fun i j => cmpAt .int64 s (fun i => v.get i) d l i j
-  | .float64, s, none => f fun i j => cmpAt .float64 s (fun _ => true) d l i j
-  | .float64, s, some v => f fun i j => cmpAt .float64 s (fun i => v.get i) d l i j
-  | .float32, s, none => f fun i j => cmpAt .float32 s (fun _ => true) d l i j
-  | .float32, s, some v => f fun i j => cmpAt .float32 s (fun i => v.get i) d l i j
-  | .timestamp, s, none => f fun i j => cmpAt .timestamp s (fun _ => true) d l i j
-  | .date, s, none => f fun i j => cmpAt .date s (fun _ => true) d l i j
-  | .timestamp, s, some v => f fun i j => cmpAt .timestamp s (fun i => v.get i) d l i j
-  | .date, s, some v => f fun i j => cmpAt .date s (fun i => v.get i) d l i j
-  | .utf8, s, none => f fun i j => cmpAt .utf8 s (fun _ => true) d l i j
-  | .utf8, s, some v => f fun i j => cmpAt .utf8 s (fun i => v.get i) d l i j
+  match k.col.valid with
+  | none => k.t.splitOn (F := fun t => t.Store n) k.col.data fun t s => f fun i j => cmpAt t s (fun _ => true) d l i j
+  | some v => k.t.splitOn (F := fun t => t.Store n) k.col.data fun t s => f fun i j => cmpAt t s (fun i => v.get i) d l i j
 
 /-- Comparação de duas linhas pela chave. -/
 def cmp (k : SortCol n) : Fin n → Fin n → Ordering := k.withCmp fun c => c
@@ -289,6 +275,25 @@ theorem allFrom_spec (p : Fin n → Bool) (hi k : Nat) (h : allFrom p hi k = tru
   | none, _ => true
   | some b, j => b.get j
 
+/-- Os códigos das linhas das posições `lo`, `lo + 1`, …, `lo + m`. -/
+def pairCodes (t : DType) (s : t.Store n) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : (m + 1) * 8 < USize.size) : Buf UInt64 (m + 1) :=
+  go t.prim s
+where
+  go : (p : Prim) → p.layout.Store n → Buf UInt64 (m + 1)
+  | .bool, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .bool (Layout.load .bit s (permN perm h0 (lo + q.val)))) hm
+  | .int32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm
+  | .int64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
+  | .float64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
+  | .float32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm
+  | .utf8, _ => Buf.ofFn (m + 1) (fun _ => 0) hm
+
+theorem get_pairCodes (t : DType) (s : t.Store n) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm) (q : Fin (m + 1)) :
+    (pairCodes t s perm h0 lo m hm).get q = code t s (permN perm h0 (lo + q.val)) := by
+  have : ∀ (p : Prim) (s : p.layout.Store n),
+      (pairCodes.go perm h0 lo m hm p s).get q = p.ordCode (p.layout.load s (permN perm h0 (lo + q.val))) := fun p s => by
+    cases p <;> exact Buf.get_ofFn _ _ hm _
+  exact this _ s
+
 /-- Aplica `f` à comparação das linhas das posições `lo + j` e `lo + j + 1`. Lê antes os códigos do trecho, um por linha; textos são
 comparados nas linhas de origem. -/
 @[inline] def SortCol.withPairs {β : Type} (k : SortCol n) (cl : Bool) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm : (m + 1) * 8 < USize.size)
@@ -296,54 +301,18 @@ comparados nas linhas de origem. -/
   let d := k.descending
   let l := k.nullsLast
   match k.t, k.col.data, k.col.valid with
-  | .bool, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .bool s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .bool, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .bool s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .int32, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .int32 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .int32, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .int32 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .int64, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .int64 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .int64, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .int64 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .timestamp, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .timestamp s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .date, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .date s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .timestamp, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .timestamp s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .date, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .date s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .float64, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .float64 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .float64, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .float64 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .float32, s, none =>
-    let K := Buf.ofFn (m + 1) (fun q => code .float32 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
-  | .float32, s, some v =>
-    let K := Buf.ofFn (m + 1) (fun q => code .float32 s (permN perm h0 (lo + q.val))) hm
-    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
   | .utf8, s, none =>
     if cl then f fun j => cmpText s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
     else f fun j => cmpAt .utf8 s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
   | .utf8, s, some v =>
     if cl then f fun j => cmpText s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
     else f fun j => cmpAt .utf8 s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+  | t, s, none =>
+    let K := pairCodes t s perm h0 lo m hm
+    f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
+  | t, s, some v =>
+    let K := pairCodes t s perm h0 lo m hm
+    f fun j => ccmp d l (v.get (permN perm h0 (lo + j.val))) (v.get (permN perm h0 (lo + j.val + 1))) (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
 
 theorem SortCol.withPairs_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = true → k.clean = true) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat)
     (hm : (m + 1) * 8 < USize.size) (f : (Fin m → Ordering) → β) :
@@ -358,7 +327,7 @@ theorem SortCol.withPairs_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = t
     rename_i t
     cases t <;> first
       | exact absurd rfl ht
-      | (cases v <;> (refine congrArg f (funext fun j => ?_); rw [← key]; simp only [Buf.get_ofFn]; rfl))
+      | (cases v <;> (refine congrArg f (funext fun j => ?_); rw [← key]; simp only [get_pairCodes]; rfl))
 
 /-- Última chave: os pares ainda empatados estão em ordem estrita. `c` compara as linhas do par `j`. -/
 @[specialize] def lastKey (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (tie : Option (Bitmap m)) (c : Fin m → Ordering) : Bool :=
@@ -523,25 +492,15 @@ end Radix
 def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) (T : Nat := 1) : Option ByteArray :=
   let d := k.descending
   let l := k.nullsLast
-  match k.t, k.col.data, k.col.valid with
-  | .bool, s, none => some (Radix.stepKey (fun i => DType.keyBool s i) (fun _ => true) d l prev T)
-  | .bool, s, some v => some (Radix.stepKey (fun i => DType.keyBool s i) (fun i => v.get i) d l prev T)
-  | .int32, s, none | .date, s, none => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun _ => true) d l prev T)
-  | .int32, s, some v | .date, s, some v => some (Radix.stepKey (fun i => DType.keyI32 s i) (fun i => v.get i) d l prev T)
-  | .int64, s, none | .timestamp, s, none => some (Radix.stepKey (fun i => DType.keyI64 s i) (fun _ => true) d l prev T)
-  | .int64, s, some v | .timestamp, s, some v =>
-    some (Radix.stepKey (fun i => DType.keyI64 s i) (fun i => v.get i) d l prev T)
-  | .float64, s, none => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun _ => true) d l prev T)
-  | .float64, s, some v => some (Radix.stepKey (fun i => DType.keyF64 s i) (fun i => v.get i) d l prev T)
-  | .float32, s, none => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun _ => true) d l prev T)
-  | .float32, s, some v => some (Radix.stepKey (fun i => DType.keyF32 s i) (fun i => v.get i) d l prev T)
-  | .utf8, s, v =>
+  match k with
+  | ⟨(⟨s, v⟩ : Column .utf8 n), _, _⟩ =>
     if s.boxed.isSome then none else
       let offs := s.offsets.bytes
       let post := fun nv idx => Radix.textOrder offs s.data d nv idx T
       match v with
       | none => some (Radix.stepKey (n := n) (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun _ => true) d l prev T post)
       | some v => some (Radix.stepKey (fun i => Radix.textLen offs (USize.ofNat i.val)) (fun i => v.get i) d l prev T post)
+  | ⟨c, _, _⟩ => c.withKey fun key valid => Radix.stepKey key valid d l prev T
 
 /-- Permutação que ordena pelas chaves, da última para a primeira, em até `T` tarefas; `none` se não houver caminho rápido. -/
 def sortPerm {n : Nat} (ks : List (SortCol n)) (T : Nat := 1) : Option ByteArray :=
