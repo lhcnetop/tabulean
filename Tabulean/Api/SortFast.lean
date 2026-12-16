@@ -514,8 +514,8 @@ decreasing_by
     | some p => buildVia key valid (fun i => rd32 p i) flip 0 nU (zeros64 n) (zeros32 n) (zeros32 n) 0 0
   let sorted := post nv.toNat (sortPairs keys idx nv T)
   if nn == 0 then sorted
-  else if nullsLast then argsort.appendNulls sorted nulls 0 nn nv
-  else argsort.appendNulls nulls sorted 0 nv nn
+  else if nullsLast then appendNulls sorted nulls 0 nn nv
+  else appendNulls nulls sorted 0 nv nn
 
 end Radix
 

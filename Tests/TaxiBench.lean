@@ -116,9 +116,10 @@ def main (args : List String) : IO UInt32 := do
     (·.length)
   emit T "Q4" ms (jl (top.map fun (k, s, n) => s!"[{k}, {jf s}, {n}]"))
   -- Q5: ordena por total_amount desc (nulos no fim): soma dos 1000 primeiros
-  -- top-k: os 1000 maiores sem ordenar a coluna (nulos ficariam no fim e somam 0)
+  -- `topK` da API: os 1000 maiores sem ordenar a coluna (nulos ficariam no fim e somam 0)
   let (ms, s5) ← bench reps (fun _ =>
-      (Column.topKF64 (df.col "total_amount") 1000 T).foldl (· + ·) 0)
+      let r := (df.selectCols ["total_amount"]).topK 1000 [DataFrame.key (col "total_amount")] T
+      r.col "total_amount" |>.sumF64)
     (fun s => s.toUInt64.toNat)
   emit T "Q5" ms (jf s5)
   -- Q6: mean(tip_amount / fare_amount) onde fare_amount > 0
