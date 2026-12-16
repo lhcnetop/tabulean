@@ -9,6 +9,86 @@ Toda operação física vem com um lema `get_*` dizendo o que ela faz em termos 
 
 namespace Tabulean
 
+universe u v
+
+/-- Como os valores de uma coluna ficam na memória. Um laço que só copia valores tem um caso por forma, e não por tipo. -/
+inductive Layout where
+  | bit | w32 | w64
+  /-- Texto: offsets de 32 bits e bytes. -/
+  | str
+  deriving DecidableEq, Repr, Inhabited
+
+namespace Layout
+
+/-- Um valor como está no buffer. -/
+abbrev Raw : Layout → Type
+  | .bit => Bool
+  | .w32 => UInt32
+  | .w64 => UInt64
+  | .str => String
+
+abbrev Store : Layout → Nat → Type
+  | .bit, n => Bitmap n
+  | .w32, n => Buf UInt32 n
+  | .w64, n => Buf UInt64 n
+  | .str, n => StrBuf n
+
+@[inline] def load : (l : Layout) → {n : Nat} → l.Store n → Fin n → l.Raw
+  | .bit, _, s, i => Bitmap.get s i
+  | .w32, _, s, i => Buf.get s i
+  | .w64, _, s, i => Buf.get s i
+  | .str, _, s, i => StrBuf.load s i
+
+@[inline] def gather : (l : Layout) → {n m : Nat} → l.Store n → (Fin m → Fin n) → m * 8 < USize.size → l.Store m
+  | .bit, _, _, s, idx, h => Bitmap.gather s idx h
+  | .w32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
+  | .w64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
+  | .str, _, m, s, idx, h => StrBuf.build m (fun i => s.load (idx i)) h
+
+theorem load_gather (l : Layout) {n m : Nat} (s : l.Store n) (idx : Fin m → Fin n) (h) (i : Fin m) :
+    l.load (l.gather s idx h) i = l.load s (idx i) := by
+  cases l <;> simp [load, gather, StrBuf.load_build]
+
+@[inline] def build : (l : Layout) → (n : Nat) → (Fin n → l.Raw) → n * 8 < USize.size → l.Store n
+  | .bit, n, f, h => Bitmap.ofFn n f h
+  | .w32, n, f, h => Buf.ofFn n f (by show _ * 4 < _; omega)
+  | .w64, n, f, h => Buf.ofFn n f (by show _ * 8 < _; omega)
+  | .str, n, f, h => StrBuf.build n f h
+
+theorem load_build (l : Layout) (n : Nat) (f : Fin n → l.Raw) (h) (i : Fin n) : l.load (l.build n f h) i = f i := by
+  cases l <;> simp [load, build, StrBuf.load_build]
+
+end Layout
+
+/-- O que o valor é por dentro: uma data é um `int32` e um instante é um `int64`. Chaves de ordem, de agrupamento e de hash saem daqui. -/
+inductive Prim where
+  | bool | int32 | int64 | float32 | float64 | utf8
+  deriving DecidableEq, Repr, Inhabited
+
+abbrev Prim.layout : Prim → Layout
+  | .bool => .bit
+  | .int32 | .float32 => .w32
+  | .int64 | .float64 => .w64
+  | .utf8 => .str
+
+/-- Os valores estão em correspondência com inteiros de 64 bits que crescem com eles (`Prim.ordCode`)? Nos floats não: `-0.0` e `0.0`
+empatam. -/
+@[inline] def Prim.exact : Prim → Bool
+  | .bool | .int32 | .int64 => true
+  | .float32 | .float64 | .utf8 => false
+
+/-- `f p`, com um ramo para cada caso, como `DType.split`. -/
+@[inline] def Prim.split {C : Prim → Sort u} (p : Prim) (f : (p : Prim) → C p) : C p :=
+  match p with
+  | .bool => f .bool
+  | .int32 => f .int32
+  | .int64 => f .int64
+  | .float32 => f .float32
+  | .float64 => f .float64
+  | .utf8 => f .utf8
+
+theorem Prim.split_eq {C : Prim → Sort u} (p : Prim) (f : (p : Prim) → C p) : p.split f = f p := by cases p <;> rfl
+
 inductive DType where
   | bool | int32 | int64 | float64
   | utf8 | float32 | timestamp | date   -- io: strings (offsets int32), FLOAT, TIMESTAMP(MICROS), DATE
@@ -27,16 +107,58 @@ abbrev Val : DType → Type
   | .timestamp => Timestamp
   | .date => Date
 
+/-- O que o valor é por dentro. -/
+abbrev prim : DType → Prim
+  | .bool => .bool
+  | .int32 | .date => .int32
+  | .int64 | .timestamp => .int64
+  | .float32 => .float32
+  | .float64 => .float64
+  | .utf8 => .utf8
+
+/-- A forma dos valores na memória. -/
+abbrev layout (t : DType) : Layout := t.prim.layout
+
 /-- Armazenamento físico (layout Arrow). -/
-abbrev Store : DType → Nat → Type
-  | .bool, n => Bitmap n
-  | .int32, n => Buf UInt32 n
-  | .int64, n => Buf UInt64 n
-  | .float64, n => Buf UInt64 n
-  | .utf8, n => StrBuf n
-  | .float32, n => Buf UInt32 n
-  | .timestamp, n => Buf UInt64 n
-  | .date, n => Buf UInt32 n
+abbrev Store (t : DType) (n : Nat) : Type := t.layout.Store n
+
+/-- `f t`, com um ramo por tipo: em cada um o tipo é uma constante, e o compilador gera um laço para ele. Só serve para isso: o valor é `f t`
+(`split_eq`), e as provas não abrem os casos. -/
+@[inline] def split {C : DType → Sort u} (t : DType) (f : (t : DType) → C t) : C t :=
+  match t with
+  | .bool => f .bool
+  | .int32 => f .int32
+  | .int64 => f .int64
+  | .float64 => f .float64
+  | .utf8 => f .utf8
+  | .float32 => f .float32
+  | .timestamp => f .timestamp
+  | .date => f .date
+
+theorem split_eq {C : DType → Sort u} (t : DType) (f : (t : DType) → C t) : t.split f = f t := by cases t <;> rfl
+
+/-- `split` para uma operação de `F t` em `G t`. O dado entra no `match`: com `split` e uma função como resultado, o compilador guardaria
+a função escolhida e não faria o laço de cada tipo. -/
+@[inline] def splitMap {F : DType → Type u} {G : DType → Type v} (t : DType) (x : F t) (f : (t : DType) → F t → G t) : G t :=
+  match t, x with
+  | .bool, x => f .bool x
+  | .int32, x => f .int32 x
+  | .int64, x => f .int64 x
+  | .float64, x => f .float64 x
+  | .utf8, x => f .utf8 x
+  | .float32, x => f .float32 x
+  | .timestamp, x => f .timestamp x
+  | .date, x => f .date x
+
+theorem splitMap_eq {F : DType → Type u} {G : DType → Type v} (t : DType) (x : F t) (f : (t : DType) → F t → G t) :
+    t.splitMap x f = f t x := by cases t <;> rfl
+
+/-- `splitMap` com um resultado que não depende de `t`. -/
+@[inline] def splitOn {F : DType → Type u} {β : Type v} (t : DType) (x : F t) (f : (t : DType) → F t → β) : β :=
+  t.splitMap (G := fun _ => β) x f
+
+theorem splitOn_eq {F : DType → Type u} {β : Type v} (t : DType) (x : F t) (f : (t : DType) → F t → β) : t.splitOn x f = f t x :=
+  t.splitMap_eq x f
 
 instance : (t : DType) → Inhabited t.Val
   | .bool => inferInstanceAs (Inhabited Bool)
@@ -74,6 +196,36 @@ instance : (t : DType) → BEq t.Val
   | .timestamp => inferInstanceAs (BEq Timestamp)
   | .date => inferInstanceAs (BEq Date)
 
+/-- O valor a partir do que está no buffer. -/
+@[inline] def ofRaw : (t : DType) → t.layout.Raw → t.Val
+  | .bool, x => x
+  | .int32, x => x.toInt32
+  | .int64, x => x.toInt64
+  | .float64, x => Float.ofBits x
+  | .utf8, x => x
+  | .float32, x => Float32.ofBits x
+  | .timestamp, x => ⟨x.toInt64⟩
+  | .date, x => ⟨x.toInt32⟩
+
+/-- O que vai para o buffer. `t.store` recebe um laço por forma e lhe dá a conversão do tipo. Dentro do laço a palavra é um `UInt32` ou um
+`UInt64`, e não um `t.layout.Raw`: o compilador não sabe o que este é e faria um objeto por valor. -/
+@[inline] def store {C : Layout → Type} (t : DType) (bit : (t.Val → Bool) → C .bit) (w32 : (t.Val → UInt32) → C .w32)
+    (w64 : (t.Val → UInt64) → C .w64) (str : (t.Val → String) → C .str) : C t.layout :=
+  match t with
+  | .bool => bit fun x => x
+  | .int32 => w32 fun x => Int32.toUInt32 x
+  | .int64 => w64 fun x => Int64.toUInt64 x
+  | .float64 => w64 fun x => Float.toBits x
+  | .utf8 => str fun x => x
+  | .float32 => w32 fun x => Float32.toBits x
+  | .timestamp => w64 fun x => (Timestamp.micros x).toUInt64
+  | .date => w32 fun x => (Date.days x).toUInt32
+
+/-- Um valor como fica no buffer. -/
+@[inline] def toRaw (t : DType) (x : t.Val) : t.layout.Raw :=
+  t.store (C := Layout.Raw) (fun c => c x) (fun c => c x) (fun c => c x) (fun c => c x)
+
+/-- Um caso por tipo, e não a forma e depois o tipo: onde o tipo só é conhecido na execução, seriam dois testes por valor. -/
 @[inline] def load : (t : DType) → {n : Nat} → t.Store n → Fin n → t.Val
   | .bool, _, s, i => Bitmap.get s i
   | .int32, _, s, i => (Buf.get s i).toInt32
@@ -84,19 +236,15 @@ instance : (t : DType) → BEq t.Val
   | .timestamp, _, s, i => ⟨(Buf.get s i).toInt64⟩
   | .date, _, s, i => ⟨(Buf.get s i).toInt32⟩
 
-@[inline] def gather : (t : DType) → {n m : Nat} → t.Store n → (Fin m → Fin n) → m * 8 < USize.size → t.Store m
-  | .bool, _, _, s, idx, h => Bitmap.gather s idx h
-  | .int32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
-  | .int64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
-  | .float64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
-  | .utf8, _, m, s, idx, h => StrBuf.build m (fun i => s.load (idx i)) h
-  | .float32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
-  | .timestamp, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
-  | .date, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
+theorem load_eq (t : DType) {n : Nat} (s : t.Store n) (i : Fin n) : t.load s i = t.ofRaw (t.layout.load s i) := by
+  cases t <;> rfl
+
+@[inline] def gather (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : t.Store m :=
+  t.layout.gather s idx h
 
 @[simp] theorem load_gather (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h) (i : Fin m) :
     t.load (t.gather s idx h) i = t.load s (idx i) := by
-  cases t <;> simp [load, gather, StrBuf.load_build]
+  rw [load_eq, load_eq, gather, Layout.load_gather]
 
 /-- Forma canônica de um valor após ida e volta pelo armazenamento. É a identidade,
 exceto em `float64`, onde é `Float.ofBits ∘ Float.toBits` (identidade em runtime, mas
@@ -106,19 +254,26 @@ def canon : (t : DType) → t.Val → t.Val
   | .float32, x => Float32.ofBits x.toBits
   | _, x => x
 
+theorem ofRaw_toRaw (t : DType) (x : t.Val) : t.ofRaw (t.toRaw x) = t.canon x := by cases t <;> rfl
+
+/-- Um caso por tipo, e não `store`: em `Column.ofFn` o tipo só é conhecido na execução, e com `store` os tipos da mesma forma
+dividem um laço, com a conversão numa chamada indireta por linha. -/
 @[inline] def build : (t : DType) → (n : Nat) → (Fin n → t.Val) → n * 8 < USize.size → t.Store n
   | .bool, n, f, h => Bitmap.ofFn n f h
-  | .int32, n, f, h => Buf.ofFn n (fun i => (f i).toUInt32) (by show _ * 4 < _; omega)
-  | .int64, n, f, h => Buf.ofFn n (fun i => (f i).toUInt64) (by show _ * 8 < _; omega)
-  | .float64, n, f, h => Buf.ofFn n (fun i => (f i).toBits) (by show _ * 8 < _; omega)
+  | .int32, n, f, h => Buf.ofFn n (fun i => Int32.toUInt32 (f i)) (by show _ * 4 < _; omega)
+  | .int64, n, f, h => Buf.ofFn n (fun i => Int64.toUInt64 (f i)) h
+  | .float64, n, f, h => Buf.ofFn n (fun i => Float.toBits (f i)) h
   | .utf8, n, f, h => StrBuf.build n f h
-  | .float32, n, f, h => Buf.ofFn n (fun i => (f i).toBits) (by show _ * 4 < _; omega)
-  | .timestamp, n, f, h => Buf.ofFn n (fun i => (f i).micros.toUInt64) (by show _ * 8 < _; omega)
-  | .date, n, f, h => Buf.ofFn n (fun i => (f i).days.toUInt32) (by show _ * 4 < _; omega)
+  | .float32, n, f, h => Buf.ofFn n (fun i => Float32.toBits (f i)) (by show _ * 4 < _; omega)
+  | .timestamp, n, f, h => Buf.ofFn n (fun i => (Timestamp.micros (f i)).toUInt64) h
+  | .date, n, f, h => Buf.ofFn n (fun i => (Date.days (f i)).toUInt32) (by show _ * 4 < _; omega)
+
+theorem build_eq (t : DType) (n : Nat) (f : Fin n → t.Val) (h) : t.build n f h = t.layout.build n (fun i => t.toRaw (f i)) h := by
+  cases t <;> rfl
 
 @[simp] theorem load_build (t : DType) (n : Nat) (f : Fin n → t.Val) (h) (i : Fin n) :
     t.load (t.build n f h) i = t.canon (f i) := by
-  cases t <;> simp [load, build, canon, StrBuf.load_build] <;> rfl
+  rw [load_eq, build_eq, Layout.load_build, ofRaw_toRaw]
 
 end DType
 

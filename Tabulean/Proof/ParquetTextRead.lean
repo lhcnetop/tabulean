@@ -611,7 +611,8 @@ theorem mkColumn_data {n : Nat} {c : ColBufs} {col : Column .utf8 n} (h : mkColu
     col.data.offsets.bytes = c.offs ∧ col.data.data = c.vals ∧ col.data.boxed = none := by
   have key : ∀ s : StrBuf n, mkStore .utf8 n c = .ok s → s.offsets.bytes = c.offs ∧ s.data = c.vals ∧ s.boxed = none := by
     intro s hs
-    unfold mkStore at hs
+    have hs : mkStore.go n c .str = .ok s := hs
+    unfold mkStore.go at hs
     dsimp only at hs
     split at hs
     · cases hs; exact ⟨rfl, rfl, rfl⟩

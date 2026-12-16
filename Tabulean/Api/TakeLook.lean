@@ -123,13 +123,7 @@ variable {t : DType} {n m : Nat}
 @[inline] def lookBase (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
   match t, c with
   | .utf8, c => { data := StrBuf.takeF c.data (span c.data) idx h, valid := c.valid.map (·.gather idx h) }
-  | .bool, c => c.gather idx h
-  | .int32, c => c.gather idx h
-  | .int64, c => c.gather idx h
-  | .float64, c => c.gather idx h
-  | .float32, c => c.gather idx h
-  | .timestamp, c => c.gather idx h
-  | .date, c => c.gather idx h
+  | _, c => c.gather idx h
 
 theorem get_lookBase (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h) (j : Fin m)
     (hv : ∀ s, span s j = (s.start (idx j), s.stop (idx j))) :

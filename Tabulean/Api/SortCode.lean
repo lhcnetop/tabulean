@@ -27,36 +27,60 @@ theorem off32_lt (a b : Int32) :
 variable {n : Nat} {t : DType}
 
 /-- Um inteiro que cresce com o valor (0 em textos). `NaN` fica no topo, e `-0.0` e `0.0` são iguais. -/
-@[inline] def code : (t : DType) → {n : Nat} → t.Store n → Fin n → UInt64
-  | .bool, _, s, i => if Bitmap.get s i then 1 else 0
-  | .int32, _, s, i => (Buf.get s i).toInt32.toInt64.toUInt64 + 0x8000000000000000
-  | .int64, _, s, i => Buf.get s i + 0x8000000000000000
-  | .timestamp, _, s, i => Buf.get s i + 0x8000000000000000
-  | .date, _, s, i => (Buf.get s i).toInt32.toInt64.toUInt64 + 0x8000000000000000
-  | .float64, _, s, i => Float64Key.okey 0xFFFFFFFFFFFFFFFF (Buf.get s i)
-  | .float32, _, s, i => (Float32Key.okey 0xFFFFFFFF (Buf.get s i)).toUInt64
-  | .utf8, _, _, _ => 0
+@[inline] def _root_.Tabulean.Prim.ordCode : (p : Prim) → p.layout.Raw → UInt64
+  | .bool, x => if x then 1 else 0
+  | .int32, x => x.toInt32.toInt64.toUInt64 + 0x8000000000000000
+  | .int64, x => x + 0x8000000000000000
+  | .float64, x => Float64Key.okey 0xFFFFFFFFFFFFFFFF x
+  | .float32, x => (Float32Key.okey 0xFFFFFFFF x).toUInt64
+  | .utf8, _ => 0
+
+/-- O `Prim.ordCode` do valor de uma linha. -/
+@[inline] def code (t : DType) {n : Nat} (s : t.Store n) (i : Fin n) : UInt64 := t.prim.ordCode (t.layout.load s i)
+
+theorem _root_.Tabulean.Prim.lt_ordCode : (p : Prim) → p ≠ .utf8 → (a b : p.layout.Raw) → p.lt a b = decide (p.ordCode a < p.ordCode b)
+  | .bool, _, a, b => by revert a b; decide
+  | .int32, _, _, _ => decide_eq_decide.mpr (off32_lt _ _).symm
+  | .int64, _, a, b => by
+    have := off64_lt a.toInt64 b.toInt64
+    rw [UInt64.toUInt64_toInt64, UInt64.toUInt64_toInt64] at this
+    exact decide_eq_decide.mpr this.symm
+  | .float64, _, _, _ => (Float64Key.okey_lt _ _).symm
+  | .float32, _, _, _ => by
+    refine (Float32Key.okey_lt _ _).symm.trans (decide_eq_decide.mpr ?_)
+    show _ ↔ UInt32.toUInt64 _ < UInt32.toUInt64 _
+    rw [UInt32.lt_iff_toNat_lt, UInt64.lt_iff_toNat_lt, UInt32.toNat_toUInt64, UInt32.toNat_toUInt64]
+  | .utf8, h, _, _ => absurd rfl h
+
+theorem _root_.Tabulean.DType.prim_utf8 {t : DType} (h : t ≠ .utf8) : t.prim ≠ .utf8 := by
+  intro e; cases t <;> first | exact h rfl | cases e
 
 /-- **A ordem dos códigos é a do tipo.** -/
 theorem ordLt_code (ht : t ≠ .utf8) (s : t.Store n) (i j : Fin n) :
     t.ordLt (t.load s i) (t.load s j) = decide (code t s i < code t s j) := by
-  have h64 : ∀ a b : UInt64, decide (a.toInt64 < b.toInt64) = decide (a + 0x8000000000000000 < b + 0x8000000000000000) := fun a b => by
-    have := off64_lt a.toInt64 b.toInt64
-    rw [UInt64.toUInt64_toInt64, UInt64.toUInt64_toInt64] at this
-    exact decide_eq_decide.mpr this.symm
-  cases t with
-  | bool => show (!Bitmap.get s i && Bitmap.get s j) = decide ((if Bitmap.get s i then 1 else 0 : UInt64) < if Bitmap.get s j then 1 else 0)
-            cases Bitmap.get s i <;> cases Bitmap.get s j <;> decide
-  | int32 => exact decide_eq_decide.mpr (off32_lt _ _).symm
-  | int64 => exact h64 _ _
-  | timestamp => exact h64 _ _
-  | date => exact decide_eq_decide.mpr (off32_lt _ _).symm
-  | float64 => exact (Float64Key.okey_lt _ _).symm
-  | float32 =>
-    refine (Float32Key.okey_lt _ _).symm.trans (decide_eq_decide.mpr ?_)
-    show _ ↔ UInt32.toUInt64 _ < UInt32.toUInt64 _
-    rw [UInt32.lt_iff_toNat_lt, UInt64.lt_iff_toNat_lt, UInt32.toNat_toUInt64, UInt32.toNat_toUInt64]
-  | utf8 => exact absurd rfl ht
+  rw [t.load_eq, t.load_eq, t.ordLt_ofRaw]; exact t.prim.lt_ordCode (t.prim_utf8 ht) _ _
+
+/-- O valor de um código: volta de `Prim.ordCode` nos tipos exatos. -/
+@[inline] def _root_.Tabulean.Prim.ofOrd : (p : Prim) → UInt64 → p.layout.Raw
+  | .bool, w => w != 0
+  | .int32, w => (w - 0x8000000000000000).toInt64.toInt32.toUInt32
+  | .int64, w => w - 0x8000000000000000
+  | .float32, _ => (0 : UInt32)
+  | .float64, _ => (0 : UInt64)
+  | .utf8, _ => ""
+
+theorem _root_.Tabulean.Prim.ofOrd_ordCode : (p : Prim) → p.exact = true → (x : p.layout.Raw) → p.ofOrd (p.ordCode x) = x
+  | .bool, _, x => by revert x; decide
+  | .int32, _, x => by
+    show (x.toInt32.toInt64.toUInt64 + 0x8000000000000000 - 0x8000000000000000).toInt64.toInt32.toUInt32 = x
+    rw [UInt64.add_sub_cancel, Int64.toInt64_toUInt64, Int32.toInt32_toInt64]; rfl
+  | .int64, _, x => UInt64.add_sub_cancel x _
+
+theorem ordLt_ordCode (h : t.prim.exact = true) (a b : t.Val) :
+    t.ordLt a b = decide (t.prim.ordCode (t.toRaw a) < t.prim.ordCode (t.toRaw b)) := by
+  rw [t.ordLt_eq_prim]; exact t.prim.lt_ordCode (fun e => by rw [e] at h; cases h) _ _
+
+theorem ordNaN_exact (h : t.prim.exact = true) (a : t.Val) : t.ordNaN a = false := by cases t <;> first | rfl | cases h
 
 /-- Comparação pelos códigos. `l` põe os nulos no fim. -/
 @[inline] def ccmp (d l vi vj : Bool) (a b : UInt64) : Ordering :=

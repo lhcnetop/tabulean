@@ -72,15 +72,11 @@ def boxedToArrow (a : Array String) : ByteArray × ByteArray := Id.run do
   return (offs, data)
 
 def rawOf {t : DType} {n : Nat} (name : String) (c : Column t n) : RawCol :=
-  let vals : RawVals := match t, c.data with
-    | .bool, d => .bits d.bytes
-    | .int32, d => .fixed 4 d.bytes
-    | .float32, d => .fixed 4 d.bytes
-    | .int64, d => .fixed 8 d.bytes
-    | .float64, d => .fixed 8 d.bytes
-    | .timestamp, d => .fixed 8 d.bytes
-    | .date, d => .fixed 4 d.bytes
-    | .utf8, d => match d.boxed with
+  let vals : RawVals := match (motive := (l : Layout) → l.Store n → RawVals) t.layout, c.data with
+    | .bit, d => .bits d.bytes
+    | .w32, d => .fixed 4 d.bytes
+    | .w64, d => .fixed 8 d.bytes
+    | .str, d => match d.boxed with
       | some a => let (o, x) := boxedToArrow a; .str o x
       | none => .str d.offsets.bytes d.data
   { name, t, valid := c.valid.map (·.bytes), vals }
@@ -91,9 +87,9 @@ def rawCols : {σ : Schema} → {n : Nat} → Cols σ n → Array RawCol → Arr
 
 /-! ## Metadados por tipo -/
 
-def physOf : DType → Nat
-  | .bool => 0 | .int32 => 1 | .int64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6 | .timestamp => 2
-  | .date => 1
+def physOf (t : DType) : Nat :=
+  match t.prim with
+  | .bool => 0 | .int32 => 1 | .int64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6
 
 def schemaElem (c : RawCol) : W :=
   let base : Array (Nat × W) := #[(1, .i32 (physOf c.t)), (3, .i32 1), (4, .str c.name)]
@@ -104,8 +100,9 @@ def schemaElem (c : RawCol) : W :=
     | _ => base
 
 /-- `kind` de `E.statsFixed`. -/
-def statKind : DType → Nat
-  | .int32 | .date => 0 | .float32 => 2 | .float64 => 3 | _ => 1
+def statKind (t : DType) : Nat :=
+  match t.prim with
+  | .int32 => 0 | .float32 => 2 | .float64 => 3 | _ => 1
 
 /-! ## Páginas -/
 

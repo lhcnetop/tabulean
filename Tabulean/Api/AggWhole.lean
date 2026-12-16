@@ -123,21 +123,34 @@ def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) 
 theorem KernIn.serves_self (a : KernIn t) : a.serves a = true := by
   cases a <;> simp [KernIn.serves]
 
+/-- 1ª palavra do par de `min` ou `max` (`mx`) numa coluna de tipo exato: um laço por representação. -/
+def Column.wholeExt (v : Column t n) (mx : Bool) (T : Nat) : UInt64 := go t.prim v.data
+where
+  go : (p : Prim) → p.layout.Store n → UInt64
+  | .bool, d =>
+    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .bool (Layout.load .bit d i)) T
+    else v.wholeWith .minU (fun i => Prim.ordCode .bool (Layout.load .bit d i)) T
+  | .int32, d =>
+    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int32 (Layout.load .w32 d i)) T
+    else v.wholeWith .minU (fun i => Prim.ordCode .int32 (Layout.load .w32 d i)) T
+  | .int64, d =>
+    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i)) T
+    else v.wholeWith .minU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i)) T
+  | _, _ => 0
+
+theorem Column.wholeExt_eq (v : Column t n) (ht : t.prim.exact = true) (mx : Bool) (T : Nat) :
+    v.wholeExt mx T = v.wholeWith (.extU mx) (fun i => t.prim.ordCode (t.layout.load v.data i)) T := by
+  have : ∀ (p : Prim) (_ : p.exact = true) (d : p.layout.Store n),
+      Column.wholeExt.go v mx T p d = v.wholeWith (.extU mx) (fun i => p.ordCode (p.layout.load d i)) T := fun p hp d => by
+    cases p <;> first | (cases mx <;> rfl) | cases hp
+  exact this _ ht _
+
 /-- 1ª palavra do par de uma coluna. -/
 def KernIn.wholeS : {t : DType} → KernIn t → Column t n → Nat → UInt64
   | _, .sumF, v, T => v.wholeWith .sumF (fun i => Buf.get v.data i) T
   | _, .sum64, v, T => v.wholeWith .sumI (fun i => (DType.load .int64 v.data i).toUInt64) T
   | _, .sum32, v, T => v.wholeWith .sumI (fun i => (DType.load .int32 v.data i).toInt64.toUInt64) T
-  | _, .extB true, v, T => v.wholeWith .maxU (fun i => (DType.load .bool v.data i).toUInt64) T
-  | _, .extB false, v, T => v.wholeWith .minU (fun i => (DType.load .bool v.data i).toUInt64) T
-  | _, .ext32 true, v, T => v.wholeWith .maxU (fun i => (DType.load .int32 v.data i).toInt64.toUInt64 + 0x8000000000000000) T
-  | _, .ext32 false, v, T => v.wholeWith .minU (fun i => (DType.load .int32 v.data i).toInt64.toUInt64 + 0x8000000000000000) T
-  | _, .ext64 true, v, T => v.wholeWith .maxU (fun i => (DType.load .int64 v.data i).toUInt64 + 0x8000000000000000) T
-  | _, .ext64 false, v, T => v.wholeWith .minU (fun i => (DType.load .int64 v.data i).toUInt64 + 0x8000000000000000) T
-  | _, .extT true, v, T => v.wholeWith .maxU (fun i => (DType.load .timestamp v.data i).micros.toUInt64 + 0x8000000000000000) T
-  | _, .extT false, v, T => v.wholeWith .minU (fun i => (DType.load .timestamp v.data i).micros.toUInt64 + 0x8000000000000000) T
-  | _, .extD true, v, T => v.wholeWith .maxU (fun i => (DType.load .date v.data i).days.toInt64.toUInt64 + 0x8000000000000000) T
-  | _, .extD false, v, T => v.wholeWith .minU (fun i => (DType.load .date v.data i).days.toInt64.toUInt64 + 0x8000000000000000) T
+  | _, .ext mx _, v, T => v.wholeExt mx T
   | _, .extF true, v, T => v.wholeWith .maxF (fun i => Buf.get v.data i) T
   | _, .extF false, v, T => v.wholeWith .minF (fun i => Buf.get v.data i) T
   | _, .valid, _, _ | _, .none, _, _ => 0
@@ -161,11 +174,10 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
     simp [Op.add, Op.addS, Op.addC, Float.ofBits_toBits]
   | sum64 => exact go .sumI _ _ fun _ _ => rfl
   | sum32 => exact go .sumI _ _ fun _ _ => rfl
-  | extB mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
-  | ext32 mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
-  | ext64 mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
-  | extT mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
-  | extD mx => cases mx <;> exact go _ _ _ fun _ _ => rfl
+  | @ext t mx ht =>
+    refine (v.wholeExt_eq ht mx T).trans (go _ _ _ fun i _ => ?_)
+    show _ = Op.add _ _ (t.prim.ordCode (t.toRaw (t.load v.data i)))
+    rw [t.load_eq, t.toRaw_ofRaw ht]
   | extF mx =>
     cases mx with
     | false => exact go _ _ _ fun _ p => extF_add_bits false p _

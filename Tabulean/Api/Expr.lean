@@ -175,67 +175,68 @@ def DType.ordNaN : (t : DType) → t.Val → Bool
 
 namespace DType
 
-theorem ordLt_asymm : (t : DType) → {a b : t.Val} → t.ordLt a b = true → t.ordLt b a = false
+/-- `ordLt` entre dois valores vistos como estão no buffer. -/
+def _root_.Tabulean.Prim.lt : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
+  | .bool, a, b => !a && b
+  | .int32, a, b => decide (a.toInt32 < b.toInt32)
+  | .int64, a, b => decide (a.toInt64 < b.toInt64)
+  | .float64, a, b => DType.floatLt (Float.ofBits a) (Float.ofBits b)
+  | .float32, a, b => DType.float32Lt (Float32.ofBits a) (Float32.ofBits b)
+  | .utf8, a, b => decide ((a : String) < b)
+
+theorem ordLt_ofRaw (t : DType) (x y : t.layout.Raw) : t.ordLt (t.ofRaw x) (t.ofRaw y) = t.prim.lt x y := by cases t <;> rfl
+
+theorem ordLt_eq_prim (t : DType) (a b : t.Val) : t.ordLt a b = t.prim.lt (t.toRaw a) (t.toRaw b) := by
+  rw [← t.ordLt_ofRaw, t.ofRaw_toRaw', t.ofRaw_toRaw']
+
+theorem _root_.Tabulean.Prim.lt_asymm : (p : Prim) → {a b : p.layout.Raw} → p.lt a b = true → p.lt b a = false
   | .bool, a, b, h => by revert a b; decide
-  | .int32, _, _, h | .date, ⟨_⟩, ⟨_⟩, h => by
-    simp only [ordLt, decide_eq_true_eq, decide_eq_false_iff_not] at *
-    have h := Int32.lt_iff_toInt_lt.mp h
-    intro k; have k := Int32.lt_iff_toInt_lt.mp k; omega
-  | .int64, _, _, h | .timestamp, ⟨_⟩, ⟨_⟩, h => by
-    simp only [ordLt, decide_eq_true_eq, decide_eq_false_iff_not] at *
-    have h := Int64.lt_iff_toInt_lt.mp h
-    intro k; have k := Int64.lt_iff_toInt_lt.mp k; omega
+  | .int32, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  | .int64, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, Int64.lt_iff_toInt_lt] at *; omega
   | .float64, _, _, h => floatLt_asymm h
   | .float32, _, _, h => float32Lt_asymm h
   | .utf8, _, _, h => by
-    simp only [ordLt, decide_eq_true_eq, decide_eq_false_iff_not] at *; exact Std.not_lt.mpr (Std.le_of_lt h)
+    simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not] at *; exact Std.not_lt.mpr (Std.le_of_lt h)
 
-/-- Transitividade de `≤`, na forma `¬ a < b → ¬ b < c → ¬ a < c`. -/
-theorem ordLt_trans_false : (t : DType) → {a b c : t.Val} → t.ordLt a b = false → t.ordLt b c = false → t.ordLt a c = false
+theorem _root_.Tabulean.Prim.lt_trans_false : (p : Prim) → {a b c : p.layout.Raw} → p.lt a b = false → p.lt b c = false → p.lt a c = false
   | .bool, a, b, c, h1, h2 => by revert a b c; decide
-  | .int32, _, _, _, h1, h2 | .date, ⟨_⟩, ⟨_⟩, ⟨_⟩, h1, h2 => by
-    simp only [ordLt, decide_eq_false_iff_not] at *
-    have h1 := mt Int32.lt_iff_toInt_lt.mpr h1
-    have h2 := mt Int32.lt_iff_toInt_lt.mpr h2
-    intro k; have k := Int32.lt_iff_toInt_lt.mp k; omega
-  | .int64, _, _, _, h1, h2 | .timestamp, ⟨_⟩, ⟨_⟩, ⟨_⟩, h1, h2 => by
-    simp only [ordLt, decide_eq_false_iff_not] at *
-    have h1 := mt Int64.lt_iff_toInt_lt.mpr h1
-    have h2 := mt Int64.lt_iff_toInt_lt.mpr h2
-    intro k; have k := Int64.lt_iff_toInt_lt.mp k; omega
+  | .int32, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  | .int64, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, Int64.lt_iff_toInt_lt] at *; omega
   | .float64, _, _, _, h1, h2 => floatLt_trans_false h1 h2
   | .float32, _, _, _, h1, h2 => float32Lt_trans_false h1 h2
   | .utf8, _, _, _, h1, h2 => by
-    simp only [ordLt, decide_eq_false_iff_not] at *
+    simp only [Prim.lt, decide_eq_false_iff_not] at *
     exact Std.not_lt.mpr (Std.le_trans (Std.not_lt.mp h2) (Std.not_lt.mp h1))
 
-/-- **A ordem é total a menos da igualdade da API**: nem menor nem maior é igual. -/
-theorem beq_eq_ordLt : (t : DType) → (a b : t.Val) → (a == b) = (!t.ordLt a b && !t.ordLt b a)
+theorem _root_.Tabulean.Prim.beq_eq_lt : (p : Prim) → (a b : p.layout.Raw) → p.beq a b = (!p.lt a b && !p.lt b a)
   | .bool, a, b => by revert a b; decide
-  | .int32, a, b => int32 a b
-  | .int64, a, b => int64 a b
-  | .float64, a, b => floatEq_eq a b
-  | .float32, a, b => float32Eq_eq a b
+  | .int32, a, b => by
+    rw [show Prim.beq .int32 a b = decide (a.toInt32 = b.toInt32) from (beq_map UInt32.toInt32 Int32.toUInt32 (fun _ => rfl) a b).symm, Bool.eq_iff_iff]
+    simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int32.lt_iff_toInt_lt, ← Int32.toInt_inj]
+    omega
+  | .int64, a, b => by
+    rw [show Prim.beq .int64 a b = decide (a.toInt64 = b.toInt64) from (beq_map UInt64.toInt64 Int64.toUInt64 (fun _ => rfl) a b).symm, Bool.eq_iff_iff]
+    simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int64.lt_iff_toInt_lt, ← Int64.toInt_inj]
+    omega
+  | .float64, _, _ => floatEq_eq _ _
+  | .float32, _, _ => float32Eq_eq _ _
   | .utf8, a, b => by
-    show decide ((a : String) = b) = _
+    show ((a : String) == b) = _
     rw [Bool.eq_iff_iff]
-    simp only [ordLt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not]
+    simp only [Prim.lt, beq_iff_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not]
     constructor
     · rintro rfl; exact ⟨Std.lt_irrefl, Std.lt_irrefl⟩
     · intro h; exact Std.le_antisymm (Std.not_lt.mp h.2) (Std.not_lt.mp h.1)
-  | .timestamp, ⟨a⟩, ⟨b⟩ => int64 a b
-  | .date, ⟨a⟩, ⟨b⟩ => int32 a b
-where
-  int32 (a b : Int32) : decide (a = b) = (!decide (a < b) && !decide (b < a)) := by
-    rw [Bool.eq_iff_iff]
-    simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int32.lt_iff_toInt_lt,
-      ← Int32.toInt_inj]
-    omega
-  int64 (a b : Int64) : decide (a = b) = (!decide (a < b) && !decide (b < a)) := by
-    rw [Bool.eq_iff_iff]
-    simp only [decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int64.lt_iff_toInt_lt,
-      ← Int64.toInt_inj]
-    omega
+
+theorem ordLt_asymm (t : DType) {a b : t.Val} (h : t.ordLt a b = true) : t.ordLt b a = false := by
+  rw [ordLt_eq_prim] at *; exact t.prim.lt_asymm h
+
+/-- Transitividade de `≤`, na forma `¬ a < b → ¬ b < c → ¬ a < c`. -/
+theorem ordLt_trans_false (t : DType) {a b c : t.Val} (h1 : t.ordLt a b = false) (h2 : t.ordLt b c = false) : t.ordLt a c = false := by
+  rw [ordLt_eq_prim] at *; exact t.prim.lt_trans_false h1 h2
+
+theorem beq_eq_ordLt (t : DType) (a b : t.Val) : (a == b) = (!t.ordLt a b && !t.ordLt b a) := by
+  rw [t.beq_eq_prim, ordLt_eq_prim, ordLt_eq_prim, t.prim.beq_eq_lt]
 
 end DType
 

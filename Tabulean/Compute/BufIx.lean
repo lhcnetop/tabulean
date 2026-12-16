@@ -58,48 +58,63 @@ theorem getOff_eq {N : Nat} (b : Buf α N) (o : Nat) (oU : USize) (ho : oU = USi
 
 end Buf
 
+namespace Layout
+
+@[inline] def buildIx : (l : Layout) → (n : Nat) → ((k : USize) → k.toNat < n → l.Raw) → n * 8 < USize.size → l.Store n
+  | .bit, n, f, h => Bitmap.ofFn n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
+  | .w32, n, f, h => Buf.ofFnIx n f (by show _ * 4 < _; omega)
+  | .w64, n, f, h => Buf.ofFnIx n f (by show _ * 8 < _; omega)
+  | .str, n, f, h => StrBuf.build n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
+
+theorem buildIx_eq (l : Layout) (n : Nat) (f : (k : USize) → k.toNat < n → l.Raw) (g : Fin n → l.Raw)
+    (e : ∀ k h, f k h = g ⟨k.toNat, h⟩) (h : n * 8 < USize.size) : l.buildIx n f h = l.build n g h := by
+  have e' : ∀ (i : Fin n) (h' : (USize.ofNat i.val).toNat < n), f (USize.ofNat i.val) h' = g i := fun i h' => by
+    rw [e]; congr 1; exact Fin.ext (toNat_ofNat_lt (by omega))
+  cases l
+  case bit => simp only [buildIx, build, e']
+  case str => simp only [buildIx, build, e']
+  all_goals exact Buf.ofFnIx_eq n f g e (by show _ * _ < _; simp only [Word.width]; omega)
+
+/-- O valor da linha `o + k`, com `o` já convertido. -/
+@[inline] def loadOff : (l : Layout) → {N : Nat} → l.Store N → (o : Nat) → (oU : USize) → oU = USize.ofNat o → (k : USize) → o + k.toNat < N → l.Raw
+  | .bit, _, s, o, _, _, k, h => Bitmap.get s ⟨o + k.toNat, h⟩
+  | .w32, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
+  | .w64, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
+  | .str, _, s, o, _, _, k, h => StrBuf.load s ⟨o + k.toNat, h⟩
+
+theorem loadOff_eq (l : Layout) {N : Nat} (s : l.Store N) (o : Nat) (oU : USize) (ho : oU = USize.ofNat o) (k : USize) (h : o + k.toNat < N) :
+    l.loadOff s o oU ho k h = l.load s ⟨o + k.toNat, h⟩ := by
+  cases l <;> first | rfl | exact Buf.getOff_eq s o oU ho k h
+
+end Layout
+
 namespace DType
 
 /-- `build`, com a função recebendo o contador. -/
-@[inline] def buildIx : (t : DType) → (n : Nat) → ((k : USize) → k.toNat < n → t.Val) → n * 8 < USize.size → t.Store n
-  | .bool, n, f, h => Bitmap.ofFn n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
-  | .int32, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).toUInt32) (by show _ * 4 < _; omega)
-  | .int64, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).toUInt64) (by show _ * 8 < _; omega)
-  | .float64, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).toBits) (by show _ * 8 < _; omega)
-  | .utf8, n, f, h => StrBuf.build n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
-  | .float32, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).toBits) (by show _ * 4 < _; omega)
-  | .timestamp, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).micros.toUInt64) (by show _ * 8 < _; omega)
-  | .date, n, f, h => Buf.ofFnIx n (fun k hk => (f k hk).days.toUInt32) (by show _ * 4 < _; omega)
+@[inline] def buildIx (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → t.Val) (h : n * 8 < USize.size) : t.Store n :=
+  t.store (C := fun l => l.Store n)
+    (fun c => Bitmap.ofFn n (fun i => c (f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt))) h)
+    (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 4 < _; omega))
+    (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 8 < _; omega))
+    (fun c => StrBuf.build n (fun i => c (f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt))) h)
 
 theorem buildIx_eq (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → t.Val) (g : Fin n → t.Val)
     (e : ∀ k h, f k h = g ⟨k.toNat, h⟩) (h : n * 8 < USize.size) : t.buildIx n f h = t.build n g h := by
-  have e' : ∀ (i : Fin n) (h' : (USize.ofNat i.val).toNat < n), f (USize.ofNat i.val) h' = g i := fun i h' => by
-    rw [e]; congr 1; exact Fin.ext (toNat_ofNat_lt (by omega))
-  cases t
-  case bool => simp only [buildIx, build, e']
-  case utf8 => simp only [buildIx, build, e']
-  all_goals
-    simp only [buildIx, build]
-    exact Buf.ofFnIx_eq _ _ _ (fun k h => by rw [e]) _
+  have : t.buildIx n f h = t.layout.buildIx n (fun k hk => t.toRaw (f k hk)) h := by cases t <;> rfl
+  rw [this, build_eq]
+  exact Layout.buildIx_eq _ n _ _ (fun k h => congrArg t.toRaw (e k h)) h
 
 theorem load_buildIx (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → t.Val) (g : Fin n → t.Val)
     (e : ∀ k h, f k h = g ⟨k.toNat, h⟩) (h : n * 8 < USize.size) (i : Fin n) : t.load (t.buildIx n f h) i = t.canon (g i) := by
   rw [buildIx_eq t n f g e, load_build]
 
 /-- O valor da linha `o + k`, com `o` já convertido. -/
-@[inline] def loadOff : (t : DType) → {N : Nat} → t.Store N → (o : Nat) → (oU : USize) → oU = USize.ofNat o → (k : USize) → o + k.toNat < N → t.Val
-  | .bool, _, s, o, _, _, k, h => Bitmap.get s ⟨o + k.toNat, h⟩
-  | .int32, _, s, o, oU, ho, k, h => (Buf.getOff s o oU ho k h).toInt32
-  | .int64, _, s, o, oU, ho, k, h => (Buf.getOff s o oU ho k h).toInt64
-  | .float64, _, s, o, oU, ho, k, h => Float.ofBits (Buf.getOff s o oU ho k h)
-  | .utf8, _, s, o, _, _, k, h => StrBuf.load s ⟨o + k.toNat, h⟩
-  | .float32, _, s, o, oU, ho, k, h => Float32.ofBits (Buf.getOff s o oU ho k h)
-  | .timestamp, _, s, o, oU, ho, k, h => ⟨(Buf.getOff s o oU ho k h).toInt64⟩
-  | .date, _, s, o, oU, ho, k, h => ⟨(Buf.getOff s o oU ho k h).toInt32⟩
+@[inline] def loadOff (t : DType) {N : Nat} (s : t.Store N) (o : Nat) (oU : USize) (ho : oU = USize.ofNat o) (k : USize) (h : o + k.toNat < N) : t.Val :=
+  t.splitMap (F := fun t => t.Store N) (G := Val) s fun t s => t.ofRaw (t.layout.loadOff s o oU ho k h)
 
 theorem loadOff_eq (t : DType) {N : Nat} (s : t.Store N) (o : Nat) (oU : USize) (ho : oU = USize.ofNat o) (k : USize) (h : o + k.toNat < N) :
     t.loadOff s o oU ho k h = t.load s ⟨o + k.toNat, h⟩ := by
-  cases t <;> first | rfl | simp only [loadOff, load, Buf.getOff_eq]
+  rw [loadOff, splitMap_eq, load_eq, Layout.loadOff_eq]
 
 end DType
 end Tabulean

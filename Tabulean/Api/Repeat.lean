@@ -111,39 +111,35 @@ namespace Column
 variable {t : DType} {n : Nat}
 
 /-- Cada valor `r` vezes seguidas. O texto é copiado em bytes, em até `T` tarefas. -/
+def _root_.Tabulean.Layout.repeatEach : (l : Layout) → {n : Nat} → l.Store n → (r : Nat) → n * r * 8 < USize.size → Nat → l.Store (n * r)
+  | .bit, _, s, r, h, _ => Bitmap.gather s (fun j => ⟨j.val / r, div_lt_of_mul j⟩) h
+  | .w32, _, s, r, h, _ => Buf.repeatEach s r (by show _ * 4 < _; omega)
+  | .w64, _, s, r, h, _ => Buf.repeatEach s r h
+  | .str, _, s, r, h, T => StrBuf.take s (fun j => ⟨j.val / r, div_lt_of_mul j⟩) (fun _ => true) h T
+
+theorem _root_.Tabulean.Layout.load_repeatEach (l : Layout) {n : Nat} (s : l.Store n) (r : Nat) (h) (T : Nat) (j : Fin (n * r)) :
+    l.load (l.repeatEach s r h T) j = l.load s ⟨j.val / r, div_lt_of_mul j⟩ := by
+  cases l with
+  | bit => exact Bitmap.get_gather _ _ _ _
+  | str => exact StrBuf.load_take s _ _ h T j rfl
+  | _ => exact Buf.get_repeatEach _ _ _ _
+
 def repeatEach (c : Column t n) (r : Nat) (h : n * r * 8 < USize.size) (T : Nat) : Column t (n * r) :=
   let valid := c.valid.map fun v => v.gather (fun j => ⟨j.val / r, div_lt_of_mul j⟩) h
-  match t, c with
-  | .bool, c => ⟨Bitmap.gather c.data (fun j => ⟨j.val / r, div_lt_of_mul j⟩) h, valid⟩
-  | .int32, c => ⟨Buf.repeatEach c.data r (by show _ * 4 < _; omega), valid⟩
-  | .int64, c => ⟨Buf.repeatEach c.data r h, valid⟩
-  | .float64, c => ⟨Buf.repeatEach c.data r h, valid⟩
-  | .float32, c => ⟨Buf.repeatEach c.data r (by show _ * 4 < _; omega), valid⟩
-  | .timestamp, c => ⟨Buf.repeatEach c.data r h, valid⟩
-  | .date, c => ⟨Buf.repeatEach c.data r (by show _ * 4 < _; omega), valid⟩
-  | .utf8, c => ⟨StrBuf.take c.data (fun j => ⟨j.val / r, div_lt_of_mul j⟩) (fun _ => true) h T, valid⟩
+  ⟨t.layout.repeatEach c.data r h T, valid⟩
 
 theorem get_repeatEach (c : Column t n) (r : Nat) (h) (T : Nat) (j : Fin (n * r)) :
     (c.repeatEach r h T).get j = c.get ⟨j.val / r, div_lt_of_mul j⟩ := by
-  have key : ∀ (d : t.Store (n * r)), t.load d j = t.load c.data ⟨j.val / r, div_lt_of_mul j⟩ →
-      (⟨d, c.valid.map fun v => v.gather (fun j => ⟨j.val / r, div_lt_of_mul j⟩) h⟩ : Column t (n * r)).get j =
-        c.get ⟨j.val / r, div_lt_of_mul j⟩ := by
-    intro d hd
-    obtain ⟨cd, cv⟩ := c
-    cases cv with
-    | none => exact congrArg some hd
-    | some v =>
-      show (if (v.gather _ h).get j then some (t.load d j) else none) = if v.get _ then some (t.load cd _) else none
-      rw [Bitmap.get_gather, hd]
-  cases t with
-  | bool => exact key _ (Bitmap.get_gather _ _ _ _)
-  | int32 => exact key _ (congrArg UInt32.toInt32 (Buf.get_repeatEach _ _ _ _))
-  | int64 => exact key _ (congrArg UInt64.toInt64 (Buf.get_repeatEach _ _ _ _))
-  | float64 => exact key _ (congrArg Float.ofBits (Buf.get_repeatEach _ _ _ _))
-  | float32 => exact key _ (congrArg Float32.ofBits (Buf.get_repeatEach _ _ _ _))
-  | timestamp => exact key _ (congrArg (fun x : UInt64 => Timestamp.mk x.toInt64) (Buf.get_repeatEach _ _ _ _))
-  | date => exact key _ (congrArg (fun x : UInt32 => Date.mk x.toInt32) (Buf.get_repeatEach _ _ _ _))
-  | utf8 => exact key _ (StrBuf.load_take c.data _ _ h T j rfl)
+  have hd : t.load (t.layout.repeatEach c.data r h T) j = t.load c.data ⟨j.val / r, div_lt_of_mul j⟩ := by
+    rw [DType.load_eq, DType.load_eq, Layout.load_repeatEach]
+  obtain ⟨cd, cv⟩ := c
+  cases cv with
+  | none => exact congrArg some hd
+  | some v =>
+    show (if (v.gather _ h).get j then some (t.load (t.layout.repeatEach cd r h T) j) else none) = if v.get _ then some (t.load cd _) else none
+    rw [Bitmap.get_gather]; split
+    · exact congrArg some hd
+    · rfl
 
 end Column
 

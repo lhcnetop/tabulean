@@ -17,19 +17,21 @@ variable {n : Nat} {t : DType}
 
 /-- O código da linha de cada posição. -/
 def codes (t : DType) (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size) (T : Nat) : Buf UInt64 n :=
-  match t, s with
-  | .bool, s => Buf.ofFnT n (fun q => code .bool s (permAt perm q)) h T
-  | .int32, s => Buf.ofFnT n (fun q => code .int32 s (permAt perm q)) h T
-  | .int64, s => Buf.ofFnT n (fun q => code .int64 s (permAt perm q)) h T
-  | .timestamp, s => Buf.ofFnT n (fun q => code .timestamp s (permAt perm q)) h T
-  | .date, s => Buf.ofFnT n (fun q => code .date s (permAt perm q)) h T
-  | .float64, s => Buf.ofFnT n (fun q => code .float64 s (permAt perm q)) h T
-  | .float32, s => Buf.ofFnT n (fun q => code .float32 s (permAt perm q)) h T
+  go t.prim s
+where
+  go : (p : Prim) → p.layout.Store n → Buf UInt64 n
+  | .bool, s => Buf.ofFnT n (fun q => Prim.ordCode .bool (Layout.load .bit s (permAt perm q))) h T
+  | .int32, s => Buf.ofFnT n (fun q => Prim.ordCode .int32 (Layout.load .w32 s (permAt perm q))) h T
+  | .int64, s => Buf.ofFnT n (fun q => Prim.ordCode .int64 (Layout.load .w64 s (permAt perm q))) h T
+  | .float64, s => Buf.ofFnT n (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permAt perm q))) h T
+  | .float32, s => Buf.ofFnT n (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permAt perm q))) h T
   | .utf8, _ => Buf.ofFnT n (fun _ => 0) h T
 
 theorem get_codes (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size) (T : Nat) (q : Fin n) :
     (codes t s perm h T).get q = code t s (permAt perm q) := by
-  cases t <;> exact Buf.get_ofFnT _ _ _ _ _
+  have : ∀ (p : Prim) (s : p.layout.Store n), (codes.go perm h T p s).get q = p.ordCode (p.layout.load s (permAt perm q)) := fun p s => by
+    cases p <;> exact Buf.get_ofFnT _ _ _ _ _
+  exact this _ s
 
 theorem ccmp_eq (ht : t ≠ .utf8) (c : Column t n) (d : Bool) (i j : Fin n) :
     ccmp d true (validOf c.valid i) (validOf c.valid j) (code t c.data i) (code t c.data j) = (vkey c d).cmp i j := by
