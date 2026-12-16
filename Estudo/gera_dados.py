@@ -49,3 +49,9 @@ for nome, d, larg in [("10", 10, 12), ("1k", 1000, 12), ("1kcurto", 1000, 6), ("
 for c, n in [(2, N), (10, N), (100, N // 10)]:
     pq.write_table(pa.table({f"c{i}": g.random(n) for i in range(c)}), P / f"largo_{c}.parquet",
                    row_group_size=n // 10, use_dictionary=False)
+
+# fato com a chave quase em ordem (como uma data de carga) e uma tabela pequena com chaves de 5% do intervalo
+k = np.sort(g.integers(0, N, N)) + g.integers(0, 1000, N)
+pq.write_table(pa.table({"k": k, "s": textos(g.integers(0, 1000, N), 12), "v": v}), P / "fato.parquet", row_group_size=N // 20)
+dk = N // 2 + g.choice(N // 20, N // 200, replace=False)
+pq.write_table(pa.table({"k": dk, "w": g.random(len(dk))}), P / "dim_k.parquet")

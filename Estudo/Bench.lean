@@ -6,13 +6,33 @@ open Tabulean DataFrame Estudo
   estudo-colunas dic PASTA 1k REPS          texto simples contra dicionário, com as mesmas contas
   estudo-colunas escolha ARQUIVO…           o que a leitura escolheria, por row group, e a amostra
   estudo-colunas ler ARQUIVO MODO REPS      contiguo | blocos | junta
-  estudo-colunas acesso REPS                acesso aleatório contíguo e em blocos -/
+  estudo-colunas acesso REPS                acesso aleatório contíguo e em blocos
+  estudo-colunas fluxo ARQUIVO REPS         agregar lendo tudo ou um row group por vez
+  estudo-colunas pula PASTA REPS            `join` pulando row groups pelo mínimo e máximo das chaves
+  estudo-colunas metadados PASTA REPS       custo de calcular cada metadado e de viver sem ele
+  estudo-colunas larguras REPS              códigos de 8, 16 e 32 bits
+
+Com `MEM=operação`, faz só ela, uma vez, com o protocolo de memória de `bench_mem.py` (`pronto`, `fim`). -/
 
 def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
 
 @[noinline, nospecialize] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α) (resumo : α → Nat × Float) : IO Unit := do
   let mut melhor := 0
   let mut r : Nat × Float := (0, 0)
+  -- medição de memória: só a operação pedida, uma vez, com o protocolo de `scripts/bench_mem.py`
+  if let some so ← IO.getEnv "MEM" then
+    unless so == nome do return
+    IO.println s!"pronto;{nome};{← IO.Process.getPID}"; (← IO.getStdout).flush
+    let _ ← (← IO.getStdin).getLine
+    -- as entradas (`f`) e o resultado ficam vivos até a segunda espera
+    let vivos ← IO.mkRef (none : Option ((Nat → α) × α))
+    let x := f 0
+    r := resumo x
+    vivos.set (some (f, x))
+    IO.println s!"fim;{nome};{r.1};{r.2}"; (← IO.getStdout).flush
+    let _ ← (← IO.getStdin).getLine
+    vivos.set none
+    IO.Process.exit 0
   for k in [0:reps] do
     let a ← IO.monoNanosNow
     let x := f k
@@ -232,11 +252,108 @@ def acesso (reps : Nat) : IO Unit := do
     medir s!"{nm};texto_contiguo_64" reps (fun k => partes (m - k / 99) 12 fun o l => txt o l fun x y => takeTxt true oo8 dados ix o.toUSize 0 0 x y l) id
     medir s!"{nm};texto_blocos_32" reps (fun k => partes (m - k / 99) 12 fun o l => txt o l fun x y => takeTxtU offsB dadosB ix o.toUSize 0 0 x y l) id
 
+/-- Soma de `v` por `s`, do arquivo ao resultado: lendo tudo antes, ou um row group por vez, que é descartado em seguida. -/
+def fluxo (arq : String) (reps : Nat) : IO Unit := do
+  let bs ← IO.FS.readBinFile arq
+  let soma := fun (d : DataFrame P) => (d.groupBy ["s"]).agg aggs![v := (col "v").sum]
+  let fim := fun (ds : List (DataFrame P)) => ((DataFrame.concat ds).groupBy ["s"]).agg aggs![soma := (col "v").sum]
+  medirE "fluxo_inteiro" reps (fun k => if k == 99 then .error "" else do pure ((( ← Parquet.readBytes P bs).groupBy ["s"]).agg aggs![soma := (col "v").sum])) (somaF "soma")
+  medirE "fluxo_blocos" reps (fun k => if k == 99 then .error "" else do
+    let fm ← Parquet.readFooter bs
+    let mut ps : List (DataFrame P) := []
+    for rg in fm.rowGroups do
+      for d in ← Parquet.readGroups P bs fm [rg] true do ps := soma d :: ps
+    pure (fim ps.reverse)) (somaF "soma")
+  medirE "fluxo_blocos_codigos" reps (fun k => if k == 99 then .error "" else do
+    let fm ← Parquet.readFooter bs
+    let mut ps : List (DataFrame P) := []
+    for rg in fm.rowGroups do
+      for b in ← readDictFm bs { fm with rowGroups := #[rg] } "s" true do
+        for v in ← Parquet.readGroups [("v", .float64)] bs fm [rg] true do
+          let r := ((← quadro2 "s" "v" (← col32 v.nrows b.codes) (v.col "v")).groupBy ["s"]).agg aggs![v := (col "v").sum]
+          let c : Buf UInt32 r.nrows := (r.col "s").data
+          ps := (← quadro2 "s" "v" (← pega (← colTxt b.dict) c.bytes r.nrows 16) (r.col "v")) :: ps
+    pure (fim ps.reverse)) (somaF "soma")
+
+abbrev Fato : Schema := [("k", .int64), ("s", .utf8), ("v", .float64)]
+abbrev DimK : Schema := [("k", .int64), ("w", .float64)]
+
+/-- `join` com uma tabela pequena: lendo tudo, só os row groups que o mínimo e o máximo das chaves deixam, e esses um por vez. -/
+def pula (pasta : String) (reps : Nat) : IO Unit := do
+  let bs ← IO.FS.readBinFile s!"{pasta}/fato.parquet"
+  let dim ← Parquet.read DimK s!"{pasta}/dim_k.parquet"
+  let keep := fun (_ : Nat) => match (dim.col "k").minI64 16, (dim.col "k").maxI64 16 with
+    | some lo, some hi => fun (g : Parquet.GroupStats Fato) => (g.col "k").mayGe lo && (g.col "k").mayLe hi
+    | _, _ => fun _ => false
+  medirE "join_le_tudo" reps (fun k => if k == 99 then .error "" else do pure ((← Parquet.readBytes Fato bs).join dim "k")) (somaF "w")
+  medirE "join_pula" reps (fun k => if k == 99 then .error "" else do pure ((← Parquet.readWhereBytes Fato bs (keep k)).join dim "k")) (somaF "w")
+  medirE "join_pula_por_bloco" reps (fun k => if k == 99 then .error "" else do
+    let fm ← Parquet.readFooter bs
+    let mut ps := []
+    for rg in fm.rowGroups do
+      if keep k (Parquet.groupStats Fato fm rg) then
+        for d in ← Parquet.readGroups Fato bs fm [rg] true do ps := d.join dim "k" :: ps
+    pure (DataFrame.concat ps.reverse)) (somaF "w")
+  medirE "join_tudo_por_bloco" reps (fun k => if k == 99 then .error "" else do
+    let fm ← Parquet.readFooter bs
+    let mut ps := []
+    for rg in fm.rowGroups do
+      for d in ← Parquet.readGroups Fato bs fm [rg] true do ps := d.join dim "k" :: ps
+    pure (DataFrame.concat ps.reverse)) (somaF "w")
+  medirE "rodape_estatisticas" reps (fun k => if k == 99 then .error "" else Parquet.fileStats Fato bs) (fun g => (g.size, 0))
+
+/-- Quanto custa calcular cada metadado em 10 milhões de linhas, e quanto custa a conta que ele evitaria. -/
+def metadados (pasta : String) (reps : Nat) : IO Unit := do
+  let d ← Parquet.read P s!"{pasta}/s_1k_dic.parquet"
+  let n := d.nrows
+  let s : StrBuf d.nrows := (d.col "s").data
+  let vazio := ByteArray.empty
+  medir "meta_ascii" reps (fun k => Utf8.asciiAll (if k == 99 then vazio else s.data)) (fun b => (if b then 1 else 0, 0))
+  medir "meta_utf8_com_acento" reps (fun k => ByteArray.validateUTF8 (if k == 99 then vazio else s.data)) (fun b => (if b then 1 else 0, 0))
+  let a := (List.range n).foldl (fun b i => Raw.wr64 b i.toUSize i.toUInt64) (Raw.zeros64 n)
+  let bits := ByteArray.replicate ((n + 7) / 8) 0xF7
+  let c ← ok (Parquet.mkColumn .int64 d.nrows { vals := a, offs := .empty, valid := none })
+  let cn ← ok (Parquet.mkColumn .int64 d.nrows { vals := a, offs := .empty, valid := some bits })
+  medir "meta_nulos" reps (fun k => IO.K.popcount (if k == 99 then vazio else bits) n) (fun x => (x, 0))
+  medir "meta_min_max" reps (fun k => (c.minI64 (16 + k / 99), c.maxI64 16)) (fun (x, y) => (if x.isSome && y.isSome then 1 else 0, 0))
+  medir "meta_em_ordem" reps (fun k => crescente (if k == 99 then vazio else a) 0 n.toUSize Int64.minValue n) (fun b => (if b then 1 else 0, 0))
+  medir "meta_distintos_amostra" reps (fun k => estima (n := d.nrows) s (16384 - k / 99)) (fun x => (x, 0))
+  let q ← ok (quadro2 "k" "v" c (d.col "v"))
+  let qn ← ok (quadro2 "k" "v" cn (d.col "v"))
+  medir "uso_sort_ja_ordenada" reps (fun _ => q.sort [asc (col "k")]) (fun d => (d.nrows, 0))
+  medir "uso_sum_sem_nulos" reps (fun _ => q.agg aggs![s := (col "k").sum]) (fun d => (d.nrows, 0))
+  medir "uso_sum_com_nulos" reps (fun _ => qn.agg aggs![s := (col "k").sum]) (fun d => (d.nrows, 0))
+  medir "uso_filtro_fora_do_intervalo" reps (fun _ => q.filterE (col "k" <. lit (-1 : Int64))) (fun d => (d.nrows, 0))
+  medir "uso_len_chars" reps (fun _ => d.select sel![k := (col "s").str.lenChars]) (somaI "k")
+
+def larguras (reps : Nat) : IO Unit := do
+  let n := 10000000
+  let T := ((← IO.getEnv "LEAN_NUM_THREADS").bind String.toNat?).getD 16
+  let v := (List.range n).foldl (fun b i => Raw.wr64 b i.toUSize (1.0 : Float).toBits) (Raw.zeros64 n)
+  let ix := (List.range n).foldl (fun b i => Raw.wr32 b i.toUSize ((fin i.toUInt64) % n.toUInt64).toUInt32) (Raw.zeros32 n)
+  let c4 := (List.range n).foldl (fun b i => Raw.wr32 b i.toUSize ((fin (i.toUInt64 * 3)) % 200).toUInt32) (Raw.zeros32 n)
+  let c2 := copiaCod (cod 4) (poe 2) c4 0 0 (ByteArray.replicate (2 * n) 0) n
+  let c1 := copiaCod (cod 4) (poe 1) c4 0 0 (ByteArray.replicate n 0) n
+  let junta := fun (f : Nat → Nat → ByteArray) =>
+    let c := (n + T - 1) / T
+    ((List.range T).map fun t => Task.spawn fun _ => f (t * c) (min n ((t + 1) * c))).foldl (fun s t => s + Float.ofBits (Raw.rd64 t.get 7)) 0
+  medir "soma_por_codigo_8" reps (fun k => junta fun a z => somaCod (cod 1) c1 v (a + k / 99).toUSize z.toUSize (Raw.zeros64 256) n) (fun x => (n, x))
+  medir "soma_por_codigo_16" reps (fun k => junta fun a z => somaCod (cod 2) c2 v (a + k / 99).toUSize z.toUSize (Raw.zeros64 256) n) (fun x => (n, x))
+  medir "soma_por_codigo_32" reps (fun k => junta fun a z => somaCod (cod 4) c4 v (a + k / 99).toUSize z.toUSize (Raw.zeros64 256) n) (fun x => (n, x))
+  medir "take_codigo_8" reps (fun k => junta fun a z => takeCod (cod 1) (poe 1) c1 ix (a + k / 99).toUSize 0 (ByteArray.replicate (z - a) 0) (z - a)) (fun _ => (n, 0))
+  medir "take_codigo_16" reps (fun k => junta fun a z => takeCod (cod 2) (poe 2) c2 ix (a + k / 99).toUSize 0 (ByteArray.replicate (2 * (z - a)) 0) (z - a)) (fun _ => (n, 0))
+  medir "take_codigo_32" reps (fun k => junta fun a z => takeCod (cod 4) (poe 4) c4 ix (a + k / 99).toUSize 0 (Raw.zeros32 (z - a)) (z - a)) (fun _ => (n, 0))
+  medir "estreita_32_para_8" reps (fun k => junta fun a z => copiaCod (cod 4) (poe 1) c4 (a + k / 99).toUSize 0 (ByteArray.replicate (z - a) 0) (z - a)) (fun _ => (n, 0))
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["dic", p, n, r] => dic p n r.toNat!
   | "escolha" :: as => escolha as
   | ["ler", a, m, r] => ler a m r.toNat!
+  | ["fluxo", a, r] => fluxo a r.toNat!
+  | ["pula", p, r] => pula p r.toNat!
+  | ["metadados", p, r] => metadados p r.toNat!
+  | ["larguras", r] => larguras r.toNat!
   | ["acesso", r] => acesso r.toNat!
   | _ => IO.eprintln "uso: ver o começo de Estudo/Bench.lean"; return 2
   return 0

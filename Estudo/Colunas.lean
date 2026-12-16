@@ -157,9 +157,8 @@ def codesPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) 
   if pres > 0 && (maxU32 idx 0 0 pres).toNat ≥ d.n then throw "índice de dicionário fora do intervalo"
   pure idx
 
-/-- Um bloco de códigos, com o seu dicionário, por row group. -/
-def readDict (bs : ByteArray) (nm : String) (par : Bool) : Except String (Array Bloco) := do
-  let fm ← readFooter bs
+/-- Um bloco de códigos, com o seu dicionário, por row group de `fm`. -/
+def readDictFm (bs : ByteArray) (fm : FileMeta) (nm : String) (par : Bool) : Except String (Array Bloco) := do
   let leaf ← checkColumn fm nm .utf8
   let opt := leaf.rep == 1
   let mut ts : Array (Task (Except String Bloco)) := #[]
@@ -180,6 +179,8 @@ def readDict (bs : ByteArray) (nm : String) (par : Bool) : Except String (Array 
       pure { rows, codes := o, dict := d }
     ts := ts.push (if par then Task.mapList junta ps else Task.pure (junta (ps.map Task.get)))
   ts.mapM (·.get)
+
+def readDict (bs : ByteArray) (nm : String) (par : Bool) : Except String (Array Bloco) := do readDictFm bs (← readFooter bs) nm par
 
 def col32 (n : Nat) (b : ByteArray) : Except String (Column .int32 n) := mkColumn .int32 n { vals := b, offs := .empty, valid := none }
 def colTxt (d : Dict) : Except String (Column .utf8 d.n) := mkColumn .utf8 d.n { vals := d.vals, offs := d.offs, valid := none }
@@ -311,5 +312,51 @@ def takeTxtU (offs ds : Array ByteArray) (ix : ByteArray) (o j p : USize) (out o
       let out := wru64 (wru64 out p (rdu64 (ds.uget b h.2) a)) (p + 8) (rdu64 (ds.uget b h.2) (a + 8))
       takeTxtU offs ds ix o (j + 1) (p + (z - a)) out (Raw.wr32 oo (j + 1) (p + (z - a)).toUInt32) f
     else (out, oo)
+
+/-! ## Largura dos códigos: 8, 16 ou 32 bits -/
+
+/-- Código `i` num buffer de códigos de `w` bytes. -/
+@[inline] def cod (w : Nat) (b : ByteArray) (i : USize) : USize :=
+  match w with
+  | 1 => (IO.gbu b i).toUSize
+  | 2 => (IO.gbu b (i <<< 1)).toUSize ||| ((IO.gbu b ((i <<< 1) + 1)).toUSize <<< 8)
+  | _ => (Raw.rd32 b i).toUSize
+
+@[inline] def poe (w : Nat) (b : ByteArray) (i : USize) (v : USize) : ByteArray :=
+  match w with
+  | 1 => IO.wru8 b i v.toUInt8
+  | 2 => IO.wru8 (IO.wru8 b (i <<< 1) v.toUInt8) ((i <<< 1) + 1) (v >>> 8).toUInt8
+  | _ => Raw.wr32 b i v.toUInt32
+
+/-- As linhas `ix` dos códigos de `w` bytes. -/
+@[specialize] def takeCod (le : ByteArray → USize → USize) (poe : ByteArray → USize → USize → ByteArray) (a ix : ByteArray) (o j : USize)
+    (out : ByteArray) : Nat → ByteArray
+  | 0 => out
+  | f + 1 => takeCod le poe a ix o (j + 1) (poe out j (le a (Raw.rd32 ix (o + j)).toUSize)) f
+
+/-- Copia os códigos `o, o+1, …` de uma largura para outra. -/
+@[specialize] def copiaCod (le : ByteArray → USize → USize) (poe : ByteArray → USize → USize → ByteArray) (a : ByteArray) (o j : USize)
+    (out : ByteArray) : Nat → ByteArray
+  | 0 => out
+  | f + 1 => copiaCod le poe a o (j + 1) (poe out j (le a (o + j))) f
+
+/-- Soma de `v` por código, o laço central de um `group_by`. -/
+@[specialize] def somaCod (le : ByteArray → USize → USize) (a v : ByteArray) (i fim : USize) (acc : ByteArray) : Nat → ByteArray
+  | 0 => acc
+  | f + 1 =>
+    if i < fim then
+      let c := le a i
+      somaCod le a v (i + 1) fim (Raw.wr64 acc c (Float.ofBits (Raw.rd64 acc c) + Float.ofBits (Raw.rd64 v i)).toBits) f
+    else acc
+
+/-! ## Conferir em vez de acreditar: a coluna está em ordem? -/
+
+def crescente (a : ByteArray) (i fim : USize) (ant : Int64) : Nat → Bool
+  | 0 => true
+  | f + 1 =>
+    if i < fim then
+      let x := (Raw.rd64 a i).toInt64
+      if ant ≤ x then crescente a (i + 1) fim x f else false
+    else true
 
 end Estudo
