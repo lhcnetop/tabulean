@@ -8,6 +8,7 @@ import Tabulean.Compute.IsIn
 import Tabulean.Compute.Round
 import Tabulean.Compute.TwoCols
 import Tabulean.Compute.FloorDiv
+import Tabulean.Compute.DivConst
 import Tabulean.Compute.TextEqCols
 import Tabulean.Compute.Horizontal
 
@@ -124,14 +125,14 @@ class IntT (t : DType) where
 instance : IntT .int32 where
   div x y := if y == 0 then none else some (x / y)
   mod x y := if y == 0 then none else some (x % y)
-  divK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) (· / ·)
-  modK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) (· % ·)
+  divK := tdivK32
+  modK := tmodK32
   floorDiv x y := if y == 0 then none else some (floorDivI32 x y)
   floorMod x y := if y == 0 then none else some (floorModI32 x y)
   toInt := Int32.toInt
   ofInt := Int32.ofInt
-  floorDivK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) floorDivI32
-  floorModK := .guardR (t := .int32) (u := .int32) (v := .int32) (· == 0) floorModI32
+  floorDivK := floorDivK32
+  floorModK := floorModK32
   div_eq x y := guard_eq y Int32.toInt (by simp [← Int32.toInt_inj]) fun _ => by
     rw [Int32.ofInt_tdiv x.minValue_le_toInt x.toInt_le y.minValue_le_toInt y.toInt_le, Int32.ofInt_toInt, Int32.ofInt_toInt]
   mod_eq x y := guard_eq y Int32.toInt (by simp [← Int32.toInt_inj]) fun _ => by rw [← Int32.toInt_mod, Int32.ofInt_toInt]
@@ -141,14 +142,14 @@ instance : IntT .int32 where
 instance : IntT .int64 where
   div x y := if y == 0 then none else some (x / y)
   mod x y := if y == 0 then none else some (x % y)
-  divK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) (· / ·)
-  modK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) (· % ·)
+  divK := tdivK64
+  modK := tmodK64
   floorDiv x y := if y == 0 then none else some (floorDivI64 x y)
   floorMod x y := if y == 0 then none else some (floorModI64 x y)
   toInt := Int64.toInt
   ofInt := Int64.ofInt
-  floorDivK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) floorDivI64
-  floorModK := .guardR (t := .int64) (u := .int64) (v := .int64) (· == 0) floorModI64
+  floorDivK := floorDivK64
+  floorModK := floorModK64
   div_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) fun _ => by
     rw [Int64.ofInt_tdiv x.minValue_le_toInt x.toInt_le y.minValue_le_toInt y.toInt_le, Int64.ofInt_toInt, Int64.ofInt_toInt]
   mod_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) fun _ => by rw [← Int64.toInt_mod, Int64.ofInt_toInt]
