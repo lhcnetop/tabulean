@@ -178,15 +178,12 @@ theorem rd64_rowEq {a b : ByteArray} {i j : Nat} (h : ∀ k < 8, gb a (i * 8 + k
 def bufsOf (st : ColState) : ColBufs := { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid }
 
 /-- O valor da linha `i` de um buffer de largura fixa ou de bits. -/
-def loadAt : (t : DType) → ByteArray → Nat → t.Val
-  | .bool, a, i => bitAt a i
-  | .int32, a, i => (rd32 a (i * 4)).toInt32
-  | .int64, a, i => (rd64 a (i * 8)).toInt64
-  | .float64, a, i => Float.ofBits (rd64 a (i * 8))
-  | .float32, a, i => Float32.ofBits (rd32 a (i * 4))
-  | .timestamp, a, i => ⟨(rd64 a (i * 8)).toInt64⟩
-  | .date, a, i => ⟨(rd32 a (i * 4)).toInt32⟩
-  | .utf8, _, _ => ""
+def loadAt (t : DType) (a : ByteArray) (i : Nat) : t.Val :=
+  t.ofRaw (match t.layout with
+    | .bit => bitAt a i
+    | .w32 => rd32 a (i * 4)
+    | .w64 => rd64 a (i * 8)
+    | .str => "")
 
 theorem loadAt_congr {t : DType} {a b : ByteArray} {i j : Nat} (h : RowEq t a i b j) : loadAt t a i = loadAt t b j := by
   cases t <;> simp only [RowEq, loadAt, ↓reduceIte, reduceCtorEq, width] at h ⊢ <;> first
@@ -205,10 +202,10 @@ theorem mkStore_fixed {t : DType} (ht : t ≠ .utf8) {n : Nat} (hn : n * 8 < USi
        exact ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => bitmap_get _ i⟩)
     | (have hs : c.vals.size = n * 4 ∧ c.vals.size < USize.size := ⟨hz, by omega⟩
        refine ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => ?_⟩
-       simp only [DType.load, loadAt]; rw [buf32_rd])
+       simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, loadAt]; rw [buf32_rd])
     | (have hs : c.vals.size = n * 8 ∧ c.vals.size < USize.size := ⟨hz, by omega⟩
        refine ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => ?_⟩
-       simp only [DType.load, loadAt]; rw [buf64_rd])
+       simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, loadAt]; rw [buf64_rd])
 
 /-- A coluna montada a partir de um estado completo. -/
 theorem mkColumn_state {t : DType} (ht : t ≠ .utf8) {opt : Bool} {n : Nat} (hn : n * 8 < USize.size) {st : ColState} (hR : Ready t opt n n st)

@@ -26,18 +26,12 @@ theorem Column.get_takeText {n m : Nat} (c : Column .utf8 n) (idx : Fin m → Fi
   rw [get_blocks h _ _ _ fun q len hq i => by rw [get_lookBase _ _ _ _ _ fun _ => rfl, get_lookBase _ _ _ _ _ fun _ => rfl]]
   exact get_lookBase _ _ _ _ _ fun _ => rfl
 
-/-- `gather` em `T` tarefas. Um caso por tipo, para cada um ter o seu laço. -/
+/-- `gather` em `T` tarefas. -/
 @[specialize] def Column.takeFn {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) :
     Column t m :=
   match t, c with
   | .utf8, c => c.takeText idx h T
-  | .bool, c => c.gatherT idx h T
-  | .int32, c => c.gatherT idx h T
-  | .int64, c => c.gatherT idx h T
-  | .float64, c => c.gatherT idx h T
-  | .float32, c => c.gatherT idx h T
-  | .timestamp, c => c.gatherT idx h T
-  | .date, c => c.gatherT idx h T
+  | _, c => c.gatherT idx h T
 
 theorem Column.get_takeFn {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → Fin n) (h) (T : Nat) (j : Fin m) :
     (c.takeFn idx h T).get j = c.get (idx j) := by

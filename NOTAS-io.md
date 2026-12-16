@@ -46,7 +46,7 @@ Toolchain: `leanprover/lean4-nightly:nightly-2026-12-09`.
 | `Tests/KernProf.lean` (`kern-prof`) | microbenchmarks dos kernels |
 | `scripts/taxi_ref.py` | checksums de referência (pyarrow) e tempos pyarrow/polars em 1 thread e multi-thread |
 | `scripts/check_written.py` | lê o arquivo escrito com pyarrow, polars e duckdb e confere checksums e estatísticas por row group; `--bench-write` mede a escrita do pyarrow e do polars |
-| `scripts/gen_edge.py`, `scripts/edge_matrix.sh` | matriz de casos de borda do escritor |
+| `scripts/gen_edge.py`, `scripts/edge_matrix.py` | matriz de casos de borda do escritor |
 | `scripts/fuzz_read.py` | fuzz do leitor (mutações) |
 | `scripts/gen_gz.py`, `scripts/gen_zst.py` | geram os vetores de teste de gzip e zstd |
 
@@ -215,7 +215,7 @@ tabelas, estados em registradores, menos verificações por sequência).
 Os comandos rodam a partir de `wt-io/`, com `PY` = o python do venv (sempre `-I`).
 
 ```bash
-lake build taxi-read parquet-copy inflate-check snappy-check kern-prof parquet-check
+lake build taxi-read parquet-copy inflate-check snappy-check kern-prof
 
 # leitura: checksums Lean contra pyarrow (as linhas "rows=" e "col: nulls=" têm de ser iguais)
 .lake/build/bin/taxi-read ../bench/data/yellow_tripdata_2023-01.parquet --reps 5 [--phases] [--cols]
@@ -228,7 +228,7 @@ $PY -I scripts/check_written.py --bench-write ../bench/data/yellow_tripdata_2023
 
 # casos de borda do escritor (0/1/7/8/9/1000/200003 linhas; nulos, NaN, ±0, inf, unicode,
 # colunas só de nulos, alta cardinalidade, fixtures) × 6 combinações de opções = 72 casos
-scripts/edge_matrix.sh $PY /tmp/pasta
+$PY -I scripts/edge_matrix.py /tmp/pasta
 
 # codecs e robustez
 .lake/build/bin/inflate-check vetores/*.gz vetores/*.zst --corrupt 200

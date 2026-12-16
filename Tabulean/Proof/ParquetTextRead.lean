@@ -142,7 +142,7 @@ theorem plainStrs_heads {b pv : ByteArray} {all : Bool} {stop n T D : Nat} (hn :
       rw [e] at hm2
       have eo : o.toUSize + len.toUSize = (o + len.toNat).toUSize := by rw [tl, ofN_add (by omega)]
       have ep : p.toUSize + 4 + len.toUSize = (p + 4 + len.toUInt64).toUSize := by
-        rw [toUSize_add64, toUSize_add64, hl2]; congr 2
+        rw [UInt64.toUSize_add, UInt64.toUSize_add, hl2]; congr 2
       have ea : p.toUSize + 4 = (p.toNat + 4).toUSize := by
         rw [toUSize_self64, show (4 : USize) = (4 : Nat).toUSize from rfl, ofN_add (by omega)]
       have t4 : (p.toNat + 4).toUSize.toNat = p.toNat + 4 := toUSize_toNat (by omega)
@@ -611,7 +611,8 @@ theorem mkColumn_data {n : Nat} {c : ColBufs} {col : Column .utf8 n} (h : mkColu
     col.data.offsets.bytes = c.offs ∧ col.data.data = c.vals ∧ col.data.boxed = none := by
   have key : ∀ s : StrBuf n, mkStore .utf8 n c = .ok s → s.offsets.bytes = c.offs ∧ s.data = c.vals ∧ s.boxed = none := by
     intro s hs
-    unfold mkStore at hs
+    have hs : mkStore.go n c .str = .ok s := hs
+    unfold mkStore.go at hs
     dsimp only at hs
     split at hs
     · cases hs; exact ⟨rfl, rfl, rfl⟩

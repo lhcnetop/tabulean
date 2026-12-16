@@ -775,8 +775,7 @@ end RankKern
 namespace Expr
 variable {σ : Schema} {t : DType}
 
-local instance : Hashable (UInt64 ⊕ String) where
-  hash | .inl a => mixHash 11 (hash a) | .inr b => mixHash 13 (hash b)
+attribute [local instance] DType.encHash
 
 theorem rankVals_map [OrdT t] (m : RankMethod) (d : Bool) (vs : List (Option t.Val × Nat)) :
     (rankVals (ordLt t d) t.enc m vs).map (·.map Int64.ofNat) =

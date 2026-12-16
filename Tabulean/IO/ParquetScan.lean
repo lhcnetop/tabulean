@@ -82,15 +82,13 @@ def GroupStats.col {σ : Schema} (g : GroupStats σ) (nm : String) {t : DType} [
 /-! ## Do rodapé aos tipos -/
 
 /-- Valor PLAIN de uma estatística; `none` se não tem exatamente a forma do tipo. -/
-def decodeStat : (t : DType) → ByteArray → Option t.Val
-  | .bool, b => if b.size == 1 then (match b.get! 0 with | 0 => some false | 1 => some true | _ => none) else none
-  | .int32, b => if b.size == 4 then some (rd32 b 0).toInt32 else none
-  | .int64, b => if b.size == 8 then some (rd64 b 0).toInt64 else none
-  | .float64, b => if b.size == 8 then some (Float.ofBits (rd64 b 0)) else none
-  | .utf8, b => String.fromUTF8? b
-  | .float32, b => if b.size == 4 then some (Float32.ofBits (rd32 b 0)) else none
-  | .timestamp, b => if b.size == 8 then some ⟨(rd64 b 0).toInt64⟩ else none
-  | .date, b => if b.size == 4 then some ⟨(rd32 b 0).toInt32⟩ else none
+def decodeStat (t : DType) (b : ByteArray) : Option t.Val := (raw t.layout).map t.ofRaw
+where
+  raw : (l : Layout) → Option l.Raw
+  | .bit => if b.size == 1 then (match b.get! 0 with | 0 => some false | 1 => some true | _ => none) else none
+  | .w32 => if b.size == 4 then some (rd32 b 0) else none
+  | .w64 => if b.size == 8 then some (rd64 b 0) else none
+  | .str => String.fromUTF8? b
 
 /-- A ordem em que o min/max da coluna foi calculado é a de `DType.statLe`? Lista de permissão:
 anotação desconhecida conta como não. -/

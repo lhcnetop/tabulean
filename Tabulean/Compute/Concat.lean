@@ -607,34 +607,28 @@ theorem zipWith_flatMap {P α β γ : Type} (g : α → β → γ) (f : P → Li
 def loadL (t : DType) {n : Nat} (s : t.Store n) : List t.Val := List.ofFn (t.load s)
 
 /-- Junta os valores, sem olhar a validade. -/
-def store? : (t : DType) → Pieces t.Store → (m : Nat) → Option (t.Store m)
-  | .bool, ps, m => catBits? ps (fun p => p.1) (fun p => Buf.bytes (α := UInt8) p.2) m
-  | .int32, ps, m => cat? (α := UInt32) ps m
-  | .int64, ps, m => cat? (α := UInt64) ps m
-  | .float64, ps, m => cat? (α := UInt64) ps m
-  | .utf8, ps, m => catStr? ps m
-  | .float32, ps, m => cat? (α := UInt32) ps m
-  | .timestamp, ps, m => cat? (α := UInt64) ps m
-  | .date, ps, m => cat? (α := UInt32) ps m
+def storeL? : (l : Layout) → Pieces l.Store → (m : Nat) → Option (l.Store m)
+  | .bit, ps, m => catBits? ps (fun p => p.1) (fun p => Buf.bytes (α := UInt8) p.2) m
+  | .w32, ps, m => cat? (α := UInt32) ps m
+  | .w64, ps, m => cat? (α := UInt64) ps m
+  | .str, ps, m => catStr? ps m
 
-theorem map_bufL {α β : Type} [Word α] [WordAppend α] (g : α → β) {ps : Pieces (Buf α)} {m : Nat} {b : Buf α m}
-    (h : cat? ps m = some b) : List.ofFn (fun i => g (b.get i)) = ps.flatMap (fun p => List.ofFn (fun i => g (p.2.get i))) := by
-  have e : ∀ {n} (b : Buf α n), List.ofFn (fun i => g (b.get i)) = (bufL b).map g := fun b => by
-    rw [bufL, List.map_ofFn]; rfl
-  simp only [e, bufL_cat? h, List.map_flatMap]
+def store? (t : DType) (ps : Pieces t.Store) (m : Nat) : Option (t.Store m) := storeL? t.layout ps m
+
+theorem loadL_storeL? {l : Layout} {ps : Pieces l.Store} {m : Nat} (hm : m * 8 < USize.size) {s : l.Store m}
+    (h : storeL? l ps m = some s) : List.ofFn (l.load s) = ps.flatMap (fun p => List.ofFn (l.load p.2)) := by
+  cases l
+  case bit =>
+    exact bitL_catBits? (fun p : (n : Nat) × Bitmap n => bitL p.2) (fun p => by simp [bitL]) (fun p => bits_bitL p.2) h
+  case str => exact strL_catStr? (by have := USize.le_size; omega) h
+  all_goals exact bufL_cat? h
 
 theorem loadL_store? {t : DType} {ps : Pieces t.Store} {m : Nat} (hm : m * 8 < USize.size) {s : t.Store m}
     (h : store? t ps m = some s) : loadL t s = ps.flatMap (fun p => loadL t p.2) := by
-  cases t
-  case bool =>
-    exact bitL_catBits? (fun p : (n : Nat) × Bitmap n => bitL p.2) (fun p => by simp [bitL]) (fun p => bits_bitL p.2) h
-  case utf8 => exact strL_catStr? (by have := USize.le_size; omega) h
-  case int32 => exact map_bufL UInt32.toInt32 h
-  case int64 => exact map_bufL UInt64.toInt64 h
-  case float64 => exact map_bufL Float.ofBits h
-  case float32 => exact map_bufL Float32.ofBits h
-  case timestamp => exact map_bufL (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) h
-  case date => exact map_bufL (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) h
+  have e : ∀ {n} (s : t.Store n), loadL t s = (List.ofFn (t.layout.load s)).map t.ofRaw := fun s => by
+    rw [List.map_ofFn]; exact congrArg List.ofFn (funext fun i => t.load_eq s i)
+  simp only [e]
+  rw [loadL_storeL? hm h, List.map_flatMap]
 
 end Cat
 

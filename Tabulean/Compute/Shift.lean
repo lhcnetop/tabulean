@@ -265,29 +265,29 @@ theorem get_shiftWin {N : Nat} (v : Option (Bitmap N)) (up down q len : Nat) (h 
 end Bitmap
 
 /-- Os valores `8 * q … 8 * q + len - 1` do buffer deslocado. Onde não há origem, qualquer valor. -/
-def DType.shiftWin : (t : DType) → {N : Nat} → t.Store N → (up down q len : Nat) → len * 8 < USize.size → t.Store len
-  | .bool, _, s, up, down, q, len, h => Bitmap.shiftWin (some s) up down q len h
-  | .int32, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
-  | .int64, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
-  | .float64, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
-  | .float32, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
-  | .timestamp, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
-  | .date, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
-  | .utf8, N, s, up, down, q, len, h =>
+def Layout.shiftWin : (l : Layout) → {N : Nat} → l.Store N → (up down q len : Nat) → len * 8 < USize.size → l.Store len
+  | .bit, _, s, up, down, q, len, h => Bitmap.shiftWin (some s) up down q len h
+  | .w32, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
+  | .w64, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
+  | .str, N, s, up, down, q, len, h =>
     StrBuf.build len (fun i => if hi : 8 * q + i.val + down - up < N then s.load ⟨_, hi⟩ else "") h
+
+theorem Layout.load_shiftWin (l : Layout) {N : Nat} (s : l.Store N) (up down q len : Nat) (h) (i : Fin len)
+    (hi : up ≤ 8 * q + i.val + down ∧ 8 * q + i.val + down - up < N) :
+    l.load (l.shiftWin s up down q len h) i = l.load s ⟨8 * q + i.val + down - up, hi.2⟩ := by
+  cases l
+  case bit => exact (Bitmap.get_shiftWin (some s) up down q len h i).trans (dite_eq_left hi)
+  case str => simp only [load, shiftWin, StrBuf.load_build]; exact dite_eq_left hi.2
+  case w32 => exact Buf.get_shiftWin s up down _ len (by show _ * 4 < _; omega) i hi
+  case w64 => exact Buf.get_shiftWin s up down _ len h i hi
+
+def DType.shiftWin (t : DType) {N : Nat} (s : t.Store N) (up down q len : Nat) (h : len * 8 < USize.size) : t.Store len :=
+  t.layout.shiftWin s up down q len h
 
 theorem DType.load_shiftWin (t : DType) {N : Nat} (s : t.Store N) (up down q len : Nat) (h) (i : Fin len)
     (hi : up ≤ 8 * q + i.val + down ∧ 8 * q + i.val + down - up < N) :
     t.load (t.shiftWin s up down q len h) i = t.load s ⟨8 * q + i.val + down - up, hi.2⟩ := by
-  cases t
-  case bool => exact (Bitmap.get_shiftWin (some s) up down q len h i).trans (dite_eq_left hi)
-  case utf8 => simp only [load, shiftWin, StrBuf.load_build]; exact dite_eq_left hi.2
-  case int32 => exact congrArg UInt32.toInt32 (Buf.get_shiftWin (α := UInt32) s up down _ len (by show _ * 4 < _; omega) i hi)
-  case int64 => exact congrArg UInt64.toInt64 (Buf.get_shiftWin (α := UInt64) s up down _ len h i hi)
-  case float64 => exact congrArg Float.ofBits (Buf.get_shiftWin (α := UInt64) s up down _ len h i hi)
-  case float32 => exact congrArg Float32.ofBits (Buf.get_shiftWin (α := UInt32) s up down _ len (by show _ * 4 < _; omega) i hi)
-  case timestamp => exact congrArg (fun x : UInt64 => (⟨x.toInt64⟩ : Timestamp)) (Buf.get_shiftWin (α := UInt64) s up down _ len h i hi)
-  case date => exact congrArg (fun x : UInt32 => (⟨x.toInt32⟩ : Date)) (Buf.get_shiftWin (α := UInt32) s up down _ len (by show _ * 4 < _; omega) i hi)
+  rw [load_eq, load_eq, shiftWin, Layout.load_shiftWin _ _ _ _ _ _ _ _ hi]
 
 /-- Os bits de validade da coluna deslocada. Só há bitmap se `v` é um ou se falta alguma origem. -/
 def shiftValid {N : Nat} (v : Option (Bitmap N)) (up down q len : Nat) (h : len * 8 < USize.size) : Option (Bitmap len) :=

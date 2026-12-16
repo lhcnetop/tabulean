@@ -9,12 +9,6 @@ isso; se não passou, a página foi num frame sem compressão, e a prova é sobr
 namespace Tabulean.IO.Zstd
 open Tabulean.Parquet Tabulean.IO.K Tabulean.Thrift
 
-theorem ext_gb {a b : ByteArray} (hs : a.size = b.size) (h : ∀ i, gb a i = gb b i) : a = b := by
-  apply ByteArray.ext_getElem hs
-  intro i h1 h2
-  have := h i
-  rwa [gb_lt h1, gb_lt h2] at this
-
 theorem size_rawHeader (n : Nat) (l : Bool) : (rawHeader n l).size = 3 := rfl
 
 /-- Três bytes, juntos. -/
@@ -75,7 +69,7 @@ theorem blocks_stored {b src : ByteArray} : ∀ (f i p fuel : Nat) (out : ByteAr
       obtain ⟨c1, c2⟩ := copy_piece (src := src) (p := p + 3) ho hg (by omega) (by omega) (n := n) fun j hj => by
         rw [Nat.add_assoc, hs _ (by omega), gb_append, ite_eq_right (show ¬ 3 + j < (rawHeader n true).size from by rw [size_rawHeader]; omega),
           size_rawHeader, gb_extract', ite_eq_left (by omega)]; congr 1; omega
-      have hb : src.copySlice (p + 3) out i n false = b := ext_gb c1 fun j => by
+      have hb : src.copySlice (p + 3) out i n false = b := Snappy.ext_gb c1 fun j => by
         by_cases hj : j < b.size
         · exact c2 j (by omega)
         · rw [gb_ge (by omega), gb_ge (by omega)]
