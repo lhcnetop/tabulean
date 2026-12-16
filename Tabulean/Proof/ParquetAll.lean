@@ -109,7 +109,7 @@ theorem texts_rawOf {o : WriteOpts} {n : Nat} (nm : String) (c : Column .utf8 n)
       rw [(hst _).1, (hst _).2] at this; exact this
     · have := hok.le n (Nat.le_refl _) (i.val + 1) (by omega)
       rw [slice_str (a1 i.val i.isLt) (by show _ ≤ c.data.data.size; omega)]
-      simp only [DType.load, StrBuf.load, hb, StrBuf.loadArrow, (hst i).1, (hst i).2]
+      simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, StrBuf.load, hb, StrBuf.loadArrow, (hst i).1, (hst i).2]
   | some a =>
     have hbu : textBufs c.data = boxedToArrow a := by unfold textBufs; rw [hb]
     obtain ⟨b1, b2⟩ := h.boxed a hb
@@ -126,7 +126,7 @@ theorem texts_rawOf {o : WriteOpts} {n : Nat} (nm : String) (c : Column .utf8 n)
     · rw [s3 i (by omega), s3 (i + 1) (by omega), List.take_succ_eq_append_getElem (by simpa using hi), joined_append, ByteArray.size_append]; omega
     · rw [hsl i hi]; exact a[i].isValidUTF8
     · rw [hsl i.val i.isLt, strOf_utf8]
-      simp only [DType.load, StrBuf.load, hb]
+      simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, StrBuf.load, hb]
       simp [Array.getD]
 
 /-! ## Uma coluna de texto -/
