@@ -389,33 +389,32 @@ def ultimo {n : Nat} (valid : Fin n → Bool) (lo : Nat) : (k : Nat) → k ≤ n
     {α : Type} [Word α] [Cat.WordAppend α] (hw : Word.width α ≤ 8) (b : Buf α n) : Buf α n :=
   Buf.scanT (pickStepC c cmp) (pickWord b) 0 (pickResumo c cmp fim) (pickJunta c cmp) (Nat.lt_of_le_of_lt (Nat.mul_le_mul_left _ hw) h) T
 
-/-- `pickBuf` para os tipos que são palavras; `none` para os outros. -/
-@[inline] def pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h : n * 8 < USize.size) (T : Nat) :
-    Option (t.Store n) :=
-  match t, c with
-  | .int32, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
-  | .int64, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
-  | .float64, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
-  | .float32, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
-  | .timestamp, c => some (pickBuf c cmp fim h T (α := UInt64) (by decide) c.data)
-  | .date, c => some (pickBuf c cmp fim h T (α := UInt32) (by decide) c.data)
+/-- `pickBuf` para os valores que são palavras; `none` para os outros. -/
+@[inline] def pickStore {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h : n * 8 < USize.size) (T : Nat) :
+    (l : Layout) → l.Store n → Option (l.Store n)
+  | .w32, d => some (pickBuf c cmp fim h T (α := UInt32) (by decide) d)
+  | .w64, d => some (pickBuf c cmp fim h T (α := UInt64) (by decide) d)
   | _, _ => none
 
-theorem load_pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h) (T : Nat) (d : t.Store n)
-    (e : pickData c cmp fim h T = some d) (i : Fin n) (hk : (foldR (pickStepC c cmp) 0 (i.val + 1) 0).toNat - 1 < n) :
-    t.load d i = t.load c.data ⟨_, hk⟩ := by
+@[inline] def pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h : n * 8 < USize.size) (T : Nat) :
+    Option (t.Store n) := pickStore c cmp fim h T t.layout c.data
+
+theorem load_pickStore {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h) (T : Nat) (l : Layout) (s d : l.Store n)
+    (e : pickStore c cmp fim h T l s = some d) (i : Fin n) (hk : (foldR (pickStepC c cmp) 0 (i.val + 1) 0).toNat - 1 < n) :
+    l.load d i = l.load s ⟨_, hk⟩ := by
   have key : ∀ {α : Type} [Word α] [Cat.WordAppend α] (b : Buf α n) (hw : n * Word.width α < USize.size),
       (Buf.scanT (pickStepC c cmp) (pickWord b) 0 (pickResumo c cmp fim) (pickJunta c cmp) hw T).get i = b.get ⟨_, hk⟩ := by
     intro α _ _ b hw
     rw [Buf.get_scanT]; exact dite_eq_left hk
-  unfold pickData at e
-  cases t <;> simp only [Option.some.injEq, reduceCtorEq] at e <;> subst e
-  · exact congrArg UInt32.toInt32 (key (α := UInt32) c.data _)
-  · exact congrArg UInt64.toInt64 (key (α := UInt64) c.data _)
-  · exact congrArg Float.ofBits (key (α := UInt64) c.data _)
-  · exact congrArg Float32.ofBits (key (α := UInt32) c.data _)
-  · exact congrArg (fun w => (⟨UInt64.toInt64 w⟩ : Timestamp)) (key (α := UInt64) c.data _)
-  · exact congrArg (fun w => (⟨UInt32.toInt32 w⟩ : Date)) (key (α := UInt32) c.data _)
+  unfold pickStore at e
+  cases l <;> simp only [Option.some.injEq, reduceCtorEq] at e <;> subst e
+  · exact key (α := UInt32) s _
+  · exact key (α := UInt64) s _
+
+theorem load_pickData {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h) (T : Nat) (d : t.Store n)
+    (e : pickData c cmp fim h T = some d) (i : Fin n) (hk : (foldR (pickStepC c cmp) 0 (i.val + 1) 0).toNat - 1 < n) :
+    t.load d i = t.load c.data ⟨_, hk⟩ := by
+  rw [t.load_eq, t.load_eq, load_pickStore c cmp fim h T t.layout c.data d e i hk]
 
 /-- A primeira linha tem valor? -/
 @[inline] def comeca {t : DType} {n : Nat} (c : Column t n) : Bool := if h0 : 0 < n then c.validAt ⟨0, h0⟩ else false
