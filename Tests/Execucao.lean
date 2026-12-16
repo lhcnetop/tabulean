@@ -604,6 +604,26 @@ def testaPorGrupo (p : IO.Ref Placar) (t : DType) (n m v : Nat) (nulos : Bool) :
     if 512 ≤ n then
       confere p s!"{nome}: caminho rápido" ((d.groupBy ["g", "s"]).aggCoded as 4).isSome
 
+/-- `uniqCol` contra a definição, na 1ª linha de cada grupo: grupos de uma linha, pequenos, maiores que `Chain.uniqMax` (que usam o conjunto) e
+um só; e o caminho que a API escolhe. -/
+def testaDistintosPorGrupo (p : IO.Ref Placar) (k t : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let c := coluna k n m 11 nulos h
+    let x := coluna t n v 5 nulos h
+    let nome := s!"distintos por grupo {nomeTipo k} {nomeTipo t} {n} m={m} v={v} nulos={nulos}"
+    let linhas := List.finRange n
+    -- só as linhas que são a primeira da sua chave, com a definição
+    let ref := linhas.filterMap fun i =>
+      if linhas.any fun r => r.val < i.val && c.get r == c.get i then none
+      else some (i, Int64.ofNat (distinct ((linhas.filter fun r => c.get r == c.get i).map x.get)).length)
+    for T in [1, 3, 16] do
+      let r := uniqCol c x h T
+      confere p s!"{nome} T={T}" (ref.all fun (i, u) => r.get i == some u)
+    let d : DataFrame [("g", k), ("v", t)] := ⟨n, .cons "g" c (.cons "v" x .nil), h⟩
+    let as := Aggs.cons "u" (col "v" : Expr [("g", k), ("v", t)] t).nUnique .nil
+    for T in [1, 4] do
+      confere p s!"{nome} agg T={T}" (tudoIgual ((d.groupBy ["g"]).agg as T).toRows ((d.groupBy ["g"]).aggRows as))
+
 /-! ## Janelas -/
 
 abbrev Jan (t : DType) : Schema := [("k", t), ("s", .utf8), ("i", .int64), ("j", .int32), ("f", .float64), ("b", .bool)]
@@ -1436,7 +1456,9 @@ def colIgualT {σ : Schema} {t : DType} (d : DataFrame σ) (e : Expr σ t) : Boo
 /-- `%`, `tdiv`, `floorMod` e `floorDiv` pelos kernels contra a definição, e contra as contas de `Int`: todos os pares de valores de borda, divisor zero numa linha só, em todas ou em nenhuma,
 e literais dos dois lados. -/
 def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.Val) (menor maior : Int) : IO Unit := do
-  let vs : Array Int := #[menor, menor + 1, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, maior - 1, maior]
+  -- os valores em volta de `2 ^ 31` são o limite da divisão por multiplicação (`Compute/DivConst.lean`)
+  let vs : Array Int := #[menor, menor + 1, -8, -7, -2, -1, 0, 1, 2, 3, 7, 8, maior - 1, maior, -1000003, 641, 65536,
+    -2 ^ 32, -2 ^ 31 - 1, -2 ^ 31, 2 ^ 31 - 1, 2 ^ 31, 2 ^ 31 + 1, 2 ^ 32 + 7].filter fun v => menor ≤ v && v ≤ maior
   let k := vs.size
   let com (nome : String) (n : Nat) (f : Nat → Option Int × Option Int) : IO Unit := do
     if h : n * 8 < USize.size then
@@ -1463,7 +1485,7 @@ def testaRestoDivisao (p : IO.Ref Placar) (t : DType) [IntT t] (de : Int → t.V
       um "b, a" b a
       um "a, nulo" a (.lit none)
       um "nulo, b" (.lit none) b
-      if n < 1000 then
+      if n < 3000 then
         um "nulo, zero" (.lit none) (.lit (some (de 0)))
         for v in vs do
           um s!"a, {v}" a (.lit (some (de v)))
@@ -2151,6 +2173,9 @@ def testes : IO UInt32 := do
       testaRank p .date n m nulos
       if n < 70000 then testaRank p .utf8 n m nulos
   testaBytes p
+  for (k, t) in [(DType.int64, DType.int64), (.int32, .float64), (.int64, .int32), (.date, .timestamp), (.float64, .bool), (.timestamp, .float32), (.bool, .date)] do
+    for (n, m, v) in [(0, 1, 1), (1, 1, 1), (900, 1, 50), (900, 5, 400), (900, 20, 30), (900, 300, 4), (900, 100000, 100000)] do
+      for nulos in [false, true] do testaDistintosPorGrupo p k t n m v nulos
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaChaves p t n m true
