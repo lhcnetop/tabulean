@@ -13,12 +13,6 @@ lean_lib Tabulean where
 lean_exe «tabulean-tests» where
   root := `Tests.Main
 
-lean_exe «parquet-check» where
-  root := `Tests.ParquetCheck
-
-lean_exe «col-prof» where
-  root := `Tests.ColProf
-
 lean_exe «api-tests» where
   root := `Tests.Api
 
