@@ -59,7 +59,6 @@ def usos : List Uso := [
   ⟨``Dyn.Wire.mapT, 1, ``forkJoin_yields, .igual ``Dyn.Wire.mapT_eq⟩,
   -- duas levas
   ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .conferido ``DataFrame.toRows_sort⟩,
-  ⟨``GroupIdx.build, 2, ``twoPhase_yields, .semTeorema "kernel antigo (`DataFrame.groupIdx`), que a API não usa mais"⟩,
   ⟨``Split.plan, 1, ``twoPhase_yields, .conferido ``Split.run_ok⟩,
   -- leitura de Parquet
   ⟨``Parquet.spawnIf, 1, ``pages_yields, .igual ``Parquet.spawnIf_get⟩,

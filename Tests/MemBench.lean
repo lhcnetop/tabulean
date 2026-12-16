@@ -173,13 +173,13 @@ def main (args : List String) : IO UInt32 := do
           df.takeT (m := n) (fun j => perm[j.val]'(by rw [hp]; exact j.isLt)) h T
         report "take" T ns r.nrows (dfCS r)
       if want "sort_k" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "k" (T := T))
+        let (ns, r) ← timeBest reps fun _ => pure (df.sort [DataFrame.asc (col "k") true] T)
         report "sort_k" T ns r.nrows (dfCS r)
       if want "sort_x_desc" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "x" (descending := true) (T := T))
+        let (ns, r) ← timeBest reps fun _ => pure (df.sort [DataFrame.desc (col "x") true] T)
         report "sort_x_desc" T ns r.nrows (dfCS r)
       if want "sort_y" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.sortByFast "y" (T := T))
+        let (ns, r) ← timeBest reps fun _ => pure (df.sort [DataFrame.asc (col "y") true] T)
         report "sort_y" T ns r.nrows (dfCS r)
     -- a API: `group_by().agg()` pelo kernel e por hash (várias chaves, agregação fora do kernel)
     for T in ts do
@@ -214,12 +214,6 @@ def main (args : List String) : IO UInt32 := do
     if want "sortspec_k" then
       let (ns, r) ← timeBest reps fun _ => pure (df.sortBy "k")
       report "sortspec_k" 1 ns r.nrows (dfCS r)
-    if want "argsort_k" then
-      let (ns, r) ← timeBest reps fun _ => pure ((df.col "k").argsortFast)
-      report "argsort_k" 1 ns (r.map (·.size)).get! {}
-    if want "argsort_x" then
-      let (ns, r) ← timeBest reps fun _ => pure ((df.col "x").argsortFast)
-      report "argsort_x" 1 ns (r.map (·.size)).get! {}
     if want "mask_gt" then
       let (ns, r) ← timeBest reps fun _ => pure <|
         (Column.map (df.col "x") (u := .bool) (fun x => x > c50) df.small)
@@ -244,15 +238,12 @@ def main (args : List String) : IO UInt32 := do
       if want "count_y" then
         let (ns, r) ← timeBest reps fun _ => pure ((df.col "y").count T)
         report "count_y" T ns 1 { ci := r.toUInt64 }
-      if want "gidx_g" then
-        let (ns, r) ← timeBest reps fun _ => pure (df.groupIdx "g" T)
-        report "gidx_g" T ns (r.map (·.ng)).get! {}
       if want "groupby_g" then
         let (ns, r) ← timeBest reps fun _ => pure (groupG df T)
-        report "groupby_g" T ns r.nrows (dfCS (r.sortByFast "g"))
+        report "groupby_g" T ns r.nrows (dfCS (r.sort [DataFrame.asc (col "g") true]))
       if want "groupby_p" then
         let (ns, r) ← timeBest reps fun _ => pure (groupP df T)
-        report "groupby_p" T ns r.nrows (dfCS (r.sortByFast "p"))
+        report "groupby_p" T ns r.nrows (dfCS (r.sort [DataFrame.asc (col "p") true]))
       if want "join_inner" then
         let (ns, r) ← timeBest reps fun k => pure <|
           df.joinWithT (ρ := JS) rt (leftRight "jk" "rk") .inner "_right" false (some false) (T + k - k)

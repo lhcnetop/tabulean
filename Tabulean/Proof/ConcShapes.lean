@@ -283,7 +283,7 @@ theorem lanes_yields {β γ : Type} (nb T : Nat) (r : Fin nb → β) (join : γ 
 
 /-! ## Duas levas de tarefas
 
-Em `GroupIdx.build` e `Radix.sortPairs`, a thread principal cria tarefas, junta os resultados, e cria outras que usam o que
+Em `Radix.sortPairs`, a thread principal cria tarefas, junta os resultados, e cria outras que usam o que
 ela juntou. O primeiro trecho dela (até criar a segunda leva) é a tarefa `mid`. -/
 
 inductive Two (n k : Nat) : Type

@@ -1,22 +1,15 @@
 import Tabulean.Ops
 import Tabulean.Compute.Raw
 
-/-! Ordenação rápida: argsort por radix LSD (estável) sobre chaves de 64 bits.
+/-! Peças do radix LSD (estável) sobre chaves de 64 bits, usado pelo `sort` da API (`Api/SortFast.lean`).
 
-* Cada valor vira uma chave `UInt64` cuja ordem sem sinal é a ordem de `DType.le`
-  (inteiros: inverte o bit de sinal; float: truque IEEE — negativos têm todos os bits
-  invertidos, positivos só o de sinal; `-0.0` é normalizado para `+0.0`).
-  Descendente = complemento da chave (mantém a estabilidade).
-* Nulos vão para o fim, na ordem original (como `sortBy`).
-* Chaves são reduzidas por `k - min`; só se fazem as passadas de 11 bits necessárias para
-  `max - min`, e passadas em que todas as chaves caem no mesmo dígito são puladas.
+* Cada valor vira uma chave `UInt64` cuja ordem sem sinal é a do tipo (inteiros: inverte o bit de sinal;
+  float: truque IEEE — negativos têm todos os bits invertidos, positivos só o de sinal; `-0.0` é
+  normalizado para `+0.0` e todo `NaN`, para o canônico, depois de `+∞`, como no polars).
+* As passadas são de 11 bits, só as necessárias para `max - min`, e passadas em que todas as chaves
+  caem no mesmo dígito são puladas.
 
-**Dívida de prova**: `sortByFast` não está ligado a `sortBy` por teorema (a prova de que o
-radix LSD é uma ordenação estável sobre `ByteArray` é longa). Há teste diferencial contra
-`sortBy` (`Tests/MemCheck.lean`) e checksum contra polars/pyarrow no benchmark.
-Diferenças conhecidas em relação a `sortBy`: só com `NaN` (onde `≤` de `Float` não é uma
-ordem); aqui todo `NaN` (qualquer sinal ou payload) é normalizado para o `NaN` canônico e
-vai depois de `+∞`, como no polars. -/
+Nada aqui é provado nem precisa ser: o `sort` confere a permutação (`checkPerm`). -/
 
 namespace Tabulean
 open Raw
@@ -42,7 +35,7 @@ namespace DType
     else if b &&& 0x7FFFFFFF > 0x7F800000 then 0x7FC00000 else b
   (if b >>> 31 == 1 then ~~~b else b ||| 0x80000000).toUInt64
 
-/-- Chave de ordenação de 64 bits (`none` = tipo sem chave numérica: usa `sortBy`). -/
+/-- Chave de ordenação de 64 bits (`none` = tipo sem chave numérica). -/
 def sortKey : (t : DType) → Option ({n : Nat} → t.Store n → Fin n → UInt64)
   | .bool => some keyBool
   | .int32 => some keyI32
@@ -56,34 +49,6 @@ def sortKey : (t : DType) → Option ({n : Nat} → t.Store n → Fin n → UInt
 end DType
 
 namespace Radix
-
-/-- Fase 1: separa válidos (chave, índice) e nulos (índice). -/
-@[specialize] def build {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (desc : Bool)
-    (i nU : USize) (hn : nU.toNat = n) (keys idx nulls : ByteArray) (nv nn : USize) :
-    ByteArray × ByteArray × ByteArray × USize × USize :=
-  if h : i < nU then
-    have hi : i.toNat < n := hn ▸ USize.lt_iff_toNat_lt.mp h
-    let fi : Fin n := ⟨i.toNat, hi⟩
-    if valid fi then
-      let k := key fi
-      let k := if desc then ~~~k else k
-      build key valid desc (i + 1) nU hn (wr64 keys nv k) (wr32 idx nv i.toUInt32) nulls (nv + 1) nn
-    else
-      build key valid desc (i + 1) nU hn keys idx (wr32 nulls nn i.toUInt32) nv (nn + 1)
-  else (keys, idx, nulls, nv, nn)
-termination_by n - i.toNat
-decreasing_by all_goals (rw [usize_toNat_succ i nU h]; omega)
-
-/-- Mínimo e máximo das chaves `[i, m)`. -/
-def minMax (keys : ByteArray) (i m : USize) (mn mx : UInt64) : UInt64 × UInt64 :=
-  if i < m then
-    let k := rd64 keys i
-    minMax keys (i + 1) m (if k < mn then k else mn) (if k > mx then k else mx)
-  else (mn, mx)
-termination_by m.toNat - i.toNat
-decreasing_by
-  have h : i < m := by assumption
-  rw [usize_toNat_succ i m h]; have := USize.lt_iff_toNat_lt.mp h; omega
 
 /-- Histograma do dígito `((k - mn) >>> sh) &&& 2047`. -/
 def hist (keys : ByteArray) (i m : USize) (mn : UInt64) (sh : UInt64) (cnt : ByteArray) : ByteArray :=
@@ -138,72 +103,14 @@ def passes (fuel : Nat) (sk si dk di : ByteArray) (m : USize) (mn range : UInt64
         let (_, dk', di') := scatter sk si 0 m mn sh pos dk di
         passes fuel dk' di' sk si m mn range (sh + 11)
 
-/-- Permutação estável que ordena (como `ByteArray` de índices `UInt32`, nulos no fim). -/
-@[specialize] def argsort {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (desc : Bool) (h : n < 2 ^ 32) :
-    ByteArray :=
-  let nU := USize.ofNat n
-  have hn : nU.toNat = n := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le h USize.le_size)
-  let (keys, idx, nulls, nv, nn) := build key valid desc 0 nU hn (zeros64 n) (zeros32 n) (zeros32 n) 0 0
-  let (mn, mx) := minMax keys 0 nv 0xFFFFFFFFFFFFFFFF 0
-  let sorted := if nv ≤ 1 || mn == mx then idx
-    else passes 6 keys idx (zeros64 n) (zeros32 n) nv mn (mx - mn) 0
-  -- acrescenta os nulos depois dos válidos
-  appendNulls sorted nulls 0 nn nv
-where
-  appendNulls (dst nulls : ByteArray) (j nn off : USize) : ByteArray :=
-    if j < nn then appendNulls (wr32 dst (off + j) (rd32 nulls j)) nulls (j + 1) nn off
-    else dst
-  termination_by nn.toNat - j.toNat
-  decreasing_by
-    have h : j < nn := by assumption
-    rw [usize_toNat_succ j nn h]; have := USize.lt_iff_toNat_lt.mp h; omega
+/-- Acrescenta os `nn` índices de `nulls` a partir da posição `off` de `dst`. -/
+def appendNulls (dst nulls : ByteArray) (j nn off : USize) : ByteArray :=
+  if j < nn then appendNulls (wr32 dst (off + j) (rd32 nulls j)) nulls (j + 1) nn off
+  else dst
+termination_by nn.toNat - j.toNat
+decreasing_by
+  have h : j < nn := by assumption
+  rw [usize_toNat_succ j nn h]; have := USize.lt_iff_toNat_lt.mp h; omega
 
 end Radix
-
-namespace Column
-variable {t : DType} {n : Nat}
-
-/-- Permutação que ordena a coluna (estável; nulos no fim), se o tipo tiver chave numérica. -/
-def argsortFast (c : Column t n) (descending : Bool := false) : Option ByteArray :=
-  if h : n < 2 ^ 32 then
-    -- um ramo por (tipo, validade): o laço de chaves é especializado (sem closure por elemento)
-    match t, c.data, c.valid with
-    | .bool, d, none => some (Radix.argsort (fun i => DType.keyBool d i) (fun _ => true) descending h)
-    | .bool, d, some v => some (Radix.argsort (fun i => DType.keyBool d i) (fun i => v.get i) descending h)
-    | .int32, d, none => some (Radix.argsort (fun i => DType.keyI32 d i) (fun _ => true) descending h)
-    | .int32, d, some v => some (Radix.argsort (fun i => DType.keyI32 d i) (fun i => v.get i) descending h)
-    | .int64, d, none => some (Radix.argsort (fun i => DType.keyI64 d i) (fun _ => true) descending h)
-    | .int64, d, some v => some (Radix.argsort (fun i => DType.keyI64 d i) (fun i => v.get i) descending h)
-    | .float64, d, none => some (Radix.argsort (fun i => DType.keyF64 d i) (fun _ => true) descending h)
-    | .float64, d, some v => some (Radix.argsort (fun i => DType.keyF64 d i) (fun i => v.get i) descending h)
-    | .float32, d, some v => some (Radix.argsort (fun i => DType.keyF32 d i) (fun i => v.get i) descending h)
-    | .float32, d, none => some (Radix.argsort (fun i => DType.keyF32 d i) (fun _ => true) descending h)
-    | .timestamp, d, some v => some (Radix.argsort (fun i => DType.keyI64 d i) (fun i => v.get i) descending h)
-    | .date, d, some v => some (Radix.argsort (fun i => DType.keyI32 d i) (fun i => v.get i) descending h)
-    | .timestamp, d, none => some (Radix.argsort (fun i => DType.keyI64 d i) (fun _ => true) descending h)
-    | .date, d, none => some (Radix.argsort (fun i => DType.keyI32 d i) (fun _ => true) descending h)
-    | .utf8, _, _ => none
-  else none
-
-end Column
-
-namespace DataFrame
-variable {σ : Schema}
-
-/-- Linhas na ordem dada por uma permutação em `UInt32` (índices fora de faixa viram 0). -/
-@[inline] def takePerm (df : DataFrame σ) (perm : ByteArray) (T : Nat := 1) : DataFrame σ :=
-  df.takeT (m := df.nrows) (fun j =>
-    let v := (rd32 perm (USize.ofNat j.val)).toNat
-    if h : v < df.nrows then ⟨v, h⟩ else ⟨0, Nat.lt_of_le_of_lt (Nat.zero_le _) j.isLt⟩) df.small T
-
-/-- Ordenação estável por uma coluna, nulos no fim — radix sort para tipos numéricos
-(cai em `sortBy` para os demais). Mesmo resultado de `sortBy` (teste diferencial; ver
-dívida de prova no topo do arquivo). -/
-def sortByFast (df : DataFrame σ) (nm : String) {t : DType} [HasCol σ nm t] (descending : Bool := false)
-    (T : Nat := 1) : DataFrame σ :=
-  match (df.col nm).argsortFast descending with
-  | some perm => df.takePerm perm T
-  | none => df.sortBy nm descending
-
-end DataFrame
 end Tabulean

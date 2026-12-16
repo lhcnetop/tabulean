@@ -19,6 +19,10 @@ def apiSumMean {κ ρ : Schema} (g : GroupBy S κ) [A : SAppend κ [("s", .float
   (g.agg aggs![s := (col "b").sum, m := (col "b").mean]).toRows.map fun r =>
     let x := A.right r; (x.1, x.2.1)
 
+/-- As chaves (como texto) e os tamanhos de `group_by(k).agg(n = len())`. -/
+def apiLen {t : DType} {σ : Schema} {k : String} (g : GroupBy σ [(k, t)]) (T : Nat) : List (String × Int64) :=
+  (g.agg (ρ := [(k, t), ("n", .int64)]) aggs![n := len] T).toRows.map fun r => (toString r.1, r.2.1.getD 0)
+
 /-- Gerador congruencial (determinístico). -/
 def lcg (s : UInt64) : UInt64 := s * 6364136223846793005 + 1442695040888963407
 
@@ -61,10 +65,6 @@ def groupSpec {t : DType} {n : Nat} (c : Column t n) : List (Option t.Val × Lis
     if acc.any (·.1 == k) then acc.map (fun (k', is) => if k' == k then (k', is ++ [i]) else (k', is))
     else acc ++ [(k, [i])]) []
 
-/-- O grupo de cada linha, pela especificação: `gids` do kernel tem de dizer o mesmo. -/
-def gidsOk {κ : Type} {n : Nat} (g : GroupIdx n) (spec : List (κ × List (Fin n))) : Bool :=
-  g.ng == spec.length && spec.zipIdx.all fun (p, j) => p.2.all fun i => (Raw.rd32 g.gids (USize.ofNat i.val)).toNat == j
-
 /-- `groupSpec` com vetores: linear para poucos grupos. -/
 def groupSpecA {t : DType} {n : Nat} (c : Column t n) : List (Option t.Val × List (Fin n)) :=
   let gs := (List.finRange n).foldl (init := (#[] : Array (Option t.Val × Array (Fin n)))) fun gs i =>
@@ -79,17 +79,21 @@ def check (errs : IO.Ref (Array String)) (name : String) (ok : Bool) : IO Unit :
 
 def floatEq (a b : Float) : Bool := a == b || (a - b).abs ≤ 1e-9 * (max 1.0 (max a.abs b.abs))
 
+/-- Os valores não nulos de `b` nas `k` linhas de `topK`. -/
+def topVals {σ : Schema} [HasIdx σ "b" .float64] [HasCol σ "b" .float64] (df : DataFrame σ) (k T : Nat) : List Float :=
+  (List.ofFn ((df.topK k [DataFrame.key (col "b")] T).col "b").get).filterMap id
+
 def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 < USize.size) : IO Unit := do
   let df := mkS seed n h
   let tag := s!"seed={seed} n={n} T={T}"
-  -- sort: rápido = especificação (asc/desc, cada tipo)
-  check errs s!"sort a {tag}" (rows (df.sortByFast "a" (T := T)) == rows (df.sortBy "a"))
-  check errs s!"sort a desc {tag}" (rows (df.sortByFast "a" true T) == rows (df.sortBy "a" true))
-  check errs s!"sort b {tag}" (rows (df.sortByFast "b" (T := T)) == rows (df.sortBy "b"))
-  check errs s!"sort b desc {tag}" (rows (df.sortByFast "b" true T) == rows (df.sortBy "b" true))
-  check errs s!"sort c {tag}" (rows (df.sortByFast "c" (T := T)) == rows (df.sortBy "c"))
-  check errs s!"sort d desc {tag}" (rows (df.sortByFast "d" true T) == rows (df.sortBy "d" true))
-  check errs s!"sort e {tag}" (rows (df.sortByFast "e" (T := T)) == rows (df.sortBy "e"))
+  -- `sort` da API, com nulos no fim = `sortBy` (asc/desc, cada tipo)
+  check errs s!"sort a {tag}" (rows (df.sort [DataFrame.asc (col "a") true] T) == rows (df.sortBy "a"))
+  check errs s!"sort a desc {tag}" (rows (df.sort [DataFrame.desc (col "a") true] T) == rows (df.sortBy "a" true))
+  check errs s!"sort b {tag}" (rows (df.sort [DataFrame.asc (col "b") true] T) == rows (df.sortBy "b"))
+  check errs s!"sort b desc {tag}" (rows (df.sort [DataFrame.desc (col "b") true] T) == rows (df.sortBy "b" true))
+  check errs s!"sort c {tag}" (rows (df.sort [DataFrame.asc (col "c") true] T) == rows (df.sortBy "c"))
+  check errs s!"sort d desc {tag}" (rows (df.sort [DataFrame.desc (col "d") true] T) == rows (df.sortBy "d" true))
+  check errs s!"sort e {tag}" (rows (df.sort [DataFrame.asc (col "e") true] T) == rows (df.sortBy "e"))
   -- filtro rápido = filtro semântico
   let mask := Column.map (df.col "b") (u := .bool) (fun x => x > 0.5) df.small
   check errs s!"filterMaskT {tag}" (rows (df.filterMaskT mask T) ==
@@ -114,7 +118,7 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
   check errs s!"maxF64 {tag}" (b.maxF64 T == bvals.foldl (fun m x => some (match m with | some y => if y < x then x else y | none => x)) none)
   -- top-k = ordenar decrescente e pegar k
   for k in [1, 5, n + 3] do
-    let tk := (b.topKF64 k T).toList
+    let tk := topVals df k T
     let spec := (bvals.mergeSort (fun x y => x ≥ y)).take k
     check errs s!"topK k={k} {tag}" (tk.map (·.toBits) == spec.map (·.toBits))
   -- filtro + agregado fundido = filtrar e depois agregar
@@ -129,19 +133,12 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
       | "a" => (groupSpec (df.col "a")).map fun p => (toString p.1, p.2)
       | "c" => (groupSpec (df.col "c")).map fun p => (toString p.1, p.2)
       | _ => (groupSpec (df.col "d")).map fun p => (toString p.1, p.2)
-    let gi := match kc with
-      | "a" => df.groupIdx "a" T
-      | "c" => df.groupIdx "c" T
-      | _ => df.groupIdx "d" T
-    match gi with
-    | none => check errs s!"groupIdx {kc} {tag}" false
-    | some g =>
-      let keys := match kc with
-        | "a" => (List.ofFn (g.keys (df.col "a")).get).map toString
-        | "c" => (List.ofFn (g.keys (df.col "c")).get).map toString
-        | _ => (List.ofFn (g.keys (df.col "d")).get).map toString
-      check errs s!"group keys {kc} {tag}" (keys == spec.map (·.1))
-      check errs s!"group ids {kc} {tag}" (gidsOk g spec)
+    -- `groupBy` da API: mesmas chaves, na mesma ordem, e tamanhos
+    let ap : List (String × Int64) := match kc with
+      | "a" => apiLen (df.groupBy ["a"]) T
+      | "c" => apiLen (df.groupBy ["c"]) T
+      | _ => apiLen (df.groupBy ["d"]) T
+    check errs s!"API group keys, len {kc} {tag}" (ap == spec.map fun p => (p.1, Int64.ofNat p.2.length))
     -- agregação parcial (groupAgg): mesmas chaves, tamanhos, somas e médias
     let ga := match kc with
       | "a" => df.groupAgg "a" b T
@@ -341,6 +338,7 @@ def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n 
   let topB := ((((List.ofFn b.get).filterMap id).mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits)
   -- valores espalhados: os maiores vêm de todos os blocos (em "b" há só 23 valores distintos)
   let w : Column .float64 n := Column.ofFn n (fun i => if i.val % 10 == 0 then none else (e.get i).map (·.toFloat)) h
+  let dw : DataFrame [("b", .float64)] := { nrows := n, small := h, cols := .cons "b" w .nil }
   let topW := ((((List.ofFn w.get).filterMap id).mergeSort (fun x y => x ≥ y)).take 1000).map (·.toBits)
   let sumB := (blockSumF (List.ofFn b.get).zipIdx).toBits
   -- grupos de "e" (centenas de milhares): índice por hash das chaves, em ordem de 1ª aparição
@@ -355,17 +353,16 @@ def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n 
   let gsumB := groups.toList.map fun p => some (blockSumF (p.2.toList.map fun i => (b.get i, i.val))).toBits
   for T in Ts do
     let tag := s!"seed={seed} n={n} T={T}"
-    check errs s!"big sort a {tag}" (dfEq (df.sortByFast "a" (T := T)) sortA)
-    check errs s!"big sort b desc {tag}" (dfEq (df.sortByFast "b" true T) sortB)
+    check errs s!"big sort a {tag}" (dfEq (df.sort [DataFrame.asc (col "a") true] T) sortA)
+    check errs s!"big sort b desc {tag}" (dfEq (df.sort [DataFrame.desc (col "b") true] T) sortB)
     check errs s!"big sumI64 {tag}" (a.sumI64 T == sumA)
-    check errs s!"big topK {tag}" ((b.topKF64 1000 T).toList.map (·.toBits) == topB)
-    check errs s!"big topK espalhado {tag}" ((w.topKF64 1000 T).toList.map (·.toBits) == topW)
+    check errs s!"big topK {tag}" ((topVals df 1000 T).map (·.toBits) == topB)
+    check errs s!"big topK espalhado {tag}" ((topVals dw 1000 T).map (·.toBits) == topW)
     check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == sumB)
-    match df.groupIdx "e" T with
-    | some g =>
-      check errs s!"big groupIdx keys {tag}" (List.ofFn (g.keys e).get == gkeys)
-      check errs s!"big groupIdx ids {tag}" (gidsOk g (groups.toList.map fun p => (p.1, p.2.toList)))
-    | none => check errs s!"big groupIdx {tag}" false
+    let ap := ((df.groupBy ["e"]).agg (ρ := [("e", .int64), ("n", .int64), ("s", .float64)]) aggs![n := len, s := (col "b").sum] T).toRows
+    check errs s!"big API group keys {tag}" (ap.map (·.1) == gkeys)
+    check errs s!"big API group len {tag}" (ap.map (·.2.1) == gsize)
+    check errs s!"big API group sum = blockSumF {tag}" (ap.map (·.2.2.1.map Float.toBits) == gsumB)
     match df.groupAgg "e" b T with
     | some g =>
       check errs s!"big groupAgg keys {tag}" (List.ofFn (g.keys e).get == gkeys)
@@ -382,12 +379,12 @@ def nullVsZero (errs : IO.Ref (Array String)) : IO Unit := do
       else some (Int64.ofNat (i.val * 1000003 % 70001))) hz
     let dz : DataFrame [("k", .int64)] := { nrows := nz, small := hz, cols := .cons "k" col .nil }
     let spec := groupSpec col
-    match dz.groupLen "k" 1, dz.groupIdx "k" 1 with
-    | some g, some gi =>
+    match dz.groupLen "k" 1 with
+    | some g =>
       check errs "nulo vs chave 0: groupAgg" (g.ng == spec.length &&
         (List.ofFn g.size.get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
-      check errs "nulo vs chave 0: groupIdx" (gidsOk gi spec)
-    | _, _ => check errs "nulo vs chave 0" false
+    | none => check errs "nulo vs chave 0" false
+    check errs "nulo vs chave 0: API" (apiLen (dz.groupBy ["k"]) 1 == spec.map fun p => (toString p.1, Int64.ofNat p.2.length))
 
 /-- Uma fase em sua própria tarefa; o tempo dela sai em stderr. -/
 def phase (name : String) (act : IO Unit) : IO (Task (Except IO.Error Unit)) :=
