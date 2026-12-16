@@ -1,5 +1,6 @@
 import Tabulean.Api.PartQuantile
 import Tabulean.Api.PartUnique
+import Tabulean.Api.GroupUniq
 import Tabulean.Api.PartClass
 import Tabulean.Api.GroupBest
 import Tabulean.Api.PickPar
@@ -14,7 +15,8 @@ montar a lista de valores de cada grupo, `PerGroup.run` calcula cada uma assim:
 * `last`: o kernel com `maxU` sobre o número da linha dá a última.
 * `n_unique`: num grupo, os valores distintos são tantos quantas as linhas que são a 1ª ocorrência do
   par (chave, valor) no frame. `firstRows` acha essas linhas e o kernel as conta por grupo. Se os valores são inteiros
-  de faixa pequena, uma tabela de presença responde antes (`Parts.nUniq`).
+  de faixa pequena, uma tabela de presença responde antes (`Parts.nUniq`). Se os grupos são muitos e pequenos, os distintos são contados
+  dentro de cada grupo, sem guardar os pares (`uniqCol`).
 * `mean` de inteiros e `std`: a soma da definição é em sequência, então as linhas não podem ser
   divididas em blocos. Cada linha recebe o número do grupo (`Parts`), as linhas são separadas por classe de
   grupo sem sair da ordem (`Parts.classes`), e cada tarefa soma as de uma classe.
@@ -105,61 +107,6 @@ def lastTab (c : Column k n) (hn : KernelFits n) (T : Nat) : Option { g : GroupA
       simp only [Option.map_some, toNat_row hn.2]⟩
 
 /-! ## Valores distintos -/
-
-/-- Linhas de um filtro que respeita a igualdade: os valores distintos são os das 1ªs ocorrências. -/
-theorem distinct_map_filter {α : Type} [BEq α] (f : Fin n → α) (P : Fin n → Bool) (same : Fin n → Fin n → Bool)
-    {hash : Fin n → UInt64} (S : Chain.Equiv hash same) (hf : ∀ i j, P i = true → P j = true → same i j = (f i == f j))
-    (hP : ∀ i j, same i j = true → P j = true → P i = true) :
-    distinct (((List.finRange n).filter P).map f) = (((List.finRange n).filter P).filter (Chain.isFirst same)).map f := by
-  have key : ∀ m, m ≤ n → distinct ((((List.finRange n).take m).filter P).map f) =
-      ((((List.finRange n).take m).filter P).filter (Chain.isFirst same)).map f := by
-    intro m hm
-    induction m with
-    | zero => rfl
-    | succ m ih =>
-      have hmn : m < n := hm
-      have ht : (List.finRange n).take (m + 1) = (List.finRange n).take m ++ [⟨m, hmn⟩] := by
-        rw [List.take_add_one]; simp [hmn]
-      have ds : ∀ (l : List α) (a : α), distinct (l ++ [a]) = if (distinct l).contains a then distinct l else distinct l ++ [a] := by
-        intro l a; unfold distinct; rw [List.foldl_append]; rfl
-      rw [ht, List.filter_append]
-      cases hp : P ⟨m, hmn⟩ with
-      | false => simpa [hp] using ih (by omega)
-      | true =>
-        rw [show List.filter P [(⟨m, hmn⟩ : Fin n)] = [⟨m, hmn⟩] by simp [hp], List.map_append, List.filter_append, List.map_append,
-          List.map_singleton, ds, ih (by omega)]
-        have hmem : ∀ r : Fin n, r ∈ (List.finRange n).take m ↔ r.val < m := by
-          intro r
-          rw [List.mem_take_iff_getElem]
-          constructor
-          · rintro ⟨i, hi, rfl⟩; simp at hi ⊢; omega
-          · intro h; exact ⟨r.val, by simp; omega, by simp⟩
-        have hc : ((((List.finRange n).take m).filter P).filter (Chain.isFirst same) |>.map f).contains (f ⟨m, hmn⟩) =
-            !(Chain.isFirst same ⟨m, hmn⟩) := by
-          rw [Bool.eq_iff_iff, Bool.not_eq_true', List.contains_eq_any_beq, List.any_eq_true]
-          constructor
-          · rintro ⟨x, hx, e⟩
-            obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hx
-            obtain ⟨hr, _⟩ := List.mem_filter.mp hr
-            obtain ⟨hr, hpr⟩ := List.mem_filter.mp hr
-            cases hq : Chain.isFirst same ⟨m, hmn⟩ with
-            | false => rfl
-            | true =>
-              have := (Chain.isFirst_iff _ _).mp hq r ((hmem r).mp hr)
-              rw [S.symm _ _ ((hf _ _ hp hpr).trans e)] at this; cases this
-          · intro hq
-            obtain ⟨r, h1, h2, h3⟩ := S.exists_first ⟨m, hmn⟩
-            have hne : r.val ≠ m := fun e => by
-              have : r = ⟨m, hmn⟩ := Fin.ext e
-              rw [this, hq] at h3; cases h3
-            have h1 : r.val ≤ m := h1
-            have hpr := hP _ _ h2 hp
-            exact ⟨f r, List.mem_map.mpr ⟨r, List.mem_filter.mpr ⟨List.mem_filter.mpr ⟨(hmem r).mpr (by omega), hpr⟩, h3⟩, rfl⟩,
-              (hf _ _ hp hpr).symm.trans (S.symm _ _ h2)⟩
-        rw [hc]
-        cases hq : Chain.isFirst same ⟨m, hmn⟩ <;> simp [hq]
-  have := key n (Nat.le_refl n)
-  rwa [List.take_of_length_le (by simp)] at this
 
 /-- O par (chave, valor) como colunas. -/
 abbrev pairCols (c : Column k n) {t : DType} (v : Column t n) : Cols [("k", k), ("v", t)] n := .cons "k" c (.cons "v" v .nil)
@@ -359,16 +306,21 @@ def partsOfCol (c : Column k n) (h : n * 8 < USize.size) (T : Nat) :
       show (c.get i == c.get j && true) = _
       rw [Bool.and_true])⟩
 
-/-- Há grupos demais para uma tabela de presença com `nv` valores? Então numerar as chaves custaria mais do que o hash dos pares.
-O número de grupos sai das repetições numa amostra: `m` linhas de `g` grupos repetem cerca de `m² / 2g` vezes. Só escolhe o caminho:
-o resultado é o mesmo. -/
-def muitasChaves (c : Column k n) (h : n * 8 < USize.size) (nv : Nat) : Bool :=
+/-- Quantos grupos há, mais ou menos, pelas repetições numa amostra: `m` linhas de `g` grupos repetem cerca de `m² / 2g` vezes. -/
+def chavesNaAmostra (c : Column k n) (h : n * 8 < USize.size) : Nat :=
   let m := min n 4096
   have hm : m ≤ n := Nat.min_le_left ..
   have hs : m * 8 < USize.size := by omega
   match partsOfCol (c.gather (Chain.sampleRow hm) hs) hs 1 with
-  | some p => decide (8 * n < m * m / (2 * (m - p.1.ng) + 1) * max nv 16)
-  | none => false
+  | some p => m * m / (2 * (m - p.1.ng) + 1)
+  | none => 0
+
+/-- Há grupos demais para uma tabela de presença com `nv` valores? Então numerar as chaves custaria mais do que o hash dos pares.
+Só escolhe o caminho: o resultado é o mesmo. -/
+def muitasChaves (c : Column k n) (h : n * 8 < USize.size) (nv : Nat) : Bool := decide (8 * n < chavesNaAmostra c h * max nv 16)
+
+/-- Há em média até 16 linhas por grupo? Só escolhe o caminho: o resultado é o mesmo. -/
+def gruposPequenos (c : Column k n) (h : n * 8 < USize.size) : Bool := decide (n ≤ 16 * chavesNaAmostra c h)
 
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
 structure GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) (v : Column t n) where
@@ -384,6 +336,29 @@ theorem FirstPick.at_parts {u : DType} (p : Parts n) (x : Column u p.ng) (o : Op
   | some i =>
     show _ = if h : (p.gid.get i).toNat < p.ng then x.get ⟨_, h⟩ else none
     rw [dite_eq_left (p.lt i)]; rfl
+
+theorem FirstPick.at_rows {u : DType} (hn : n < 2 ^ 31) (x : Column u n) (o : Option (Fin n)) :
+    (match o with | some i => x.get i | none => none) = (⟨n, x, none⟩ : FirstPick u n).at o := by
+  cases o with
+  | none => rfl
+  | some i =>
+    have e : (UInt32.ofNat i.val).toNat = i.val := UInt32.toNat_ofNat_of_lt' (by have := i.isLt; show _ < 2 ^ 32; omega)
+    show _ = if h : (UInt32.ofNat i.val).toNat < n then x.get ⟨_, h⟩ else none
+    simp only [e, i.isLt, dite_true]
+
+/-- Nenhuma linha antes da primeira do grupo tem a chave dele. -/
+theorem grp_first (c : Column k n) (j : Nat) (hj : j < (grp c).length) (r : Fin n) (hr : r.val < (grp c)[j].1.val) :
+    (c.get r == c.get (grp c)[j].1) = false := by
+  refine Bool.eq_false_iff.mpr fun e => ?_
+  have hm : r ∈ (grp c)[j].2 := by rw [grp_rows c j hj]; exact List.mem_filter.mpr ⟨List.mem_finRange r, e⟩
+  have hs : ((grp c)[j].2).Pairwise (· < ·) := by rw [grp_rows c j hj]; exact (List.pairwise_lt_finRange n).filter _
+  obtain ⟨ys, e⟩ := grp_head c _ (List.getElem_mem hj)
+  rw [e] at hm hs
+  rcases List.mem_cons.mp hm with h | h
+  · rw [h] at hr; omega
+  · have := (List.pairwise_cons.mp hs).1 r h
+    have : (grp c)[j].1.val < r.val := this
+    omega
 
 /-- As linhas da partição da primeira linha do grupo são as do grupo. -/
 theorem rowsOf_grp (c : Column k n) (p : Parts n) (hp : ∀ i j, (p.g i == p.g j) = (c.get i == c.get j)) (j : Nat) (hj : j < (grp c).length) :
@@ -430,7 +405,14 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
               rw [List.map_map]; rfl, none, fun _ _ _ e => by cases e⟩
     match presenca with
     | some r => some r
-    | none => match uniqueTab c hn h v T with
+    | none => if hg : (k ≠ .utf8 ∧ t ≠ .utf8) ∧ gruposPequenos c h = true then
+      let x := uniqCol c v h T
+      some ⟨fun b j => match firstOf b j with | some i => x.get i | none => none, fun b ⟨_, _, G⟩ j hj => by
+        simp only [firstOf_eq G hn.2 j hj, x]
+        rw [get_uniqCol hg.1.1 hg.1.2 c v h (by have := hn.2; omega) T _ (grp_first c j hj), ← grp_rows c j hj]
+        unfold grpVals
+        rw [List.map_map]; rfl, some ⟨n, x, none⟩, fun b j _ e => by cases e; exact FirstPick.at_rows hn.2 x _⟩
+    else match uniqueTab c hn h v T with
       | none => none
       | some ⟨g, hg⟩ => some ⟨fun _ j => some (g.raw j 4).toInt64, fun _ _ j hj => congrArg some (hg j hj), none, fun _ _ _ e => by cases e⟩
   | _, _, .moments sd conv hf => match X.parts.get with
