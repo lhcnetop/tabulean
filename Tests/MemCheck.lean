@@ -19,6 +19,10 @@ def apiSumMean {κ ρ : Schema} (g : GroupBy S κ) [A : SAppend κ [("s", .float
   (g.agg aggs![s := (col "b").sum, m := (col "b").mean]).toRows.map fun r =>
     let x := A.right r; (x.1, x.2.1)
 
+/-- As chaves (como texto) e os tamanhos de `group_by(k).agg(n = len())`. -/
+def apiLen {t : DType} {σ : Schema} {k : String} (g : GroupBy σ [(k, t)]) (T : Nat) : List (String × Int64) :=
+  (g.agg (ρ := [(k, t), ("n", .int64)]) aggs![n := len] T).toRows.map fun r => (toString r.1, r.2.1.getD 0)
+
 /-- Gerador congruencial (determinístico). -/
 def lcg (s : UInt64) : UInt64 := s * 6364136223846793005 + 1442695040888963407
 
@@ -60,10 +64,6 @@ def groupSpec {t : DType} {n : Nat} (c : Column t n) : List (Option t.Val × Lis
     let k := c.get i
     if acc.any (·.1 == k) then acc.map (fun (k', is) => if k' == k then (k', is ++ [i]) else (k', is))
     else acc ++ [(k, [i])]) []
-
-/-- O grupo de cada linha, pela especificação: `gids` do kernel tem de dizer o mesmo. -/
-def gidsOk {κ : Type} {n : Nat} (g : GroupIdx n) (spec : List (κ × List (Fin n))) : Bool :=
-  g.ng == spec.length && spec.zipIdx.all fun (p, j) => p.2.all fun i => (Raw.rd32 g.gids (USize.ofNat i.val)).toNat == j
 
 /-- `groupSpec` com vetores: linear para poucos grupos. -/
 def groupSpecA {t : DType} {n : Nat} (c : Column t n) : List (Option t.Val × List (Fin n)) :=
@@ -133,19 +133,12 @@ def runSeed (errs : IO.Ref (Array String)) (seed n : Nat) (T : Nat) (h : n * 8 <
       | "a" => (groupSpec (df.col "a")).map fun p => (toString p.1, p.2)
       | "c" => (groupSpec (df.col "c")).map fun p => (toString p.1, p.2)
       | _ => (groupSpec (df.col "d")).map fun p => (toString p.1, p.2)
-    let gi := match kc with
-      | "a" => df.groupIdx "a" T
-      | "c" => df.groupIdx "c" T
-      | _ => df.groupIdx "d" T
-    match gi with
-    | none => check errs s!"groupIdx {kc} {tag}" false
-    | some g =>
-      let keys := match kc with
-        | "a" => (List.ofFn (g.keys (df.col "a")).get).map toString
-        | "c" => (List.ofFn (g.keys (df.col "c")).get).map toString
-        | _ => (List.ofFn (g.keys (df.col "d")).get).map toString
-      check errs s!"group keys {kc} {tag}" (keys == spec.map (·.1))
-      check errs s!"group ids {kc} {tag}" (gidsOk g spec)
+    -- `groupBy` da API: mesmas chaves, na mesma ordem, e tamanhos
+    let ap : List (String × Int64) := match kc with
+      | "a" => apiLen (df.groupBy ["a"]) T
+      | "c" => apiLen (df.groupBy ["c"]) T
+      | _ => apiLen (df.groupBy ["d"]) T
+    check errs s!"API group keys, len {kc} {tag}" (ap == spec.map fun p => (p.1, Int64.ofNat p.2.length))
     -- agregação parcial (groupAgg): mesmas chaves, tamanhos, somas e médias
     let ga := match kc with
       | "a" => df.groupAgg "a" b T
@@ -366,11 +359,10 @@ def runBig (errs : IO.Ref (Array String)) (seed n : Nat) (Ts : List Nat) (h : n 
     check errs s!"big topK {tag}" ((topVals df 1000 T).map (·.toBits) == topB)
     check errs s!"big topK espalhado {tag}" ((topVals dw 1000 T).map (·.toBits) == topW)
     check errs s!"big sumF64 = blockSumF {tag}" ((b.sumF64 T).toBits == sumB)
-    match df.groupIdx "e" T with
-    | some g =>
-      check errs s!"big groupIdx keys {tag}" (List.ofFn (g.keys e).get == gkeys)
-      check errs s!"big groupIdx ids {tag}" (gidsOk g (groups.toList.map fun p => (p.1, p.2.toList)))
-    | none => check errs s!"big groupIdx {tag}" false
+    let ap := ((df.groupBy ["e"]).agg (ρ := [("e", .int64), ("n", .int64), ("s", .float64)]) aggs![n := len, s := (col "b").sum] T).toRows
+    check errs s!"big API group keys {tag}" (ap.map (·.1) == gkeys)
+    check errs s!"big API group len {tag}" (ap.map (·.2.1) == gsize)
+    check errs s!"big API group sum = blockSumF {tag}" (ap.map (·.2.2.1.map Float.toBits) == gsumB)
     match df.groupAgg "e" b T with
     | some g =>
       check errs s!"big groupAgg keys {tag}" (List.ofFn (g.keys e).get == gkeys)
@@ -387,12 +379,12 @@ def nullVsZero (errs : IO.Ref (Array String)) : IO Unit := do
       else some (Int64.ofNat (i.val * 1000003 % 70001))) hz
     let dz : DataFrame [("k", .int64)] := { nrows := nz, small := hz, cols := .cons "k" col .nil }
     let spec := groupSpec col
-    match dz.groupLen "k" 1, dz.groupIdx "k" 1 with
-    | some g, some gi =>
+    match dz.groupLen "k" 1 with
+    | some g =>
       check errs "nulo vs chave 0: groupAgg" (g.ng == spec.length &&
         (List.ofFn g.size.get).map (·.getD 0) == spec.map (fun p => Int64.ofNat p.2.length))
-      check errs "nulo vs chave 0: groupIdx" (gidsOk gi spec)
-    | _, _ => check errs "nulo vs chave 0" false
+    | none => check errs "nulo vs chave 0" false
+    check errs "nulo vs chave 0: API" (apiLen (dz.groupBy ["k"]) 1 == spec.map fun p => (toString p.1, Int64.ofNat p.2.length))
 
 /-- Uma fase em sua própria tarefa; o tempo dela sai em stderr. -/
 def phase (name : String) (act : IO Unit) : IO (Task (Except IO.Error Unit)) :=

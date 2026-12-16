@@ -62,15 +62,8 @@ Resultados de groupBy são ordenados pela chave e os de join por (id, r) antes d
 | `DataFrame.filterBy df nm f T` | `filterBy_eq : df.filterBy nm f T = df.filter (fun r => (r.get nm).any f)` (filtro por valor sem materializar máscara) |
 | `Column.gatherOpt` | `get_gatherOpt` (denotação: `if ok j then c.get (idx j) else none`) |
 
-### Funções novas sem prova (teste diferencial + checksum; ver dívidas)
+### Outras funções novas
 
-* `Tabulean/Compute/GroupBy.lean` — `DataFrame.groupIdx` → `GroupIdx` (gid `UInt32` por linha,
-  grupos em ordem de 1ª aparição, `first` = linha da 1ª ocorrência; nulos = um grupo).
-  Endereçamento direto quando `max - min < 2²⁰` (caso NY taxi: passenger_count,
-  PULocationID), senão hash aberto com sondagem linear em `ByteArray` (×2 a 50%).
-  Paralelo: tabelas locais por bloco de linhas, fundidas em ordem (preserva a ordem de 1ª
-  aparição) e gids remapeados em paralelo. As agregações por grupo estão em `GroupAgg.lean`. Chave do
-  resultado = `keys c` (gather pelas primeiras linhas: funciona para qualquer tipo).
 * `Tabulean/Compute/Join.lean` — `Column.gatherOpt`: escolha de linhas em que uma linha sem par sai nula, para os joins da API.
 * `Tabulean/Compute/Raw.lean` — `rd64/wr64/rd32/wr32` com teste de limites barato
   (`i < a.usize / w`); fora da faixa lê 0/não escreve (nunca acesso inválido).
@@ -113,7 +106,7 @@ Operações: `filter_gt` = `filterMaskT (x > 50)` (≈ 50% das linhas, 7 colunas
 `filter_eq` = `g == 11` (≈ 0,4%); `take` = permutação aleatória de todas as linhas;
 `sort_k` (int64, sem nulos), `sort_x_desc` (float64 desc), `sort_y` (float64 com nulos)
 = `sort`; `sum/mean/min/max/count` = agregações de coluna; `groupby_g` (≈ 265
-grupos, int64) e `groupby_p` (int32 com nulos, poucos grupos) = `groupIdx` + soma/média/
+grupos, int64) e `groupby_p` (int32 com nulos, poucos grupos) = `groupBy` + soma/média/
 contagem; `join_inner`/`join_left` = chave int64, direita com n/8 linhas; `map_x`/`zip_xy`
 = `Column.map`/`zipWith` (sem versão paralela: "-"). As tabelas abaixo são de antes de o `mem-bench`
 medir `sort_*`, `groupby_*` e `join_*` pela API (`sort`, `groupBy`, `joinWith`); os kernels medidos nesses casos foram removidos.
@@ -428,7 +421,7 @@ diferentes levam 118 ms em série; a mesma coluna nove vezes, 45. O limite ali �
 O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
 (`Api/GroupCode.lean`) dá a cada linha o número do seu grupo, e o kernel agrupa por esse número.
 
-* Os números saem de um hash de 64 bits da linha e de `GroupIdx.build`. Nenhum dos dois é provado.
+* Os números saem de um hash de 64 bits da linha e de `GroupFind.build`. Nenhum dos dois é provado.
 * Três conferências bastam (`decides_of`): cada linha é igual à representante do seu grupo, os números
   estão na faixa, e as representantes são diferentes entre si (`firstRows`, que é provado).
 * Textos são comparados pelos bytes, sem alocar. As representantes precisam ser UTF-8 válido, porque
@@ -582,13 +575,11 @@ Tempos e limites de cada item estão na descrição do PR. Os enunciados `toRows
 
 ## Dívidas de prova
 
-1. `GroupIdx` (hash/endereçamento direto, fusão paralela) ≠ teorema.
-   Especificação de referência: `groupSpec` em `Tests/MemCheck.lean`.
-2. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
+1. `minI64/maxI64/minF64/maxF64`, `meanF64/meanI64`: só a independência de `T` está provada
    (`parCombine_eq`); falta ligar a uma especificação por listas (min/max de `Int64` precisam
    de lemas de associatividade de `min` que o core não tem).
 
-Todas as dívidas têm teste diferencial em `Tests/MemCheck.lean` (40 sementes × T ∈ {1, 3},
+Elas têm teste diferencial em `Tests/MemCheck.lean` (40 sementes × T ∈ {1, 3},
 tamanhos 1–300, com nulos/repetidos/negativos; e casos de 200 003 linhas com T ∈ {1, 4}
 exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no benchmark.
 
@@ -600,7 +591,6 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
   sobre 256 valores).
 * `ofFn` paralelo com lema `read_append` na classe `Word` (concatenação de blocos): daria
   `map`/`zipWith`/gather de uma coluna em paralelo com prova por denotação.
-* Provar a dívida 1.
 
 ## Riscos de merge
 
@@ -610,8 +600,7 @@ exercitando os caminhos paralelos), além dos checksums contra polars/pyarrow no
 * `Column.validAt`/`maskAt` foram para `Tabulean/Column.lean`; `DataFrame.lean` importa
   `Tabulean.Compute.Loop`.
 * `match t with` exaustivos (precisam de um ramo por construtor novo de `DType`):
-  `DType.sortKey`, `SortCol.step`, `DataFrame.groupIdx`, e
-  `valBits` no benchmark. Para tipos sem chave de 64 bits (utf8), `sortKey` deve devolver
-  `none` e `groupIdx` precisaria de um caminho por hash de bytes.
+  `DType.sortKey`, `SortCol.step` e `valBits` no benchmark. Para tipos sem chave de 64 bits
+  (utf8), `sortKey` deve devolver `none`.
 * `filterMask` mudou de definição (agora via `maskAt`), com `filterMask_spec` provando o
   significado antigo. `toRows_filter` intacto.
