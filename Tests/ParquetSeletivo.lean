@@ -296,10 +296,11 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
     | some t =>
       if avisada || !sch.contains (l.name, t) then throw s!"{l.name}: parquet_schema% não confere"
       let df ← readBytes [(l.name, t)] bs
-      pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
+      let nome := match t with | .decimal p s _ => s!"decimal({p},{s})" | t => ((reprStr t).splitOn ".").getLast!
+      pure s!"{l.name}\t{nome}\t{" ".intercalate (colSums _ df.toRows)}"
     | none =>
       if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
-      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date, .timestampMs, .timestampNs, .time].flatMap fun t =>
+      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date, .timestampMs, .timestampNs, .time, .decimal 18 2].flatMap fun t =>
         let σ : Schema := [(l.name, t)]
         let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
         [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),

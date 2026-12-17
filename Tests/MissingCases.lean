@@ -106,7 +106,7 @@ def domain : (t : DType) → List (Option t.Val)
   | .timestampMs => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
   | .timestampNs => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
   | .time => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
-  | .decimal .. => none :: ([-9, -1, 0, 1, 2, 3, 9] : List Int64).map (some ⟨·⟩)
+  | .decimal .. => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
   | .date => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int32).map (some ⟨·⟩)
 
 def constants : (t : DType) → List t.Val
@@ -126,7 +126,7 @@ def constants : (t : DType) → List t.Val
   | .timestampMs => ([0, 1, 2] : List Int64).map (⟨·⟩)
   | .timestampNs => ([0, 1, 2] : List Int64).map (⟨·⟩)
   | .time => ([0, 1, 2] : List Int64).map (⟨·⟩)
-  | .decimal .. => ([0, 1, 9] : List Int64).map (⟨·⟩)
+  | .decimal .. => ([0, 1, 2] : List Int64).map (⟨·⟩)
   | .date => ([0, 1, 2] : List Int32).map (⟨·⟩)
 
 def columnsOf : (σ : Schema) → List ((t : DType) × Idx σ t)

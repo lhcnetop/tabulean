@@ -51,6 +51,8 @@ def checksums(t: pa.Table):
                 col = col.cast(pa.int64())
             elif pa.types.is_time64(ty):
                 col = col.cast(pa.time64("ns")).cast(pa.int64())
+            elif pa.types.is_decimal(ty):
+                col = pa.array([None if v is None else int(v.scaleb(ty.scale)) for v in col.to_pylist()], pa.int64())
             elif pa.types.is_date32(ty):
                 col = col.cast(pa.int32())
             if pa.types.is_boolean(ty):

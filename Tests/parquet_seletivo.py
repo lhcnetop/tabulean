@@ -23,6 +23,13 @@ rnd = random.Random(11)
 
 def mask(n, p): return rng.random(n) < p
 
+def decimals(v, p, s, nulls):
+    """`v` em unidades de 10**-s, em 16 bytes."""
+    v = np.asarray(v, dtype=np.int64)
+    return pa.Array.from_buffers(pa.decimal128(p, s), len(v), [pa.array(~nulls).buffers()[1], pa.py_buffer(np.stack([v, v >> 63], axis=1).tobytes())])
+
+def units(v, ty): return v if v is None else int(v.scaleb(ty.scale))
+
 def table(n, g):
     """Colunas com faixas diferentes em cada bloco de g linhas."""
     blk = np.arange(n) // g
@@ -49,6 +56,7 @@ def table(n, g):
         "b": pa.array(np.where(blk % 3 == 0, False, np.where(blk % 3 == 1, True, mask(n, 0.5))), mask=mask(n, 0.1)),
         "ts": pa.array(blk * 10**12 + rng.integers(0, 10**11, n) - 2 * 10**12, type=pa.timestamp("us"), mask=nulls),
         "d": pa.array((blk * 1000 + rng.integers(0, 500, n) - 2000).astype(np.int32), mask=nulls).cast(pa.date32()),
+        "dec": decimals(blk * 10**9 + rng.integers(0, 10**8, n) - 3 * 10**9, 15, 4, nulls),
         "nulo": pa.array([None] * n, type=pa.int64()),
     })
 
@@ -67,6 +75,7 @@ def pylist(col):
     ty = col.type
     if pa.types.is_timestamp(ty) or pa.types.is_time64(ty): col = col.cast(pa.int64())
     if pa.types.is_date32(ty): col = col.cast(pa.int32())
+    if pa.types.is_decimal(ty): return ty, [units(v, ty) for v in col.to_pylist()]
     return ty, col.to_pylist()
 
 def sums(t, keep):
@@ -104,6 +113,7 @@ def enc(ty, x):
     return str(int(x)) if not isinstance(x, str) else x
 
 def asphys(ty, v):
+    if pa.types.is_decimal(ty): return units(v, ty)
     if pa.types.is_timestamp(ty): return pa.scalar(v, ty).cast(pa.int64()).as_py()
     return pa.scalar(v, ty).cast(pa.int32()).as_py() if pa.types.is_date32(ty) else v
 
@@ -161,6 +171,7 @@ put("stats_parciais", t, 100, write_statistics=["i64", "s"])
 put("v2_zstd", t, 100, data_page_version="2.0", compression="zstd")
 put("plain_gzip", t, 100, use_dictionary=False, compression="gzip")
 put("um_bloco", t, 5000)
+put("decimal_em_inteiro", t, 100, store_decimal_as_integer=True)
 put("vazio", t.slice(0, 0), 100)
 put("bloco_de_7", table(50, 7), 7, compression="none")
 put("bloco_de_13_v2", table(120, 13), 13, data_page_version="2.0")
@@ -262,8 +273,8 @@ TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
     ("bin_texto", pa.array([b"abc", None, b""]), "utf8"),
     ("u32", pa.array([0, None, 4000000000], pa.uint32()), "uint32"),
     ("u64", pa.array([0, None, 2**64 - 1], pa.uint64()), "uint64"),
-    ("dec32", pa.array(D("1.50", None, "-2.25"), pa.decimal128(7, 2)), "com DECIMAL(7, 2)"),
-    ("dec64", pa.array(D("1.50", None, "-2.25"), pa.decimal128(15, 2)), "com DECIMAL(15, 2)"),
+    ("dec32", pa.array(D("1.50", None, "-2.25"), pa.decimal128(7, 2)), "decimal(7,2)"),
+    ("dec64", pa.array(D("1.50", None, "-2.25"), pa.decimal128(15, 2)), "decimal(15,2)"),
     ("dec128", pa.array(D("1.50", None, "-2.25"), pa.decimal128(30, 2)), "com DECIMAL(30, 2)"),
     ("ms", pa.array([T0, None, T0], pa.timestamp("ms")), "timestampMs"),
     ("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "timestampNs"),
@@ -284,7 +295,8 @@ def tipos(p, names):
 ALVO = {"bool": pa.bool_(), "int8": pa.int8(), "int16": pa.int16(), "uint8": pa.uint8(), "uint16": pa.uint16(), "uint32": pa.uint32(), "uint64": pa.uint64(),
         "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
         "utf8": pa.string(), "timestamp": pa.timestamp("us"), "date": pa.date32(),
-        "timestampMs": pa.timestamp("ms"), "timestampNs": pa.timestamp("ns"), "time": pa.time64("ns")}
+        "timestampMs": pa.timestamp("ms"), "timestampNs": pa.timestamp("ns"), "time": pa.time64("ns"),
+        "decimal(7,2)": pa.decimal128(7, 2), "decimal(15,2)": pa.decimal128(15, 2)}
 def confere_tipos(p, cols):
     global bad
     got = tipos(p, [n for n, _, _ in cols])

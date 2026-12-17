@@ -3,6 +3,7 @@
 Run from anywhere: python -I python/tests/test_polars.py"""
 
 import datetime as dt
+from decimal import Decimal as Dec
 import tempfile
 import os
 import math
@@ -327,6 +328,79 @@ class Times(unittest.TestCase):
                 assert_frame_equal(tb.read_parquet(p).filter(tb.col("t") >= dt.time(9, 30)).to_polars(), want.filter(pl.col("t") >= dt.time(9, 30)))
             pq.write_table(pa.table({"t": pa.array([1], pa.time32("ms"))}), p)
             self.assertRaisesRegex(tb.TabuleanError, "TIME", tb.read_parquet, p)
+
+
+class Decimals(unittest.TestCase):
+    """Decimals with up to 18 digits: no arithmetic yet."""
+
+    TYPES = [(1, 0), (4, 4), (9, 2), (10, 2), (18, 0), (18, 6), (18, 18)]
+
+    def frame(self, p, s, rows=None):
+        top = 10 ** p - 1
+        units = [top, -top, None, 0, 1, -1, 1, None, top // 3, 0]
+        a = pl.Series([None if x is None else Dec(x).scaleb(-s) for x in units], dtype=pl.Decimal(p, s))
+        return pl.DataFrame({"k": list("abcabcabca"), "i": list(range(10)), "a": a, "b": a.reverse()})[:rows]
+
+    def check(self, f, two=False):
+        for p, s in self.TYPES:
+            for rows in (None, 0):
+                with self.subTest(p=p, s=s, rows=rows):
+                    a, one = self.frame(p, s, rows), Dec(1).scaleb(-s)
+                    want = narrow(f(pl, one, a, *[a[2:7]] * two))
+                    got = f(tb, one, tb.from_polars(a), *[tb.from_polars(a[2:7])] * two).to_polars()
+                    assert_frame_equal(got, want)
+
+    def test_operations(self):
+        self.check(lambda m, one, t: t.select(
+            (m.col("a") == m.col("b")).alias("a"), (m.col("a") < m.col("b")).alias("b"), (m.col("a") >= one).alias("c"), (m.col("a") != one).alias("d"),
+            m.col("a").fill_null(m.col("b")).alias("e"), m.col("a").is_in([one, -one]).alias("g"),
+            m.col("a").is_between(-one, one).alias("h"), m.col("a").clip(-one, one).alias("j"), m.coalesce("a", "b").alias("l"),
+            m.when(m.col("i") > 3).then(m.col("a")).otherwise(m.col("b")).alias("n")))
+        self.check(lambda m, one, t: t.filter(m.col("a") > one))
+        # here the column keeps its type; polars goes to 38 digits
+        self.check(lambda m, one, t: t.select(m.col("a").fill_null(one)) if m is tb else t.select(m.col("a").fill_null(one).cast(t.schema["a"])))
+
+    def test_verbs(self):
+        for desc in (False, True):
+            self.check(lambda m, one, t: t.sort("a", descending=desc, maintain_order=True))
+        self.check(lambda m, one, t: t.group_by("a", maintain_order=True).agg(m.col("i").sum()))
+        self.check(lambda m, one, t: t.group_by("k", maintain_order=True).agg(
+            m.col("a").min(), m.col("a").max().alias("x"), m.col("a").first().alias("f"), m.col("a").last().alias("l"), m.col("a").n_unique().alias("n")))
+        self.check(lambda m, one, t: t.select(m.col("a").min(), x=m.col("a").max(), n=m.col("a").null_count()))
+        self.check(lambda m, one, t: t.unique("a", maintain_order=True, keep="first"))
+        for how in ("inner", "left", "semi", "anti"):
+            self.check(lambda m, one, t, u: t.join(u, on="a", how=how, maintain_order="left") if m is pl else t.join(u, on="a", how=how), two=True)
+        self.check(lambda m, one, t, u: m.concat([t, u]), two=True)
+
+    def test_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "t.parquet")
+            for p, s in self.TYPES:
+                a, one = self.frame(p, s), Dec(1).scaleb(-s)
+                for kw in ({}, {"compression": "uncompressed"}, {"row_group_size": 2}, {"data_page_size": 8}):
+                    a.write_parquet(f, **kw)
+                    assert_frame_equal(tb.read_parquet(f).to_polars(), a)
+                    for op in ("__lt__", "__eq__", "__gt__"):
+                        assert_frame_equal(tb.scan_parquet(f).filter(getattr(tb.col("a"), op)(one)).collect().to_polars(), a.filter(getattr(pl.col("a"), op)(one)))
+                tb.from_polars(a).write_parquet(f)
+                assert_frame_equal(pl.read_parquet(f), a)
+                assert_frame_equal(pl.scan_parquet(f).filter(pl.col("a") > one).collect(), a.filter(pl.col("a") > one))
+
+    def test_files_of_pyarrow(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "t.parquet")
+            for p, s in self.TYPES:
+                a, one = self.frame(p, s), Dec(1).scaleb(-s)
+                t = pa.table({"a": pa.array(a["a"].to_list(), pa.decimal128(p, s))})
+                for kw in ({}, {"use_dictionary": False}, {"data_page_version": "2.0"}, {"row_group_size": 2}, {"store_decimal_as_integer": True},
+                           {"use_dictionary": False, "column_encoding": {"a": "BYTE_STREAM_SPLIT"}}):
+                    pq.write_table(t, f, **kw)
+                    assert_frame_equal(tb.read_parquet(f).to_polars(), a.select("a"))
+                    assert_frame_equal(tb.scan_parquet(f).filter(tb.col("a") > one).collect().to_polars(), a.select("a").filter(pl.col("a") > one))
+                tb.from_polars(a).write_parquet(f)
+                self.assertEqual(pq.read_table(f)["a"].to_pylist(), a["a"].to_list())
 
 
 class Verbs(Case):

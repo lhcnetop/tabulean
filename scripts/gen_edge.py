@@ -9,6 +9,10 @@ rng = np.random.default_rng(7)
 def mask(n, p):
     return rng.random(n) < p
 
+def decimals(v, p, s, nulls):
+    """`v` em unidades de 10**-s, em 16 bytes."""
+    return pa.Array.from_buffers(pa.decimal128(p, s), len(v), [pa.array(~nulls).buffers()[1], pa.py_buffer(np.stack([v, v >> 63], axis=1).tobytes())])
+
 def table(n):
     nl = mask(n, 0.1)
     f64 = rng.normal(size=n); f64[::97] = np.nan; f64[1::101] = -0.0; f64[2::103] = np.inf; f64[3::107] = 0.0
@@ -39,6 +43,8 @@ def table(n):
         "h_ns": pa.array(rng.integers(0, 86400 * 10**9, n), type=pa.time64("ns"), mask=mask(n, 0.3)),
         "ts_ns": pa.array(rng.integers(-10**18, 10**18, n), type=pa.timestamp("ns"), mask=mask(n, 0.3)),
         "d": pa.array(rng.integers(-719162, 2932897, n).astype(np.int32), mask=mask(n, 0.3)).cast(pa.date32()),
+        "dec18": decimals(rng.integers(1 - 10**18, 10**18, n), 18, 6, mask(n, 0.3)),
+        "dec5": decimals(rng.integers(-99999, 100000, n), 5, 5, mask(n, 0.1)),
     })
 
 for n in [0, 1, 7, 8, 9, 1000, 200003]:

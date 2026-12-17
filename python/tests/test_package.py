@@ -3,6 +3,8 @@
 Run from anywhere: python -I python/tests/test_package.py"""
 
 import datetime as dt
+import decimal
+from decimal import Decimal as D
 import pickle
 import gc
 import math
@@ -152,6 +154,53 @@ class Types(unittest.TestCase):
         self.assertRaises(tb.UnsupportedError, tb.Datetime, "us", "UTC")
 
 
+class Decimals(unittest.TestCase):
+    XS = [D("12.34"), None, D("-0.50"), D("0.00"), D("99999999.99")]
+
+    def test_types(self):
+        self.assertIs(tb.Decimal(10, 2), tb.Decimal(10, 2))
+        self.assertNotEqual(tb.Decimal(10, 2), tb.Decimal(10, 3))
+        self.assertIs(pickle.loads(pickle.dumps(tb.Decimal(10, 2))), tb.Decimal(10, 2))
+        self.assertEqual((repr(tb.Decimal(10, 2)), tb.Decimal(10, 2).precision, tb.Decimal(10, 2).scale), ("Decimal(10, 2)", 10, 2))
+        self.assertRaises(tb.UnsupportedError, tb.Decimal, 19, 2)
+        for p, s in ((0, 0), (4, 5), (4, -1)):
+            self.assertRaises(ValueError, tb.Decimal, p, s)
+        self.assertRaises(TypeError, tb.Decimal, "10", 2)
+
+    def test_values(self):
+        df = tb.DataFrame({"a": self.XS}, schema={"a": tb.Decimal(10, 2)})
+        self.assertEqual((df.schema, df.to_dict()), ({"a": tb.Decimal(10, 2)}, {"a": self.XS}))
+        self.assertEqual([str(x) for x in df.to_dict()["a"]], ["12.34", "None", "-0.50", "0.00", "99999999.99"])
+        # the scale is the largest one of the values
+        self.assertEqual(tb.DataFrame({"a": [D("1.5"), D("2.125"), D("1E+2")]}).schema, {"a": tb.Decimal(18, 3)})
+        self.assertEqual(tb.DataFrame({"a": [1, D("2.5")]}, schema={"a": tb.Decimal(3, 1)}).to_dict(), {"a": [D("1.0"), D("2.5")]})
+        with decimal.localcontext() as c:
+            c.prec = 3
+            self.assertEqual(df.to_dict(), {"a": self.XS})
+        for bad, error in ((D("0.001"), OverflowError), (D("100000000"), OverflowError), (D("1e999999"), OverflowError), (D("NaN"), ValueError),
+                           (1.5, TypeError), ("1.5", TypeError), (True, TypeError)):
+            with self.subTest(bad=bad):
+                self.assertRaises(error, tb.DataFrame, {"a": [bad]}, {"a": tb.Decimal(10, 2)})
+        self.assertRaises(TypeError, tb.DataFrame, {"a": [1, D("2.5")]})
+        self.assertRaises(ValueError, tb.DataFrame, {"a": [D("inf")]})
+
+    def test_expressions(self):
+        df = tb.DataFrame({"a": self.XS, "b": self.XS[::-1]}, schema={"a": tb.Decimal(10, 2), "b": tb.Decimal(10, 2)})
+        a, b = tb.col("a"), tb.col("b")
+        got = df.select(x=a > D("0.5"), y=a == D("12.340"), z=a < 0, w=a < b, f=a.fill_null(1), i=a.is_in([D("12.34"), D("0.001")]))
+        self.assertEqual(got.to_dict(), {
+            "x": [True, None, False, False, True], "y": [True, None, False, False, False], "z": [False, None, True, False, False],
+            "w": [True, None, False, None, False], "f": [D("12.34"), D(1), D("-0.50"), D(0), D("99999999.99")], "i": [True, None, False, False, False]})
+        # a value that the type of the column does not hold is an error, not a rounding
+        for v in (D("0.001"), D("1e8"), 10 ** 8):
+            self.assertRaises(tb.InvalidArgumentError, df.filter, a > v)
+        for e in (a + a, a * 2, a.sum(), a.mean(), a.cast(tb.Float64)):
+            self.assertRaises(tb.UnsupportedError, df.select, e)
+        self.assertRaises(tb.SchemaError, df.filter, a > 1.5)
+        self.assertRaises(tb.UnsupportedError, lambda: a > D("1234567890.1234567890"))
+        self.assertRaises(ValueError, lambda: a > D("NaN"))
+
+
 class Times(unittest.TestCase):
     AT = [dt.time(23, 59, 59, 999999), None, dt.time(0), dt.time(9, 30)]
 
@@ -254,7 +303,7 @@ class Files(unittest.TestCase):
 
     @unittest.skipUnless(pa, "needs pyarrow")
     def test_unsupported_columns(self):
-        pq.write_table(pa.table({"a": [1], "l": [[1, 2]], "z": pa.array([1], pa.decimal128(10, 2))}), self.path)
+        pq.write_table(pa.table({"a": [1], "l": [[1, 2]], "z": pa.array([1], pa.decimal128(20, 2))}), self.path)
         with self.assertRaises(NotImplementedError) as e:
             tb.read_parquet(self.path)
         self.assertIn("z", str(e.exception))

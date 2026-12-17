@@ -5,6 +5,7 @@ uso: python -I Tests/parquet_encodings.py parquet-copy PASTA [N]     (N arquivos
 """
 import pathlib, random, struct, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 import pyarrow as pa, pyarrow.parquet as pq
 
 exe, d = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
@@ -30,6 +31,12 @@ def with_nulls(xs, p):
     return [None if rng.random() < p else x for x in xs]
 
 
+def decimals(n, p, prec, scale):
+    top = 10 ** prec - 1
+    return pa.array([x if x is None else Decimal(x).scaleb(-scale) for x in with_nulls([rng.choice([top, -top, 0, rng.randrange(-top, top + 1)]) for _ in range(n)], p)],
+                    pa.decimal128(prec, scale))
+
+
 def case_delta(n, p):
     cols = {}
     for bits, t in ((32, pa.int32()), (64, pa.int64())):
@@ -41,6 +48,7 @@ def case_delta(n, p):
     cols["h_ns"] = pa.array(with_nulls([86_399_999_999_999 * i // max(n, 1) for i in range(n)], p), pa.time64("ns"))
     cols["ts_ns"] = pa.array(with_nulls([1_700_000_000_000_000_000 + 1_000_000_007 * i for i in range(n)], p), pa.timestamp("ns"))
     cols["d"] = pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())
+    cols["dec9"], cols["dec18"] = decimals(n, p, 9, 2), decimals(n, p, 18, 5)
     return pa.table(cols), "DELTA_BINARY_PACKED"
 
 
@@ -55,7 +63,8 @@ def case_split(n, p):
             "h_us": pa.array(with_nulls([rng.randrange(0, 86_400_000_000) for _ in range(n)], p), pa.time64("us")),
             "h_ns": pa.array(with_nulls([rng.randrange(0, 86_400_000_000_000) for _ in range(n)], p), pa.time64("ns")),
             "ts_ns": pa.array(with_nulls([rng.randrange(0, 2 ** 61) for _ in range(n)], p), pa.timestamp("ns")),
-            "d": pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())}
+            "d": pa.array(with_nulls(ints(32, n)["full"], p), pa.date32()),
+            "dec4": decimals(n, p, 4, 4), "dec10": decimals(n, p, 10, 2), "dec18": decimals(n, p, 18, 0)}
     return pa.table(cols), "BYTE_STREAM_SPLIT"
 
 
@@ -98,7 +107,8 @@ def main():
                     for codec in ("none", "snappy"):
                         f = d / f"{name}_{n}_{p}_{v}_{codec}.parquet"
                         pq.write_table(table, f, use_dictionary=False, column_encoding={c: enc for c in table.column_names},
-                                       data_page_version=v, compression=codec, data_page_size=rng.choice([200, 4096, 1 << 20]), write_batch_size=64)
+                                       data_page_version=v, compression=codec, data_page_size=rng.choice([200, 4096, 1 << 20]), write_batch_size=64,
+                                       store_decimal_as_integer=name == "delta")
                         if n:
                             encs = pq.ParquetFile(f).metadata.row_group(0).column(0).encodings
                             assert enc in encs, (f, encs)

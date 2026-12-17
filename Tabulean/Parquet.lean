@@ -116,7 +116,8 @@ valor lido é o valor gravado; em TIME de microssegundos, o mesmo valor em nanos
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
-  | 1, .decimal p s | 2, .decimal p s | 7, .decimal p s => if h : Decimal.Ok p s then some (.decimal p s h) else none
+  | 1, .decimal p s => if h : Decimal.Ok p s ∧ p ≤ 9 then some (.decimal p s h.1) else none
+  | 2, .decimal p s | 7, .decimal p s => if h : Decimal.Ok p s then some (.decimal p s h) else none
   | 0, .none | 0, .unknown => some .bool
   | 1, .none | 1, .unknown => some .int32
   | 1, .int b s =>
