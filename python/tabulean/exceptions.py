@@ -43,6 +43,10 @@ class EngineError(TabuleanError):
     """The engine is missing, has another version, or stopped."""
 
 
+class DataLostError(EngineError):
+    """The data of the dataframe was in the memory of an engine that is gone: it stopped, or it belongs to the parent of a fork."""
+
+
 class EngineIOError(TabuleanError, OSError):
     """The engine could not read or write a file."""
 

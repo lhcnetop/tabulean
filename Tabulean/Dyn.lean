@@ -3,6 +3,7 @@ import Tabulean.Dyn.Schema
 import Tabulean.Dyn.Functions
 import Tabulean.Dyn.Expr
 import Tabulean.Dyn.Plan
+import Tabulean.Dyn.Wire
 
 /-! # O motor que executa planos em JSON
 

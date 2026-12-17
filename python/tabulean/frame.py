@@ -1,12 +1,12 @@
 """`DataFrame`: a plan that runs when its result is needed."""
 
+import io
 import os
-import weakref
 
-from . import _parquet, expr as E
-from ._engine import engine, engine_path, remove, temp_path
+from . import _arrow, _values, expr as E
+from ._engine import Table, engine, engine_path, remove, temp_name
 from .datatypes import BY_ENGINE, Int64, parse
-from .exceptions import ColumnNotFoundError, InvalidArgumentError, SourceChangedError, UnsupportedError
+from .exceptions import ColumnNotFoundError, InvalidArgumentError, ParquetError, SourceChangedError, UnsupportedError
 
 
 def _columns(schema_json):
@@ -17,23 +17,23 @@ def _json(schema):
     return [[name, t.engine] for name, t in schema.items()]
 
 
+def _lists(schemas, outputs, data, places):
+    view = memoryview(data)
+    buffers = iter([view[at:at + size] for at, size in places])
+    return [_values.read(s, r, buffers) for s, r in zip(schemas, outputs)]
+
+
 class _File:
-    """A Parquet file that a plan reads. `stamp` tells whether a file of the user changed since `read_parquet`."""
+    """A Parquet file of the user. `stamp` tells whether it changed since `read_parquet`."""
 
-    __slots__ = ("path", "stamp", "__weakref__")
+    __slots__ = ("path", "stamp")
 
-    def __init__(self, path, stamp=None):
+    def __init__(self, path, stamp):
         self.path = path
         self.stamp = stamp
 
-    @classmethod
-    def temporary(cls):
-        f = cls(temp_path())
-        weakref.finalize(f, remove, f.path, os.getpid())
-        return f
-
     def check(self):
-        if self.stamp is not None and _stamp(self.path) != self.stamp:
+        if _stamp(self.path) != self.stamp:
             raise SourceChangedError(f"{self.path} changed after it was read; call read_parquet again")
 
 
@@ -66,7 +66,7 @@ def _whole(n, what):
     return n
 
 
-_PLAIN = {"compression": "uncompressed", "dictionary": False}
+_SEND = {"send": True}
 _COUNT = {"op": "select", "exprs": [["n", ["len"]]]}
 
 
@@ -90,16 +90,16 @@ def _then(step, *inputs):
     return _make(step, inputs, None, _columns(r["schemas"][-1]))
 
 
-def _make(step, inputs, file, schema, height=None):
+def _make(step, inputs, source, schema, height=None):
     df = DataFrame.__new__(DataFrame)
-    df._step, df._inputs, df._file, df._schema, df._height, df._preview = step, inputs, file, schema, height, None
+    df._step, df._inputs, df._source, df._schema, df._height, df._preview = step, inputs, source, schema, height, None
     return df
 
 
 class DataFrame:
     """A table. Methods return a new one; names and types are checked at once, and the data is read later."""
 
-    __slots__ = ("_step", "_inputs", "_file", "_schema", "_height", "_preview", "__weakref__")
+    __slots__ = ("_step", "_inputs", "_source", "_schema", "_height", "_preview", "__weakref__")
 
     def __init__(self, data, schema=None, *, schema_overrides=None, strict=True):
         made = from_dict(data, schema, schema_overrides=schema_overrides, strict=strict)
@@ -109,18 +109,18 @@ class DataFrame:
     # ---- running
 
     def _plan(self):
-        """The steps in order, each once, and the files they read. A result already computed is read, not computed again."""
-        steps, files, where, todo = [], [], {}, [self]
+        """The steps in order, each once, and the files and tables they read. A result already computed is not computed again."""
+        steps, sources, where, todo = [], [], {}, [self]
         while todo:
             df = todo[-1]
             if id(df) in where:
                 todo.pop()
                 continue
-            # in this order: `_keep`, in another thread, sets the file before it clears the step and the inputs
-            inputs, step, file = df._inputs, df._step, df._file
-            if file is not None:
-                step = {"op": "scan", "source": len(files)}
-                files.append((file, df._schema))
+            # in this order: `_keep`, in another thread, sets the source before it clears the step and the inputs
+            inputs, step, source = df._inputs, df._step, df._source
+            if source is not None:
+                step = {"op": "scan", "source": len(sources)}
+                sources.append((source, df._schema))
             else:
                 missing = [x for x in inputs if id(x) not in where]
                 if missing:
@@ -130,33 +130,55 @@ class DataFrame:
             where[id(df)] = len(steps)
             steps.append(step)
             todo.pop()
-        return steps, files
+        return steps, sources
 
-    def _run(self, *outputs):
-        """Runs the plan. Each output is (extra step or None, path, options)."""
-        steps, files = self._plan()
+    def _run(self, *outputs, makes=(), head=None):
+        """Runs the plan. Each output is (extra step or None, where it goes). Returns what the engine says of each one, the memory
+        with the buffers that it sent, and their places."""
+        steps, sources = self._plan()
         last, outs = len(steps) - 1, []
-        for extra, path, options in outputs:
+        for extra, target in outputs:
             if extra is not None:
                 steps.append({**extra, "input": last})
-            outs.append({"step": last if extra is None else len(steps) - 1, "path": engine_path(path), **options})
-        for f, _ in files:
-            f.check()
-        inputs = [{"path": engine_path(f.path), "schema": _json(s)} for f, s in files]
-        return engine.ask("run", inputs=inputs, steps=steps, outputs=outs)["outputs"]
+            outs.append({"step": last if extra is None else len(steps) - 1, **target})
+        inputs, uses = [], []
+        for x, schema in sources:
+            if isinstance(x, Table):
+                inputs.append({"table": x.id})
+                uses.append(x)
+            else:
+                x.check()
+                inputs.append({"path": engine_path(x.path), "schema": _json(schema)})
+        r, data, places = engine.exchange("run", inputs=inputs, steps=steps, outputs=outs, uses=uses, makes=makes, head=head)
+        return r["outputs"], data, places
 
-    def _keep(self, file, rows):
+    def _keep(self, table, rows):
         self._height = rows
-        self._file = file
+        self._source = table
         self._step = None
         self._inputs = ()
 
+    def _fetch(self, head=None):
+        """The result, sent by the engine. It also stays there, as in `collect`, unless it is the file of the user as it is."""
+        if self._source is not None:
+            return self._run((None, _SEND), head=head)
+        t = Table()
+        r, data, places = self._run((None, _SEND), (None, {"table": t.id}), makes=[t], head=head)
+        self._keep(t, r[0]["rows"])
+        return r, data, places
+
+    def _read(self, *schemas_and_outputs):
+        """Outputs as dicts of lists."""
+        r, data, places = self._run(*[(step, _SEND) for step, _ in schemas_and_outputs])
+        return _lists([s for _, s in schemas_and_outputs], r, data, places)
+
     def collect(self):
-        """Runs the plan and keeps the result, so that later uses do not compute it again. Returns the same dataframe."""
-        if self._file is None:
-            f = _File.temporary()
-            r = self._run((None, f.path, _PLAIN))
-            self._keep(f, r[0]["rows"])
+        """Runs the plan and keeps the result in the memory of the engine, so that later uses do not compute it again. Returns the
+        same dataframe."""
+        if self._source is None:
+            t = Table()
+            r, _, _ = self._run((None, {"table": t.id}), makes=[t])
+            self._keep(t, r[0]["rows"])
         return self
 
     def lazy(self):
@@ -189,9 +211,7 @@ class DataFrame:
     def height(self):
         """Number of rows. It runs the plan, unless the result is known."""
         if self._height is None:
-            f = _File.temporary()
-            self._run((_COUNT, f.path, _PLAIN))
-            self._height = _parquet.read(f.path, {"n": Int64})["n"][0]
+            self._height = self._read((_COUNT, {"n": Int64}))[0]["n"][0]
         return self._height
 
     @property
@@ -209,26 +229,22 @@ class DataFrame:
 
     # ---- results in Python
 
-    def _result(self):
-        """The file of the result. A file of the user is copied by the engine first: it may use any encoding."""
-        self.collect()
-        f = self._file
-        if f.stamp is not None:
-            f = _File.temporary()
-            self._run((None, f.path, _PLAIN))
-        return f
+    def _ipc(self):
+        """The result as an Arrow IPC stream."""
+        schema = _json(self._schema)
 
-    def _bytes(self):
-        # `f` has to live until the file is read: it is removed with the object
-        f = self._result()
-        with open(f.path, "rb") as data:
-            return data.read()
+        def head(r, places, size):
+            out = r["outputs"][0]
+            return _arrow.stream_head(schema, out["rows"], out["columns"], places, size)
+        data = self._fetch(head)[1]
+        data[-len(_arrow.END):] = _arrow.END
+        return data
 
     def to_dict(self, *, as_series=False):
         """The columns as lists of Python values."""
         if as_series:
             raise UnsupportedError("there are no Series; to_dict returns lists")
-        return _parquet.parse(self._bytes(), self._schema)
+        return _lists([self._schema], *self._fetch())[0]
 
     def rows(self, *, named=False):
         """The rows as tuples, or as dicts with `named=True`."""
@@ -256,9 +272,9 @@ class DataFrame:
         if row_group_size is not None:
             options["row_group_size"] = row_group_size
         # next to the destination, because `os.replace` does not cross disks
-        tmp = engine_path(os.path.join(folder, f".tabulean-{os.path.basename(temp_path())}"))
+        tmp = engine_path(os.path.join(folder, temp_name()))
         try:
-            r = self._run((None, tmp, options))
+            r, _, _ = self._run((None, {"path": tmp, **options}))
             os.replace(tmp, path)
         finally:
             remove(tmp, os.getpid())
@@ -267,13 +283,12 @@ class DataFrame:
     def to_polars(self):
         """The result as a `polars.DataFrame`. Needs polars."""
         import polars
-        return polars.read_parquet(self._bytes())
+        return polars.read_ipc_stream(io.BytesIO(self._ipc()))
 
     def to_arrow(self):
         """The result as a `pyarrow.Table`. Needs pyarrow."""
         import pyarrow
-        import pyarrow.parquet
-        return pyarrow.parquet.read_table(pyarrow.BufferReader(self._bytes()))
+        return pyarrow.ipc.open_stream(pyarrow.py_buffer(self._ipc())).read_all()
 
     def to_pandas(self):
         """The result as a `pandas.DataFrame`. Needs pandas and pyarrow."""
@@ -281,10 +296,9 @@ class DataFrame:
 
     def __repr__(self):
         if self._preview is None:
-            head, count = _File.temporary(), _File.temporary()
-            self._run((_slice(0, 10), head.path, _PLAIN), (_COUNT, count.path, _PLAIN))
-            self._height = _parquet.read(count.path, {"n": Int64})["n"][0]
-            self._preview = _table(_parquet.read(head.path, self._schema), self._schema, self._height)
+            head, count = self._read((_slice(0, 10), self._schema), (_COUNT, {"n": Int64}))
+            self._height = count["n"][0]
+            self._preview = _table(head, self._schema, self._height)
         return self._preview
 
     # ---- verbs
@@ -410,6 +424,20 @@ class GroupBy:
 
 # ---- making dataframes
 
+def _footer_only(path):
+    """A Parquet file with the footer of `path` and no data: enough to know the columns of a large file."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(size - 8, 0))
+        tail = f.read(8)
+        n = int.from_bytes(tail[:4], "little")
+        if size < 12 or tail[4:] != b"PAR1" or n > size - 12:
+            raise ParquetError(f"{path} is not a Parquet file")
+        f.seek(size - 8 - n)
+        return b"PAR1" + f.read(n) + tail
+
+
 def read_parquet(source, *, columns=None, n_rows=None):
     """A dataframe over a Parquet file, or over several with the same columns. Only the footer is read now."""
     if isinstance(source, (list, tuple)):
@@ -419,15 +447,11 @@ def read_parquet(source, *, columns=None, n_rows=None):
     if os.path.isdir(path):
         raise IsADirectoryError(f"{path} is a folder; pass the files as a list")
     stamp = _stamp(path)
-    small = _File.temporary()
-    data = _parquet.footer_only(path)
-    with open(small.path, "wb") as f:
-        f.write(data)
+    data = _footer_only(path)
     try:
-        r = engine.ask("schema", path=small.path)
-    except Exception as e:
-        # the message cites the temporary copy of the footer
-        e.args = tuple(str(a).replace(small.path, path) for a in e.args)
+        r = engine.ask("schema", buffers=[len(data)], pieces=[data])
+    except ParquetError as e:
+        e.args = (f"{path}: {str(e).removeprefix('footer: ')}",)
         raise
     schema, skipped = _columns(r["schema"]), r["unsupported"]
     if columns is not None:
@@ -473,36 +497,44 @@ def from_dict(data, schema=None, *, schema_overrides=None, strict=True):
             raise TypeError(f"column {name!r}: expected a list of values, got {type(values).__name__}")
         numbers = type(values).__module__ == "numpy" and values.dtype.kind in "biuf"
         values = values.tolist() if numbers else list(values)
-        t = types.get(name) or _parquet.infer(name, values)
-        columns.append((name, t, _parquet.column(name, values, t)))
+        t = types.get(name) or _values.infer(name, values)
+        columns.append((name, t, _values.column(name, values, t)))
     rows = len(columns[0][2])
     for name, _, values in columns:
         if len(values) != rows:
             raise InvalidArgumentError(f"columns have different lengths: {columns[0][0]!r} has {rows} and {name!r} has {len(values)}")
-    f = _File.temporary()
-    _parquet.write(f.path, columns)
-    return _make(None, (), f, {n: t for n, t, _ in columns}, rows)
+    return _put(*_values.request(columns))
 
 
-def _adopt(write):
-    """A dataframe over a temporary file that another library writes."""
-    f = _File.temporary()
-    write(f.path)
-    df = read_parquet(f.path)
-    # the name lives in `f`: its file goes away with the last plan that uses it
-    f.stamp, df._file = df._file.stamp, f
-    return df
+def _put(request, pieces):
+    """A dataframe over a table that goes to the memory of the engine."""
+    if not request["columns"]:
+        raise UnsupportedError("a dataframe needs at least one column")
+    t = Table()
+    r = engine.ask("put", table=t.id, pieces=pieces, makes=[t], **request)
+    return _make(None, (), t, _columns(r["schema"]), r["rows"])
 
 
 def from_polars(df):
-    """A dataframe with the data of a `polars.DataFrame`."""
-    return _adopt(lambda path: df.write_parquet(path, compression="uncompressed"))
+    """A dataframe with the data of a `polars.DataFrame`, copied in memory. Categories become text."""
+    import polars
+    if not isinstance(df, polars.DataFrame):
+        raise TypeError(f"expected a polars.DataFrame, got {type(df).__name__}")
+    with _arrow.Stream(_arrow.plain_polars(df)) as s:
+        return _put(*s.request())
 
 
 def from_arrow(table):
-    """A dataframe with the data of a `pyarrow.Table`."""
-    import pyarrow.parquet
-    return _adopt(lambda path: pyarrow.parquet.write_table(table, path, compression="none", coerce_timestamps="us"))
+    """A dataframe with the data of a `pyarrow.Table`, or of any object with `__arrow_c_stream__`, copied in memory."""
+    kind = type(table).__module__.partition(".")[0]
+    if kind == "polars":
+        return from_polars(table)
+    if not hasattr(table, "__arrow_c_stream__"):
+        raise TypeError(f"expected a pyarrow.Table or an object with __arrow_c_stream__, got {type(table).__name__}")
+    if kind == "pyarrow" and hasattr(table, "schema"):
+        table = _arrow.plain_pyarrow(table)
+    with _arrow.Stream(table) as s:
+        return _put(*s.request())
 
 
 def from_pandas(df):
