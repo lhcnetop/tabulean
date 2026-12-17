@@ -6,12 +6,14 @@ import Tabulean.IO.Zstd
 import Tabulean.IO.Kernels
 import Tabulean.IO.Delta
 import Tabulean.IO.Split
+import Tabulean.IO.Narrow
 
 /-! Leitor Parquet (colunas planas): footer Thrift, páginas V1/V2, PLAIN e
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
 codecs UNCOMPRESSED, SNAPPY, GZIP e ZSTD (Lean puro).
 
-Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP → `timestampMs`, `timestamp` (µs) ou `timestampNs`, INT64 TIME → `time`, FLOAT, DOUBLE,
+Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP → `timestampMs`, `timestamp` (µs) ou `timestampNs`, INT64 TIME → `time`, DECIMAL de até 18 dígitos (INT32, INT64 ou
+FIXED_LEN_BYTE_ARRAY) → `decimal`, FLOAT, DOUBLE,
 BYTE_ARRAY → `utf8` (UTF-8 validado: erro se inválido).
 
 Paralelismo: cada página de dados é uma `Task` (descompressão + decodificação para um
@@ -32,6 +34,9 @@ structure Leaf where
   conv : Option Nat
   logical : Option Val
   nested : Bool
+  /-- Precisão e escala da anotação antiga de DECIMAL. -/
+  prec : Nat := 0
+  scale : Nat := 0
   /-- O rodapé declara a ordem do tipo (`column_orders` = `TypeDefinedOrder`): só assim
   `min_value`/`max_value` têm significado definido. -/
   typeOrder : Bool := false
@@ -50,6 +55,8 @@ inductive Annot where
   | timeMicros | timeNanos
   /-- Dias desde 1970-01-01. -/
   | date
+  /-- `p` dígitos, `s` deles depois da vírgula. -/
+  | decimal (p s : Nat)
   /-- Coluna só de nulos, sem tipo. -/
   | unknown
   /-- Tipo que a biblioteca não representa, com o nome para a mensagem de erro. -/
@@ -85,7 +92,7 @@ def logicalAnnot (v : Val) : Annot :=
     | some b, some s => .int b s
     | _, _ => .other "INTEGER incompleto"
   else if has 11 then .unknown
-  else if let some d := v.field 5 then .other s!"DECIMAL({(d.getNat 2).getD 0}, {(d.getNat 1).getD 0})"
+  else if let some d := v.field 5 then .decimal ((d.getNat 2).getD 0) ((d.getNat 1).getD 0)
   else if has 6 then .date
   else if let some t := v.field 7 then
     let unit (k : Nat) : Bool := ((t.field 2).bind (·.field k)).isSome
@@ -99,15 +106,17 @@ def Leaf.annot (l : Leaf) : Annot :=
   match l.logical with
   | some v => logicalAnnot v
   | none => match l.conv with
+    | some 5 => .decimal l.prec l.scale
     | some c => convAnnot c
     | none => .none
 
 /-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
 valor lido é o valor gravado; em TIME de microssegundos, o mesmo valor em nanossegundos (`toNanos`). O resto
-(DECIMAL, TIME em milissegundos, …) é `none`, e o leitor recusa a
+(DECIMAL de mais de 18 dígitos, TIME em milissegundos, …) é `none`, e o leitor recusa a
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
+  | 1, .decimal p s | 2, .decimal p s | 7, .decimal p s => if h : Decimal.Ok p s then some (.decimal p s h) else none
   | 0, .none | 0, .unknown => some .bool
   | 1, .none | 1, .unknown => some .int32
   | 1, .int b s =>
@@ -141,6 +150,7 @@ def Leaf.typeName (l : Leaf) : String :=
     | .timeMicros => " com TIME em microssegundos"
     | .timeNanos => " com TIME em nanossegundos"
     | .date => " com DATE"
+    | .decimal p s => s!" com DECIMAL({p}, {s})"
     | .unknown => " com tipo nulo"
     | .other n => s!" com {n}"
 
@@ -180,7 +190,7 @@ def schemaLeaves (els : Array Val) : Array Leaf := Id.run do
     if nc > 0 then stack := nc :: stack
     else
       acc := acc.push { name := (se.getStr 4).getD "?", phys := (se.getNat 1).getD 0, rep := (se.getNat 3).getD 0,
-                        conv := se.getNat 6, logical := se.field 10, nested }
+                        conv := se.getNat 6, logical := se.field 10, nested, prec := (se.getNat 8).getD 0, scale := (se.getNat 7).getD 0 }
     for _ in [0:stack.length] do
       match stack with
       | 0 :: r => if r.isEmpty then break else stack := r
@@ -247,6 +257,18 @@ structure Chunk where
   dict : Option DictPage
   pages : Array Page
 
+/-- Encoding que o leitor dá às páginas PLAIN de FIXED_LEN_BYTE_ARRAY: inteiros *big-endian*. Não cabe num cabeçalho de página, e por isso
+não se confunde com a de um arquivo. -/
+def encBig : Nat := 2 ^ 64
+/-- O mesmo para BYTE_STREAM_SPLIT. -/
+def encBigSplit : Nat := 2 ^ 64 + 1
+
+/-- A encoding de uma página de dados, para o leitor. -/
+def pageEnc (phys enc : Nat) : Nat := if phys = 7 then (if enc = 0 then encBig else if enc = 9 then encBigSplit else enc) else enc
+
+/-- A encoding de uma página de dicionário, para o leitor. -/
+def dictEnc (phys enc : Nat) : Nat := if phys = 7 then (if enc = 0 ∨ enc = 2 then encBig else enc) else enc
+
 /-- Varre os cabeçalhos de página de um column chunk (só Thrift; barato). -/
 def scanChunk (bs : ByteArray) (cm : ColMeta) (rowBase rows : Nat) : Except String Chunk := do
   let start := match cm.dictPageOffset with
@@ -267,11 +289,11 @@ def scanChunk (bs : ByteArray) (cm : ColMeta) (rowBase rows : Nat) : Except Stri
     match (ph.getNat 1).getD 99 with
     | 2 =>
       let dh := (ph.field 7).getD (.struct #[])
-      dict := some { body, csize, usize, n := (dh.getNat 1).getD 0, enc := (dh.getNat 2).getD 0 }
+      dict := some { body, csize, usize, n := (dh.getNat 1).getD 0, enc := dictEnc cm.physType ((dh.getNat 2).getD 0) }
     | 0 =>
       let some dh := ph.field 5 | throw "sem data_page_header"
       let nv := (dh.getNat 1).getD 0
-      pages := pages.push { v2 := false, body, csize, usize, nv, enc := (dh.getNat 2).getD 0, dl := 0, rl := 0,
+      pages := pages.push { v2 := false, body, csize, usize, nv, enc := pageEnc cm.physType ((dh.getNat 2).getD 0), dl := 0, rl := 0,
                             compressed := true, row }
       row := row + nv
     | 3 =>
@@ -280,7 +302,7 @@ def scanChunk (bs : ByteArray) (cm : ColMeta) (rowBase rows : Nat) : Except Stri
       let dl := (dh.getNat 5).getD 0
       let rl := (dh.getNat 6).getD 0
       if dl + rl > csize then throw "níveis maiores que a página"
-      pages := pages.push { v2 := true, body, csize, usize, nv, enc := (dh.getNat 4).getD 0, dl, rl,
+      pages := pages.push { v2 := true, body, csize, usize, nv, enc := pageEnc cm.physType ((dh.getNat 4).getD 0), dl, rl,
                             compressed := ((dh.field 7).bind Val.bool?).getD true, row }
       row := row + nv
     | _ => pure ()   -- INDEX_PAGE etc.: ignora
@@ -302,7 +324,7 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
 
 /-! ## Dicionário e fragmentos -/
 
-/-- Largura em bytes do valor no arquivo (0 = bits ou variável): inteiros de 8 e 16 bits ocupam 4 (`mkStore`). -/
+/-- Largura em bytes do valor no arquivo (0 = bits ou variável): inteiros de 8 e 16 bits ocupam 4 (`mkStore`). Um decimal conta como 8 (`fullWidth`). -/
 def width (t : DType) : Nat :=
   match t.prim with
   | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .int32 | .float32 => 4
@@ -335,8 +357,21 @@ def checkTextRows (offs data : ByteArray) (n : Nat) : Except String Unit :=
   if offs.size = 4 * (n + 1) ∧ data.size < USize.size ∧ rd32 offs 0 = 0 ∧ IO.K.textRows offs data data.size.toUInt32 1 0 n then checkUtf8 data false
   else .error "BYTE_ARRAY com UTF-8 inválido"
 
+/-- Os `n` valores de `b[s, e)` em 8 bytes, se `t` é decimal e o arquivo os guarda em 4 bytes (INT32) ou *big-endian*; senão, como vieram.
+O tamanho diz se são 4 ou 8 bytes. -/
+def fullWidth (t : DType) (enc n : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
+  if enc < encBig then
+    if t matches .decimal .. then
+      if e - s < n * 8 ∧ e - s = n * 4 ∧ e ≤ b.size ∧ b.size < USize.size then .ok (0, IO.K.widen4 b s n, 0, n * 8) else .ok (enc, b, s, e)
+    else .ok (enc, b, s, e)
+  else if n = 0 then .ok (0, .empty, 0, 0)
+  else
+    let k := (e - s) / n
+    if !(t matches .decimal ..) ∨ e - s ≠ n * k ∨ e > b.size ∨ b.size ≥ USize.size then .error "página DECIMAL com tamanho errado"
+    else (if enc = encBig then IO.K.bigEndian b s n k else IO.K.bigEndian (IO.K.unsplitAny b s n k) 0 n k).map fun v => (0, v, 0, v.size)
+
 def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Except String Dict := do
-  if dp.enc != 0 && dp.enc != 2 then throw s!"encoding de dicionário não suportada: {dp.enc}"
+  if dp.enc != 0 && dp.enc != 2 && dp.enc != encBig then throw s!"encoding de dicionário não suportada: {dp.enc}"
   let (b, s, e) ← decompress codec bs dp.body (dp.body + dp.csize) dp.usize
   if t == .utf8 then
     checkStrCount dp.n
@@ -354,6 +389,7 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
   else
     let w := width t
     if w == 0 then throw "dicionário para tipo não suportado"
+    let (_, b, s, e) ← fullWidth t dp.enc dp.n b s e
     if e - s < dp.n * w then throw "página de dicionário truncada"
     pure { vals := b.extract s (s + dp.n * w), offs := .empty, n := dp.n }
 
@@ -385,12 +421,18 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
 (`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
 def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
   match enc, t.prim with
+  | 9, .int64 =>
+    if (t matches .decimal ..) && (e - s == pres * 4) then
+      (IO.K.unsplit b s e pres 4).map fun v => (0, IO.K.widen4 v 0 pres, 0, pres * 8)
+    else (IO.K.unsplit b s e pres 8).map fun v => (0, v, 0, v.size)
   | 5, .int8 | 5, .int16 | 5, .uint8 | 5, .uint16 | 5, .uint32 | 5, .uint64 | 5, .int32 | 5, .int64 =>
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
-  | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .uint32 | 9, .uint64 | 9, .int32 | 9, .int64 =>
+  | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .uint32 | 9, .uint64 | 9, .int32 =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
+  | 2, _ | 8, _ => .ok (enc, b, s, e)
+  | _, .int64 => fullWidth t enc pres b s e
   | _, _ => .ok (enc, b, s, e)
 
 /-- Estado da coluna sendo montada (larguras fixas e bool escrevem direto no buffer final). -/

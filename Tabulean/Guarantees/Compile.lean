@@ -708,12 +708,13 @@ def sameVal : (t : DType) → t.Val → t.Val → Bool
   | .timestampMs, a, b => decide ((a : TimestampMs) = b)
   | .timestampNs, a, b => decide ((a : TimestampNs) = b)
   | .time, a, b => decide ((a : Time) = b)
+  | .decimal p s ok, a, b => decide ((a : Decimal p s ok) = b)
   | .utf8, a, b => decide ((a : String) = b)
   | .float64, a, b => decide (Float.toBits a = Float.toBits b)
   | .float32, a, b => decide (Float32.toBits a = Float32.toBits b)
 
 theorem sameVal_ok : (t : DType) → {a b : t.Val} → sameVal t a b = true → a = b
-  | .bool, _, _, h | .int8, _, _, h | .int16, _, _, h | .int32, _, _, h | .int64, _, _, h | .uint8, _, _, h | .uint16, _, _, h | .uint32, _, _, h | .uint64, _, _, h | .timestamp, _, _, h | .date, _, _, h | .timestampMs, _, _, h | .timestampNs, _, _, h | .time, _, _, h | .utf8, _, _, h => of_decide_eq_true h
+  | .bool, _, _, h | .int8, _, _, h | .int16, _, _, h | .int32, _, _, h | .int64, _, _, h | .uint8, _, _, h | .uint16, _, _, h | .uint32, _, _, h | .uint64, _, _, h | .timestamp, _, _, h | .date, _, _, h | .timestampMs, _, _, h | .timestampNs, _, _, h | .time, _, _, h | .decimal _ _ _, _, _, h | .utf8, _, _, h => of_decide_eq_true h
   | .float64, a, b, h => by rw [← Float.ofBits_toBits a, of_decide_eq_true h, Float.ofBits_toBits]
   | .float32, a, b, h => by rw [← Float32Key.ofBits_toBits a, of_decide_eq_true h, Float32Key.ofBits_toBits]
 

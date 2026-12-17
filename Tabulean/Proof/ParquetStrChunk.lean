@@ -304,7 +304,7 @@ theorem str_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {offs data bs : ByteArr
     have hh0 : 0 < (headPage o d).bytes.size := by
       have : 0 < (headPage o d).header.size := encode_pos _
       simp only [WPage.bytes, ByteArray.size_append]; omega
-    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) hfit hlive (by
+    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t) hfit hlive (by
         have : pagesRows (headPage o d :: dictPages o c d a b) = 0 + pagesRows (dictPages o c d a b) := by simp [pagesRows]; rfl
         omega) hz (Or.inr ⟨by simp [chunkMeta, e2], hpre, by simp [chunkMeta, e2]; exact hh0⟩)
     obtain ⟨dp, hdp⟩ : ∃ dp : DictPage, dp = { body := pre.size + (headPage o d).header.size, csize := (headPage o d).body.size

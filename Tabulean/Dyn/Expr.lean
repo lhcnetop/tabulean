@@ -44,6 +44,7 @@ def num? : (t : DType) → Option (NumT t)
   | .int32 => inferInstance | .int64 => inferInstance | .float64 => inferInstance
   | .float32 => inferInstance | .utf8 => inferInstance | .timestamp => inferInstance
   | .date => inferInstance | .timestampMs => inferInstance | .timestampNs => inferInstance | .time => inferInstance
+  | .decimal _ _ _ => inferInstance
 
 def abs? : (t : DType) → Option (AbsT t)
   | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance
@@ -59,15 +60,24 @@ def sign? : (t : DType) → Option (SignT t)
 
 def allTypes : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date, .timestampMs, .timestampNs, .time]
 
-def typeOf? (s : String) : Option DType := allTypes.find? fun t => typeName t == s
+/-- Todos os decimais: 18 precisões, e para cada uma as escalas de 0 a ela. -/
+def allDecimals : List DType :=
+  (List.range 19).flatMap fun p => (List.range 19).filterMap fun s => if h : Decimal.Ok p s then some (.decimal p s h) else none
+
+def typeOf? (s : String) : Option DType := (allTypes.find? fun t => typeName t == s).orElse fun _ => allDecimals.find? fun t => typeName t == s
 
 def parseType (s : String) : Res DType :=
   match typeOf? s with
   | some t => .ok t
-  | none => fail "unsupported_type" s!"unsupported type: {s}; supported types: {", ".intercalate (allTypes.map typeName)}"
+  | none => fail "unsupported_type" s!"unsupported type: {s}; supported types: {", ".intercalate (allTypes.map typeName)}, decimal(precision,scale) with precision up to 18"
 
 /-- Todo tipo tem um nome, e o nome volta ao tipo. -/
-theorem typeOf?_typeName (t : DType) : typeOf? (typeName t) = some t := by cases t <;> decide
+theorem typeOf?_typeName (t : DType) : typeOf? (typeName t) = some t := by
+  cases t
+  case decimal p s ok =>
+    have all : ∀ p < 19, ∀ s < 19, ∀ h : Decimal.Ok p s, typeOf? (typeName (.decimal p s h)) = some (.decimal p s h) := by decide +kernel
+    exact all p (by have := ok.2.1; omega) s (by have := ok.2.1; have := ok.2.2; omega) ok
+  all_goals decide
 
 def mismatch {α : Type} (what : String) : Res α := fail "type_mismatch" what
 
@@ -103,6 +113,10 @@ def widen {σ : Schema} : (t u : DType) → Expr σ t → Option (Expr σ u)
   | .timestamp, .timestampMs, e => some (e.cast .timestampMs)
   | .timestampNs, .timestamp, e => some (e.cast .timestamp)
   | .timestampNs, .timestampMs, e => some (e.cast .timestampMs)
+  | .decimal p s ok, .decimal p' s' ok', e =>
+    if h : DType.decimal p s ok = .decimal p' s' ok' then some (h ▸ e) else match e with
+    | .lit (some d) => ((Decimal.Exact.mk d.units.toInt s).to? p' s' ok').map fun x => .lit (t := .decimal p' s' ok') (some x)
+    | _ => none
   | t, u, e => if h : t = u then some (h ▸ e) else none
 
 def fits (lo hi n : Int) : Bool := lo ≤ n && n ≤ hi
@@ -165,6 +179,11 @@ where
 namespace Term
 variable {σ : Schema}
 
+/-- O valor de um literal decimal. Ele vai para a precisão e a escala da coluna ao lado, se couber sem arredondar. -/
+def decimal? : Term σ → Option String
+  | .typed (t := .decimal _ _ _) (.lit (some d)) => some (toString d)
+  | _ => none
+
 def describe : Term σ → String
   | .typed (t := t) _ => typeName t
   | .int _ => "an integer" | .float _ => "a float" | .null => "null"
@@ -175,7 +194,9 @@ def to (a : Term σ) (u : DType) : Res (Expr σ u) :=
   match a with
   | .typed (t := t) e => match widen t u e with
     | some e => .ok e
-    | none => no
+    | none => match a.decimal?, u with
+      | some d, .decimal _ _ _ => fail "invalid_argument" s!"{d} does not fit in {typeName u}"
+      | _, _ => no
   | .null => .ok (.lit none)
   | .int n => match u with
     | .int8 => if fitsIn .int8 n then .ok (.lit (t := .int8) (some (Int8.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in int8"
@@ -188,6 +209,9 @@ def to (a : Term σ) (u : DType) : Res (Expr σ u) :=
     | .int64 => if fitsI64 n then .ok (.lit (t := .int64) (some (Int64.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in int64"
     | .float64 => .ok (.lit (t := .float64) (some (Float.ofInt n)))
     | .float32 => .ok (.lit (t := .float32) (some (Float.ofInt n).toFloat32))
+    | .decimal p s ok => match (Decimal.Exact.mk n 0).to? p s ok with
+      | some d => .ok (.lit (t := .decimal p s ok) (some d))
+      | none => fail "invalid_argument" s!"{n} does not fit in {typeName u}"
     | _ => no
   | .float x => match u with
     | .float64 => .ok (.lit (t := .float64) (some x))
@@ -209,9 +233,10 @@ def common (op : String) (a b : Term σ) : Res DType := do
   let no {α : Type} : Res α := mismatch s!"'{op}' between {a.describe} and {b.describe}"
   let withLit (t : DType) (n : Int) : Option DType := match t with
     | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .uint64 | .int32 | .int64 | .float32 | .float64 => some (withInt t n)
+    | .decimal .. => some t
     | _ => none
   let r := match a, b with
-    | .typed (t := t) _, .typed (t := u) _ => join2 t u
+    | .typed (t := t) _, .typed (t := u) _ => if b.decimal?.isSome && t matches .decimal .. then some t else if a.decimal?.isSome && u matches .decimal .. then some u else join2 t u
     | .typed (t := t) _, .int n | .int n, .typed (t := t) _ => withLit t n
     | .typed (t := t) _, .float _ | .float _, .typed (t := t) _ => match t with
       | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .uint64 | .int32 | .int64 | .float64 => some .float64
@@ -255,7 +280,8 @@ def arith (op : String) (a b : Term σ) : Res (Term σ) := do
   let a ← a.to t
   let b ← b.to t
   let some N := num? t
-    | if t = .float32 then fail "unsupported" s!"'{op}' is not available for float32; cast to float64 first"
+    | if t matches .decimal .. then fail "unsupported" s!"'{op}' is not available for decimals yet"
+      else if t = .float32 then fail "unsupported" s!"'{op}' is not available for float32; cast to float64 first"
       else mismatch s!"'{op}' needs numbers, got {typeName t}"
   match op with
   | "+" => .ok (.typed (a + b))
@@ -411,7 +437,12 @@ def literal {σ : Schema} (ty : String) (v : Json) : Res (Term σ) := do
     let some t := Time.ofInt? (Int64.ofInt n) | fail "invalid_argument" s!"{n} is not a time of day"
     if !fitsI64 n then fail "invalid_argument" s!"{n} is not a time of day"
     .ok (.typed (.lit (t := .time) (some t)))
-  | _ => fail "unsupported_type" s!"unsupported literal type: {ty}"
+  | _ =>
+    let some (.decimal p s ok) := typeOf? ty | fail "unsupported_type" s!"unsupported literal type: {ty}"
+    -- em unidades de `10⁻ˢ`
+    let n ← parseInt (← strArg "lit" v)
+    let some d := Decimal.ofUnits? p s n ok | fail "invalid_argument" s!"{n} has more than {p} digits"
+    .ok (.typed (.lit (t := .decimal p s ok) (some d)))
 
 /-! ## A tradução -/
 
@@ -466,14 +497,23 @@ def stampsIn (t : DType) [Stamp t] (vs : List (Term σ)) : Option (List t.Val) :
     | .typed (t := .date) (.lit (some d)) => some ((d.toTimestamp.map exact).getD [])
     | _ => none).map List.flatten
 
-/-- `is_in`: todos os valores no tipo comum. Um nulo na lista não casa com nada. Nas outras unidades de tempo, um valor que a coluna não
-representa também não. -/
+/-- Os literais decimais e inteiros que `Decimal p s` guarda sem arredondar. `none` se algum valor não é um literal desses. -/
+def decimalsIn (p s : Nat) (ok : Decimal.Ok p s) (vs : List (Term σ)) : Option (List (Decimal p s ok)) :=
+  (vs.mapM fun (v : Term σ) => match v with
+    | .typed (t := .decimal _ q _) (.lit (some d)) => some ((Decimal.Exact.mk d.units.toInt q).to? p s ok).toList
+    | .int n => some ((Decimal.Exact.mk n 0).to? p s ok).toList
+    | _ => none).map List.flatten
+
+/-- `is_in`: todos os valores no tipo comum. Um nulo na lista não casa com nada. Nas outras unidades de tempo, e nos decimais, um valor que a coluna
+não representa também não. -/
 def isIn (a : Term σ) (vs : List (Term σ)) : Res (Term σ) := do
   let vs := vs.filter fun v => !(v matches Term.null)
   if let .typed (t := .timestampMs) e := a then
     if let some xs := stampsIn .timestampMs vs then return .typed (e.isIn xs)
   if let .typed (t := .timestampNs) e := a then
     if let some xs := stampsIn .timestampNs vs then return .typed (e.isIn xs)
+  if let .typed (t := .decimal p s ok) e := a then
+    if let some xs := decimalsIn p s ok vs then return .typed (e.isIn xs)
   let t ← vs.foldlM (fun t v => do (Term.typed (Expr.lit (t := t) none) : Term σ).common "is_in" v) (← a.type)
   let a ← a.to t
   let vs ← vs.mapM fun v => do
@@ -628,7 +668,8 @@ def aggregate (σ : Schema) (j : Json) : Res ((u : DType) × AggExpr σ u) := do
     | .uint16, e => ⟨.int64, e.cast .int64⟩
     | t, e => ⟨t, e⟩
   let some N := num? t
-    | if t = .float32 then fail "unsupported" s!"'{op}' is not available for float32; cast to float64 first"
+    | if t matches .decimal .. then fail "unsupported" s!"'{op}' is not available for decimals yet"
+      else if t = .float32 then fail "unsupported" s!"'{op}' is not available for float32; cast to float64 first"
       else fail "type_mismatch" s!"'{op}' needs numbers, got {typeName t}"
   match op with
   | "sum" => return ⟨_, e.sum⟩

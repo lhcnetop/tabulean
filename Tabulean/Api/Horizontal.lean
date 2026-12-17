@@ -82,6 +82,9 @@ def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf
   | .time => (KernOpt.pick (t := .time) fun a b => ⟨selI64 (decide (a.nanos < b.nanos)) a.nanos b.nanos⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI64_eq]; exact apply_ite Time.mk _ a b)) x) y
+  | .decimal p s ok => (KernOpt.pick (t := .decimal p s ok) fun a b => ⟨selI64 (decide (a.units < b.units)) a.units b.units⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite Decimal.mk _ a b)) x) y
 
 /-- `maxOf` por coluna, com um laço por tipo. -/
 def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf)
@@ -114,6 +117,9 @@ def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf
   | .time => (KernOpt.pick (t := .time) fun a b => ⟨selI64 (decide (b.nanos < a.nanos)) a.nanos b.nanos⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI64_eq]; exact apply_ite Time.mk _ a b)) x) y
+  | .decimal p s ok => (KernOpt.pick (t := .decimal p s ok) fun a b => ⟨selI64 (decide (b.units < a.units)) a.units b.units⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite Decimal.mk _ a b)) x) y
 
 end DType
 

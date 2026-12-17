@@ -157,10 +157,13 @@ theorem scan_loop {bs : ByteArray} {stop last : Nat} {f : Nat → ScanSt → Exc
     rw [this, hz]
     simp only [recordAll, Nat.add_assoc]
 
+/-- O escritor nunca usa FIXED_LEN_BYTE_ARRAY. -/
+theorem physOf_ne (t : DType) : physOf t ≠ 7 := by unfold physOf; cases t.prim <;> decide
+
 /-- De um chunk que é a sequência `ps` de páginas, em qualquer posição do arquivo, `scanChunk` tira o
 registro de cada uma. -/
 theorem scanChunk_pages (pre suf : ByteArray) (ps : List WPage) (cm : ColMeta) (rowBase rows : Nat)
-    (hf : ∀ p ∈ ps, p.Fits) (hl : Live ps) (hr : pagesRows ps = rows)
+    (hph : cm.physType ≠ 7) (hf : ∀ p ∈ ps, p.Fits) (hl : Live ps) (hr : pagesRows ps = rows)
     (hsz : cm.totalCompressed = (pagesBytes ps).size)
     (hstart : (cm.dictPageOffset = none ∧ cm.dataPageOffset = pre.size) ∨
       (cm.dictPageOffset = some pre.size ∧ 0 < pre.size ∧ pre.size < cm.dataPageOffset)) :
@@ -224,16 +227,16 @@ theorem scanChunk_pages (pre suf : ByteArray) (ps : List WPage) (cm : ColMeta) (
     | dict n =>
       simp only [PageKind.typ, PageKind.sub, PageKind.rows] at e4 ⊢
       rw [e4]
-      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]
+      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, pageEnc, dictEnc, hph]
     | v1 n e =>
       simp only [PageKind.typ, PageKind.sub, PageKind.rows] at e4 ⊢
       rw [e4]
-      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]
+      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, pageEnc, dictEnc, hph]
     | v2 n nn e lv c =>
       have hlv : ¬ lv > p.body.size := by have := hk.2.2.2.2; omega
       simp only [PageKind.typ, PageKind.sub, PageKind.rows] at e4 ⊢
       rw [e4]
-      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, Val.bool?, hlv]
+      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, pageEnc, dictEnc, hph, Val.bool?, hlv]
 
 /-! ## As páginas que `encodeChunk` grava sem dicionário -/
 
@@ -453,7 +456,7 @@ theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : R
   have hz : (encodeChunk o c a b).size = (pagesBytes (plainPages o c a b)).size := by
     rw [encodeChunk_size, pieces_size, encodeChunk_bytes hd]
   rw [encodeChunk_bytes hd]
-  exact scanChunk_pages pre suf _ _ rowBase (b - a) hf (plainPages_rows o c a b).2 (plainPages_rows o c a b).1 hz
+  exact scanChunk_pages pre suf _ _ rowBase (b - a) (physOf_ne c.t) hf (plainPages_rows o c a b).2 (plainPages_rows o c a b).1 hz
     (Or.inl (by simp [chunkMeta, hn]))
 
 end Tabulean.Parquet

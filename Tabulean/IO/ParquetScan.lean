@@ -107,6 +107,7 @@ def Leaf.signedOrder (l : Leaf) : Bool :=
     (match l.logical with
       | none => true
       | some v => (v.field 1).isSome || (v.field 4).isSome || (v.field 12).isSome || (v.field 13).isSome)
+  | 7 => (l.annot matches .decimal ..)   -- inteiros com sinal, também em FIXED_LEN_BYTE_ARRAY
   | 0 | 4 | 5 => l.conv.isNone && l.logical.isNone
   | _ => false
 
@@ -120,13 +121,21 @@ def statBounds (t : DType) (r : RawStats) : Option t.Val × Option t.Val :=
     | _, _ => false
   if bad r.min lo || bad r.max hi || crossed then (none, none) else (lo, hi)
 
+/-- Os limites de um decimal em 8 bytes (`fullWidth`); os dos outros tipos, como estão no arquivo. O que não se entende vira um valor vazio, que
+`statBounds` recusa. -/
+def fullStats (t : DType) (phys : Nat) (r : RawStats) : RawStats :=
+  let full (b : ByteArray) : ByteArray := match fullWidth t (pageEnc phys 0) 1 b 0 b.size with
+    | .ok (_, v, _, _) => v
+    | .error _ => .empty
+  if t matches .decimal .. then { r with min := r.min.map full, max := r.max.map full } else r
+
 /-- Estatísticas da coluna `nm : t` num row group; tudo `none` se a coluna não bate com o arquivo. -/
 def colStats (fm : FileMeta) (rg : Nat × Array ColMeta) (nm : String) (t : DType) : ColStats t :=
   match checkColumn fm nm t, rg.2.find? (·.name == nm) with
   | .ok leaf, some cm =>
     let nulls := if leaf.rep == 0 then some 0 else
       cm.stats.nullCount.bind fun k => if 0 ≤ k && k ≤ rg.1 then some k.toNat else none
-    let (lo, hi) := if leaf.signedOrder then statBounds t cm.stats else (none, none)
+    let (lo, hi) := if leaf.signedOrder then statBounds t (fullStats t cm.physType cm.stats) else (none, none)
     let nanos := nanosVal (isMicros fm nm) t
     { nulls, lo := lo.map nanos, hi := hi.map nanos }
   | _, _ => {}
