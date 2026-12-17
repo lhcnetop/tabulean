@@ -1,4 +1,5 @@
 import Tabulean.Api.Join
+import Tabulean.Api.Agg
 
 /-! # LazyFrame mínimo: plano lógico, denotação, otimizador provado
 
@@ -6,6 +7,7 @@ import Tabulean.Api.Join
 como lista de linhas e `Plan.collect` o executa com os verbos eager. Teoremas:
 
 * `toRows_collect`: executar = denotar;
+* `denote_groupBy`: `group_by(…).agg(…)` no plano tem as linhas de `DataFrame.groupBy`;
 * `denote_fuse`: fusão de filtros;
 * `denote_pushFilter`: empurrar um filtro para baixo de `with_columns` e de `select` quando o
   predicado só usa colunas que passam intactas (a reescrita do predicado é `Expr.lower`);
@@ -26,6 +28,7 @@ inductive PlanOf (S : Schema → Type) : Schema → Type where
   | withCols {σ τ ρ : Schema} (p : PlanOf S σ) (es : Exprs σ τ) (U : Upsert σ τ ρ) : PlanOf S ρ
   | sort {σ : Schema} (p : PlanOf S σ) (ks : List (DataFrame.SortKey σ)) : PlanOf S σ
   | slice {σ : Schema} (p : PlanOf S σ) (offset len : Nat) : PlanOf S σ
+  | groupAgg {σ κ α ρ : Schema} (p : PlanOf S σ) (ks : Exprs σ κ) (as : Aggs σ α) (A : SAppend κ α ρ) : PlanOf S ρ
 
 /-- Como mostrar a origem no `explain`. -/
 class ExplainSrc (S : Schema → Type) where
@@ -65,6 +68,81 @@ theorem Expr.holds_and {σ : Schema} (a b : Expr σ .bool) (r : Row σ) :
   generalize a.eval r = x; generalize b.eval r = y
   rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
 
+theorem Expr.evalM_eq_eval {σ : Schema} {t : DType} (e : Expr σ t) (r : Row σ) : e.evalM r = e.eval r :=
+  e.evalM_eq_map_canon r t.canon_id
+
+namespace Exprs
+variable {σ : Schema}
+
+/-- Uma expressão por coluna de `τ`. -/
+def ofIdx : (τ : Schema) → (∀ {t : DType}, Idx τ t → Expr σ t) → Exprs σ τ
+  | [], _ => .nil
+  | (nm, _) :: τ, f => .cons nm (f .here) (ofIdx τ fun ix => f (.there ix))
+
+theorem evalRow_ofIdx (τ : Schema) (f : ∀ {t : DType}, Idx τ t → Expr σ t) (r : Row σ) (q : Row τ)
+    (h : ∀ {t : DType} (ix : Idx τ t), (f ix).eval r = q.getIdx ix) : (ofIdx τ f).evalRow r = q := by
+  induction τ with
+  | nil => rfl
+  | cons p τ ih =>
+    refine Prod.ext ?_ (ih _ q.2 fun ix => h (.there ix))
+    exact ((f .here).evalM_eq_eval r).trans (h .here)
+
+end Exprs
+
+/-! ## `group_by` no plano -/
+
+/-- Os nomes das agregações, para o `explain`. -/
+def Aggs.names {σ : Schema} : {α : Schema} → Aggs σ α → List String
+  | _, .nil => []
+  | _, .cons nm _ as => nm :: as.names
+
+/-- As linhas de `group_by(key).agg(as)`: uma por grupo, na ordem da 1ª ocorrência. Cada linha leva a posição dela,
+de que a soma de `float64` em blocos depende. -/
+def groupRows {σ κ α ρ : Schema} (key : Row σ → Row κ) (as : Aggs σ α) (A : SAppend κ α ρ) (rows : List (Row σ)) : List (Row ρ) :=
+  (groupList (key ·.1) rows.zipIdx).map fun g => A.row g.1 (as.eval g.2)
+
+/-- Agrupar linhas transformadas, com chaves e agregações que veem os mesmos valores. -/
+theorem groupRows_map {σ σ' κ α ρ : Schema} (g : Row σ → Row σ') (key : Row σ → Row κ) (key' : Row σ' → Row κ) (as : Aggs σ α)
+    (as' : Aggs σ' α) (A : SAppend κ α ρ) (hk : ∀ r, key' (g r) = key r)
+    (ha : ∀ rs : List (Row σ × Nat), as'.eval (rs.map fun r => (g r.1, r.2)) = as.eval rs) (rows : List (Row σ)) :
+    groupRows key' as' A (rows.map g) = groupRows key as A rows := by
+  unfold groupRows
+  rw [show (rows.map g).zipIdx = rows.zipIdx.map fun r => (g r.1, r.2) from List.zipIdx_map .., groupList_map_val, List.map_map]
+  simp only [hk]
+  apply List.map_congr_left; intro e _
+  exact congrArg (A.row e.1) (ha e.2)
+
+/-- De onde vem cada coluna de `P`, para escrever as chaves de `group_by` como expressões. -/
+class ProjectSrc {σ : Schema} {ks : List String} {κ : Schema} (P : Project σ ks κ) where
+  src : {t : DType} → Idx κ t → Idx σ t
+  src_spec : ∀ {t : DType} (ix : Idx κ t) (r : Row σ), (P.row r).getIdx ix = r.getIdx (src ix)
+
+instance ProjectSrc.nil {σ : Schema} : ProjectSrc (Project.nil (σ := σ)) where
+  src ix := nomatch ix
+  src_spec ix := nomatch ix
+
+/-- `ProjectSrc.src` com uma coluna a mais à esquerda. -/
+def ProjectSrc.srcCons {σ κ : Schema} {k : String} {t : DType} (h : Idx σ t) (f : {u : DType} → Idx κ u → Idx σ u) :
+    {u : DType} → Idx ((k, t) :: κ) u → Idx σ u
+  | _, .here => h
+  | _, .there ix => f ix
+
+instance ProjectSrc.cons {σ κ : Schema} {k : String} {ks : List String} {t : DType} [h : HasIdx σ k t] [P : Project σ ks κ]
+    [Q : ProjectSrc P] : ProjectSrc (Project.cons (k := k) (h := h) (P := P)) where
+  src := srcCons h.idx Q.src
+  src_spec ix r := by
+    cases ix with
+    | here => rfl
+    | there ix => exact Q.src_spec ix r
+
+/-- `group_by` por expressões. -/
+def DataFrame.groupByE {σ κ : Schema} (df : DataFrame σ) (ks : Exprs σ κ) : GroupBy σ κ :=
+  ⟨df, ks.evalRow, ks.evalColsT df 16, fun i => ks.row_evalColsT df 16 i⟩
+
+theorem DataFrame.toRows_groupByE {σ κ α ρ : Schema} (df : DataFrame σ) (ks : Exprs σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] :
+    ((df.groupByE ks).agg as).toRows = groupRows ks.evalRow as A df.toRows := by
+  rw [GroupBy.toRows_agg, show Row.canon (σ := ρ) = id from funext Row.canon_id, List.map_id]; rfl
+
 namespace PlanOf
 variable {S : Schema → Type} {σ : Schema}
 
@@ -76,6 +154,7 @@ def denote : {σ : Schema} → Plan σ → List (Row σ)
   | _, .withCols p es U => (denote p).map (fun r => U.row r (es.evalRow r))
   | _, .sort p ks => (denote p).mergeSort (DataFrame.SortKey.leRows ks)
   | _, .slice p o n => ((denote p).drop o).take n
+  | _, .groupAgg p ks as A => groupRows ks.evalRow as A (denote p)
 
 /-- Execução com os verbos eager. -/
 def collect : {σ : Schema} → Plan σ → DataFrame σ
@@ -85,6 +164,7 @@ def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .withCols p es U => @DataFrame.withColumns _ _ _ (collect p) es 16 U
   | _, .sort p ks => (collect p).sort ks
   | _, .slice p o n => (collect p).slice o n
+  | _, .groupAgg p ks as A => @GroupBy.agg _ _ _ _ ((collect p).groupByE ks) as A 16
 
 /-- **Executar = denotar.** -/
 theorem toRows_collect (p : Plan σ) : (collect p).toRows = denote p := by
@@ -95,6 +175,7 @@ theorem toRows_collect (p : Plan σ) : (collect p).toRows = denote p := by
   | withCols p es U ih => simp only [collect, denote, DataFrame.toRows_withColumns, ih]
   | sort p ks ih => simp only [collect, denote, DataFrame.toRows_sort, ih]
   | slice p o n ih => simp only [collect, denote, DataFrame.toRows_slice, ih]
+  | groupAgg p ks as A ih => rw [collect, denote, ← ih]; exact DataFrame.toRows_groupByE _ ks as
 
 /-! ## Regras de reescrita -/
 
@@ -104,7 +185,8 @@ theorem denote_fuse (p : Plan σ) (a b : Expr σ .bool) :
   simp only [denote, List.filter_filter]
   congr 1; funext r; rw [Expr.holds_and, Bool.and_comm]
 
-/-- Empurra um filtro para o mais fundo possível (funde filtros no caminho). -/
+/-- Empurra um filtro para o mais fundo possível (funde filtros no caminho). Não passa por `group_by`, nem quando só olha as
+chaves: filtrar antes mudaria a posição das linhas, e com ela o arredondamento das somas de `float64`. -/
 def pushFilter : {σ : Schema} → PlanOf S σ → Expr σ .bool → PlanOf S σ
   | _, .filter p a, b => pushFilter p (a &&& b)
   | _, .withCols p es U, e => match e.lower U.back with
@@ -146,6 +228,7 @@ theorem denote_pushFilter (p : Plan σ) (e : Expr σ .bool) :
     · rfl
   | sort p ks _ => rfl
   | slice p o n _ => rfl
+  | groupAgg p ks as A _ => rfl
 
 /-- Otimizador: aplica `pushFilter` em todo filtro, de baixo para cima. -/
 def optimize : {σ : Schema} → PlanOf S σ → PlanOf S σ
@@ -155,6 +238,7 @@ def optimize : {σ : Schema} → PlanOf S σ → PlanOf S σ
   | _, .withCols p es U => .withCols (optimize p) es U
   | _, .sort p ks => .sort (optimize p) ks
   | _, .slice p o n => .slice (optimize p) o n
+  | _, .groupAgg p ks as A => .groupAgg (optimize p) ks as A
 
 /-- **O otimizador preserva a semântica.** -/
 theorem denote_optimize (p : Plan σ) : denote (optimize p) = denote p := by
@@ -165,6 +249,7 @@ theorem denote_optimize (p : Plan σ) : denote (optimize p) = denote p := by
   | withCols p es U ih => simp only [optimize, denote, ih]
   | sort p ks ih => simp only [optimize, denote, ih]
   | slice p o n ih => simp only [optimize, denote, ih]
+  | groupAgg p ks as A ih => simp only [optimize, denote, ih]
 
 /-- Executar o plano otimizado dá as mesmas linhas. -/
 theorem collect_optimize (p : Plan σ) : (collect (optimize p)).toRows = (collect p).toRows := by
@@ -177,6 +262,27 @@ def _root_.Tabulean.DataFrame.lazy (df : DataFrame σ) : Plan σ := .scan df
 
 def withColumns {τ ρ : Schema} (p : PlanOf S σ) (es : Exprs σ τ) [U : Upsert σ τ ρ] : PlanOf S ρ := .withCols p es U
 def head (p : PlanOf S σ) (k : Nat := 5) : PlanOf S σ := .slice p 0 k
+
+/-- Um plano agrupado (`lf.group_by(ks)`), à espera de `agg`. -/
+structure Grouped (S : Schema → Type) (σ κ : Schema) where
+  plan : PlanOf S σ
+  keys : Exprs σ κ
+
+/-- `lf.group_by(ks)` por nomes de colunas, conferidos no tipo. -/
+def groupBy {κ : Schema} (p : PlanOf S σ) (ks : List String) [P : Project σ ks κ] [Q : ProjectSrc P] : Grouped S σ κ :=
+  ⟨p, .ofIdx κ fun ix => .col (Q.src ix)⟩
+
+/-- `lf.group_by(ks).agg(…)`: um grupo por linha, na ordem da 1ª ocorrência (`denote_groupBy`). -/
+def Grouped.agg {κ α ρ : Schema} (g : Grouped S σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] : PlanOf S ρ := .groupAgg g.plan g.keys as A
+
+/-- **Especificação de `group_by` no plano**: as linhas são as da definição por listas, a mesma de `DataFrame.groupBy`. -/
+theorem denote_groupBy {κ α ρ : Schema} (p : Plan σ) (ks : List String) [P : Project σ ks κ] [Q : ProjectSrc P]
+    (as : Aggs σ α) [A : SAppend κ α ρ] :
+    denote ((p.groupBy ks).agg as) = groupRows P.row as A (denote p) := by
+  have e : (p.groupBy ks).keys.evalRow = P.row :=
+    funext fun r => Exprs.evalRow_ofIdx κ _ r (P.row r) fun ix => (Q.src_spec ix r).symm
+  show groupRows (p.groupBy ks).keys.evalRow as A (denote p) = _
+  rw [e]
 
 /-- `collect()`; otimiza por padrão (`optimize := false` executa o plano como escrito). -/
 def run (p : Plan σ) (opt : Bool := true) : DataFrame σ := collect (if opt then optimize p else p)
@@ -199,6 +305,8 @@ def explainAux [ExplainSrc S] : {σ : Schema} → PlanOf S σ → String → Str
 " ++ explainAux p (ind ++ "  ")
   | _, .slice p o n, ind => s!"{ind}SLICE offset={o} len={n}
 " ++ explainAux p (ind ++ "  ")
+  | _, .groupAgg p ks as _, ind => s!"{ind}AGGREGATE {as.names} BY {ks.names}
+" ++ explainAux p (ind ++ "  ")
 
 /-- `explain()`: o plano como texto (de cima para baixo, como no polars). -/
 def explain [ExplainSrc S] (p : PlanOf S σ) : String := explainAux p ""
@@ -209,6 +317,6 @@ end PlanOf
 apelido em `Plan`, a notação `p.filter` deixaria de achar o argumento `p : Plan σ`. -/
 namespace Plan
 export PlanOf (toRows_collect denote_fuse filter_map_lower denote_pushFilter denote_optimize
-  collect_optimize toRows_run)
+  collect_optimize toRows_run denote_groupBy)
 end Plan
 end Tabulean

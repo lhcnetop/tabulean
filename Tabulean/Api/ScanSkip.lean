@@ -163,6 +163,7 @@ def loadSkip (files : Files) : {σ : Schema} → ScanPlan σ → Except String (
   | _, .withCols p es U => (loadSkip files p).map (.withCols · es U)
   | _, .sort p ks => (loadSkip files p).map (.sort · ks)
   | _, .slice p o n => (loadSkip files p).map (.slice · o n)
+  | _, .groupAgg p ks as A => (loadSkip files p).map (.groupAgg · ks as A)
 
 /-- Execução que otimiza o plano, lê só as colunas usadas e pula os row groups que o filtro descarta. O
 schema declarado é conferido antes contra o rodapé. -/
@@ -231,6 +232,11 @@ theorem denote_loadSkip (files : Files) (hs : ∀ path bs, files path = .ok bs �
     obtain rfl := Except.ok.inj (h.symm.trans (denote_slice files p o n rows₀ h₀))
     obtain ⟨q, e1, e2⟩ := ih rows₀ h₀
     exact ⟨.slice q o n, by unfold loadSkip; rw [e1]; rfl, congrArg (fun l => (l.drop o).take n) e2⟩
+  | groupAgg p ks as A ih =>
+    obtain ⟨rows₀, h₀⟩ := denote_inv files p _ _ rfl h
+    obtain rfl := Except.ok.inj (h.symm.trans (denote_groupAgg files p ks as A rows₀ h₀))
+    obtain ⟨q, e1, e2⟩ := ih rows₀ h₀
+    exact ⟨.groupAgg q ks as A, by unfold loadSkip; rw [e1]; rfl, congrArg (groupRows ks.evalRow as A) e2⟩
 
 /-- **Pular colunas e row groups não muda o resultado**: se as estatísticas dos arquivos estão corretas,
 sempre que ler tudo funciona, `runSkip` dá as mesmas linhas, na mesma ordem. -/

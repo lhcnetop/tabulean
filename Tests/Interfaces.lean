@@ -756,6 +756,23 @@ def plano {O : Schema → Type} (p : PlanOf O A) :=
     |>.sort [desc (col "a")]
     |>.head 4
 
+/-- `group_by` no meio do plano: filtro embaixo, filtro e ordem em cima. -/
+def planoAgrupado {O : Schema → Type} (p : PlanOf O A) :=
+  ((p |>.withColumns sel![k := col "a" % 2]
+    |>.filter (col "a" >. 0)).groupBy ["k"]).agg aggs![n := len, soma := (col "x").sum, maior := (col "a").max]
+    |>.filter (col "n" >. 0)
+    |>.sort [desc (col "k")]
+
+-- as linhas são as de `DataFrame.groupBy`
+example (df : DataFrame A) : (((df.lazy.groupBy ["s", "a"]).agg aggs![n := len, soma := (col "x").sum]).run).toRows =
+    ((df.groupBy ["s", "a"]).agg aggs![n := len, soma := (col "x").sum]).toRows := by
+  rw [PlanOf.toRows_run, PlanOf.denote_groupBy, GroupBy.toRows_agg, show Row.canon = id from funext Row.canon_id, List.map_id]; rfl
+
+-- agrupar por coluna que não existe não compila
+/-- error: failed to synthesize instance of type class -/
+#guard_msgs (error, substring := true) in
+example := (d1.lazy.groupBy ["zzz"]).agg aggs![n := len]
+
 def falha {α : Type} (parte : String) (x : IO α) : IO Bool := do
   match ← x.toBaseIO with
   | .ok _ => return false
@@ -800,6 +817,15 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← semS "coluna calculada e não usada" bs ruim
     (scan.withColumns sel![n := (col "s").str.lenChars, y := col "a" + 1] |>.select sel![col "y"] |>.head 5)) && ok
   ok := (← semS "nenhuma coluna" bs ruim (scan.select sel![k := lit (1 : Int64)])) && ok
+  -- a mesma conta, com os verbos imediatos
+  let agrupado := (((df.withColumns sel![k := col "a" % 2]).filterE (col "a" >. 0)).groupBy ["k"]).agg
+    aggs![n := len, soma := (col "x").sum, maior := (col "a").max] |>.sort [desc (col "k")]
+  for opt in [false, true] do
+    ok := (← checkRows s!"group_by no plano, na memória, opt={opt}" ((planoAgrupado df.lazy).run opt) (rows agrupado)) && ok
+    ok := (← checkRows s!"group_by no plano, do arquivo, opt={opt}" (← (planoAgrupado scan).collectIO opt) (rows agrupado)) && ok
+  ok := (← semS "group_by" bs ruim (planoAgrupado scan)) && ok
+  ok := (← semS "group_by só com len" bs ruim ((scan.groupBy ["a"]).agg aggs![n := len])) && ok
+  ok := (← check "explain mostra o group_by" ((planoAgrupado scan).explain.contains "AGGREGATE [n, soma, maior] BY [k]")) && ok
   ok := (← check "coluna usada e defeituosa é erro"
     (ScanPlan.runCols (fun _ => .ok ruim) (scan.select sel![col "s"])).toOption.isNone) && ok
   ok := (← check "coluna ausente é erro, mesmo sem uso" (← falha "zzz"
@@ -1664,6 +1690,7 @@ def blocos : IO Bool := do
 #print axioms StrExpr.eval_toUppercase
 #print axioms Timestamp.truncate_fixed
 #print axioms ScanPlan.denote_optimize
+#print axioms PlanOf.denote_groupBy
 #print axioms ScanPlan.runWith_implements
 #print axioms ScanPlan.runCols_implements
 #print axioms Timestamp.date_datetime
