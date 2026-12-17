@@ -237,6 +237,7 @@ class Units(unittest.TestCase):
                 tb.DataFrame({"t": [x]}, schema={"t": tb.Datetime("ns")})
 
     def test_files(self):
+        import pyarrow as pa
         import pyarrow.parquet as pq
         a = self.frame()
         with tempfile.TemporaryDirectory() as d:
@@ -246,7 +247,11 @@ class Units(unittest.TestCase):
                 self.assertEqual([tb.read_parquet(p).schema[u] for u in self.SEC], [tb.Datetime(u) for u in self.SEC])
                 assert_frame_equal(tb.read_parquet(p).to_polars(), a)
                 assert_frame_equal(pl.read_parquet(p), a)
-                self.assertTrue(pq.read_table(p, columns=list(self.SEC)).equals(a.select(self.SEC).to_arrow()))
+                t = pq.read_table(p)
+                for u in self.SEC:
+                    # the type says the unit and that there is no time zone
+                    self.assertEqual(t[u].type, pa.timestamp(u))
+                    self.assertEqual(t[u].cast(pa.int64()).to_pylist(), a[u].to_physical().to_list())
 
 
 class Verbs(Case):
