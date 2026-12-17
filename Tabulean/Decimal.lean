@@ -93,8 +93,8 @@ theorem Exact.units?_spec {x : Exact} {s : Nat} {n : Int} (h : x.units? s = some
 def Exact.to? (x : Exact) (p s : Nat) (ok : Ok p s := by decide) : Option (Decimal p s ok) := (x.units? s).bind (ofUnits? p s · ok)
 
 /-- Um decimal, para literais: `lit (Decimal.of 10 2 12.34)`. Um número que não cabe exatamente (`Decimal.of 10 2 0.005`) é erro de
-**compilação**. -/
-def of (p s : Nat) (x : Exact) (ok : Ok p s := by decide) (fits : (x.to? p s ok).isSome := by decide) : Decimal p s ok := (x.to? p s ok).get fits
+**compilação**. O `done` é para quando o tipo esperado já trouxe `ok`, como em `col "p" >. lit (Decimal.of 10 2 1)`. -/
+def of (p s : Nat) (x : Exact) (ok : Ok p s := by first | done | decide) (fits : (x.to? p s ok).isSome := by decide) : Decimal p s ok := (x.to? p s ok).get fits
 
 /-- **`of` é exato**: o valor é o número escrito, e tem no máximo `p` dígitos. -/
 theorem of_spec (x : Exact) (fits : (x.to? p s ok).isSome) :

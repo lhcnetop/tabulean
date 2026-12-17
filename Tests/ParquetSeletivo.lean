@@ -48,6 +48,7 @@ def u64 : (t : DType) → t.Val → UInt64
   | .timestampMs, x => x.ticks.toUInt64
   | .timestampNs, x => x.ticks.toUInt64
   | .time, x => x.nanos.toUInt64
+  | .decimal .., x => x.units.toUInt64
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8
 
@@ -68,6 +69,7 @@ def parseVal : (t : DType) → String → Option t.Val
   | .timestampMs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .timestampNs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .time, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
+  | .decimal .., s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .date, s => s.toInt?.map fun n => ⟨Int32.ofInt n⟩
   | .utf8, s => some s
 
@@ -228,6 +230,8 @@ def unit : List (String × Bool) :=
 def tipos : List (String × Bool) :=
   let ty (phys : Nat) (conv : Option Nat) (logical : Option Thrift.Val := none) : Option DType :=
     ({ name := "x", phys, rep := 1, conv, logical, nested := false } : Leaf).dtype?
+  let dec (phys prec scale : Nat) (conv : Option Nat) (logical : Option Thrift.Val := none) : Option DType :=
+    ({ name := "x", phys, rep := 1, conv, logical, nested := false, prec, scale } : Leaf).dtype?
   let st (fs : Array (Nat × Thrift.Val)) : Thrift.Val := .struct fs
   let un (k : Nat) (fs : Array (Nat × Thrift.Val) := #[]) : Option Thrift.Val := some (st #[(k, st fs)])
   let unit (u : Nat) : Array (Nat × Thrift.Val) := #[(1, .bool true), (2, st #[(u, st #[])])]
@@ -270,6 +274,15 @@ def tipos : List (String × Bool) :=
     ("uint32 em INT64", ty 2 none (un 10 (int 32 false)) == some .int64),
     ("uint64 em INT32", ty 1 none (un 10 (int 64 false)) == none),
     ("int64 em INT64", ty 2 none (un 10 (int 64 true)) == some .int64),
+    ("decimal antigo em INT32", dec 1 9 2 (some 5) == some (.decimal 9 2)),
+    ("decimal antigo em INT64", dec 2 18 18 (some 5) == some (.decimal 18 18)),
+    ("decimal novo em INT64", dec 2 0 0 none (un 5 #[(1, .int 4), (2, .int 15)]) == some (.decimal 15 4)),
+    ("decimal em bytes", dec 7 10 2 (some 5) == some (.decimal 10 2)),
+    ("decimal de 19 dígitos", dec 7 19 2 (some 5) == none),
+    ("decimal de 10 dígitos em INT32", dec 1 10 2 (some 5) == none),
+    ("decimal sem dígitos", dec 2 0 0 (some 5) == none),
+    ("decimal com escala maior", dec 2 4 5 (some 5) == none),
+    ("decimal em BYTE_ARRAY", dec 6 9 2 (some 5) == none),
     ("inteiro sem sinal declarado", ty 1 none (un 10 #[(1, .int 32)]) == none) ]
 
 /-- Lê cada coluna com o tipo que o leitor diz. Se ele a recusa, a recusa vale para qualquer tipo pedido, em toda

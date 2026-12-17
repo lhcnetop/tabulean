@@ -58,6 +58,8 @@ def valor : (t : DType) → Nat → t.Val
     | 0 => ⟨Int64.minValue⟩ | 1 => ⟨Int64.maxValue⟩ | k => ⟨Int64.ofNat (k * 86400000000000) - 5⟩
   | .time, k => match k with
     | 0 => ⟨Int64.minValue⟩ | 1 => ⟨Int64.maxValue⟩ | k => ⟨Int64.ofNat (k * 86400000000000) - 5⟩
+  | .decimal p _ _, k => match k with
+    | 0 => ⟨Int64.ofNat (10 ^ p - 1)⟩ | 1 => ⟨-Int64.ofNat (10 ^ p - 1)⟩ | k => ⟨Int64.ofNat (k * 7919) - 99999⟩
   | .date, k => match k with
     | 0 => ⟨-2147483648⟩ | 1 => ⟨2147483647⟩ | 2 => ⟨-1⟩ | k => ⟨Int32.ofNat k⟩
   | .utf8, k => match k with
@@ -136,7 +138,7 @@ def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
   p.modify fun s => { s with casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
   unless ok do IO.println s!"FALHOU: {nome}"
 
-def tipos : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .float32, .timestamp, .date, .timestampMs, .timestampNs, .utf8]
+def tipos : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .float32, .timestamp, .date, .timestampMs, .timestampNs, .decimal 10 2, .utf8]
 
 /-! ## Textos pelos bytes -/
 
