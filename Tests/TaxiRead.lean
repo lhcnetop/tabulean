@@ -36,6 +36,8 @@ def u64 : (t : DType) → t.Val → UInt64
   | .int16, x => x.toInt64.toUInt64
   | .uint8, x => x.toUInt64
   | .uint16, x => x.toUInt64
+  | .uint32, x => x.toUInt64
+  | .uint64, x => x
   | .int64, x => x.toUInt64
   | .float64, x => x.toBits
   | .float32, x => x.toBits.toUInt64

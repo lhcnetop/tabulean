@@ -12,7 +12,7 @@ EPOCH_DAY = dt.date(1970, 1, 1).toordinal()
 _US = dt.timedelta(microseconds=1)
 
 # the code in `array` of the types with a fixed width
-_CODE = {"int8": "b", "int16": "h", "uint8": "B", "uint16": "H", "int32": "i", "int64": "q", "float32": "f", "float64": "d",
+_CODE = {"int8": "b", "int16": "h", "uint8": "B", "uint16": "H", "uint32": "I", "uint64": "Q", "int32": "i", "int64": "q", "float32": "f", "float64": "d",
          "date": "i", "timestamp": "q"}
 
 
@@ -178,10 +178,10 @@ def _instant(v):
     return v
 
 
-_CHECK = {"bool": _flag, "int8": _whole, "int16": _whole, "uint8": _whole, "uint16": _whole, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
+_CHECK = {"bool": _flag, "int8": _whole, "int16": _whole, "uint8": _whole, "uint16": _whole, "uint32": _whole, "uint64": _whole, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
           "date": _day, "timestamp": _instant}
 # the values that fit: from the first to the one before the second
-_LIMIT = {"int8": (-1 << 7, 1 << 7), "int16": (-1 << 15, 1 << 15), "uint8": (0, 1 << 8), "uint16": (0, 1 << 16),
+_LIMIT = {"int8": (-1 << 7, 1 << 7), "int16": (-1 << 15, 1 << 15), "uint8": (0, 1 << 8), "uint16": (0, 1 << 16), "uint32": (0, 1 << 32), "uint64": (0, 1 << 64),
           "int32": (-1 << 31, 1 << 31), "int64": (-1 << 63, 1 << 63)}
 
 

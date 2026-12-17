@@ -228,8 +228,9 @@ class Verbs(Case):
 
 
 class SmallIntegers(unittest.TestCase):
-    """Integers of 8 and 16 bits: the same values and the same types as in polars."""
-    LIMITS = {"Int8": (-128, 127), "Int16": (-32768, 32767), "UInt8": (0, 255), "UInt16": (0, 65535)}
+    """Integers of 8 and 16 bits and without sign: the same values and the same types as in polars."""
+    LIMITS = {"Int8": (-128, 127), "Int16": (-32768, 32767), "UInt8": (0, 255), "UInt16": (0, 65535),
+              "UInt32": (0, 2**32 - 1), "UInt64": (0, 2**64 - 1)}
     WIDE = {"Int32": (-2**31, 2**31 - 1), "Int64": (-2**63, 2**63 - 1)}
 
     def frames(self, a, b):
@@ -245,14 +246,25 @@ class SmallIntegers(unittest.TestCase):
         for p, t in self.frames(a, b):
             with self.subTest(a=a, b=b, rows=p.height):
                 want, got = f(pl, p), f(tb, t).to_polars()
-                # there is no UInt32 yet
-                want = want.with_columns(pl.col(pl.UInt32).cast(pl.Int64))
+                # counts are Int64
+                want = want.with_columns(pl.col(n).cast(pl.Int64) for n in want.columns if n in ("count", "nulls", "unique", "len"))
                 assert_frame_equal(got, want, rel_tol=1e-12, abs_tol=0)
+
+    def test_unsigned_64_with_signed(self):
+        # no type of the engine holds both: polars gives Int128, or wraps the values into Int64
+        for b in ("Int8", "Int16", "Int32", "Int64"):
+            _, t = next(self.frames("UInt64", b))
+            for f in (lambda a, b: a + b, lambda a, b: a < b, lambda a, b: a == b, lambda a, b: a.fill_null(b), lambda a, b: tb.when(b > 1).then(a).otherwise(b)):
+                self.assertRaises(tb.TabuleanError, t.select, f(tb.col("a"), tb.col("b")))
+        for n in (-1, 2**64):
+            self.assertRaises(tb.TabuleanError, t.select, tb.col("a") + n)
 
     def test_two_columns(self):
         types = [*self.LIMITS, *self.WIDE]
         for a in types:
             for b in types:
+                if "UInt64" in (a, b) and not (a + b).count("UInt") == 2:
+                    continue
                 if a in self.LIMITS or b in self.LIMITS:
                     self.same(a, b, lambda m, d: d.select(
                         (m.col("a") + m.col("b")).alias("add"), (m.col("a") - m.col("b")).alias("sub"), (m.col("a") * m.col("b")).alias("mul"),
@@ -265,7 +277,9 @@ class SmallIntegers(unittest.TestCase):
 
     def test_literals(self):
         for a, (lo, hi) in self.LIMITS.items():
-            for n in (0, 1, -1, lo, hi, lo - 1, hi + 1, 200, 300, -300, 40000, 65535, 70000, -70000, 3 * 10**9):
+            for n in (0, 1, -1, lo, hi, lo - 1, hi + 1, 200, 300, -300, 40000, 65535, 70000, -70000, 3 * 10**9, 2**40):
+                if a == "UInt64" and not 0 <= n <= hi:
+                    continue
                 self.same(a, "Int64", lambda m, d: d.select(
                     (m.col("a") + n).alias("add"), (n - m.col("a")).alias("sub"), (m.col("a") == n).alias("eq"), (m.col("a") < n).alias("lt"),
                     m.col("a").fill_null(n).alias("fill")))
@@ -297,7 +311,8 @@ class SmallIntegers(unittest.TestCase):
                 self.same(a, "Int64", lambda m, d: d.select(m.col("a").cast(getattr(m, b), strict=False)))
                 if b != "Boolean":
                     self.same("Int64", b, lambda m, d: d.select(m.col("b").cast(getattr(m, a), strict=False)))
-        x = {"a": [200.7, -0.5, -1.0, 255.9, 256.0, nan, inf, None, -128.9, -129.0, 65535.5, 65536.0]}
+        x = {"a": [200.7, -0.5, -1.0, 255.9, 256.0, nan, inf, None, -128.9, -129.0, 65535.5, 65536.0, 4294967295.5, 4294967296.0,
+                   18446744073709549568.0, 18446744073709551616.0, 1e30]}
         for a in self.LIMITS:
             for f in ("Float32", "Float64"):
                 want, got = [m.DataFrame(x, schema={"a": getattr(m, f)}).select(m.col("a").cast(getattr(m, a), strict=False)) for m in (pl, tb)]

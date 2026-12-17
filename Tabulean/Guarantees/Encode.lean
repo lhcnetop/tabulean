@@ -26,6 +26,8 @@ def num : (t : DType) → t.Val → Int
   | .int16, x => x.toInt
   | .uint8, x => x.toNat
   | .uint16, x => x.toNat
+  | .uint32, x => x.toNat
+  | .uint64, x => x.toNat
   | .int64, x => x.toInt
   | .timestamp, x => x.micros.toInt
   | .date, x => x.days.toInt
@@ -34,7 +36,7 @@ def num : (t : DType) → t.Val → Int
   | .utf8, _ => 0
 
 def lowest : DType → Int
-  | .bool | .utf8 | .uint8 | .uint16 => 0
+  | .bool | .utf8 | .uint8 | .uint16 | .uint32 | .uint64 => 0
   | .int8 => -2 ^ 7
   | .int16 => -2 ^ 15
   | .int32 | .date => -2 ^ 31
@@ -49,6 +51,8 @@ def highest : DType → Int
   | .int16 => 2 ^ 15 - 1
   | .uint8 => 2 ^ 8 - 1
   | .uint16 => 2 ^ 16 - 1
+  | .uint32 => 2 ^ 32 - 1
+  | .uint64 => 2 ^ 64 - 1
   | .int32 | .date => 2 ^ 31 - 1
   | .int64 | .timestamp => 2 ^ 63 - 1
   | .float64 => inf64 + 1
@@ -62,6 +66,8 @@ def ofNum : (t : DType) → Int → t.Val
   | .int16, n => Int16.ofInt n
   | .uint8, n => UInt8.ofInt n
   | .uint16, n => UInt16.ofInt n
+  | .uint32, n => UInt32.ofInt n
+  | .uint64, n => UInt64.ofInt n
   | .int64, n => Int64.ofInt n
   | .timestamp, n => ⟨Int64.ofInt n⟩
   | .date, n => ⟨Int32.ofInt n⟩
@@ -112,6 +118,8 @@ theorem ordLt_num : (t : DType) → t ≠ .utf8 → ∀ a b : t.Val, t.ordLt a b
   | .int16, _, a, b => decide_eq_decide.mpr Int16.lt_iff_toInt_lt
   | .uint8, _, a, b => decide_eq_decide.mpr (UInt8.lt_iff_toNat_lt.trans Int.ofNat_lt.symm)
   | .uint16, _, a, b => decide_eq_decide.mpr (UInt16.lt_iff_toNat_lt.trans Int.ofNat_lt.symm)
+  | .uint32, _, a, b => decide_eq_decide.mpr (UInt32.lt_iff_toNat_lt.trans Int.ofNat_lt.symm)
+  | .uint64, _, a, b => decide_eq_decide.mpr (UInt64.lt_iff_toNat_lt.trans Int.ofNat_lt.symm)
   | .int64, _, a, b => decide_eq_decide.mpr Int64.lt_iff_toInt_lt
   | .timestamp, _, ⟨a⟩, ⟨b⟩ => by
     show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int64.lt_iff_toInt_lt
@@ -128,6 +136,8 @@ theorem num_range : (t : DType) → (x : t.Val) → lowest t ≤ num t x ∧ num
   | .int16, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .uint8, x => by have := x.toNat_lt; simp only [lowest, highest, num]; omega
   | .uint16, x => by have := x.toNat_lt; simp only [lowest, highest, num]; omega
+  | .uint32, x => by have := x.toNat_lt; simp only [lowest, highest, num]; omega
+  | .uint64, x => by have := x.toNat_lt; simp only [lowest, highest, num]; omega
   | .int64, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .timestamp, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .date, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
@@ -156,6 +166,12 @@ theorem num_ofNum : (t : DType) → t ≠ .utf8 → ∀ n : Int, lowest t ≤ n 
   | .uint16, _, n, h, h' => by
     simp only [lowest, highest] at h h'; simp only [num, ofNum]
     rw [toNat_ofIntU16]; omega
+  | .uint32, _, n, h, h' => by
+    simp only [lowest, highest] at h h'; simp only [num, ofNum]
+    rw [toNat_ofIntU32]; omega
+  | .uint64, _, n, h, h' => by
+    simp only [lowest, highest] at h h'; simp only [num, ofNum]
+    rw [toNat_ofIntU64]; omega
   | .int64, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .timestamp, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .date, _, n, h, h' => Int32.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)

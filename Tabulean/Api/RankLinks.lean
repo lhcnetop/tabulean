@@ -26,6 +26,8 @@ where
   | .int16, s => Buf.ofFnT n (fun q => Prim.ordCode .int16 (Layout.load .w16 s (permAt perm q))) h T
   | .uint8, s => Buf.ofFnT n (fun q => Prim.ordCode .uint8 (Layout.load .w8 s (permAt perm q))) h T
   | .uint16, s => Buf.ofFnT n (fun q => Prim.ordCode .uint16 (Layout.load .w16 s (permAt perm q))) h T
+  | .uint32, s => Buf.ofFnT n (fun q => Prim.ordCode .uint32 (Layout.load .w32 s (permAt perm q))) h T
+  | .uint64, s => Buf.ofFnT n (fun q => Prim.ordCode .uint64 (Layout.load .w64 s (permAt perm q))) h T
   | .int64, s => Buf.ofFnT n (fun q => Prim.ordCode .int64 (Layout.load .w64 s (permAt perm q))) h T
   | .float64, s => Buf.ofFnT n (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permAt perm q))) h T
   | .float32, s => Buf.ofFnT n (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permAt perm q))) h T

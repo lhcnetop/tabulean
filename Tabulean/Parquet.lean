@@ -101,8 +101,8 @@ def Leaf.annot (l : Leaf) : Annot :=
     | none => .none
 
 /-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
-valor lido é o valor gravado. Inteiros sem sinal entram se todo valor cabe no tipo com sinal. O resto
-(DECIMAL, TIME, `uint32` em INT32, TIMESTAMP em outra unidade, …) é `none`, e o leitor recusa a
+valor lido é o valor gravado. O resto
+(DECIMAL, TIME, TIMESTAMP em outra unidade, …) é `none`, e o leitor recusa a
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
@@ -111,10 +111,10 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 1, .int b s =>
     if b == 8 then some (if s then .int8 else .uint8)
     else if b == 16 then some (if s then .int16 else .uint16)
-    else if s || b < 32 then some .int32 else none
+    else if s || b < 32 then some .int32 else if b == 32 then some .uint32 else none
   | 1, .date => some .date
   | 2, .none | 2, .unknown => some .int64
-  | 2, .int b s => if s || b < 64 then some .int64 else none
+  | 2, .int b s => if s || b < 64 then some .int64 else if b == 64 then some .uint64 else none
   | 2, .tsMicros => some .timestamp
   | 4, .none | 4, .unknown => some .float32
   | 5, .none | 5, .unknown => some .float64
@@ -296,8 +296,8 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
 /-- Largura em bytes do valor no arquivo (0 = bits ou variável): inteiros de 8 e 16 bits ocupam 4 (`mkStore`). -/
 def width (t : DType) : Nat :=
   match t.prim with
-  | .int8 | .int16 | .uint8 | .uint16 | .int32 | .float32 => 4
-  | .int64 | .float64 => 8
+  | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .int32 | .float32 => 4
+  | .int64 | .uint64 | .float64 => 8
   | _ => 0
 
 structure Dict where
@@ -376,11 +376,11 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
 (`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
 def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
   match enc, t.prim with
-  | 5, .int8 | 5, .int16 | 5, .uint8 | 5, .uint16 | 5, .int32 | 5, .int64 =>
+  | 5, .int8 | 5, .int16 | 5, .uint8 | 5, .uint16 | 5, .uint32 | 5, .uint64 | 5, .int32 | 5, .int64 =>
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
-  | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .int32 | 9, .int64 =>
+  | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .uint32 | 9, .uint64 | 9, .int32 | 9, .int64 =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | _, _ => .ok (enc, b, s, e)
 

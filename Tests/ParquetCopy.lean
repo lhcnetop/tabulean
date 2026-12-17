@@ -58,6 +58,8 @@ where
     | .int16, u, v => u == v
     | .uint8, u, v => u == v
     | .uint16, u, v => u == v
+    | .uint32, u, v => u == v
+    | .uint64, u, v => u == v
     | .int64, u, v => u == v
     | .utf8, u, v => u == v
     | .timestamp, u, v => u == v

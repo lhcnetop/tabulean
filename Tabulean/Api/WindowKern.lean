@@ -274,6 +274,16 @@ def cumI32 {n : Nat} (c : Column .int32 n) (p : Parts n) (h : n * 8 < USize.size
   | ⟨d, none⟩ => ⟨(p.scan (fun s i => s + Buf.get d i) (0 : UInt32) (by decide : 4 ≤ 8) h).2, none⟩
   | ⟨d, some v⟩ => ⟨(p.scan (fun s i => if v.get i then s + Buf.get d i else s) (0 : UInt32) (by decide : 4 ≤ 8) h).2, some v⟩
 
+def cumU32 {n : Nat} (c : Column .uint32 n) (p : Parts n) (h : n * 8 < USize.size) : Column .uint32 n :=
+  match c with
+  | ⟨d, none⟩ => ⟨(p.scan (fun s i => s + Buf.get d i) (0 : UInt32) (by decide : 4 ≤ 8) h).2, none⟩
+  | ⟨d, some v⟩ => ⟨(p.scan (fun s i => if v.get i then s + Buf.get d i else s) (0 : UInt32) (by decide : 4 ≤ 8) h).2, some v⟩
+
+def cumU64 {n : Nat} (c : Column .uint64 n) (p : Parts n) (h : n * 8 < USize.size) : Column .uint64 n :=
+  match c with
+  | ⟨d, none⟩ => ⟨(p.scan (fun s i => s + Buf.get d i) (0 : UInt64) (Nat.le_refl 8) h).2, none⟩
+  | ⟨d, some v⟩ => ⟨(p.scan (fun s i => if v.get i then s + Buf.get d i else s) (0 : UInt64) (Nat.le_refl 8) h).2, some v⟩
+
 /-- O passo de `cum…` com máscara. -/
 theorem step_mask {t : DType} {α : Type} {n : Nat} (d : t.Store n) (v : Bitmap n) (dec : α → t.Val) (add : t.Val → t.Val → t.Val)
     (f : α → Fin n → α) (hf : ∀ s i, dec (f s i) = add (dec s) (t.load d i)) (s : α) (i : Fin n) :
@@ -319,6 +329,30 @@ def cumI32K : WinKern (cumF .int32) where
     | some v =>
       exact cum_ok (c := ⟨d, some v⟩) (out := cumI32 ⟨d, some v⟩ p h) (p := p) (h := h) (t := .int32) UInt32.toInt32 _ _ (by decide : 4 ≤ 8)
         (step_mask (t := .int32) d v UInt32.toInt32 (· + ·) _ hf) rfl rfl (fun _ => rfl) i
+
+def cumU32K : WinKern (cumF .uint32) where
+  run c p h _ := some (cumU32 (c ()) p h)
+  ok c p h _ out e i := by
+    cases e
+    obtain ⟨d, v⟩ := c ()
+    have hf : ∀ (s : UInt32) (i), s + Buf.get d i = s + DType.load .uint32 d i := fun s i => rfl
+    cases v with
+    | none => exact cum_ok (c := ⟨d, none⟩) (out := cumU32 ⟨d, none⟩ p h) (p := p) (h := h) (t := .uint32) id _ _ (by decide : 4 ≤ 8) hf rfl rfl (fun _ => rfl) i
+    | some v =>
+      exact cum_ok (c := ⟨d, some v⟩) (out := cumU32 ⟨d, some v⟩ p h) (p := p) (h := h) (t := .uint32) id _ _ (by decide : 4 ≤ 8)
+        (step_mask (t := .uint32) d v id (· + ·) _ hf) rfl rfl (fun _ => rfl) i
+
+def cumU64K : WinKern (cumF .uint64) where
+  run c p h _ := some (cumU64 (c ()) p h)
+  ok c p h _ out e i := by
+    cases e
+    obtain ⟨d, v⟩ := c ()
+    have hf : ∀ (s : UInt64) (i), s + Buf.get d i = s + DType.load .uint64 d i := fun s i => rfl
+    cases v with
+    | none => exact cum_ok (c := ⟨d, none⟩) (out := cumU64 ⟨d, none⟩ p h) (p := p) (h := h) (t := .uint64) id _ _ (Nat.le_refl 8) hf rfl rfl (fun _ => rfl) i
+    | some v =>
+      exact cum_ok (c := ⟨d, some v⟩) (out := cumU64 ⟨d, some v⟩ p h) (p := p) (h := h) (t := .uint64) id _ _ (Nat.le_refl 8)
+        (step_mask (t := .uint64) d v id (· + ·) _ hf) rfl rfl (fun _ => rfl) i
 
 /-! ### Agregado repetido na partição -/
 
@@ -658,5 +692,7 @@ instance (priority := low) {t : DType} [NumT t] : CumT t := ⟨none⟩
 instance : CumT .float64 := ⟨some WinKern.cumF64K⟩
 instance : CumT .int64 := ⟨some WinKern.cumI64K⟩
 instance : CumT .int32 := ⟨some WinKern.cumI32K⟩
+instance : CumT .uint32 := ⟨some WinKern.cumU32K⟩
+instance : CumT .uint64 := ⟨some WinKern.cumU64K⟩
 
 end Tabulean

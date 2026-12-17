@@ -286,6 +286,8 @@ where
   | .int16, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int16 (Layout.load .w16 s (permN perm h0 (lo + q.val)))) hm
   | .uint8, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .uint8 (Layout.load .w8 s (permN perm h0 (lo + q.val)))) hm
   | .uint16, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .uint16 (Layout.load .w16 s (permN perm h0 (lo + q.val)))) hm
+  | .uint32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .uint32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm
+  | .uint64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .uint64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
   | .int64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
   | .float64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
   | .float32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm

@@ -756,6 +756,23 @@ def plano {O : Schema → Type} (p : PlanOf O A) :=
     |>.sort [desc (col "a")]
     |>.head 4
 
+/-- `group_by` no meio do plano: filtro embaixo, filtro e ordem em cima. -/
+def planoAgrupado {O : Schema → Type} (p : PlanOf O A) :=
+  ((p |>.withColumns sel![k := col "a" % 2]
+    |>.filter (col "a" >. 0)).groupBy ["k"]).agg aggs![n := len, soma := (col "x").sum, maior := (col "a").max]
+    |>.filter (col "n" >. 0)
+    |>.sort [desc (col "k")]
+
+-- as linhas são as de `DataFrame.groupBy`
+example (df : DataFrame A) : (((df.lazy.groupBy ["s", "a"]).agg aggs![n := len, soma := (col "x").sum]).run).toRows =
+    ((df.groupBy ["s", "a"]).agg aggs![n := len, soma := (col "x").sum]).toRows := by
+  rw [PlanOf.toRows_run, PlanOf.denote_groupBy, GroupBy.toRows_agg, show Row.canon = id from funext Row.canon_id, List.map_id]; rfl
+
+-- agrupar por coluna que não existe não compila
+/-- error: failed to synthesize instance of type class -/
+#guard_msgs (error, substring := true) in
+example := (d1.lazy.groupBy ["zzz"]).agg aggs![n := len]
+
 def falha {α : Type} (parte : String) (x : IO α) : IO Bool := do
   match ← x.toBaseIO with
   | .ok _ => return false
@@ -800,6 +817,15 @@ def arquivo (dir : System.FilePath) : IO Bool := do
   ok := (← semS "coluna calculada e não usada" bs ruim
     (scan.withColumns sel![n := (col "s").str.lenChars, y := col "a" + 1] |>.select sel![col "y"] |>.head 5)) && ok
   ok := (← semS "nenhuma coluna" bs ruim (scan.select sel![k := lit (1 : Int64)])) && ok
+  -- a mesma conta, com os verbos imediatos
+  let agrupado := (((df.withColumns sel![k := col "a" % 2]).filterE (col "a" >. 0)).groupBy ["k"]).agg
+    aggs![n := len, soma := (col "x").sum, maior := (col "a").max] |>.sort [desc (col "k")]
+  for opt in [false, true] do
+    ok := (← checkRows s!"group_by no plano, na memória, opt={opt}" ((planoAgrupado df.lazy).run opt) (rows agrupado)) && ok
+    ok := (← checkRows s!"group_by no plano, do arquivo, opt={opt}" (← (planoAgrupado scan).collectIO opt) (rows agrupado)) && ok
+  ok := (← semS "group_by" bs ruim (planoAgrupado scan)) && ok
+  ok := (← semS "group_by só com len" bs ruim ((scan.groupBy ["a"]).agg aggs![n := len])) && ok
+  ok := (← check "explain mostra o group_by" ((planoAgrupado scan).explain.contains "AGGREGATE [n, soma, maior] BY [k]")) && ok
   ok := (← check "coluna usada e defeituosa é erro"
     (ScanPlan.runCols (fun _ => .ok ruim) (scan.select sel![col "s"])).toOption.isNone) && ok
   ok := (← check "coluna ausente é erro, mesmo sem uso" (← falha "zzz"
@@ -1664,6 +1690,8 @@ def blocos : IO Bool := do
 #print axioms StrExpr.eval_toUppercase
 #print axioms Timestamp.truncate_fixed
 #print axioms ScanPlan.denote_optimize
+#print axioms PlanOf.denote_groupBy
+#print axioms AggStream.streamAgg_spec
 #print axioms ScanPlan.runWith_implements
 #print axioms ScanPlan.runCols_implements
 #print axioms Timestamp.date_datetime
@@ -1774,6 +1802,101 @@ def entreColunas : IO Bool := do
 #print axioms DurationDtExpr.eval_totalDays
 #print axioms Timestamp.toInt_totalDays
 
+/-! ## `group_by` lendo alguns row groups por vez -/
+
+abbrev GS : Schema := [("k", .utf8), ("i", .int64), ("f", .float64), ("x", .float64), ("n", .int32), ("b", .bool)]
+
+/-- Chaves com nulos, `NaN` e os dois zeros; valores cuja soma depende da ordem e dos blocos. -/
+def muitas (m : Nat) : DataFrame GS := DataFrame.ofRows GS <| (List.range m).map fun j =>
+  let h := (j * 7919 + 13) % 100003
+  (if h % 11 == 0 then none else some s!"chave {h % 37}",
+   some (Int64.ofNat j),
+   if h % 13 == 0 then none else some (if h % 5 == 0 then -0.0 else if h % 5 == 1 then 0.0 else if h % 5 == 2 then 0.0/0.0 else (h % 3).toFloat),
+   if h % 17 == 0 then none else some ((h.toFloat - 50000.0) * 1.1 / 3.0 + 1.0e9 / (j + 1).toFloat),
+   if h % 19 == 0 then none else some (Int32.ofNat (h % 1000)),
+   some (h % 2 == 0), ())
+
+/-- As linhas com os `float64` bit a bit: o texto de um número esconde os últimos dígitos. -/
+def Row.bits : {σ : Schema} → Row σ → List (Option (UInt64 ⊕ String))
+  | [], _ => []
+  | (_, .float64) :: _, r => r.1.map (fun x => .inl (Float.toBits x)) :: Row.bits r.2
+  | (_, t) :: _, r => r.1.map (fun x => .inr (toString (repr (t.enc x)))) :: Row.bits r.2
+
+/-- O plano dá, bit a bit, o que ler tudo dá; `porPartes` diz se ele deve ter agrupado durante a leitura. -/
+def emPartes {σ κ α ρ : Schema} (nome : String) (bs : ByteArray) (p : ScanPlan σ) (ks : Exprs σ κ) (as : Aggs σ α) (A : SAppend κ α ρ)
+    (porPartes : Bool) : IO Bool := do
+  let files : Files := fun _ => .ok bs
+  let q : ScanPlan ρ := .groupAgg p ks as A
+  let bits (r : Except String (DataFrame ρ)) := r.toOption.map fun d => d.toRows.map Row.bits
+  let tudo := bits (ScanPlan.runWith files q false)
+  let ok1 ← check s!"{nome}: igual a ler tudo" (tudo.isSome && bits (ScanPlan.exec files q) == tudo)
+  let direto := AggStream.streamAgg files p ks as A 16 30000
+  let ok2 ← check s!"{nome}: {if porPartes then "agrupa durante a leitura" else "lê tudo"}" (direto.isSome == porPartes)
+  let ok3 ← if porPartes then check s!"{nome}: o caminho direto" (bits (direto.elim (.error "") .ok) == tudo) else pure true
+  return ok1 && ok2 && ok3
+
+abbrev GP : Schema := [("a", .int8), ("u", .uint16), ("k", .int64)]
+
+/-- Inteiros pequenos com nulos e os extremos de cada tipo; as somas passam do que cabe neles. -/
+def pequenos (m : Nat) : DataFrame GP := DataFrame.ofRows GP <| (List.range m).map fun j =>
+  let h := (j * 7919 + 13) % 100003
+  (if h % 11 == 0 then none else some (Int8.ofInt ((h % 256 : Nat) - 128)),
+   if h % 13 == 0 then none else some (UInt16.ofNat (65535 - h % 3000 * 21)),
+   some (Int64.ofNat (h % 23)), ())
+
+/-- `group_by` por janelas com `int8` e `uint16`, contra o `DataFrame.groupBy`. -/
+def pequenosEmPartes : IO Bool := do
+  let df := pequenos 60000
+  let bs ← IO.ofExcept (Parquet.writeBytes df { rowGroupRows := 7001 })
+  let scan : ScanPlan GP := scanParquet GP "p"
+  let mut ok := true
+  let as := aggs![n := len, sa := (col "a").sum, su := (col "u").sum, menorA := (col "a").min, maiorA := (col "a").max,
+    menorU := (col "u").min, maiorU := (col "u").max, ca := (col "a").count, nu := (col "u").nullCount]
+  -- o tipo da soma é `int64`
+  let soma : DataFrame [("k", .int64), ("sa", .int64), ("su", .int64)] :=
+    (df.groupBy ["k"]).agg aggs![sa := (col "a").sum, su := (col "u").sum]
+  let janelas : Option (DataFrame [("k", .int64), ("sa", .int64), ("su", .int64)]) :=
+    AggStream.streamAgg (fun _ => .ok bs) scan sel![k := col "k"] aggs![sa := (col "a").sum, su := (col "u").sum] inferInstance 16 15000
+  ok := (← check "int8 e uint16: a soma em int64" (janelas.map rows == some (rows soma))) && ok
+  let confere {κ ρ : Schema} (nome : String) (d : DataFrame ρ) (ks : Exprs GP κ) (A : SAppend κ _ ρ) : IO Bool := do
+    let r := AggStream.streamAgg (fun _ => .ok bs) scan ks as A 16 15000
+    check s!"{nome}: por janelas, igual ao DataFrame.groupBy" (r.map (·.toRows.map Row.bits) == some (d.toRows.map Row.bits))
+  ok := (← confere "chave int64" ((df.groupBy ["k"]).agg as) sel![k := col "k"] inferInstance) && ok
+  ok := (← confere "chave int8" ((df.groupBy ["a"]).agg as) sel![a := col "a"] inferInstance) && ok
+  ok := (← confere "chaves int8 e uint16" ((df.groupBy ["a", "u"]).agg as) sel![a := col "a", u := col "u"] inferInstance) && ok
+  -- a média de inteiros não é do kernel: o plano lê tudo
+  ok := (← emPartes "média de int8" bs scan sel![k := col "k"] aggs![ma := (col "a").mean, su := (col "u").sum] inferInstance false) && ok
+  return ok
+
+def leituraEmPartes : IO Bool := do
+  let mut ok := true
+  -- cortes de 7001 linhas: nenhum cai num limite de bloco da soma (65 536)
+  let bs ← IO.ofExcept (Parquet.writeBytes (muitas 150000) { rowGroupRows := 7001 })
+  let scan : ScanPlan GS := scanParquet GS "m"
+  let todas := aggs![n := len, sx := (col "x").sum, mx := (col "x").mean, menor := (col "x").min, maior := (col "x").max,
+    si := (col "i").sum, sn := (col "n").sum, menorN := (col "n").min, maiorI := (col "i").max, cx := (col "x").count, nx := (col "x").nullCount,
+    maiorB := (col "b").max, conta := (col "x" * 2.0 + 1.0).sum]
+  ok := (← emPartes "chave de texto" bs scan sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "chave float64" bs scan sel![f := col "f"] todas inferInstance true) && ok
+  ok := (← emPartes "duas chaves" bs scan sel![k := col "k", b := col "b"] todas inferInstance true) && ok
+  ok := (← emPartes "chave calculada" bs scan sel![r := col "i" % 10] todas inferInstance true) && ok
+  ok := (← emPartes "sem chaves" bs scan .nil todas inferInstance true) && ok
+  ok := (← emPartes "com filtro que pula blocos" bs (scan.filter (col "i" >. 60000)) sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "filtro, select e withColumns" bs (scan.filter (col "n" >. 500) |>.withColumns sel![i := col "i" + 1]
+    |>.filter (col "b")) sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "filtro que tira tudo" bs (scan.filter (col "n" >. 5000)) sel![k := col "k"] todas inferInstance false) && ok
+  ok := (← emPartes "nenhuma linha passa, mas os blocos são lidos" bs (scan.filter (col "n" + 0 >. 5000)) sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "mediana não é do kernel" bs scan sel![k := col "k"] aggs![m := (col "x").median] inferInstance false) && ok
+  ok := (← emPartes "head antes do group_by" bs (scan.head 50000) sel![k := col "k"] todas inferInstance false) && ok
+  ok := (← emPartes "grupos demais" bs scan sel![i := col "i"] aggs![n := len, sx := (col "x").sum] inferInstance false) && ok
+  let poucos ← IO.ofExcept (Parquet.writeBytes (muitas 3000) { rowGroupRows := 1000 })
+  ok := (← emPartes "poucos row groups" poucos scan sel![k := col "k"] todas inferInstance false) && ok
+  -- pela API, com a ordem por cima
+  let p := ((scan.filter (col "i" >. 100)).groupBy ["k"]).agg aggs![n := len, sx := (col "x").sum] |>.sort [desc (col "sx")] |>.head 5
+  let files : Files := fun _ => .ok bs
+  ok := (← check "group_by, sort e head" ((ScanPlan.exec files p).toOption.map rows == (ScanPlan.runWith files p false).toOption.map rows)) && ok
+  return ok
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
@@ -1800,5 +1923,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← pertinencia) && ok
   ok := (← colunasNovas) && ok
   ok := (← entreColunas) && ok
+  ok := (← leituraEmPartes) && ok
+  ok := (← pequenosEmPartes) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

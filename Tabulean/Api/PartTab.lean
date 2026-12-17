@@ -527,15 +527,30 @@ where
   | .int16, d => some (cor fun i => Prim.ordCode .int16 (Buf.get d i))
   | .uint8, d => some (cor fun i => Prim.ordCode .uint8 (Buf.get d i))
   | .uint16, d => some (cor fun i => Prim.ordCode .uint16 (Buf.get d i))
+  | .uint32, d => some (cor fun i => Prim.ordCode .uint32 (Buf.get d i))
+  | .uint64, d => some (cor fun i => Prim.ordCode .uint64 (Buf.get d i))
   | .int64, d => some (cor fun i => (Buf.get d i : UInt64) + 0x8000000000000000)
   | _, _ => none
   @[inline] cor (vx : Fin n → UInt64) : GroupAgg n := if mx then B.col hn .maxU v vx h T else B.col hn .minU v vx h T
+
+/-- `col` da soma em 64 bits dos inteiros de `Prim.sums64`. -/
+def sumN (B : PartBase c) (hn : KernelFits n) {t : DType} (v : Column t n) (h : n * 8 < USize.size) (T : Nat) : Option (GroupAgg n) := go t.prim v.data
+where
+  go : (p : Prim) → p.layout.Store n → Option (GroupAgg n)
+  | .int8, d => some (B.col hn .sumI v (fun i => Prim.wide .int8 (Buf.get d i)) h T)
+  | .int16, d => some (B.col hn .sumI v (fun i => Prim.wide .int16 (Buf.get d i)) h T)
+  | .uint8, d => some (B.col hn .sumI v (fun i => Prim.wide .uint8 (Buf.get d i)) h T)
+  | .uint16, d => some (B.col hn .sumI v (fun i => Prim.wide .uint16 (Buf.get d i)) h T)
+  | .uint32, d => some (B.col hn .sumI v (fun i => Prim.wide .uint32 (Buf.get d i)) h T)
+  | .uint64, d => some (B.col hn .sumI v (fun i => Prim.wide .uint64 (Buf.get d i)) h T)
+  | _, _ => none
 
 /-- A tabela do kernel para a coluna de valores `v`, como `tabOf`. -/
 def tabOf (B : PartBase c) (hn : KernelFits n) : {t : DType} → KernIn t → Column t n → (h : n * 8 < USize.size) → Nat → Option (GroupAgg n)
   | _, .sumF, v, h, T => some (B.col hn .sumF v (fun i => Buf.get v.data i) h T)
   | _, .sum64, v, h, T => some (B.col hn .sumI v (fun i => (DType.load .int64 v.data i).toUInt64) h T)
   | _, .sum32, v, h, T => some (B.col hn .sumI v (fun i => (DType.load .int32 v.data i).toInt64.toUInt64) h T)
+  | _, .sumN _, v, h, T => B.sumN hn v h T
   | _, .ext mx _, v, h, T => B.ext hn mx v h T
   | _, .extF mx, v, h, T => some (if mx then B.col hn .maxF v (fun i => Buf.get v.data i) h T else B.col hn .minF v (fun i => Buf.get v.data i) h T)
   | _, .valid, v, h, T | _, .none, v, h, T => some (B.col hn .count v (fun _ => 0) h T)
@@ -557,6 +572,8 @@ theorem ext_spec (B : PartBase c) (hn : KernelFits n) (mx : Bool) {t : DType} (h
     | int16 => cases e; exact cor _
     | uint8 => cases e; exact cor _
     | uint16 => cases e; exact cor _
+    | uint32 => cases e; exact cor _
+    | uint64 => cases e; exact cor _
     | int64 => cases e; exact cor _
     | _ => cases hp
   have e2 : (fun i => (v.get i).map fun x => t.prim.ordCode (t.toRaw x)) =
@@ -565,6 +582,27 @@ theorem ext_spec (B : PartBase c) (hn : KernelFits n) (mx : Bool) {t : DType} (h
     cases v.validAt i with
     | false => rfl
     | true => show some (t.prim.ordCode (t.toRaw (t.ofRaw _))) = _; rw [t.toRaw_ofRaw ht]; rfl
+  rw [e2]; exact key _ _ ht e
+
+theorem sumN_spec (B : PartBase c) (hn : KernelFits n) {t : DType} (ht : t.prim.sums64 = true) (v : Column t n) (h : n * 8 < USize.size)
+    (T : Nat) (g : GroupAgg n) (e : B.sumN hn v h T = some g) : GroupOf c .sumI (fun i => (v.get i).map fun x => t.prim.wide (t.toRaw x)) g := by
+  have key : ∀ (p : Prim) (d : p.layout.Store n), p.sums64 = true → sumN.go B hn v h T p d = some g →
+      GroupOf c .sumI (fun i => if v.validAt i then some (p.wide (p.layout.load d i)) else none) g := by
+    intro p d hp e
+    cases p with
+    | int8 => cases e; exact B.col_of hn .sumI v _ h T
+    | int16 => cases e; exact B.col_of hn .sumI v _ h T
+    | uint8 => cases e; exact B.col_of hn .sumI v _ h T
+    | uint16 => cases e; exact B.col_of hn .sumI v _ h T
+    | uint32 => cases e; exact B.col_of hn .sumI v _ h T
+    | uint64 => cases e; exact B.col_of hn .sumI v _ h T
+    | _ => cases hp
+  have e2 : (fun i => (v.get i).map fun x => t.prim.wide (t.toRaw x)) =
+      fun i => if v.validAt i then some (t.prim.wide (t.layout.load v.data i)) else none := funext fun i => by
+    rw [Column.get_eq_validAt, t.load_eq]
+    cases v.validAt i with
+    | false => rfl
+    | true => show some (t.prim.wide (t.toRaw (t.ofRaw _))) = _; rw [t.toRaw_ofRaw (Prim.exact_of_sums64 ht)]; rfl
   rw [e2]; exact key _ _ ht e
 
 theorem tabOf_spec (B : PartBase c) (hn : KernelFits n) {t : DType} (kd : KernIn t) (v : Column t n) (h : n * 8 < USize.size) (T : Nat)
@@ -587,6 +625,7 @@ theorem tabOf_spec (B : PartBase c) (hn : KernelFits n) {t : DType} (kd : KernIn
     cases e
     refine (B.col_of hn .sumI v _ h T).congr fun i p j => ?_
     rw [Column.get_eq_validAt]; cases v.validAt i <;> rfl
+  | sumN ht => exact B.sumN_spec hn ht v h T g e
   | ext mx ht => exact B.ext_spec hn mx ht v h T g e
   | extF mx =>
     cases e

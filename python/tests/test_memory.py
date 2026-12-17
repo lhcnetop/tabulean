@@ -234,19 +234,20 @@ class Exchange(unittest.TestCase):
         one = dt.datetime(2020, 1, 2, 3, 4, 5)
         for a, want in ((pa.array(["x", None, "x"]).dictionary_encode(), tb.String), (pa.array([5, None, 5]).dictionary_encode(), tb.Int64),
                         (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime),
-                        (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([1], pa.uint16()), tb.UInt16)):
+                        (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([1], pa.uint16()), tb.UInt16),
+                        (pa.array([1, 2**32 - 1], pa.uint32()), tb.UInt32), (pa.array([2**64 - 1, None], pa.uint64()), tb.UInt64)):
             df = tb.from_arrow(pa.table({"a": a}))
             self.assertEqual((df.dtypes, values(df)), ([want], a.to_pylist()))
         self.assertEqual(tb.from_arrow(pa.record_batch({"a": [1]})).rows(), [(1,)])
         self.assertEqual(tb.from_arrow(pl.DataFrame({"a": [1]})).rows(), [(1,)])
 
     def test_refused(self):
-        for t in (pl.UInt32, pl.UInt64, pl.Time, pl.Decimal(10, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64}), pl.Datetime("ns")):
+        for t in (pl.Time, pl.Decimal(10, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64}), pl.Datetime("ns")):
             with self.assertRaises(tb.UnsupportedError) as e:
                 tb.from_polars(pl.DataFrame({"ok": [1], "wrong": pl.Series([None], dtype=t)}))
             self.assertIn("wrong (", str(e.exception))
             self.assertNotIn("ok", str(e.exception))
-        for t in (pa.uint32(), pa.float16(), pa.time32("s"), pa.decimal128(5, 2), pa.list_(pa.int64()), pa.binary(4)):
+        for t in (pa.float16(), pa.time32("s"), pa.decimal128(5, 2), pa.list_(pa.int64()), pa.binary(4)):
             with self.assertRaises(tb.UnsupportedError) as e:
                 tb.from_arrow(pa.table({"ok": [1], "wrong": pa.array([None], t)}))
             self.assertIn("wrong (", str(e.exception))

@@ -54,6 +54,8 @@ def isInK : (t : DType) → (vs : List t.Val) → Kern1 (t := t) (u := .bool) (f
   | .int16, vs => if vs.length ≤ isInShort then .total (t := .int16) (u := .bool) (fun x => vs.contains x) else isInHash (t := .int16) (vs : List Int16)
   | .uint8, vs => if vs.length ≤ isInShort then .total (t := .uint8) (u := .bool) (fun x => vs.contains x) else isInHash (t := .uint8) (vs : List UInt8)
   | .uint16, vs => if vs.length ≤ isInShort then .total (t := .uint16) (u := .bool) (fun x => vs.contains x) else isInHash (t := .uint16) (vs : List UInt16)
+  | .uint32, vs => if vs.length ≤ isInShort then .total (t := .uint32) (u := .bool) (fun x => vs.contains x) else isInHash (t := .uint32) (vs : List UInt32)
+  | .uint64, vs => if vs.length ≤ isInShort then .total (t := .uint64) (u := .bool) (fun x => vs.contains x) else isInHash (t := .uint64) (vs : List UInt64)
   | .int64, vs => if vs.length ≤ isInShort then .total (t := .int64) (u := .bool) (fun x => vs.contains x) else isInHash (t := .int64) (vs : List Int64)
   | .float64, vs => .total (t := .float64) (u := .bool) (fun x => @List.contains Float ⟨DType.floatEq⟩ vs x)
   | .float32, vs => .total (t := .float32) (u := .bool) (fun x => @List.contains Float32 ⟨DType.float32Eq⟩ vs x)

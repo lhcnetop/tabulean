@@ -54,7 +54,7 @@ The package looks for the executable in `$TABULEAN_ENGINE`, inside the package (
 | Aggregations | `sum`, `mean`, `min`, `max`, `count`, `null_count`, `n_unique`, `first`, `last`, `std`, `median`, `quantile`, `len` |
 | `.str` | `len_chars`, `len_bytes`, `to_lowercase`, `to_uppercase`, `contains`, `starts_with`, `ends_with`, `slice`, `head`, `tail`, `replace`, `replace_all`, `strip_chars`, `strip_prefix`, `strip_suffix` |
 | `.dt` | `year`, `quarter`, `month`, `day`, `ordinal_day`, `weekday`, `hour`, `minute`, `second`, `millisecond`, `microsecond`, `truncate`, `date` |
-| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `Float32`, `Float64`, `String`, `Date`, `Datetime` (microseconds) |
+| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Datetime` (microseconds) |
 
 The tests run the same code on polars and on tabulean and compare the results, with nulls, accents and empty dataframes.
 
@@ -69,14 +69,14 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 - Strict casts that may fail, such as `Float64` to `Int64`: pass `strict=False` to get null where the value does not fit. There are no casts from text, or from dates to text.
 - Arithmetic on `Float32` (cast to `Float64` first), and `//` and `%` on floats.
 - `unique(keep="last")` and `keep="none"`, `join(validate=...)`, `fill_null(strategy=...)`, `log(base)`, negative numbers in `head`, `tail` and `slice`.
-- Time zones, decimals, times, categories, lists, structs, `UInt32` and `UInt64`. `read_parquet`, `from_polars` and `from_arrow` refuse such columns and name them. Categories become text in `from_polars`, `from_arrow` and `from_pandas`.
+- Time zones, decimals, times, categories, lists and structs. `read_parquet`, `from_polars` and `from_arrow` refuse such columns and name them. Categories become text in `from_polars`, `from_arrow` and `from_pandas`.
 - `Series`, CSV and SQL.
 
 ## Differences from polars
 
 - `group_by`, `unique` and `join` always give the rows in a fixed order: groups and distinct rows by first appearance, and joins in the order of the left side (of the right side in a right join).
 - Counts are `Int64`, and the parts of a date are `Int32`.
-- A literal from 65,536 beside a `UInt8` or `UInt16` column gives `Int64`: there is no `UInt32` yet.
+- `UInt64` does not mix with signed integers, columns or negative literals: cast one of them. polars gives `Int128`, or wraps the values into `Int64`.
 - A `Date` column is not compared with a `Datetime` column: cast one of them. A Python `date` can be compared with both.
 - Casting a `Date` beyond the years ±290,000 to `Datetime` gives null, because it does not fit.
 - The time zone of a timestamp is dropped when it comes in, from a file or from memory; the values stay in UTC.
