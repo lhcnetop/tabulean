@@ -7,7 +7,8 @@ import Tabulean
 com todos os tipos de chave, nulos, `NaN` com cargas diferentes, `-0.0`, strings vazias, tabelas
 vazias e tamanhos que ativam o paralelismo. A definição é quadrática: um dos lados é pequeno.
 
-Uso: `execucao` roda os testes; `execucao --bench [N]` mede (N linhas, padrão 1 milhão). -/
+Uso: `execucao` roda os testes; `execucao --parte i/k` roda só a parte `i` de `k`;
+`execucao --bench [N]` mede (N linhas, padrão 1 milhão). -/
 
 open Tabulean
 
@@ -96,12 +97,43 @@ def linhaIgual : {σ : Schema} → Row σ → Row σ → Bool
 def tudoIgual {σ : Schema} (a b : List (Row σ)) : Bool :=
   a.length == b.length && (a.zip b).all fun p => linhaIgual p.1 p.2
 
+/-- `parte` de `de`: só rodam as chamadas cujo número deixa esse resto (`vez`). -/
 structure Placar where
   casos : Nat := 0
   falhas : Nat := 0
+  chamadas : Nat := 0
+  parte : Nat := 0
+  de : Nat := 1
+  naVez : Bool := false
 
+/-- A parte pedida na linha de comando (a partir de 0) e o número de partes. -/
+initialize parteDe : IO.Ref (Nat × Nat) ← IO.mkRef (0, 1)
+
+/-- Uma chamada de teste: recebe o próximo número, e só roda se ele for desta parte. -/
+def vez (p : IO.Ref Placar) (a : IO Unit) : IO Unit := do
+  let s ← p.get
+  p.set { s with chamadas := s.chamadas + 1, naVez := true }
+  if s.chamadas % s.de == s.parte then a
+  p.modify ({ · with naVez := false })
+
+open Lean in
+/-- Troca cada chamada `testaX p …` por `vez p (testaX p …)`. -/
+partial def comVez (s : Syntax) : MacroM Syntax := do
+  if s.isOfKind ``Parser.Term.doExpr && s[0].isOfKind ``Parser.Term.app && "testa".isPrefixOf s[0][0].getId.toString then
+    let e : Term := ⟨s[0]⟩
+    let p : Term := ⟨s[0][1][0]⟩
+    return s.setArg 0 (← `(vez $p $e))
+  match s with
+  | .node i k as => return .node i k (← as.mapM comVez)
+  | _ => return s
+
+/-- `porPartes% do …`: o bloco, com cada chamada `testaX p …` dentro de uma `vez`. -/
+macro "porPartes% " b:term : term => return ⟨← comVez b⟩
+
+/-- Um caso. Fora de uma `vez`, ele rodaria em todas as partes: conta como falha. -/
 def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
-  p.modify fun s => { casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
+  let ok := ok && (← p.get).naVez
+  p.modify fun s => { s with casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
   unless ok do IO.println s!"FALHOU: {nome}"
 
 def tipos : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .float32, .timestamp, .date, .timestampMs, .timestampNs, .utf8]
@@ -2263,6 +2295,9 @@ def testaInteiroFloat (p : IO.Ref Placar) : IO Unit := do
 set_option maxHeartbeats 1000000 in
 def testes : IO UInt32 := do
   let p ← IO.mkRef ({} : Placar)
+  let (parte, de) ← parteDe.get
+  p.modify ({ · with parte, de })
+  porPartes% do
   testaQuantis p
   for (n, m) in [(1, 1), (30, 5), (1000, 400), (9000, 3000)] do
     testaQuantisGrandes p n m true
@@ -2543,8 +2578,10 @@ def testes : IO UInt32 := do
       testaJoinUm p t 3000 9 ini false false (some 2000)
       testaJoinUm p t 70000 9 ini true false (some 66000)
   let s ← p.get
+  if de > 1 then IO.println s!"parte={parte + 1}/{de} chamadas={s.chamadas}"
   IO.println s!"casos={s.casos} falhas={s.falhas}"
-  return if s.falhas == 0 then 0 else 1
+  if s.casos == 0 then IO.println "FALHOU: nenhum caso rodou"
+  return if s.falhas == 0 && s.casos > 0 then 0 else 1
 
 /-! ## Medição -/
 
@@ -2746,4 +2783,12 @@ def main (args : List String) : IO UInt32 := do
   | "--bench-ordem" :: rest => benchOrdem ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench-expr" :: rest => benchExpr ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
   | "--bench" :: rest => bench ((rest.head?.bind (·.toNat?)).getD 1000000); return 0
+  | "--parte" :: resto =>
+    if let [s] := resto then
+      if let [some i, some k] := (s.splitOn "/").map (·.toNat?) then
+        if 1 ≤ i && i ≤ k then
+          parteDe.set (i - 1, k)
+          return ← testes
+    IO.eprintln "uso: execucao --parte i/k, com 1 ≤ i ≤ k"
+    return 2
   | _ => testes

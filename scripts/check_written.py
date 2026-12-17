@@ -52,6 +52,14 @@ def reference(path):
     t = pq.read_table(path)
     return [f"rows={t.num_rows}"] + checksums(t)
 
+def duckdb_units(t, path):
+    """O duckdb lê TIMESTAMP em ms como TIMESTAMP, em µs, e em ns como TIMESTAMP_NS (`ParquetTimestampLogicalType`, em
+    `parquet_column_schema.hpp`). As colunas em ms voltam para ms, com erro se a divisão por 1000 não for exata."""
+    for i, f in enumerate(pq.read_schema(path)):
+        if pa.types.is_timestamp(f.type) and f.type.unit == "ms":
+            t = t.set_column(i, f.name, t.column(i).cast(pa.timestamp("ms"), safe=True))
+    return t
+
 def check(path, want):
     """Confere o arquivo com os três leitores; devolve o número de problemas."""
     import polars as pl, duckdb
@@ -66,6 +74,8 @@ def check(path, want):
             t = f()
             if hasattr(t, "read_all"):
                 t = t.read_all()
+            if nm == "duckdb":
+                t = duckdb_units(t, path)
             got = [f"rows={t.num_rows}"] + checksums(t)
         except Exception as e:
             print(f"{nm}: ERRO {e}"); bad += 1; continue
