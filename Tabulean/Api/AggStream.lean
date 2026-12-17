@@ -432,7 +432,7 @@ theorem get_ofFnI {t : DType} (n : Nat) (f : Fin n → Option t.Val) (h : n * 8 
 
 theorem sees_of_not_reads : {t : DType} → (kd : KernIn t) → ¬ reads kd = true → ∀ vs s c, kd.Sees vs s c
   | _, .none, _, _, _, _ => trivial
-  | _, .sumF, h, _, _, _ | _, .sum64, h, _, _, _ | _, .sum32, h, _, _, _ | _, .ext .., h, _, _, _ | _, .extF _, h, _, _, _
+  | _, .sumF, h, _, _, _ | _, .sum64, h, _, _, _ | _, .sum32, h, _, _, _ | _, .sumN _, h, _, _, _ | _, .ext .., h, _, _, _ | _, .extF _, h, _, _, _
   | _, .valid, h, _, _, _ => absurd rfl h
 
 theorem get_outCol {u : DType} {f : AggExpr σ u} {key : Row σ → Row κ} {K : DataFrame κ} {xs : List (Row σ)} {lens a : ByteArray}
