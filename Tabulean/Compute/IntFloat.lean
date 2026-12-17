@@ -52,6 +52,22 @@ theorem f64OfI64_eq (x : Int64) : f64OfI64 x = Float.ofInt x.toInt := by
       exact (UInt64.ofNat_toNat).symm
     · rfl
 
+/-- `Float.ofInt x.toNat` de um inteiro sem sinal, sem passar por `Nat` quando `x < 2^53`. -/
+@[inline] def f64OfU64 (x : UInt64) : Float :=
+  if x < 0x20000000000000 then x.toFloat * 1.0 else Float.ofInt x.toNat
+
+theorem f64OfU64_eq (x : UInt64) : f64OfU64 x = Float.ofInt x.toNat := by
+  unfold f64OfU64
+  split
+  · rename_i h
+    have h := UInt64.lt_iff_toNat_lt.mp h
+    change _ < 2 ^ 53 at h
+    show _ = Float.ofNat _
+    rw [ofNat_small _ h]
+    congr 2
+    exact (UInt64.ofNat_toNat).symm
+  · rfl
+
 theorem f64OfI32_eq (x : Int32) : f64OfI64 x.toInt64 = Float.ofInt x.toInt := by
   rw [f64OfI64_eq, Int32.toInt_toInt64]
 

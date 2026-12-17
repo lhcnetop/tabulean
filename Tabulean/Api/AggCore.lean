@@ -78,25 +78,35 @@ where
 /-- Soma modular de `int64` e de `int32`: `sumVals` com as instâncias da biblioteca. -/
 def sumI64 (vs : List (Option Int64)) : Int64 := sumVals (t := .int64) vs
 def sumI32 (vs : List (Option Int32)) : Int32 := sumVals (t := .int32) vs
+def sumU32 (vs : List (Option UInt32)) : UInt32 := sumVals (t := .uint32) vs
+def sumU64 (vs : List (Option UInt64)) : UInt64 := sumVals (t := .uint64) vs
 
 /-- Soma de um grupo: em blocos para `float64`, sequencial (exata) para os demais tipos. -/
 def sumPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → t.Val
   | .float64, _, vs => blockSumF vs
   | .int64, _, vs => sumI64 (vs.map (·.1))
   | .int32, _, vs => sumI32 (vs.map (·.1))
+  | .uint32, _, vs => sumU32 (vs.map (·.1))
+  | .uint64, _, vs => sumU64 (vs.map (·.1))
   | _, _, vs => sumVals (vs.map (·.1))
 
 def meanI64 (vs : List (Option Int64)) : Option Float := meanVals (t := .int64) vs
 def meanI32 (vs : List (Option Int32)) : Option Float := meanVals (t := .int32) vs
+def meanU32 (vs : List (Option UInt32)) : Option Float := meanVals (t := .uint32) vs
+def meanU64 (vs : List (Option UInt64)) : Option Float := meanVals (t := .uint64) vs
 def stdF64 (vs : List (Option Float)) : Option Float := stdVals (t := .float64) vs
 def stdI64 (vs : List (Option Int64)) : Option Float := stdVals (t := .int64) vs
 def stdI32 (vs : List (Option Int32)) : Option Float := stdVals (t := .int32) vs
+def stdU32 (vs : List (Option UInt32)) : Option Float := stdVals (t := .uint32) vs
+def stdU64 (vs : List (Option UInt64)) : Option Float := stdVals (t := .uint64) vs
 
 /-- Desvio padrão amostral: `stdVals`, com as instâncias da biblioteca nos tipos dela. -/
 def stdPos : (t : DType) → [NumT t] → List (Option t.Val) → Option Float
   | .float64, _, vs => stdF64 vs
   | .int64, _, vs => stdI64 vs
   | .int32, _, vs => stdI32 vs
+  | .uint32, _, vs => stdU32 vs
+  | .uint64, _, vs => stdU64 vs
   | _, _, vs => stdVals vs
 
 /-- Quantil dos valores não nulos, convertidos a `float64` (`Quant.quantL`). -/
@@ -106,12 +116,16 @@ def quantVals {t : DType} [NumT t] (q : Float) (m : QuantileMethod) (vs : List (
 def quantF64 (q : Float) (m : QuantileMethod) (vs : List (Option Float)) : Option Float := quantVals (t := .float64) q m vs
 def quantI64 (q : Float) (m : QuantileMethod) (vs : List (Option Int64)) : Option Float := quantVals (t := .int64) q m vs
 def quantI32 (q : Float) (m : QuantileMethod) (vs : List (Option Int32)) : Option Float := quantVals (t := .int32) q m vs
+def quantU32 (q : Float) (m : QuantileMethod) (vs : List (Option UInt32)) : Option Float := quantVals (t := .uint32) q m vs
+def quantU64 (q : Float) (m : QuantileMethod) (vs : List (Option UInt64)) : Option Float := quantVals (t := .uint64) q m vs
 
 /-- Quantil: `quantVals`, com as instâncias da biblioteca nos tipos dela. -/
 def quantPos (q : Float) (m : QuantileMethod) : (t : DType) → [NumT t] → List (Option t.Val) → Option Float
   | .float64, _, vs => quantF64 q m vs
   | .int64, _, vs => quantI64 q m vs
   | .int32, _, vs => quantI32 q m vs
+  | .uint32, _, vs => quantU32 q m vs
+  | .uint64, _, vs => quantU64 q m vs
   | _, _, vs => quantVals q m vs
 
 /-- Média: soma em blocos / contagem para `float64`; para os demais, soma em `Float`. -/
@@ -121,6 +135,8 @@ def meanPos : (t : DType) → [NumT t] → List (Option t.Val × Nat) → Option
     if k = 0 then none else some (blockSumF vs / k.toFloat)
   | .int64, _, vs => meanI64 (vs.map (·.1))
   | .int32, _, vs => meanI32 (vs.map (·.1))
+  | .uint32, _, vs => meanU32 (vs.map (·.1))
+  | .uint64, _, vs => meanU64 (vs.map (·.1))
   | _, _, vs => meanVals (vs.map (·.1))
 
 /-! ### Agregações que o kernel `groupAgg` calcula
@@ -131,19 +147,21 @@ obter `f` dos três números, com a prova. -/
 
 open GAgg (Op)
 
-/-- Inteiros de 8 e 16 bits, que se somam em 64. -/
-def _root_.Tabulean.Prim.narrow : Prim → Bool
-  | .int8 | .int16 | .uint8 | .uint16 => true
+/-- Inteiros somados pelos seus 64 bits (`Prim.wide`): os de 8 e 16 bits, com o resultado em `int64`, e os sem sinal de 32 e 64, que voltam ao tipo. -/
+def _root_.Tabulean.Prim.sums64 : Prim → Bool
+  | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .uint64 => true
   | _ => false
 
-theorem _root_.Tabulean.Prim.exact_of_narrow {p : Prim} (h : p.narrow = true) : p.exact = true := by cases p <;> first | rfl | cases h
+theorem _root_.Tabulean.Prim.exact_of_sums64 {p : Prim} (h : p.sums64 = true) : p.exact = true := by cases p <;> first | rfl | cases h
 
-/-- O inteiro de 8 ou 16 bits em 64, com o sinal. -/
+/-- O inteiro em 64 bits, com o sinal. -/
 @[inline] def _root_.Tabulean.Prim.wide : (p : Prim) → p.layout.Raw → UInt64
   | .int8, x => x.toInt8.toInt64.toUInt64
   | .int16, x => x.toInt16.toInt64.toUInt64
   | .uint8, x => x.toUInt64
   | .uint16, x => x.toUInt64
+  | .uint32, x => x.toUInt64
+  | .uint64, x => x
   | _, _ => 0
 
 /-- O que o kernel lê da expressão agregada e o que acumula. -/
@@ -154,8 +172,8 @@ inductive KernIn : DType → Type where
   | sum64 : KernIn .int64
   /-- Soma modular de 64 bits dos valores estendidos com sinal. -/
   | sum32 : KernIn .int32
-  /-- Soma em 64 bits dos inteiros de 8 e 16 bits. -/
-  | sumN {t : DType} (h : t.prim.narrow = true) : KernIn t
+  /-- Soma em 64 bits dos inteiros de `Prim.sums64`. -/
+  | sumN {t : DType} (h : t.prim.sums64 = true) : KernIn t
   /-- Máximo (`mx`) ou mínimo dos tipos exatos, pelo código que cresce com o valor (`Prim.ordCode`). -/
   | ext {t : DType} (mx : Bool) (h : t.prim.exact = true) : KernIn t
   | extF (mx : Bool) : KernIn .float64
@@ -372,7 +390,7 @@ theorem sum32_pair (vs : List (Option Int32 × Nat)) :
   exact Int32.zero_add _
 
 /-- A soma em 64 bits dos inteiros de 8 e 16 bits é a dos valores levados a `int64` por `to64`. -/
-theorem sumN_pair {t : DType} (h : t.prim.narrow = true) (to64 : t.Val → Int64) (he : ∀ x, t.prim.wide (t.toRaw x) = (to64 x).toUInt64)
+theorem sumN_pair {t : DType} (h : t.prim.sums64 = true) (to64 : t.Val → Int64) (he : ∀ x, t.prim.wide (t.toRaw x) = (to64 x).toUInt64)
     (vs : List (Option t.Val × Nat)) : ((KernIn.sumN h).pair vs).1.toInt64 = sumI64 (vs.map fun r => r.1.map to64) := by
   have e : (vs.map fun r => r.1.map to64) = (vs.map fun r => ((r.1.map to64, r.2) : Option Int64 × Nat)).map (·.1) := by
     rw [List.map_map]; rfl
@@ -387,10 +405,46 @@ theorem sumN_pair {t : DType} (h : t.prim.narrow = true) (to64 : t.Val → Int64
   | some x => exact congrArg (fun w => (some w, i)) (he x)
 
 /-- `sum` em `int64` de um inteiro de 8 ou 16 bits, direto dos valores. -/
-def Kern.sumN {t : DType} (h : t.prim.narrow = true) (to64 : t.Val → Int64) (he : ∀ x, t.prim.wide (t.toRaw x) = (to64 x).toUInt64) :
+def Kern.sumN {t : DType} (h : t.prim.sums64 = true) (to64 : t.Val → Int64) (he : ∀ x, t.prim.wide (t.toRaw x) = (to64 x).toUInt64) :
     Kern (t := t) (u := .int64) (fun vs => some (sumI64 (vs.map fun r => r.1.map to64))) :=
   { kind := .sumN h, out := fun _ s _ => some s.toInt64
     ok := fun vs _ s c e => by rw [show s = _ from congrArg Prod.fst e, sumN_pair h to64 he] }
+
+theorem sumU64_pair (vs : List (Option UInt64 × Nat)) : ((KernIn.sumN (t := .uint64) rfl).pair vs).1 = sumU64 (vs.map (·.1)) := by
+  have : ∀ (vs : List (Option UInt64 × Nat)) (p : Op.St),
+      ((vs.map fun r => (r.1.map (KernIn.sumN (t := .uint64) rfl).enc, r.2)).foldl Op.sumI.addO p).1 = p.1 + sumU64 (vs.map (·.1)) := by
+    intro vs
+    induction vs with
+    | nil => intro p; exact (UInt64.add_zero _).symm
+    | cons r vs ih =>
+      obtain ⟨o, i⟩ := r
+      intro p
+      rw [List.map_cons, List.foldl_cons, ih]
+      cases o with
+      | none => rfl
+      | some x =>
+        show (p.1 + x) + _ = _ + (x + _)
+        rw [UInt64.add_assoc]; rfl
+  rw [KernIn.pair, show (KernIn.sumN (t := .uint64) rfl).op = .sumI from rfl, sumI_run, Op.run, this]
+  exact UInt64.zero_add _
+
+theorem sumU32_pair (vs : List (Option UInt32 × Nat)) : ((KernIn.sumN (t := .uint32) rfl).pair vs).1.toUInt32 = sumU32 (vs.map (·.1)) := by
+  have : ∀ (vs : List (Option UInt32 × Nat)) (p : Op.St),
+      ((vs.map fun r => (r.1.map (KernIn.sumN (t := .uint32) rfl).enc, r.2)).foldl Op.sumI.addO p).1.toUInt32 = p.1.toUInt32 + sumU32 (vs.map (·.1)) := by
+    intro vs
+    induction vs with
+    | nil => intro p; exact (UInt32.add_zero _).symm
+    | cons r vs ih =>
+      obtain ⟨o, i⟩ := r
+      intro p
+      rw [List.map_cons, List.foldl_cons, ih]
+      cases o with
+      | none => rfl
+      | some x =>
+        show (p.1 + x.toUInt64).toUInt32 + _ = _ + (x + _)
+        rw [UInt64.toUInt32_add, Prim.zext32, UInt32.add_assoc]; rfl
+  rw [KernIn.pair, show (KernIn.sumN (t := .uint32) rfl).op = .sumI from rfl, sumI_run, Op.run, this]
+  exact UInt32.zero_add _
 
 def Kern.sum : (t : DType) → [NumT t] → Option (Kern (t := t) (u := t) (fun vs => some (sumPos t vs)))
   | .float64, _ => some
@@ -402,6 +456,12 @@ def Kern.sum : (t : DType) → [NumT t] → Option (Kern (t := t) (u := t) (fun 
   | .int32, _ => some
     { kind := .sum32, out := fun _ s _ => some s.toInt64.toInt32
       ok := fun vs _ s c h => by rw [show s = _ from congrArg Prod.fst h, sum32_pair]; rfl }
+  | .uint32, _ => some
+    { kind := .sumN rfl, out := fun _ s _ => some s.toUInt32
+      ok := fun vs _ s c h => by rw [show s = _ from congrArg Prod.fst h, sumU32_pair]; rfl }
+  | .uint64, _ => some
+    { kind := .sumN rfl, out := fun _ s _ => some s
+      ok := fun vs _ s c h => by rw [show s = _ from congrArg Prod.fst h, sumU64_pair]; rfl }
   | _, _ => none
 
 def Kern.mean : (t : DType) → [NumT t] → Option (Kern (t := t) (u := .float64) (meanPos t))
@@ -558,27 +618,41 @@ theorem stdCol_eq {t : DType} [NumT t] {n : Nat} (c : Column t n) :
 
 theorem toFloat_i64 : f64OfI64 = NumT.toFloat (t := .int64) := funext f64OfI64_eq
 theorem toFloat_i32 : (fun x : Int32 => f64OfI64 x.toInt64) = NumT.toFloat (t := .int32) := funext f64OfI32_eq
+theorem toFloat_u32 : (fun x : UInt32 => f64OfI64 x.toUInt64.toInt64) = NumT.toFloat (t := .uint32) := funext f64OfU32_eq
+theorem toFloat_u64 : f64OfU64 = NumT.toFloat (t := .uint64) := funext f64OfU64_eq
 
 def Direct.meanI64 : Direct (t := .int64) (u := .float64) (fun vs => Tabulean.meanI64 (vs.map (·.1))) :=
   ⟨fun c => meanCol f64OfI64 c, fun c => by rw [toFloat_i64]; exact meanCol_eq c⟩
 def Direct.meanI32 : Direct (t := .int32) (u := .float64) (fun vs => Tabulean.meanI32 (vs.map (·.1))) :=
   ⟨fun c => meanCol (fun x : Int32 => f64OfI64 x.toInt64) c, fun c => by rw [toFloat_i32]; exact meanCol_eq c⟩
+def Direct.meanU32 : Direct (t := .uint32) (u := .float64) (fun vs => Tabulean.meanU32 (vs.map (·.1))) :=
+  ⟨fun c => meanCol (fun x : UInt32 => f64OfI64 x.toUInt64.toInt64) c, fun c => by rw [toFloat_u32]; exact meanCol_eq c⟩
+def Direct.meanU64 : Direct (t := .uint64) (u := .float64) (fun vs => Tabulean.meanU64 (vs.map (·.1))) :=
+  ⟨fun c => meanCol f64OfU64 c, fun c => by rw [toFloat_u64]; exact meanCol_eq c⟩
 def Direct.stdF64 : Direct (t := .float64) (u := .float64) (fun vs => Tabulean.stdF64 (vs.map (·.1))) :=
   ⟨fun c => stdCol NumT.toFloat c, fun c => stdCol_eq c⟩
 def Direct.stdI64 : Direct (t := .int64) (u := .float64) (fun vs => Tabulean.stdI64 (vs.map (·.1))) :=
   ⟨fun c => stdCol f64OfI64 c, fun c => by rw [toFloat_i64]; exact stdCol_eq c⟩
 def Direct.stdI32 : Direct (t := .int32) (u := .float64) (fun vs => Tabulean.stdI32 (vs.map (·.1))) :=
   ⟨fun c => stdCol (fun x : Int32 => f64OfI64 x.toInt64) c, fun c => by rw [toFloat_i32]; exact stdCol_eq c⟩
+def Direct.stdU32 : Direct (t := .uint32) (u := .float64) (fun vs => Tabulean.stdU32 (vs.map (·.1))) :=
+  ⟨fun c => stdCol (fun x : UInt32 => f64OfI64 x.toUInt64.toInt64) c, fun c => by rw [toFloat_u32]; exact stdCol_eq c⟩
+def Direct.stdU64 : Direct (t := .uint64) (u := .float64) (fun vs => Tabulean.stdU64 (vs.map (·.1))) :=
+  ⟨fun c => stdCol f64OfU64 c, fun c => by rw [toFloat_u64]; exact stdCol_eq c⟩
 
 def Direct.mean : (t : DType) → [NumT t] → Option (Direct (t := t) (u := .float64) (meanPos t))
   | .int64, _ => some Direct.meanI64
   | .int32, _ => some Direct.meanI32
+  | .uint32, _ => some Direct.meanU32
+  | .uint64, _ => some Direct.meanU64
   | _, _ => none
 
 def Direct.std : (t : DType) → [NumT t] → Option (Direct (t := t) (u := .float64) (fun vs => stdPos t (vs.map (·.1))))
   | .float64, _ => some Direct.stdF64
   | .int64, _ => some Direct.stdI64
   | .int32, _ => some Direct.stdI32
+  | .uint32, _ => some Direct.stdU32
+  | .uint64, _ => some Direct.stdU64
   | _, _ => none
 
 /-- Distintos (com nulo como um valor), na ordem da 1ª ocorrência. -/
@@ -593,6 +667,7 @@ cálculo; ele está em `Api/AggGroup.lean`. -/
 /-- `tf` é a conversão de um tipo inteiro: a soma pode ser feita em `Int64` (`Parts.meanInt`). -/
 inductive IntKind : (t : DType) → (t.Val → Float) → Type where
   | i32 : IntKind .int32 (NumT.toFloat (t := .int32))
+  | u32 : IntKind .uint32 (NumT.toFloat (t := .uint32))
   | i64 : IntKind .int64 (NumT.toFloat (t := .int64))
 
 /-- A conversão `tf` para `float64`, coluna a coluna. -/
@@ -641,27 +716,43 @@ def ToF.i64 : ToF .int64 (NumT.toFloat (t := .int64)) :=
   { ToF.ofKern ((Kern1.total (t := .int64) (u := .float64) (fun x => f64OfI64 x)).congr (fun x => by rw [f64OfI64_eq]; rfl)) with int := some .i64 }
 def ToF.i32 : ToF .int32 (NumT.toFloat (t := .int32)) :=
   { ToF.ofKern ((Kern1.total (t := .int32) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI32_eq]; rfl)) with int := some .i32 }
+def ToF.u32 : ToF .uint32 (NumT.toFloat (t := .uint32)) :=
+  { ToF.ofKern ((Kern1.total (t := .uint32) (u := .float64) (fun x => f64OfI64 x.toUInt64.toInt64)).congr (fun x => by rw [f64OfU32_eq]; rfl)) with int := some .u32 }
+def ToF.u64 : ToF .uint64 (NumT.toFloat (t := .uint64)) :=
+  ToF.ofKern ((Kern1.total (t := .uint64) (u := .float64) (fun x => f64OfU64 x)).congr (fun x => by rw [f64OfU64_eq]; rfl))
 
 def PerGroup.meanI64 : PerGroup (t := .int64) (u := .float64) (fun vs => Tabulean.meanI64 (vs.map (·.1))) :=
   .moments false .i64 (by intro vs; exact meanVals_eq (t := .int64) (vs.map Prod.fst))
 def PerGroup.meanI32 : PerGroup (t := .int32) (u := .float64) (fun vs => Tabulean.meanI32 (vs.map (·.1))) :=
   .moments false .i32 (by intro vs; exact meanVals_eq (t := .int32) (vs.map Prod.fst))
+def PerGroup.meanU32 : PerGroup (t := .uint32) (u := .float64) (fun vs => Tabulean.meanU32 (vs.map (·.1))) :=
+  .moments false .u32 (by intro vs; exact meanVals_eq (t := .uint32) (vs.map Prod.fst))
+def PerGroup.meanU64 : PerGroup (t := .uint64) (u := .float64) (fun vs => Tabulean.meanU64 (vs.map (·.1))) :=
+  .moments false .u64 (by intro vs; exact meanVals_eq (t := .uint64) (vs.map Prod.fst))
 def PerGroup.stdF64 : PerGroup (t := .float64) (u := .float64) (fun vs => Tabulean.stdF64 (vs.map (·.1))) :=
   .moments true .f64 (by intro vs; exact stdVals_eq (t := .float64) (vs.map Prod.fst))
 def PerGroup.stdI64 : PerGroup (t := .int64) (u := .float64) (fun vs => Tabulean.stdI64 (vs.map (·.1))) :=
   .moments true .i64 (by intro vs; exact stdVals_eq (t := .int64) (vs.map Prod.fst))
 def PerGroup.stdI32 : PerGroup (t := .int32) (u := .float64) (fun vs => Tabulean.stdI32 (vs.map (·.1))) :=
   .moments true .i32 (by intro vs; exact stdVals_eq (t := .int32) (vs.map Prod.fst))
+def PerGroup.stdU32 : PerGroup (t := .uint32) (u := .float64) (fun vs => Tabulean.stdU32 (vs.map (·.1))) :=
+  .moments true .u32 (by intro vs; exact stdVals_eq (t := .uint32) (vs.map Prod.fst))
+def PerGroup.stdU64 : PerGroup (t := .uint64) (u := .float64) (fun vs => Tabulean.stdU64 (vs.map (·.1))) :=
+  .moments true .u64 (by intro vs; exact stdVals_eq (t := .uint64) (vs.map Prod.fst))
 
 def PerGroup.mean : (t : DType) → [NumT t] → Option (PerGroup (t := t) (u := .float64) (meanPos t))
   | .int64, _ => some .meanI64
   | .int32, _ => some .meanI32
+  | .uint32, _ => some .meanU32
+  | .uint64, _ => some .meanU64
   | _, _ => none
 
 def PerGroup.std : (t : DType) → [NumT t] → Option (PerGroup (t := t) (u := .float64) (fun vs => stdPos t (vs.map (·.1))))
   | .float64, _ => some .stdF64
   | .int64, _ => some .stdI64
   | .int32, _ => some .stdI32
+  | .uint32, _ => some .stdU32
+  | .uint64, _ => some .stdU64
   | _, _ => none
 
 def PerGroup.quantile (q : Float) (m : QuantileMethod) :
@@ -669,6 +760,8 @@ def PerGroup.quantile (q : Float) (m : QuantileMethod) :
   | .float64, _ => some (.quant q m .f64 (fun _ => rfl))
   | .int64, _ => some (.quant q m .i64 (fun _ => rfl))
   | .int32, _ => some (.quant q m .i32 (fun _ => rfl))
+  | .uint32, _ => some (.quant q m .u32 (fun _ => rfl))
+  | .uint64, _ => some (.quant q m .u64 (fun _ => rfl))
   | _, _ => none
 
 /-- Agregação: reduz os valores de `e` num grupo. -/

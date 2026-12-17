@@ -323,9 +323,9 @@ where
 
 /-! ## Estatísticas -/
 
-/-- Tipo numérico para min/max: 0 int32, 1 int64, 2 float32, 3 float64. -/
+/-- Tipo numérico para min/max: 0 int32, 1 int64, 2 float32, 3 float64, 4 uint32, 5 uint64. -/
 def statsFixed (kind : Nat) (vals : ByteArray) (cnt : Nat) : Option (ByteArray × ByteArray) :=
-  let w := if kind == 0 || kind == 2 then 4 else 8
+  let w := if kind == 0 || kind == 2 || kind == 4 then 4 else 8
   let enc (v : UInt64) : ByteArray := if w == 8 then wr64 (ByteArray.replicate 8 0) 0 v else wr32 (ByteArray.replicate 4 0) 0 v.toUInt32
   let n := cnt.toUSize
   match kind with
@@ -339,6 +339,16 @@ def statsFixed (kind : Nat) (vals : ByteArray) (cnt : Nat) : Option (ByteArray �
     let x := (rdu64 vals 0).toInt64
     let (lo, hi) := go64 0 n x x (cnt + 1)
     some (enc lo.toUInt64, enc hi.toUInt64)
+  | 4 =>
+    if cnt == 0 then none else
+    let x := rdu32 vals 0
+    let (lo, hi) := goU32 0 n x x (cnt + 1)
+    some (enc lo.toUInt64, enc hi.toUInt64)
+  | 5 =>
+    if cnt == 0 then none else
+    let x := rdu64 vals 0
+    let (lo, hi) := goU64 0 n x x (cnt + 1)
+    some (enc lo, enc hi)
   | k =>
     let r := if k == 3 then goD 0 n false 0 0 (cnt + 1) else goS 0 n false 0 0 (cnt + 1)
     match r with
@@ -362,6 +372,18 @@ where
       if j ≥ n then (lo, hi) else
       let v := (rdu64 vals (j <<< 3)).toInt64
       go64 (j + 1) n (if v < lo then v else lo) (if v > hi then v else hi) f
+  goU32 (j n : USize) (lo hi : UInt32) : Nat → UInt32 × UInt32
+    | 0 => (lo, hi)
+    | f + 1 =>
+      if j ≥ n then (lo, hi) else
+      let v := rdu32 vals (j <<< 2)
+      goU32 (j + 1) n (if v < lo then v else lo) (if v > hi then v else hi) f
+  goU64 (j n : USize) (lo hi : UInt64) : Nat → UInt64 × UInt64
+    | 0 => (lo, hi)
+    | f + 1 =>
+      if j ≥ n then (lo, hi) else
+      let v := rdu64 vals (j <<< 3)
+      goU64 (j + 1) n (if v < lo then v else lo) (if v > hi then v else hi) f
   goD (j n : USize) (seen : Bool) (lo hi : Float) : Nat → Option (Float × Float)
     | 0 => if seen then some (lo, hi) else none
     | f + 1 =>

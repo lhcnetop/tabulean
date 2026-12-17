@@ -199,6 +199,11 @@ theorem groupAggI32_spec (c : Column t n) (hn : KernelFits n) (op : Op) (m : UIn
     GroupOf c op (fun i => (v.get i).map fun x => x.toInt64.toUInt64 + m) g :=
   groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
 
+theorem groupAggU32_spec (c : Column t n) (hn : KernelFits n) (op : Op) (m : UInt64) (v : Column .uint32 n) (T : Nat)
+    (g : GroupAgg n) (h : c.groupAggU32 op m v T = some g) :
+    GroupOf c op (fun i => (v.get i).map fun x => x.toUInt64 + m) g :=
+  groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
+
 theorem groupAggBool_spec (c : Column t n) (hn : KernelFits n) (op : Op) (v : Column .bool n) (T : Nat)
     (g : GroupAgg n) (h : c.groupAggBool op v T = some g) : GroupOf c op (fun i => (v.get i).map Bool.toUInt64) g :=
   groupAggWith_of c hn _ _ _ _ (fun i => by rw [Column.get_eq_validAt]; cases h : v.validAt i <;> simp) T g h
@@ -306,6 +311,8 @@ where
   | .int16, d => tabWide c (.extU mx) 0x8000000000000000 v (fun i => (Buf.get d i).toInt16.toInt32.toUInt32) T
   | .uint8, d => tabWide c (.extU mx) 0x8000000000000000 v (fun i => (Buf.get d i).toUInt32) T
   | .uint16, d => tabWide c (.extU mx) 0x8000000000000000 v (fun i => (Buf.get d i).toUInt32) T
+  | .uint32, d => c.groupAggU32 (.extU mx) 0x8000000000000000 ⟨d, v.valid⟩ T
+  | .uint64, d => c.groupAggI64 (.extU mx) 0 ⟨d, v.valid⟩ T
   | _, _ => none
 
 theorem tabExt_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {t : DType} (ht : t.prim.exact = true) (v : Column t n)
@@ -337,6 +344,20 @@ theorem tabExt_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {
     | int16 => exact tabWide_spec c hn _ _ v _ _ T (fun i => code_int16 _) g h
     | uint8 => exact tabWide_spec c hn _ _ v _ _ T (fun i => code_uint8 _) g h
     | uint16 => exact tabWide_spec c hn _ _ v _ _ T (fun i => code_uint16 _) g h
+    | uint32 =>
+      refine fim _ _ (funext fun i => ?_) (groupAggU32_spec c hn _ _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i with
+      | false => rfl
+      | true => rfl
+    | uint64 =>
+      refine fim _ _ (funext fun i => ?_) (groupAggI64_spec c hn _ _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i with
+      | false => rfl
+      | true => exact congrArg some (UInt64.add_zero _)
     | _ => cases hp
   have e : (fun i => (v.get i).map fun x => t.prim.ordCode (t.toRaw x)) =
       fun i => if v.validAt i then some (t.prim.ordCode (t.layout.load v.data i)) else none := funext fun i => by
@@ -346,7 +367,7 @@ theorem tabExt_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {
     | true => show some (t.prim.ordCode (t.toRaw (t.ofRaw _))) = _; rw [t.toRaw_ofRaw ht]; rfl
   rw [e]; exact key _ _ ht h
 
-/-- Tabela da soma em 64 bits de uma coluna de 8 ou 16 bits: um laço por representação. -/
+/-- Tabela da soma em 64 bits dos inteiros de `Prim.sums64`: um laço por representação. -/
 def tabSumN {n : Nat} (c : Column k n) {t : DType} (v : Column t n) (T : Nat) : Option (GroupAgg n) := go t.prim v.data
 where
   go : (p : Prim) → p.layout.Store n → Option (GroupAgg n)
@@ -354,28 +375,45 @@ where
   | .int16, d => tabWide c .sumI 0 v (fun i => (Buf.get d i).toInt16.toInt32.toUInt32) T
   | .uint8, d => tabWide c .sumI 0 v (fun i => (Buf.get d i).toUInt32) T
   | .uint16, d => tabWide c .sumI 0 v (fun i => (Buf.get d i).toUInt32) T
+  | .uint32, d => c.groupAggU32 .sumI 0 ⟨d, v.valid⟩ T
+  | .uint64, d => c.groupAggI64 .sumI 0 ⟨d, v.valid⟩ T
   | _, _ => none
 
-theorem tabSumN_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (ht : t.prim.narrow = true) (v : Column t n)
+theorem tabSumN_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (ht : t.prim.sums64 = true) (v : Column t n)
     (T : Nat) (g : GroupAgg n) (h : tabSumN c v T = some g) :
     GroupOf c .sumI (fun i => (v.get i).map fun x => t.prim.wide (t.toRaw x)) g := by
   have z : ∀ a b : UInt64, a + 0x8000000000000000 = b + 0x8000000000000000 → a + 0 = b := fun a b e => by
     rw [UInt64.add_zero]; exact (UInt64.add_left_inj _).mp e
-  have key : ∀ (p : Prim) (d : p.layout.Store n), p.narrow = true → tabSumN.go c v T p d = some g →
+  have key : ∀ (p : Prim) (d : p.layout.Store n), p.sums64 = true → tabSumN.go c v T p d = some g →
       GroupOf c .sumI (fun i => if v.validAt i then some (p.wide (p.layout.load d i)) else none) g := by
     intro p d hp h
+    have fim : ∀ (w w' : Fin n → Option UInt64), w = w' → GroupOf c .sumI w g → GroupOf c .sumI w' g := fun _ _ e H => e ▸ H
     cases p with
     | int8 => exact tabWide_spec c hn _ _ v _ _ T (fun i => z _ _ (code_int8 _)) g h
     | int16 => exact tabWide_spec c hn _ _ v _ _ T (fun i => z _ _ (code_int16 _)) g h
     | uint8 => exact tabWide_spec c hn _ _ v _ _ T (fun i => z _ _ (code_uint8 _)) g h
     | uint16 => exact tabWide_spec c hn _ _ v _ _ T (fun i => z _ _ (code_uint16 _)) g h
+    | uint32 =>
+      refine fim _ _ (funext fun i => ?_) (groupAggU32_spec c hn _ _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i with
+      | false => rfl
+      | true => exact congrArg some (UInt64.add_zero _)
+    | uint64 =>
+      refine fim _ _ (funext fun i => ?_) (groupAggI64_spec c hn _ _ _ T g h)
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if v.validAt i then _ else _) = _
+      cases v.validAt i with
+      | false => rfl
+      | true => exact congrArg some (UInt64.add_zero _)
     | _ => cases hp
   have e : (fun i => (v.get i).map fun x => t.prim.wide (t.toRaw x)) =
       fun i => if v.validAt i then some (t.prim.wide (t.layout.load v.data i)) else none := funext fun i => by
     rw [Column.get_eq_validAt, t.load_eq]
     cases v.validAt i with
     | false => rfl
-    | true => show some (t.prim.wide (t.toRaw (t.ofRaw _))) = _; rw [t.toRaw_ofRaw (Prim.exact_of_narrow ht)]; rfl
+    | true => show some (t.prim.wide (t.toRaw (t.ofRaw _))) = _; rw [t.toRaw_ofRaw (Prim.exact_of_sums64 ht)]; rfl
   rw [e]; exact key _ _ ht h
 
 /-- Tabela do kernel para a coluna de valores `v`. -/

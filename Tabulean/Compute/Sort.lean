@@ -23,6 +23,8 @@ namespace DType
 @[inline] def keyI16 {n : Nat} (s : Buf UInt16 n) (i : Fin n) : UInt64 := (Buf.get s i).toInt16.toInt64.toUInt64 ^^^ 0x8000000000000000
 @[inline] def keyU8 {n : Nat} (s : Buf UInt8 n) (i : Fin n) : UInt64 := (Buf.get s i).toUInt64
 @[inline] def keyU16 {n : Nat} (s : Buf UInt16 n) (i : Fin n) : UInt64 := (Buf.get s i).toUInt64
+@[inline] def keyU32 {n : Nat} (s : Buf UInt32 n) (i : Fin n) : UInt64 := (Buf.get s i).toUInt64
+@[inline] def keyU64 {n : Nat} (s : Buf UInt64 n) (i : Fin n) : UInt64 := Buf.get s i
 @[inline] def keyI64 {n : Nat} (s : Buf UInt64 n) (i : Fin n) : UInt64 := Buf.get s i ^^^ 0x8000000000000000
 /-- `float64`: `-0.0` vira `+0.0` e todo `NaN` vira o canônico (igualdade do polars:
 `NaN == NaN`, `-0.0 == 0.0`; `NaN` maior que tudo). -/
@@ -49,6 +51,8 @@ def Prim.sortKey : (p : Prim) → Option ({n : Nat} → p.layout.Store n → Fin
   | .int16 => some DType.keyI16
   | .uint8 => some DType.keyU8
   | .uint16 => some DType.keyU16
+  | .uint32 => some DType.keyU32
+  | .uint64 => some DType.keyU64
   | .int64 => some DType.keyI64
   | .float64 => some DType.keyF64
   | .float32 => some DType.keyF32
@@ -65,6 +69,8 @@ def DType.sortKey (t : DType) : Option ({n : Nat} → t.Store n → Fin n → UI
   | .int16, s => some (f fun i => DType.keyI16 s i)
   | .uint8, s => some (f fun i => DType.keyU8 s i)
   | .uint16, s => some (f fun i => DType.keyU16 s i)
+  | .uint32, s => some (f fun i => DType.keyU32 s i)
+  | .uint64, s => some (f fun i => DType.keyU64 s i)
   | .int64, s => some (f fun i => DType.keyI64 s i)
   | .float64, s => some (f fun i => DType.keyF64 s i)
   | .float32, s => some (f fun i => DType.keyF32 s i)

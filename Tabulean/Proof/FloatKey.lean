@@ -381,7 +381,7 @@ namespace Tabulean.DType
 
 /-- Ida e volta pelo armazenamento é a identidade em todos os tipos. -/
 theorem canon_id : (t : DType) → ∀ x : t.Val, t.canon x = x
-  | .bool, _ | .int8, _ | .int16, _ | .int32, _ | .int64, _ | .uint8, _ | .uint16, _ | .utf8, _ | .timestamp, _ | .date, _ => rfl
+  | .bool, _ | .int8, _ | .int16, _ | .int32, _ | .int64, _ | .uint8, _ | .uint16, _ | .uint32, _ | .uint64, _ | .utf8, _ | .timestamp, _ | .date, _ => rfl
   | .float64, x => Float.ofBits_toBits x
   | .float32, x => FloatKey.ofBits_toBits32 x
 
@@ -401,6 +401,8 @@ def Prim.beq : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
   | .int16, a, b => a == b
   | .uint8, a, b => a == b
   | .uint16, a, b => a == b
+  | .uint32, a, b => a == b
+  | .uint64, a, b => a == b
   | .int64, a, b => a == b
   | .float32, a, b => DType.float32Eq (Float32.ofBits a) (Float32.ofBits b)
   | .float64, a, b => DType.floatEq (Float.ofBits a) (Float.ofBits b)
@@ -416,7 +418,7 @@ theorem beq_map {α β : Type} [BEq α] [LawfulBEq α] [BEq β] [LawfulBEq β] (
 
 theorem DType.beq_ofRaw (t : DType) (x y : t.layout.Raw) : (t.ofRaw x == t.ofRaw y) = t.prim.beq x y := by
   cases t with
-  | bool | utf8 | float32 | float64 | uint8 | uint16 => rfl
+  | bool | utf8 | float32 | float64 | uint8 | uint16 | uint32 | uint64 => rfl
   | int32 => exact beq_map (α := Int32) (β := UInt32) UInt32.toInt32 Int32.toUInt32 (fun _ => rfl) x y
   | int8 => exact beq_map (α := Int8) (β := UInt8) UInt8.toInt8 Int8.toUInt8 (fun _ => rfl) x y
   | int16 => exact beq_map (α := Int16) (β := UInt16) UInt16.toInt16 Int16.toUInt16 (fun _ => rfl) x y
@@ -435,7 +437,7 @@ theorem Prim.sext8 (x : UInt8) : x.toInt8.toInt64.toUInt64.toInt64.toInt8.toUInt
 theorem Prim.sext16 (x : UInt16) : x.toInt16.toInt64.toUInt64.toInt64.toInt16.toUInt16 = x := by simp
 theorem Prim.zext8 (x : UInt8) : x.toUInt64.toUInt8 = x := by simp
 theorem Prim.zext16 (x : UInt16) : x.toUInt64.toUInt16 = x := by simp
-
+theorem Prim.zext32 (x : UInt32) : x.toUInt64.toUInt32 = x := by simp
 theorem Prim.sextInj {a b : UInt32} : a.toInt32.toInt64.toUInt64 = b.toInt32.toInt64.toUInt64 ↔ a = b := by
   refine ⟨fun h => ?_, fun h => by rw [h]⟩
   have h : a.toInt32.toInt64 = b.toInt32.toInt64 := by simpa using congrArg UInt64.toInt64 h
@@ -479,6 +481,16 @@ theorem Prim.sortKey_spec (p : Prim) (k : {n : Nat} → p.layout.Store n → Fin
     show DType.keyU16 s i = DType.keyU16 s j ↔ ((Buf.get s i == Buf.get s j) = true)
     unfold DType.keyU16
     rw [beq_iff_eq]; exact backInj UInt64.toUInt16 zext16
+  | uint32 =>
+    cases hk
+    show DType.keyU32 s i = DType.keyU32 s j ↔ ((Buf.get s i == Buf.get s j) = true)
+    unfold DType.keyU32
+    rw [beq_iff_eq]; exact backInj UInt64.toUInt32 zext32
+  | uint64 =>
+    cases hk
+    show DType.keyU64 s i = DType.keyU64 s j ↔ ((Buf.get s i == Buf.get s j) = true)
+    unfold DType.keyU64
+    rw [beq_iff_eq]
   | int64 =>
     cases hk
     show DType.keyI64 s i = DType.keyI64 s j ↔ ((Buf.get s i == Buf.get s j) = true)
@@ -542,6 +554,8 @@ def _root_.Tabulean.Prim.enc : (p : Prim) → p.layout.Raw → UInt64 ⊕ String
   | .int16, x => .inl x.toInt16.toInt64.toUInt64
   | .uint8, x => .inl x.toUInt64
   | .uint16, x => .inl x.toUInt64
+  | .uint32, x => .inl x.toUInt64
+  | .uint64, x => .inl x
   | .int64, x => .inl x
   | .float64, x => .inl (FloatKey.bkey64 x)
   | .float32, x => .inl (FloatKey.bkey32 x).toUInt64
@@ -570,6 +584,12 @@ theorem _root_.Tabulean.Prim.enc_spec (p : Prim) (a b : p.layout.Raw) : p.beq a 
   | uint16 =>
     show ((a : UInt16) == b) = true ↔ Sum.inl _ = Sum.inl _
     rw [beq_iff_eq, Sum.inl.injEq]; exact (Prim.backInj UInt64.toUInt16 Prim.zext16).symm
+  | uint32 =>
+    show ((a : UInt32) == b) = true ↔ Sum.inl _ = Sum.inl _
+    rw [beq_iff_eq, Sum.inl.injEq]; exact (Prim.backInj UInt64.toUInt32 Prim.zext32).symm
+  | uint64 =>
+    show ((a : UInt64) == b) = true ↔ Sum.inl _ = Sum.inl _
+    rw [beq_iff_eq, Sum.inl.injEq]
   | int64 =>
     show ((a : UInt64) == b) = true ↔ Sum.inl _ = Sum.inl _
     rw [beq_iff_eq, Sum.inl.injEq]

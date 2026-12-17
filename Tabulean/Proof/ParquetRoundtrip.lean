@@ -125,6 +125,14 @@ theorem statsFixed_small (k : Nat) (v : ByteArray) (cnt : Nat) : SmallMM (E.stat
       subst hx; exact ⟨h8 _, h8 _⟩
   · split at hx
     · simp at hx
+    · simp only [Option.mem_def, Option.some.injEq] at hx
+      subst hx; exact ⟨h4 _, h4 _⟩
+  · split at hx
+    · simp at hx
+    · simp only [Option.mem_def, Option.some.injEq] at hx
+      subst hx; exact ⟨h8 _, h8 _⟩
+  · split at hx
+    · simp at hx
     · split at hx
       all_goals
         simp only [Option.mem_def] at hx

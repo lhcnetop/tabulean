@@ -625,6 +625,8 @@ instance : CumPickT .int8 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .int16 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .uint8 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .uint16 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .uint32 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .uint64 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .float64 where
   maxK := .pickK _ _ (cmp := fun c k i => decide (Float64Key.okey 0 (Buf.get c.data k) ≤ Float64Key.okey 0 (Buf.get c.data i)))
     (hc := fun _ _ _ => Float64Key.okey_max _ _)
