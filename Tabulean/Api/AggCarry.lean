@@ -142,6 +142,8 @@ theorem cell_stepAt_self (op : Op) {a : ByteArray} {i : USize} {g ng : Nat} (hi 
 def feed {n : Nat} (grp : Fin n → Nat) (w : Fin n → Option UInt64) (base : Nat) (is : List (Fin n)) (g : Nat) : List (Option UInt64 × Nat) :=
   (is.filter (grp · == g)).map fun i => (w i, base + i.val)
 
+theorem nat_beq_self (n : Nat) : (n == n) = true := beq_self_eq_true n
+
 /-- O laço: cada linha, em ordem, continua o estado do grupo dela. -/
 @[specialize op ok x] def carryGo {n ng : Nat} (op : Op) (ok : Fin n → Bool) (x : Fin n → UInt64) (ids : Buf UInt32 n)
     (hid : ∀ i, (ids.get i).toNat < ng) (base : Nat) (bU : UInt64) (hbU : bU.toNat = base) (hbn : base + n < 2 ^ 63)
@@ -177,7 +179,7 @@ def feed {n : Nat} (grp : Fin n → Nat) (w : Fin n → Option UInt64) (base : N
         by_cases e : g.toNat = g'
         · subst e
           rw [cell_stepAt_self op hi hg hs hs' b _ _ _ hb, H _ hg']
-          have : ((ids.get ⟨k.toNat, hkn⟩).toNat == g.toNat) = true := beq_self_eq_true _
+          have : ((ids.get ⟨k.toNat, hkn⟩).toNat == g.toNat) = true := nat_beq_self _
           rw [List.filter_cons, ite_eq_left this]; rfl
         · rw [cell_stepAt_ne op hi hg hs hs' e, H _ hg']
           have : ((ids.get ⟨k.toNat, hkn⟩).toNat == g') = false := by simpa using e
