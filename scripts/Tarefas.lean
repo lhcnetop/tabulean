@@ -57,6 +57,7 @@ def usos : List Uso := [
   ⟨``allT, 1, ``forkJoin_yields, .conferido ``DataFrame.toRows_sort⟩,
   ⟨``Parts.candidatos, 1, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
   ⟨``GroupFind.build, 2, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
+  ⟨``Dyn.Wire.mapT, 1, ``forkJoin_yields, .igual ``Dyn.Wire.mapT_eq⟩,
   -- duas levas
   ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .conferido ``DataFrame.toRows_sort⟩,
   ⟨``Split.plan, 1, ``twoPhase_yields, .conferido ``Split.run_ok⟩,

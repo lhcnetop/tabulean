@@ -5,7 +5,7 @@ import datetime as _dt
 import struct as _struct
 
 from . import datatypes as T
-from ._parquet import EPOCH, EPOCH_DAY
+from ._values import EPOCH, EPOCH_DAY
 from .exceptions import InvalidArgumentError, UnsupportedError
 
 _US = _dt.timedelta(microseconds=1)

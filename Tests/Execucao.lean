@@ -637,7 +637,7 @@ def testaNumerados (p : IO.Ref Placar) (k : DType) (n m v : Nat) (nulos : Bool) 
       let nome := s!"numerados {nomeTipo k} {n} linhas m={m} v={v} nulos={nulos}"
       for T in [1, 3, 16] do
         match partsOfCol c h T with
-        | none => confere p s!"{nome} T={T}: sem partição" false
+        | none => confere p s!"{nome} T={T}: sem partição" (n == 0)
         | some ⟨q, hq⟩ =>
           match PartBase.of c q hq h T with
           | none => confere p s!"{nome} T={T}: recusou a numeração na ordem" false

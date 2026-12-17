@@ -1,0 +1,202 @@
+"""Python values to the buffers of a column and back, so that `from_dict` and `to_dict` need no other package."""
+
+import array
+import datetime as dt
+import itertools
+import sys
+
+from . import datatypes as T
+
+EPOCH = dt.datetime(1970, 1, 1)
+EPOCH_DAY = dt.date(1970, 1, 1).toordinal()
+_US = dt.timedelta(microseconds=1)
+
+# the code in `array` of the types with a fixed width
+_CODE = {"int32": "i", "int64": "q", "float32": "f", "float64": "d", "date": "i", "timestamp": "q"}
+
+
+def _bits(flags):
+    """One bit per item, the first in the lowest bit."""
+    if not flags:
+        return b""
+    return int("".join(["1" if f else "0" for f in flags])[::-1], 2).to_bytes((len(flags) + 7) // 8, "little")
+
+
+def _unbits(data, n):
+    # the extra bit on top keeps the zeros on the left
+    return [c == "1" for c in reversed(bin(int.from_bytes(data, "little") | 1 << 8 * len(data))[3:])][:n]
+
+
+def _pack(code, values):
+    a = array.array(code, values)
+    if sys.byteorder == "big":
+        a.byteswap()
+    return a.tobytes()
+
+
+def _unpack(code, data):
+    a = array.array(code)
+    a.frombytes(data)
+    if sys.byteorder == "big":
+        a.byteswap()
+    return a
+
+
+def request(columns):
+    """The request `put` and its buffers. `columns`: list of (name, type, values), where `column` has already checked the values."""
+    rows, pieces, out = len(columns[0][2]), [], []
+
+    def buffer(b):
+        pieces.append(b)
+        return len(pieces) - 1
+    for name, t, values in columns:
+        valid, kind = None, t.engine
+        if None in values:
+            valid = buffer(_bits([v is not None for v in values]))
+        own, data = [], None
+        if kind == "bool":
+            layout, own = "bits", [buffer(_bits(values))]
+        elif kind == "utf8":
+            layout, texts = "large_text", [b"" if v is None else v.encode("utf-8") for v in values]
+            own = [buffer(_pack("q", itertools.accumulate(map(len, texts), initial=0)))]
+            data = buffer(b"".join(texts))
+        else:
+            layout = "fixed"
+            if kind == "timestamp":
+                values = [0 if v is None else (v - EPOCH) // _US for v in values]
+            elif kind == "date":
+                values = [0 if v is None else v.toordinal() - EPOCH_DAY for v in values]
+            elif valid is not None:
+                values = [0 if v is None else v for v in values]
+            data = buffer(_pack(_CODE[kind], values))
+        out.append({"name": name, "type": kind, "layout": layout, "values": data,
+                    "parts": [{"rows": rows, "bit": 0, "valid": valid, "buffers": own}]})
+    return {"rows": rows, "columns": out, "buffers": [len(b) for b in pieces]}, pieces
+
+
+def _values(t, n, offsets, data):
+    """The `n` values of a column. Those of the null rows are any value."""
+    if t.engine == "bool":
+        return _unbits(data, n)
+    if t.engine == "utf8":
+        at = _unpack("i", offsets)
+        data = bytes(data)
+        return [str(data[a:b], "utf-8") for a, b in zip(at, at[1:])]
+    return _unpack(_CODE[t.engine], data)
+
+
+def read(schema, result, buffers):
+    """The columns as lists. `result` is what the engine says of an output, and `buffers` an iterator over the data."""
+    out, n = {}, result["rows"]
+    for (name, t), (_, valid, offsets, _) in zip(schema.items(), result["columns"]):
+        valid = None if valid is None else _unbits(next(buffers), n)
+        offsets = None if offsets is None else next(buffers)
+        values = _values(t, n, offsets, next(buffers))
+        show = {"timestamp": lambda v: EPOCH + dt.timedelta(microseconds=v), "date": lambda v: dt.date.fromordinal(v + EPOCH_DAY)}.get(t.engine)
+        try:
+            if show is not None:
+                values = [show(v) if ok else None for v, ok in zip(values, itertools.repeat(True) if valid is None else valid)]
+            elif valid is not None:
+                values = [v if ok else None for v, ok in zip(values, valid)]
+            else:
+                values = list(values)
+        except (OverflowError, ValueError):
+            raise OverflowError("a date is outside the years 1 to 9999, the ones that Python can represent") from None
+        out[name] = values
+    return out
+
+
+# ---- Python values to a column
+
+def infer(name, values):
+    """The type of a list of Python values."""
+    found = set()
+    for k in set(map(type, values)):
+        if k is type(None):
+            continue
+        if issubclass(k, bool) or k.__module__ == "numpy" and k.__name__ in ("bool_", "bool"):
+            found.add(T.Boolean)
+        elif issubclass(k, dt.datetime):
+            found.add(T.Datetime)
+        elif issubclass(k, dt.date):
+            found.add(T.Date)
+        elif issubclass(k, str):
+            found.add(T.String)
+        elif issubclass(k, float) or k.__module__ == "numpy" and k.__name__.startswith("float"):
+            found.add(T.Float64)
+        elif hasattr(k, "__index__"):
+            found.add(T.Int64)
+        else:
+            raise TypeError(f"column {name!r}: values of type {k.__name__} are not supported")
+    if found == {T.Int64, T.Float64}:
+        return T.Float64
+    if len(found) > 1:
+        raise TypeError(f"column {name!r} mixes types: {', '.join(sorted(t.name for t in found))}")
+    if not found:
+        raise TypeError(f"column {name!r} has no values to infer a type from; pass it in schema, "
+                        f"for example schema={{{name!r}: tabulean.Int64}}")
+    return found.pop()
+
+
+def _whole(v):
+    if isinstance(v, bool):
+        raise TypeError
+    return v.__index__()
+
+
+def _number(v):
+    if isinstance(v, (str, bool)):
+        raise TypeError
+    return float(v)
+
+
+def _flag(v):
+    if isinstance(v, (int, float, str)) and not isinstance(v, bool):
+        raise TypeError
+    return bool(v)
+
+
+def _text(v):
+    if not isinstance(v, str):
+        raise TypeError
+    v.encode("utf-8")
+    return v
+
+
+def _day(v):
+    if isinstance(v, dt.datetime) or not isinstance(v, dt.date):
+        raise TypeError
+    return v
+
+
+def _instant(v):
+    if not isinstance(v, dt.datetime):
+        raise TypeError
+    if v.tzinfo is not None:
+        raise ValueError("datetimes with a time zone are not supported; convert them first, for example to UTC without tzinfo")
+    return v
+
+
+_CHECK = {"bool": _flag, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
+          "date": _day, "timestamp": _instant}
+_LIMIT = {"int32": 1 << 31, "int64": 1 << 63}
+
+
+def column(name, values, t):
+    """The values with the Python type of the column, or an error that names the column and the value."""
+    check, limit, out = _CHECK[t.engine], _LIMIT.get(t.engine), []
+    for v in values:
+        if v is not None:
+            try:
+                w = check(v)
+            except UnicodeEncodeError:
+                raise ValueError(f"column {name!r}: {v!r} is not valid Unicode text") from None
+            except (TypeError, AttributeError):
+                raise TypeError(f"column {name!r} is {t.name} and got {v!r}, of type {type(v).__name__}") from None
+            except ValueError as e:
+                raise ValueError(f"column {name!r}: {e}") from None
+            if limit is not None and not -limit <= w < limit:
+                raise OverflowError(f"column {name!r}: {v} does not fit in {t.name}")
+            v = w
+        out.append(v)
+    return out

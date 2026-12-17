@@ -79,7 +79,9 @@ On Windows, keep the project in a folder with a short path: the build writes dee
 
 - **Columns and dataframes.** `DataFrame σ` carries its schema in the type, so column names and types are checked at compile time. Buffers follow the Arrow layout (values, validity bitmap, string offsets).
 - **Parquet.** Reader and writer for flat tables. It reads Snappy, GZIP and ZSTD, and writes Snappy (the default), ZSTD or no compression. The codecs are written in Lean, with no FFI and no C. `parquet_schema%` reads a file's schema at compile time, and `Parquet.readWhere` skips row groups that the footer statistics rule out.
-- **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `topK`, `groupBy`/`agg`, `join`, `unique`, `concat`, `unpivot`, `dropNulls` and `withRowIndex`; text (`.str`) and date (`.dt`) expressions; windows, with or without `over` (`shift`, `diff`, `cumSum`, `rank`, `rollingMean`, `forwardFill` and others); and a small lazy plan with a proved optimizer.
+- **Polars-style API.** Expressions with a denotation, `select`, `filterE`, `sort`, `topK`, `groupBy`/`agg`, `join`, `unique`, `concat`, `unpivot`, `dropNulls` and `withRowIndex`; text (`.str`) and date (`.dt`) expressions; a `date` type; windows, with or without `over` (`shift`, `diff`, `cumSum`, `rank`, `rollingMean`, `forwardFill` and others); and a small lazy plan with a proved optimizer.
+- **Text comparison.** Levenshtein, Jaro-Winkler, cosine and Jaccard on trigrams, and others, plus `normalize` and `stripAccents`, to match names written in different ways.
+- **Missing cases in rules, at an early stage.** Given a list of conditions and what is assumed about the data, `Tabulean.Guarantees` proves that every row falls in some case, shows one that does not, or says that it could not decide. Conditions can relate rows of several tables.
 - **Parallel kernels.** Filter, aggregation, radix sort, hash group-by and hash join.
 - **A Python package, at an early stage,** with the names of polars and no need to know Lean: see [python/README.md](python/README.md). It is not on PyPI.
 
