@@ -26,7 +26,7 @@ structure Field (σ : Schema) where
 instance : Inhabited CmpOp := ⟨.eq⟩
 
 instance : (t : DType) → Inhabited t.Val
-  | .bool => ⟨false⟩ | .int8 => ⟨(0 : Int8)⟩ | .int16 => ⟨(0 : Int16)⟩ | .uint8 => ⟨(0 : UInt8)⟩ | .uint16 => ⟨(0 : UInt16)⟩ | .int32 => ⟨(0 : Int32)⟩ | .int64 => ⟨(0 : Int64)⟩ | .float64 => ⟨(0.0 : Float)⟩
+  | .bool => ⟨false⟩ | .int8 => ⟨(0 : Int8)⟩ | .int16 => ⟨(0 : Int16)⟩ | .uint8 => ⟨(0 : UInt8)⟩ | .uint16 => ⟨(0 : UInt16)⟩ | .uint32 => ⟨(0 : UInt32)⟩ | .uint64 => ⟨(0 : UInt64)⟩ | .int32 => ⟨(0 : Int32)⟩ | .int64 => ⟨(0 : Int64)⟩ | .float64 => ⟨(0.0 : Float)⟩
   | .float32 => ⟨(0.0 : Float32)⟩ | .utf8 => ⟨""⟩ | .timestamp => ⟨(⟨0⟩ : Timestamp)⟩
   | .date => ⟨(⟨0⟩ : Date)⟩
 
@@ -97,6 +97,8 @@ def domain : (t : DType) → List (Option t.Val)
   | .int16 => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int16).map some
   | .uint8 => none :: ([0, 1, 2, 3, 4] : List UInt8).map some
   | .uint16 => none :: ([0, 1, 2, 3, 4] : List UInt16).map some
+  | .uint32 => none :: ([0, 1, 2, 3, 4] : List UInt32).map some
+  | .uint64 => none :: ([0, 1, 2, 3, 4] : List UInt64).map some
   | .utf8 => none :: ["", "A", "a", "aa", "b", "c"].map some
   | .float64 => none :: ([-1.0, 0.0, 0.5, 1.0, 2.0, 0.0 / 0.0] : List Float).map some
   | .float32 => none :: ([-1.0, 0.0, 0.5, 1.0, 2.0, 0.0 / 0.0] : List Float32).map some
@@ -111,6 +113,8 @@ def constants : (t : DType) → List t.Val
   | .int16 => ([0, 1, 2] : List Int16)
   | .uint8 => ([0, 1, 2] : List UInt8)
   | .uint16 => ([0, 1, 2] : List UInt16)
+  | .uint32 => ([0, 1, 2] : List UInt32)
+  | .uint64 => ([0, 1, 2] : List UInt64)
   | .utf8 => ["", "a", "b"]
   | .float64 => ([0.0, -0.0, 1.0, 0.0 / 0.0] : List Float)
   | .float32 => ([0.0, 1.0] : List Float32)
@@ -283,6 +287,8 @@ def ends : (t : DType) → List (Option t.Val)
   | .int16 => none :: ([-32768, -32767, -2, -1, 0, 1, 2, 3, 4, 5, 8, 32764, 32765, 32766, 32767] : List Int16).map some
   | .uint8 => none :: ([0, 1, 2, 3, 4, 5, 8, 252, 253, 254, 255] : List UInt8).map some
   | .uint16 => none :: ([0, 1, 2, 3, 4, 5, 8, 65532, 65533, 65534, 65535] : List UInt16).map some
+  | .uint32 => none :: ([0, 1, 2, 3, 2147483647, 2147483648, 4294967292, 4294967293, 4294967294, 4294967295] : List UInt32).map some
+  | .uint64 => none :: ([0, 1, 2, 3, 9223372036854775807, 9223372036854775808, 18446744073709551612, 18446744073709551613, 18446744073709551614, 18446744073709551615] : List UInt64).map some
   | t => domain t
 
 def plusOf {σ : Schema} : {t : DType} → Expr σ t → Expr σ t → Option (Expr σ t)
@@ -545,6 +551,8 @@ def main (args : List String) : IO UInt32 := do
   ok := (← randomTests [("a", .int16), ("b", .int16)] 500 21 [] (domain := ends)) && ok
   ok := (← randomTests [("a", .uint8), ("b", .uint8)] 500 22 [] (domain := ends)) && ok
   ok := (← randomTests [("a", .uint16), ("b", .uint16)] 500 23 [] (domain := ends)) && ok
+  ok := (← randomTests [("a", .uint32), ("b", .uint32)] 500 24 [] (domain := ends)) && ok
+  ok := (← randomTests [("a", .uint64), ("b", .uint64)] 500 25 [] (domain := ends)) && ok
   let p : Expr Payments .timestamp := col "payment"
   let i : Expr Payments .timestamp := col "issue"
   let day (n : Int) : Timestamp := ⟨Int64.ofInt (n * 86400000000)⟩

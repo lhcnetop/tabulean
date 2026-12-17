@@ -24,6 +24,8 @@ def table(n):
         "i16": pa.array(rng.integers(-2**15, 2**15, n).astype(np.int16), mask=mask(n, 0.2)),
         "u8": pa.array(rng.integers(0, 256, n).astype(np.uint8), mask=mask(n, 0.5)),
         "u16": pa.array(rng.integers(0, 2**16, n).astype(np.uint16)),
+        "u32": pa.array(rng.integers(0, 2**32, n, dtype=np.uint64).astype(np.uint32), mask=mask(n, 0.2)),
+        "u64": pa.array(rng.integers(0, 2**64, n, dtype=np.uint64), mask=nl),
         "i64": pa.array(rng.integers(-2**63, 2**63 - 1, n, dtype=np.int64), mask=mask(n, 0.5)),
         "i64_const": pa.array(np.full(n, -7, dtype=np.int64)),
         "f32": pa.array(f32, mask=mask(n, 0.05)),

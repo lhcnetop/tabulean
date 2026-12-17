@@ -41,6 +41,8 @@ def table(n, g):
         "u8": pa.array((blk % 12 * 20 + rng.integers(0, 15, n)).astype(np.uint8), mask=mask(n, 0.1)),
         "i16": pa.array((blk % 60 * 1000 + rng.integers(0, 500, n) - 30000).astype(np.int16), mask=nulls),
         "u16": pa.array((blk % 60 * 1000 + rng.integers(0, 500, n) + 5000).astype(np.uint16)),
+        "u32": pa.array((blk % 12 * 350_000_000 + rng.integers(0, 10**8, n)).astype(np.uint32), mask=nulls),
+        "u64": pa.array((blk % 12).astype(np.uint64) * np.uint64(1_500_000_000_000_000_000) + rng.integers(0, 10**18, n).astype(np.uint64), mask=mask(n, 0.1)),
         "f64": pa.array(f, mask=mask(n, 0.1), from_pandas=False),
         "f32": pa.array(f.astype(np.float32), from_pandas=False),
         "s": pa.array(s, type=pa.string()),
@@ -201,16 +203,16 @@ for p in files:
         others = [n for n in names if n != c]
         add(p, [c] + rnd.sample(others, rnd.randint(0, 2)), c, op, x, full, md)
 
-# inteiros sem sinal: gravados com estatística na ordem sem sinal. uint32 em INT32 é recusado (ver os tipos,
-# no fim); em uint16 os limites valem, porque todos os valores cabem em INT32 sem dar a volta.
-u = pa.table({"u16": pa.array([1, 2, 2**16 - 5, 7, 2**15, 2**15 + 9], type=pa.uint16())})
-p = os.path.join(out, "uint.parquet"); pq.write_table(u, p, row_group_size=2)
-for op, x, k in [("<", 1, 0), (">", 5, 2), ("==", 2**16 - 5, 1)]:
-    vs = u["u16"].to_pylist()
-    keep = [OPS[op](v, x) for v in vs]
-    s = sums(pa.table({"u16": pa.array(vs, pa.uint16())}), keep)
-    line = f"u16\tu16\t{op}\t{x}"
-    work.append(p + "\t" + line); info.append((p, line, (k, 3, sum(keep), s), "igual"))
+# inteiros sem sinal: gravados com estatística na ordem sem sinal
+for bits, ty in (16, pa.uint16()), (32, pa.uint32()), (64, pa.uint64()):
+    c = f"u{bits}"
+    vs = [1, 2, 2**bits - 5, 7, 2**(bits - 1), 2**(bits - 1) + 9]
+    u = pa.table({c: pa.array(vs, type=ty)})
+    p = os.path.join(out, f"uint{bits}.parquet"); pq.write_table(u, p, row_group_size=2)
+    for op, x, k in [("<", 1, 0), (">", 5, 2), ("==", 2**bits - 5, 1)]:
+        keep = [OPS[op](v, x) for v in vs]
+        line = f"{c}\t{c}\t{op}\t{x}"
+        work.append(p + "\t" + line); info.append((p, line, (k, 3, sum(keep), sums(u, keep)), "igual"))
 
 # arquivos grandes dados na linha de comando: três colunas, filtros na coluna indicada
 big = sys.argv[3:]
@@ -258,8 +260,8 @@ TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
     ("us_utc", pa.array([T0, None, T0], pa.timestamp("us", "UTC")), "timestamp"),
     ("so_nulos", pa.nulls(3), "int32"),
     ("bin_texto", pa.array([b"abc", None, b""]), "utf8"),
-    ("u32", pa.array([0, None, 4000000000], pa.uint32()), "INT32 com inteiro sem sinal de 32 bits"),
-    ("u64", pa.array([0, None, 2**64 - 1], pa.uint64()), "INT64 com inteiro sem sinal de 64 bits"),
+    ("u32", pa.array([0, None, 4000000000], pa.uint32()), "uint32"),
+    ("u64", pa.array([0, None, 2**64 - 1], pa.uint64()), "uint64"),
     ("dec32", pa.array(D("1.50", None, "-2.25"), pa.decimal128(7, 2)), "com DECIMAL(7, 2)"),
     ("dec64", pa.array(D("1.50", None, "-2.25"), pa.decimal128(15, 2)), "com DECIMAL(15, 2)"),
     ("dec128", pa.array(D("1.50", None, "-2.25"), pa.decimal128(30, 2)), "com DECIMAL(30, 2)"),
@@ -279,7 +281,7 @@ def tipos(p, names):
     if r.returncode != 0 or [l[0] for l in ls] != names: print("FALHOU --tipos", r.stdout.decode("utf-8")[-600:], r.stderr.decode("utf-8")[-600:])
     return {l[0]: l[1:] for l in ls}
 
-ALVO = {"bool": pa.bool_(), "int8": pa.int8(), "int16": pa.int16(), "uint8": pa.uint8(), "uint16": pa.uint16(),
+ALVO = {"bool": pa.bool_(), "int8": pa.int8(), "int16": pa.int16(), "uint8": pa.uint8(), "uint16": pa.uint16(), "uint32": pa.uint32(), "uint64": pa.uint64(),
         "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
         "utf8": pa.string(), "timestamp": pa.timestamp("us"), "date": pa.date32()}
 def confere_tipos(p, cols):
