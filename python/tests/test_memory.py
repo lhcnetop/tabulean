@@ -182,7 +182,7 @@ class Exchange(unittest.TestCase):
     @staticmethod
     def python(table):
         """The columns as Python values, with the nanoseconds cut to microseconds as `to_dict` does."""
-        cols = [c.cast(pa.timestamp("us"), safe=False) if getattr(c.type, "unit", None) == "ns" else c for c in table.columns]
+        cols = [c.cast(pa.time64("us") if pa.types.is_time64(c.type) else pa.timestamp("us"), safe=False) if getattr(c.type, "unit", None) == "ns" else c for c in table.columns]
         return dict(zip(table.column_names, (c.to_pylist() for c in cols)))
 
     def same(self, df, table):
