@@ -19,7 +19,7 @@ variable {σ : Schema}
 def showVal : (t : DType) → t.Val → String
   | .utf8, s => String.quote s
   | .timestamp, x | .timestampMs, x | .timestampNs, x => ((toString x).dropSuffix " 00:00:00").toString
-  | .date, x => toString x
+  | .date, x | .time, x => toString x
   | .float64, x => if x.isNaN then "NaN" else toString x
   | .float32, x => if x.isNaN then "NaN" else toString x
   | .bool, v | .int8, v | .int16, v | .int32, v | .int64, v | .uint8, v | .uint16, v | .uint32, v | .uint64, v => toString v
@@ -122,7 +122,7 @@ def chopNul (s : String) : Option String := if s.endsWith "\x00" then some (s.dr
 
 /-- Types in which nobody counts by the next value. -/
 def dense : DType → Bool
-  | .float64 | .float32 | .timestamp | .timestampMs | .timestampNs => true
+  | .float64 | .float32 | .timestamp | .timestampMs | .timestampNs | .time => true
   | _ => false
 
 /-- The conditions of a zone, about the expression `e`. -/
@@ -503,11 +503,13 @@ def common (u : Table σ) : Form2 :=
     | .timestamp => near i (preferred .timestamp) (100 * 365 * dayLen)
     | .timestampMs => near i (preferred .timestampMs) (100 * 365 * 86400000)
     | .timestampNs => near i (preferred .timestampNs) (100 * 365 * 86400000000000)
+    | .time => between i 0 86399999999999
     | .date => near i (preferred .date) (100 * 365)
     | _ => .tt)
 where
-  near (i : Nat) (c d : Int) : Form2 :=
-    .mkOr (.atom (.inl (.null i))) (.mkAnd (.atom (.inl (.le (.const (c - d)) 0 (.var i)))) (.atom (.inl (.le (.var i) 0 (.const (c + d))))))
+  near (i : Nat) (c d : Int) : Form2 := between i (c - d) (c + d)
+  between (i : Nat) (lo hi : Int) : Form2 :=
+    .mkOr (.atom (.inl (.null i))) (.mkAnd (.atom (.inl (.le (.const lo) 0 (.var i)))) (.atom (.inl (.le (.var i) 0 (.const hi)))))
 
 /-- Values for the unknowns that the engine cannot refute, and a real row if it found one. -/
 def seek (as cs : List (Pred σ)) : Option (Env2 × Option (Row σ)) :=

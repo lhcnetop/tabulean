@@ -38,6 +38,7 @@ instance : ToExpr DType where
     | .date => mkConst ``DType.date
     | .timestampMs => mkConst ``DType.timestampMs
     | .timestampNs => mkConst ``DType.timestampNs
+    | .time => mkConst ``DType.time
   toTypeExpr := mkConst ``DType
 
 /-- `parquet_schema% "caminho"`: schema do arquivo, lido em tempo de compilação. -/

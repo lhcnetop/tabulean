@@ -11,7 +11,7 @@ import Tabulean.IO.Split
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
 codecs UNCOMPRESSED, SNAPPY, GZIP e ZSTD (Lean puro).
 
-Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP → `timestampMs`, `timestamp` (µs) ou `timestampNs`, FLOAT, DOUBLE,
+Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP → `timestampMs`, `timestamp` (µs) ou `timestampNs`, INT64 TIME → `time`, FLOAT, DOUBLE,
 BYTE_ARRAY → `utf8` (UTF-8 validado: erro se inválido).
 
 Paralelismo: cada página de dados é uma `Task` (descompressão + decodificação para um
@@ -47,6 +47,7 @@ inductive Annot where
   | text
   | int (bits : Nat) (signed : Bool)
   | tsMillis | tsMicros | tsNanos
+  | timeMicros | timeNanos
   /-- Dias desde 1970-01-01. -/
   | date
   /-- Coluna só de nulos, sem tipo. -/
@@ -62,15 +63,14 @@ def convAnnot : Nat → Annot
   | 11 => .int 8 false | 12 => .int 16 false | 13 => .int 32 false | 14 => .int 64 false
   | 15 => .int 8 true | 16 => .int 16 true | 17 => .int 32 true | 18 => .int 64 true
   | 1 | 2 => .other "MAP" | 3 => .other "LIST" | 5 => .other "DECIMAL" | 6 => .date
-  | 7 => .other "TIME em milissegundos" | 8 => .other "TIME em microssegundos"
+  | 7 => .other "TIME em milissegundos" | 8 => .timeMicros
   | 20 => .other "BSON" | 21 => .other "INTERVAL"
   | k => .other s!"anotação desconhecida ({k})"
 
-/-- Unidade de TIME, como aparece na mensagem. -/
+/-- Unidade de um TIME que o leitor recusa, como aparece na mensagem. -/
 def unitName (v : Val) : String :=
   match v.field 2 with
-  | some u => if (u.field 1).isSome then "milissegundos" else if (u.field 2).isSome then "microssegundos"
-    else if (u.field 3).isSome then "nanossegundos" else "unidade desconhecida"
+  | some u => if (u.field 1).isSome then "milissegundos" else "unidade desconhecida"
   | none => "unidade desconhecida"
 
 /-- Anotação nova (`LogicalType`, uma união: só um campo presente). -/
@@ -87,7 +87,9 @@ def logicalAnnot (v : Val) : Annot :=
   else if has 11 then .unknown
   else if let some d := v.field 5 then .other s!"DECIMAL({(d.getNat 2).getD 0}, {(d.getNat 1).getD 0})"
   else if has 6 then .date
-  else if let some t := v.field 7 then .other s!"TIME em {unitName t}"
+  else if let some t := v.field 7 then
+    let unit (k : Nat) : Bool := ((t.field 2).bind (·.field k)).isSome
+    if unit 2 then .timeMicros else if unit 3 then .timeNanos else .other s!"TIME em {unitName t}"
   else if has 2 then .other "MAP" else if has 3 then .other "LIST" else if has 13 then .other "BSON"
   else if has 14 then .other "UUID" else if has 15 then .other "FLOAT16"
   else .other "anotação desconhecida"
@@ -101,8 +103,8 @@ def Leaf.annot (l : Leaf) : Annot :=
     | none => .none
 
 /-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
-valor lido é o valor gravado. O resto
-(DECIMAL, TIME, …) é `none`, e o leitor recusa a
+valor lido é o valor gravado; em TIME de microssegundos, o mesmo valor em nanossegundos (`toNanos`). O resto
+(DECIMAL, TIME em milissegundos, …) é `none`, e o leitor recusa a
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
@@ -118,6 +120,7 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 2, .tsMicros => some .timestamp
   | 2, .tsMillis => some .timestampMs
   | 2, .tsNanos => some .timestampNs
+  | 2, .timeMicros | 2, .timeNanos => some .time
   | 4, .none | 4, .unknown => some .float32
   | 5, .none | 5, .unknown => some .float64
   | 6, .none | 6, .text | 6, .unknown => some .utf8
@@ -135,6 +138,8 @@ def Leaf.typeName (l : Leaf) : String :=
     | .tsMillis => " com TIMESTAMP em milissegundos"
     | .tsMicros => " com TIMESTAMP em microssegundos"
     | .tsNanos => " com TIMESTAMP em nanossegundos"
+    | .timeMicros => " com TIME em microssegundos"
+    | .timeNanos => " com TIME em nanossegundos"
     | .date => " com DATE"
     | .unknown => " com tipo nulo"
     | .other n => s!" com {n}"
@@ -627,6 +632,36 @@ where
       pure (.cons nm c (← go σ tks))
     | _ :: _, [] => throw "interno: tarefas faltando"
 
+/-! ### Horas em microssegundos
+
+`time` conta nanossegundos, e há arquivos com TIME em microssegundos (pyarrow e pandas gravam assim). As colunas são lidas como estão no arquivo
+e convertidas no fim, sem perda. -/
+
+/-- Microssegundos em nanossegundos. Um número que não é hora do dia continua a não ser: os que não cabem viram o maior ou o menor `Int64`. -/
+@[inline] def microsToNanos (x : Int64) : Int64 :=
+  if x < -9223372036854775 then Int64.minValue else if 9223372036854775 < x then Int64.maxValue else x * 1000
+
+/-- A coluna `nm` do arquivo é TIME em microssegundos? -/
+def isMicros (fm : FileMeta) (nm : String) : Bool := (fm.leaves.find? (·.name == nm)).any (·.annot == .timeMicros)
+
+/-- Um valor lido, na unidade do tipo. Só muda `time`, e só se o arquivo o guarda em microssegundos. -/
+def nanosVal (micros : Bool) : (t : DType) → t.Val → t.Val
+  | .time, x => if micros then (⟨microsToNanos (Time.nanos x)⟩ : Time) else x
+  | _, x => x
+
+/-- `nanosVal` na coluna toda. -/
+def nanosCol (micros : Bool) {n : Nat} (h : n * 8 < USize.size) : (t : DType) → Column t n → Column t n
+  | .time, c => if micros then { data := Buf.ofFn n (fun i => (microsToNanos (Buf.get c.data i).toInt64).toUInt64) h, valid := c.valid } else c
+  | _, c => c
+
+/-- As colunas lidas do arquivo, com as horas em nanossegundos. -/
+def nanosCols (fm : FileMeta) {n : Nat} (h : n * 8 < USize.size) {σ : Schema} (cs : Cols σ n) : Cols σ n :=
+  if fm.leaves.any (·.annot == .timeMicros) then go cs else cs
+where
+  go : {σ : Schema} → Cols σ n → Cols σ n
+    | [], .nil => .nil
+    | (nm, t) :: _, .cons _ c rest => .cons nm (nanosCol (isMicros fm nm) h t c) (go rest)
+
 /-- Linhas dos row groups `rgs`, somadas. -/
 def groupsRows (rgs : Array (Nat × Array ColMeta)) : Nat := rgs.foldl (fun a rg => a + rg.1) 0
 
@@ -641,7 +676,7 @@ def readBytes (σ : Schema) (bs : ByteArray) (parallel : Bool := true) : Except 
   checkRows fm
   let n := fm.numRows
   if h : n * 8 < USize.size then
-    pure { nrows := n, cols := ← buildCols bs fm fm.rowGroups n parallel σ, small := h }
+    pure { nrows := n, cols := nanosCols fm h (← buildCols bs fm fm.rowGroups n parallel σ), small := h }
   else throw "arquivo grande demais para esta plataforma"
 
 /-- Dispara a leitura das colunas de `σ` num row group. -/
@@ -650,9 +685,9 @@ def startGroup (σ : Schema) (bs : ByteArray) (fm : FileMeta) (parallel : Bool) 
   pure (rg.1, ← σ.mapM fun (nm, t) => columnTask bs fm #[rg] rg.1 parallel nm t)
 
 /-- Espera as colunas de um row group e monta o `DataFrame`. -/
-def finishGroup (σ : Schema) (p : Nat × List (Task (Except String ColBufs))) : Except String (DataFrame σ) := do
+def finishGroup (σ : Schema) (fm : FileMeta) (p : Nat × List (Task (Except String ColBufs))) : Except String (DataFrame σ) := do
   if h : p.1 * 8 < USize.size then
-    pure { nrows := p.1, cols := ← buildCols.go p.1 σ p.2, small := h }
+    pure { nrows := p.1, cols := nanosCols fm h (← buildCols.go p.1 σ p.2), small := h }
   else throw "row group grande demais para esta plataforma"
 
 /-- Lê os row groups `rgs`, um `DataFrame` cada. Todas as `Task`s (row group × coluna × página)
@@ -660,7 +695,7 @@ são disparadas antes de esperar qualquer uma. O schema é conferido mesmo que `
 def readGroups (σ : Schema) (bs : ByteArray) (fm : FileMeta) (rgs : List (Nat × Array ColMeta)) (parallel : Bool) :
     Except String (List (DataFrame σ)) := do
   σ.forM fun (nm, t) => discard (checkColumn fm nm t)
-  (← rgs.mapM (startGroup σ bs fm parallel)).mapM (finishGroup σ)
+  (← rgs.mapM (startGroup σ bs fm parallel)).mapM (finishGroup σ fm)
 
 /-- Um `DataFrame` por row group, sem concatenar (como o `ChunkedArray` do Arrow).
 O paralelismo não fica limitado pelo número de colunas, e cada buffer tem o tamanho de um row

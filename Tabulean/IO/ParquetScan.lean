@@ -127,7 +127,8 @@ def colStats (fm : FileMeta) (rg : Nat × Array ColMeta) (nm : String) (t : DTyp
     let nulls := if leaf.rep == 0 then some 0 else
       cm.stats.nullCount.bind fun k => if 0 ≤ k && k ≤ rg.1 then some k.toNat else none
     let (lo, hi) := if leaf.signedOrder then statBounds t cm.stats else (none, none)
-    { nulls, lo, hi }
+    let nanos := nanosVal (isMicros fm nm) t
+    { nulls, lo := lo.map nanos, hi := hi.map nanos }
   | _, _ => {}
 
 def statsRow (fm : FileMeta) (rg : Nat × Array ColMeta) : (σ : Schema) → StatsRow σ
@@ -210,7 +211,7 @@ def readWhereBytes (σ : Schema) (bs : ByteArray) (keep : GroupStats σ → Bool
   let rgs := fm.rowGroups.filter fun rg => keep (groupStats σ fm rg)
   let n := rgs.foldl (fun a rg => a + rg.1) 0
   if h : n * 8 < USize.size then
-    pure { nrows := n, cols := ← buildCols bs fm rgs n parallel σ, small := h }
+    pure { nrows := n, cols := nanosCols fm h (← buildCols bs fm rgs n parallel σ), small := h }
   else throw "arquivo grande demais para esta plataforma"
 
 /-- `readChunksWhereBytes` a partir de um caminho. O arquivo inteiro ainda é lido do disco (o Lean

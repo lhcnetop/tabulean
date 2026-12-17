@@ -1,5 +1,6 @@
 import Tabulean.Proof.ParquetGroupsRows
 import Tabulean.Proof.ParquetSkip
+import Tabulean.Proof.ParquetTime
 
 /-! # A leitura completa é a concatenação dos row groups
 
@@ -205,6 +206,10 @@ theorem foldl_rowsOf (l : List RG) : ∀ a, l.foldl (fun a rg => a + rg.1) a = a
 
 /-! ## Os pedaços -/
 
+theorem colsRows_nanos (fm : FileMeta) {σ : Schema} {n : Nat} (h : n * 8 < USize.size) (cs : Cols σ n) :
+    colsRows (nanosCols fm h cs) = (colsRows cs).map (nanosRow fm) := by
+  unfold colsRows; rw [List.map_ofFn]; congr 1; funext i; exact nanosCols_row fm h cs i
+
 theorem checks_ok {bs : ByteArray} {fm : FileMeta} {l : List RG} {n : Nat} : ∀ (σ : Schema) (cs : Cols σ n), colsRead bs fm l n σ = .ok cs →
     (σ.forM fun (nm, t) => discard (checkColumn fm nm t) : Except String PUnit) = .ok () := by
   intro σ
@@ -220,11 +225,12 @@ theorem checks_ok {bs : ByteArray} {fm : FileMeta} {l : List RG} {n : Nat} : ∀
 
 theorem readGroups_ok {bs : ByteArray} {fm : FileMeta} {σ : Schema} {l : List RG} {n : Nat} {cs : Cols σ n} (par : Bool) (hn : n = rowsOf l)
     (hu : n * 8 < USize.size) (h : colsRead bs fm l n σ = .ok cs) :
-    ∃ dfs, readGroups σ bs fm l par = .ok dfs ∧ dfs.flatMap (·.toRows) = colsRows cs := by
+    ∃ dfs, readGroups σ bs fm l par = .ok dfs ∧ dfs.flatMap (·.toRows) = colsRows (nanosCols fm hu cs) := by
   obtain ⟨h1, h2⟩ := colsRead_split hn hu σ cs h
   have hz : ∀ rg ∈ l, rg.1 * 8 < USize.size := fun rg hr => by have := rowsOf_le hr; omega
   have key : ∀ l : List RG, (∀ rg ∈ l, ∃ c, colsRead bs fm [rg] rg.1 σ = .ok c) → (∀ rg ∈ l, rg.1 * 8 < USize.size) →
-      ∃ ps dfs, l.mapM (startGroup σ bs fm par) = .ok ps ∧ ps.mapM (finishGroup σ) = .ok dfs ∧ dfs.flatMap (·.toRows) = l.flatMap (rgRows bs fm σ) := by
+      ∃ ps dfs, l.mapM (startGroup σ bs fm par) = .ok ps ∧ ps.mapM (finishGroup σ fm) = .ok dfs ∧
+        dfs.flatMap (·.toRows) = (l.flatMap (rgRows bs fm σ)).map (nanosRow fm) := by
     intro l
     induction l with
     | nil => intro _ _; exact ⟨[], [], rfl, rfl, rfl⟩
@@ -240,22 +246,23 @@ theorem readGroups_ok {bs : ByteArray} {fm : FileMeta} {σ : Schema} {l : List R
       rw [ht] at hb
       replace hb : buildCols.go rg.1 σ tks = .ok c := hb
       have s1 : startGroup σ bs fm par rg = .ok (rg.1, tks) := by unfold startGroup; rw [ht]; rfl
-      have s2 : finishGroup σ (rg.1, tks) = .ok ⟨rg.1, c, hz rg (by simp)⟩ := by
+      have s2 : finishGroup σ fm (rg.1, tks) = .ok ⟨rg.1, nanosCols fm (hz rg (by simp)) c, hz rg (by simp)⟩ := by
         unfold finishGroup; rw [dite_eq_left (hz rg (by simp))]; dsimp only; rw [hb]; rfl
-      refine ⟨(rg.1, tks) :: ps, ⟨rg.1, c, hz rg (by simp)⟩ :: dfs, ?_, ?_, ?_⟩
+      refine ⟨(rg.1, tks) :: ps, ⟨rg.1, nanosCols fm (hz rg (by simp)) c, hz rg (by simp)⟩ :: dfs, ?_, ?_, ?_⟩
       · rw [List.mapM_cons, s1, i1]; rfl
       · rw [List.mapM_cons, s2, i2]; rfl
-      · rw [List.flatMap_cons, List.flatMap_cons, i3]; congr 1
-        unfold rgRows; rw [hc]; rfl
+      · rw [List.flatMap_cons, List.flatMap_cons, i3, List.map_append]; congr 1
+        unfold rgRows; rw [hc]; exact colsRows_nanos fm _ c
   obtain ⟨ps, dfs, k1, k2, k3⟩ := key l h1 hz
-  refine ⟨dfs, ?_, by rw [k3, h2]⟩
+  refine ⟨dfs, ?_, by rw [k3, colsRows_nanos, h2]⟩
   unfold readGroups
   rw [checks_ok σ cs h]
   simp only [bind, Except.bind]
   rw [k1]; exact k2
 
 theorem readBytes_inv {σ : Schema} {bs : ByteArray} {par : Bool} {df : DataFrame σ} (h : readBytes σ bs par = .ok df) :
-    ∃ fm, readFooter bs = .ok fm ∧ df.nrows = rowsOf fm.rowGroups.toList ∧ colsRead bs fm fm.rowGroups.toList df.nrows σ = .ok df.cols := by
+    ∃ fm cs, readFooter bs = .ok fm ∧ df.nrows = rowsOf fm.rowGroups.toList ∧ colsRead bs fm fm.rowGroups.toList df.nrows σ = .ok cs ∧
+      df.cols = nanosCols fm df.small cs := by
   unfold readBytes at h
   cases hf : readFooter bs with
   | error e => rw [hf] at h; cases h
@@ -274,7 +281,7 @@ theorem readBytes_inv {σ : Schema} {bs : ByteArray} {par : Bool} {df : DataFram
   | error e => rw [hb] at h; cases h
   | ok cs =>
   rw [hb] at h; cases h
-  refine ⟨fm, rfl, ?_, (buildCols_iff ..).1 hb⟩
+  refine ⟨fm, cs, rfl, ?_, (buildCols_iff ..).1 hb, rfl⟩
   unfold checkRows at hk
   split at hk
   · rename_i e
@@ -287,18 +294,18 @@ theorem readBytes_inv {σ : Schema} {bs : ByteArray} {par : Bool} {df : DataFram
 são as mesmas, na mesma ordem. `par` e `par'` dizem se cada leitura usa várias threads. -/
 theorem readBytes_chunks (σ : Schema) (bs : ByteArray) (par par' : Bool) (df : DataFrame σ) (h : readBytes σ bs par = .ok df) :
     ∃ dfs, readChunksBytes σ bs par' = .ok dfs ∧ chunkRows dfs = df.toRows := by
-  obtain ⟨fm, h1, h2, h3⟩ := readBytes_inv h
+  obtain ⟨fm, cs, h1, h2, h3, h4⟩ := readBytes_inv h
   obtain ⟨dfs, g1, g2⟩ := readGroups_ok par' h2 df.small h3
   refine ⟨dfs.toArray, ?_, ?_⟩
   · unfold readChunksBytes; rw [h1]; simp only [bind, Except.bind]; rw [g1]; rfl
-  · unfold chunkRows; exact g2
+  · unfold chunkRows; refine g2.trans ?_; rw [← h4]; rfl
 
 /-- **A leitura seletiva contígua é a concatenação da seletiva em pedaços.** Se `readBytes` lê o arquivo inteiro, as duas dão
 certo para qualquer `keep`, com as mesmas linhas. -/
 theorem readWhereBytes_chunks (σ : Schema) (bs : ByteArray) (keep : GroupStats σ → Bool) (par par' par'' : Bool) (df : DataFrame σ)
     (h : readBytes σ bs par = .ok df) : ∃ df' dfs, readWhereBytes σ bs keep par' = .ok df' ∧ readChunksWhereBytes σ bs keep par'' = .ok dfs ∧
       chunkRows dfs = df'.toRows := by
-  obtain ⟨fm, h1, h2, h3⟩ := readBytes_inv h
+  obtain ⟨fm, cs0, h1, h2, h3, _⟩ := readBytes_inv h
   have hs : (fm.rowGroups.toList.filter fun rg => keep (groupStats σ fm rg)).Sublist fm.rowGroups.toList := List.filter_sublist
   have hl := rowsOf_sublist hs
   have hsm := df.small
@@ -308,10 +315,10 @@ theorem readWhereBytes_chunks (σ : Schema) (bs : ByteArray) (keep : GroupStats 
     rw [← Array.foldl_toList, foldl_rowsOf, Array.toList_filter]; omega
   obtain ⟨cs, hc⟩ : ∃ cs, colsRead bs fm (fm.rowGroups.toList.filter fun rg => keep (groupStats σ fm rg))
       ((fm.rowGroups.filter fun rg => keep (groupStats σ fm rg)).foldl (fun a rg => a + rg.1) 0) σ = .ok cs := by
-    rw [hn]; exact colsRead_sublist h2 df.small hs hu' σ df.cols h3
+    rw [hn]; exact colsRead_sublist h2 df.small hs hu' σ cs0 h3
   rw [← hn] at hu'
   obtain ⟨dfs, g1, g2⟩ := readGroups_ok par'' hn hu' hc
-  refine ⟨⟨_, cs, hu'⟩, dfs.toArray, ?_, ?_, ?_⟩
+  refine ⟨⟨_, nanosCols fm hu' cs, hu'⟩, dfs.toArray, ?_, ?_, ?_⟩
   · have hb := (buildCols_iff (fm.rowGroups.filter fun rg => keep (groupStats σ fm rg)) _ par' σ cs).2 (by rw [Array.toList_filter]; exact hc)
     unfold readWhereBytes
     rw [h1]

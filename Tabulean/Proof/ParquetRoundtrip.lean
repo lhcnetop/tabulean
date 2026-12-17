@@ -398,6 +398,7 @@ theorem readBytes_writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (
   simp only [bind, Except.bind, checkRows_writer, df.small, ↓reduceDIte]
   unfold buildCols
   simp only [t1, bind, Except.bind, t2]
+  rw [nanosCols_written (cols := rawCols df.cols #[]) rfl]
   rfl
 
 /-- **Ida e volta:** gravar um dataframe e ler o resultado devolve as mesmas linhas, na mesma ordem. -/

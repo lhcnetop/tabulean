@@ -111,4 +111,36 @@ def toIso (t : Date) : String :=
 instance : ToString Date := ⟨toIso⟩
 
 end Date
+
+/-- Hora do dia, sem data nem fuso (`time64[ns]` do Arrow; Parquet INT64 TIME(NANOS)). -/
+structure Time where
+  /-- Nanossegundos desde a meia-noite. Uma hora do dia vai de 0 a 86 399 999 999 999 (`Time.InDay`); quem faz um `Time` por `Time.hms`,
+  `cast` ou `.dt.time` tem sempre uma. -/
+  nanos : Int64
+  deriving BEq, DecidableEq, Inhabited, Repr, Hashable, ReflBEq, LawfulBEq
+
+namespace Time
+
+instance : LE Time := ⟨fun a b => a.nanos ≤ b.nanos⟩
+instance : LT Time := ⟨fun a b => a.nanos < b.nanos⟩
+instance (a b : Time) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.nanos ≤ b.nanos))
+instance (a b : Time) : Decidable (a < b) := inferInstanceAs (Decidable (a.nanos < b.nanos))
+
+/-- Está entre 00:00:00 e 23:59:59.999999999? -/
+def InDay (t : Time) : Prop := 0 ≤ t.nanos.toInt ∧ t.nanos.toInt < 86400000000000
+
+instance (t : Time) : Decidable t.InDay := inferInstanceAs (Decidable (_ ∧ _))
+
+/-- `hh:mm:ss[.fffffffff]`. Um número fora do dia aparece como está: `time(-1 ns)`. -/
+def toIso (t : Time) : String :=
+  if t.InDay then
+    let n := t.nanos.toInt.toNat
+    let s := n / 1000000000
+    let pad := Timestamp.pad
+    s!"{pad 2 (s / 3600)}:{pad 2 (s / 60 % 60)}:{pad 2 (s % 60)}" ++ (if n % 1000000000 == 0 then "" else "." ++ pad 9 (n % 1000000000))
+  else s!"time({t.nanos} ns)"
+
+instance : ToString Time := ⟨toIso⟩
+
+end Time
 end Tabulean

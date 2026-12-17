@@ -3,7 +3,7 @@ import Tabulean.Api.Str
 import Tabulean.Api.StrCut
 import Tabulean.Api.StrReplace
 import Tabulean.Api.DtDate
-import Tabulean.Api.DtUnits
+import Tabulean.Api.DtTime
 
 /-! # A tabela de funções do motor
 
@@ -153,6 +153,20 @@ def functions : List Fn := [
   ⟨"dt.ordinal_day", [.expr .date], .int32, fun (e, _) => e.dt.ordinalDay⟩,
   ⟨"dt.weekday", [.expr .date], .int32, fun (e, _) => e.dt.weekday⟩,
   ⟨"dt.date", [.expr .date], .date, fun (e, _) => e⟩,
-  ⟨"dt.truncate", [.expr .date, .every], .date, fun (e, x, _) => e.dt.truncate x⟩]
+  ⟨"dt.truncate", [.expr .date, .every], .date, fun (e, x, _) => e.dt.truncate x⟩,
+  ⟨"dt.hour", [.expr .time], .int32, fun (e, _) => e.dt.hour⟩,
+  ⟨"dt.minute", [.expr .time], .int32, fun (e, _) => e.dt.minute⟩,
+  ⟨"dt.second", [.expr .time], .int32, fun (e, _) => e.dt.second⟩,
+  ⟨"dt.millisecond", [.expr .time], .int32, fun (e, _) => e.dt.millisecond⟩,
+  ⟨"dt.microsecond", [.expr .time], .int32, fun (e, _) => e.dt.microsecond⟩,
+  ⟨"dt.nanosecond", [.expr .time], .int32, fun (e, _) => e.dt.nanosecond⟩,
+  ⟨"dt.time", [.expr .timestamp], .time, fun (e, _) => e.dt.time⟩,
+  ⟨"dt.time", [.expr .timestampMs], .time, fun (e, _) => e.dt.time⟩,
+  ⟨"dt.time", [.expr .timestampNs], .time, fun (e, _) => e.dt.time⟩,
+  ⟨"dt.time", [.expr .time], .time, fun (e, _) => e⟩,
+  -- a unidade está no nome, porque o tipo do resultado depende dela
+  ⟨"dt.combine_ms", [.expr .date, .expr .time], .timestampMs, fun (d, t, _) => d.dt.combine t .timestampMs⟩,
+  ⟨"dt.combine_us", [.expr .date, .expr .time], .timestamp, fun (d, t, _) => d.dt.combine t .timestamp⟩,
+  ⟨"dt.combine_ns", [.expr .date, .expr .time], .timestampNs, fun (d, t, _) => d.dt.combine t .timestampNs⟩]
 
 end Tabulean.Dyn

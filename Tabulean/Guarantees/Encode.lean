@@ -32,6 +32,7 @@ def num : (t : DType) → t.Val → Int
   | .timestamp, x => x.micros.toInt
   | .timestampMs, x => x.ticks.toInt
   | .timestampNs, x => x.ticks.toInt
+  | .time, x => x.nanos.toInt
   | .date, x => x.days.toInt
   | .float64, x => floatNum x
   | .float32, x => float32Num x
@@ -42,7 +43,7 @@ def lowest : DType → Int
   | .int8 => -2 ^ 7
   | .int16 => -2 ^ 15
   | .int32 | .date => -2 ^ 31
-  | .int64 | .timestamp | .timestampMs | .timestampNs => -2 ^ 63
+  | .int64 | .timestamp | .timestampMs | .timestampNs | .time => -2 ^ 63
   | .float64 => -inf64
   | .float32 => -inf32
 
@@ -56,7 +57,7 @@ def highest : DType → Int
   | .uint32 => 2 ^ 32 - 1
   | .uint64 => 2 ^ 64 - 1
   | .int32 | .date => 2 ^ 31 - 1
-  | .int64 | .timestamp | .timestampMs | .timestampNs => 2 ^ 63 - 1
+  | .int64 | .timestamp | .timestampMs | .timestampNs | .time => 2 ^ 63 - 1
   | .float64 => inf64 + 1
   | .float32 => inf32 + 1
 
@@ -74,6 +75,7 @@ def ofNum : (t : DType) → Int → t.Val
   | .timestamp, n => ⟨Int64.ofInt n⟩
   | .timestampMs, n => ⟨Int64.ofInt n⟩
   | .timestampNs, n => ⟨Int64.ofInt n⟩
+  | .time, n => ⟨Int64.ofInt n⟩
   | .date, n => ⟨Int32.ofInt n⟩
   | .float64, n => if n = inf64 + 1 then Float.ofBits 0x7FF8000000000000 else Float.ofBits (UInt64.ofNat (if 0 ≤ n then n.toNat else (2 ^ 63 - n).toNat))
   | .float32, n => if n = inf32 + 1 then Float32.ofBits 0x7FC00000 else Float32.ofBits (UInt32.ofNat (if 0 ≤ n then n.toNat else (2 ^ 31 - n).toNat))
@@ -131,6 +133,8 @@ theorem ordLt_num : (t : DType) → t ≠ .utf8 → ∀ a b : t.Val, t.ordLt a b
     show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int64.lt_iff_toInt_lt
   | .timestampNs, _, ⟨a⟩, ⟨b⟩ => by
     show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int64.lt_iff_toInt_lt
+  | .time, _, ⟨a⟩, ⟨b⟩ => by
+    show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int64.lt_iff_toInt_lt
   | .date, _, ⟨a⟩, ⟨b⟩ => by
     show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int32.lt_iff_toInt_lt
   | .float64, _, a, b => floatNum_lt a b
@@ -150,6 +154,7 @@ theorem num_range : (t : DType) → (x : t.Val) → lowest t ≤ num t x ∧ num
   | .timestamp, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .timestampMs, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .timestampNs, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
+  | .time, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .date, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .float64, x => by
     simp only [lowest, highest, num, floatNum, inf64]; split
@@ -186,6 +191,7 @@ theorem num_ofNum : (t : DType) → t ≠ .utf8 → ∀ n : Int, lowest t ≤ n 
   | .timestamp, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .timestampMs, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .timestampNs, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
+  | .time, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .date, _, n, h, h' => Int32.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .float64, _, n, h, h' => by
     simp only [lowest, highest, inf64] at h h'

@@ -133,10 +133,10 @@ theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaEl
   have h1 : (W.i32 1).WF := wf_nat32 (n := 1) (by decide)
   have h0 : (W.i32 0).WF := wf_nat32 (n := 0) (by decide)
   have hs : (W.struct #[(1, .empty)]).WF := wf_struct _ (by intro f hf; simp at hf; subst hf; exact ⟨lt64 rfl, wf_empty⟩)
-  have ht (k : Nat) (hk : k < 2 ^ 64) : (W.struct #[(8, .struct #[(1, .bool false), (2, .struct #[(k, .empty)])])]).WF := by
+  have ht (j k : Nat) (hj : j < 2 ^ 64) (hk : k < 2 ^ 64) : (W.struct #[(j, .struct #[(1, .bool false), (2, .struct #[(k, .empty)])])]).WF := by
     refine wf_struct _ (by
       intro f hf; simp at hf; subst hf
-      refine ⟨lt64 rfl, wf_struct _ ?_⟩
+      refine ⟨hj, wf_struct _ ?_⟩
       intro f hf; simp at hf
       rcases hf with rfl | rfl
       · exact ⟨lt64 rfl, wf_bool _⟩
@@ -152,12 +152,12 @@ theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaEl
     · exact ⟨lt64 rfl, hn⟩
     · exact ⟨lt64 rfl, h0⟩
     · exact ⟨lt64 rfl, hs⟩
-  case timestamp | timestampMs | timestampNs =>
+  case timestamp | timestampMs | timestampNs | time =>
     rcases hf with rfl | rfl | rfl | rfl
     · exact ⟨lt64 rfl, hp⟩
     · exact ⟨lt64 rfl, h1⟩
     · exact ⟨lt64 rfl, hn⟩
-    · exact ⟨lt64 rfl, ht _ (by decide)⟩
+    · exact ⟨lt64 rfl, ht _ _ (by decide) (by decide)⟩
   case date =>
     have h6 : (W.i32 6).WF := wf_nat32 (n := 6) (by decide)
     have hd : (W.struct #[(6, .empty)]).WF := wf_struct _ (by intro f hf; simp at hf; subst hf; exact ⟨lt64 rfl, wf_empty⟩)

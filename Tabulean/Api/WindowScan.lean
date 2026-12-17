@@ -642,6 +642,7 @@ instance : CumPickT .timestamp := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .date := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .timestampMs := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .timestampNs := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .time := ⟨.pickK _ _, .pickK _ _⟩
 
 /-! ## Em `Expr` -/
 
