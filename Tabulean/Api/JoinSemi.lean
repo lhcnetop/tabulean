@@ -45,7 +45,7 @@ theorem idxN_eq (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (kee
   rw [e]
   have S : Chain.Sides (validOf (none : Option (Bitmap nr))) hb ha eq := ⟨hr32, by omega, K.hash⟩
   unfold idxRun
-  simp only [DataFrame.selIdxT_eq]
+  rw [Chain.selS_eq S]
   congr 1; funext i
   have hm : Chain.matchesOf (validOf (none : Option (Bitmap nl))) (fun i => i) (validOf (none : Option (Bitmap nr))) eq i =
       (List.finRange nr).filter fun r => relN true ((Cols.cons k c cs).row i) ((Cols.cons k d ds).row r) := by
@@ -55,9 +55,7 @@ theorem idxN_eq (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (kee
     intro r _
     show _ = ((Cols.cons k c cs).row i == (Cols.cons k d ds).row r)
     rw [Row.beq_comm, ← pairsOfN_eq hl hr (.cons k c cs) (.cons k d ds) i r, K.eq_all]; rfl
-  have := Chain.anyGo_matches S (validOf (none : Option (Bitmap nl))) (fun i => i) (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) i
-  rw [hm] at this
-  exact congrArg (· == keep) this
+  simp only [hm]
 
 /-- Alguma linha é nula? -/
 def anyNull {n : Nat} (v : Option (Bitmap n)) : Bool :=

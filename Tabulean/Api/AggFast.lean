@@ -372,6 +372,16 @@ theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (k
   | valid => exact groupAggValid_spec c hn v T g h
   | none => exact groupAggValid_spec c hn v T g h
 
+/-- Uma tabela com a prova do que ela tem. -/
+abbrev TabFor {n : Nat} (c : Column k n) {t : DType} (kd : KernIn t) (v : Column t n) : Type :=
+  { g : GroupAgg n // GroupOf c kd.op (fun i => (v.get i).map kd.enc) g }
+
+/-- `tabOf` com a prova. -/
+def tabFor {n : Nat} (c : Column k n) (hn : KernelFits n) (T : Nat) {t : DType} (kd : KernIn t) (v : Column t n) : Option (TabFor c kd v) :=
+  match hg : tabOf c kd v T with
+  | none => none
+  | some g => some ⟨g, tabOf_spec c hn kd v T g hg⟩
+
 /-- Coluna do frame e o que o kernel leu dela. -/
 structure Src (σ : Schema) where
   t : DType
@@ -504,8 +514,8 @@ def findTab {t : DType} (ix : Idx σ t) (kd : KernIn t) : (tabs : List (Tab df c
 theorem evalCol_get {t : DType} (e : Expr σ t) : (e.evalCol df).get = fun i => e.eval (df.row i) :=
   funext fun i => by rw [Expr.get_evalCol, Expr.evalM_eq_map_canon e _ t.canon_id]
 
-/-- Uma agregação pelo kernel, aproveitando as tabelas já feitas. -/
-def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr σ u) (tabs : List (Tab df c)) :
+/-- Uma agregação pelo kernel, aproveitando as tabelas já feitas. `mk` faz uma tabela. -/
+def AggExpr.fast (hn : KernelFits df.nrows) (mk : {t : DType} → (kd : KernIn t) → (v : Column t df.nrows) → Option (TabFor c kd v)) {u : DType} (a : AggExpr σ u) (tabs : List (Tab df c)) :
     Option (List (Tab df c) × Reader df c a.eval) :=
   match a.kern with
   | none => none
@@ -519,17 +529,15 @@ def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr �
         match findTab df c ix kr.kind tabs with
         | some ⟨g, h⟩ => some (tabs, readTab df c hn a kr g (by simpa only [hc] using h))
         | none =>
-          match hg : tabOf c kr.kind.pass (df.cols.getIdx ix) T with
+          match mk kr.kind.pass (df.cols.getIdx ix) with
           | none => none
-          | some g =>
-            have h := tabOf_spec c hn _ _ T g hg
+          | some ⟨g, h⟩ =>
             some (⟨g, some ⟨_, ix, kr.kind.pass⟩, ⟨_, _, h⟩, fun s hs => by cases hs; exact h⟩ :: tabs,
               readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [hc] using h⟩)
       | _ =>
-        match hg : tabOf c kr.kind.pass (a.e.evalCol df) T with
+        match mk kr.kind.pass (a.e.evalCol df) with
         | none => none
-        | some g =>
-          have h := tabOf_spec c hn _ _ T g hg
+        | some ⟨g, h⟩ =>
           some (⟨g, none, ⟨_, _, h⟩, fun s hs => by cases hs⟩ :: tabs,
             readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [evalCol_get] using h⟩)
 
