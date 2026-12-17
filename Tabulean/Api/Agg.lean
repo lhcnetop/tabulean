@@ -393,6 +393,10 @@ class ToStat (t : DType) where
 
 instance (priority := low) ToStat.fallback {t : DType} : ToStat t := ⟨fun _ => none⟩
 instance : ToStat .bool := ⟨fun b => some (if b then 1 else 0)⟩
+instance : ToStat .int8 := ⟨fun x => some (Float.ofInt x.toInt)⟩
+instance : ToStat .int16 := ⟨fun x => some (Float.ofInt x.toInt)⟩
+instance : ToStat .uint8 := ⟨fun x => some (Float.ofInt x.toNat)⟩
+instance : ToStat .uint16 := ⟨fun x => some (Float.ofInt x.toNat)⟩
 instance : ToStat .int32 := ⟨fun x => some (Float.ofInt x.toInt)⟩
 instance : ToStat .int64 := ⟨fun x => some (Float.ofInt x.toInt)⟩
 instance : ToStat .float64 := ⟨some⟩
