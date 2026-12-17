@@ -2,6 +2,7 @@ import Tabulean.Api.Str
 import Tabulean.Text.Pair
 import Tabulean.Text.Cosine
 import Tabulean.Text.PairMore
+import Tabulean.Text.Once
 
 /-! # Distância entre textos: `.str.levenshtein`
 
@@ -15,7 +16,7 @@ variable {σ : Schema}
 
 /-- Distância de Levenshtein: o menor número de caracteres a inserir, tirar ou trocar para um texto virar o outro. -/
 def levenshtein (s : StrExpr σ) (other : Expr σ .utf8) : Expr σ .int64 :=
-  .zipK (t := .utf8) (u := .utf8) (v := .int64) "str.levenshtein" (fun (x y : String) => some (Int64.ofNat (Text.levenshtein x y))) Text.levenshteinK s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .int64) "str.levenshtein" (fun (x y : String) => some (Int64.ofNat (Text.levenshtein x y))) Text.levenshteinK.once s.e other
 
 /-- **Especificação de `levenshtein`**: é a definição recursiva `Text.lev`, sobre os caracteres. -/
 theorem eval_levenshtein (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
@@ -24,7 +25,7 @@ theorem eval_levenshtein (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
 
 /-- `levenshtein ≤ k`, mais rápido do que calcular a distância e comparar: para assim que o limite passa. -/
 def levenshteinAtMost (s : StrExpr σ) (other : Expr σ .utf8) (k : Nat) : Expr σ .bool :=
-  .zipK (t := .utf8) (u := .utf8) (v := .bool) s!"str.levenshtein_at_most[{k}]" (fun (x y : String) => some (Text.levenshteinAtMost k x y)) (Text.levenshteinAtMostK k) s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .bool) s!"str.levenshtein_at_most[{k}]" (fun (x y : String) => some (Text.levenshteinAtMost k x y)) (if k ≤ 3 then Text.levenshteinAtMostK k else (Text.levenshteinAtMostK k).once (long := 0)) s.e other
 
 /-- **Especificação de `levenshteinAtMost`**: a distância é no máximo `k`. -/
 theorem eval_levenshteinAtMost (s : StrExpr σ) (other : Expr σ .utf8) (k : Nat) (r : Row σ) :
@@ -38,7 +39,7 @@ Os trigramas são os trechos de três caracteres seguidos. Com menos de 3 caract
 
 /-- Cosseno entre as contagens de trigramas, de 0 a 1. Para comparar com um limite, use `cosineAtLeast`. -/
 def cosine (s : StrExpr σ) (other : Expr σ .utf8) : Expr σ .float64 :=
-  .zipK (t := .utf8) (u := .utf8) (v := .float64) "str.cosine" Text.cosine Text.cosineK s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .float64) "str.cosine" Text.cosine Text.cosineK.once s.e other
 
 /-- **Especificação de `cosine`**: `dot a b / √(dot a a · dot b b)`, em `Float`. -/
 theorem eval_cosine (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
@@ -47,7 +48,7 @@ theorem eval_cosine (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
 
 /-- `cosine ≥ p / q`, sem arredondamento: a conta é toda em inteiros. -/
 def cosineAtLeast (s : StrExpr σ) (other : Expr σ .utf8) (p q : Nat) : Expr σ .bool :=
-  .zipK (t := .utf8) (u := .utf8) (v := .bool) s!"str.cosine_at_least[{p}/{q}]" (Text.cosineAtLeast p q) (Text.cosineAtLeastK p q) s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .bool) s!"str.cosine_at_least[{p}/{q}]" (Text.cosineAtLeast p q) (Text.cosineAtLeastK p q).once s.e other
 
 /-- **Especificação de `cosineAtLeast`**. -/
 theorem eval_cosineAtLeast (s : StrExpr σ) (other : Expr σ .utf8) (p q : Nat) (r : Row σ) :
@@ -56,7 +57,7 @@ theorem eval_cosineAtLeast (s : StrExpr σ) (other : Expr σ .utf8) (p q : Nat) 
 
 /-- Jaccard dos trigramas distintos, de 0 a 1: os que estão nos dois textos, divididos pelos que estão em algum. -/
 def jaccard (s : StrExpr σ) (other : Expr σ .utf8) : Expr σ .float64 :=
-  .zipK (t := .utf8) (u := .utf8) (v := .float64) "str.jaccard" Text.jaccard Text.jaccardK s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .float64) "str.jaccard" Text.jaccard Text.jaccardK.once s.e other
 
 /-- **Especificação de `jaccard`**. -/
 theorem eval_jaccard (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
@@ -65,7 +66,7 @@ theorem eval_jaccard (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
 
 /-- `jaccard ≥ p / q`, sem arredondamento. -/
 def jaccardAtLeast (s : StrExpr σ) (other : Expr σ .utf8) (p q : Nat) : Expr σ .bool :=
-  .zipK (t := .utf8) (u := .utf8) (v := .bool) s!"str.jaccard_at_least[{p}/{q}]" (Text.jaccardAtLeast p q) (Text.jaccardAtLeastK p q) s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .bool) s!"str.jaccard_at_least[{p}/{q}]" (Text.jaccardAtLeast p q) (Text.jaccardAtLeastK p q).once s.e other
 
 /-- **Especificação de `jaccardAtLeast`**. -/
 theorem eval_jaccardAtLeast (s : StrExpr σ) (other : Expr σ .utf8) (p q : Nat) (r : Row σ) :
@@ -77,7 +78,7 @@ theorem eval_jaccardAtLeast (s : StrExpr σ) (other : Expr σ .utf8) (p q : Nat)
 /-- Similaridade de Jaro-Winkler, de 0 a 1: caracteres em comum em posições próximas, com um bônus para o mesmo começo.
 Boa para nomes de pessoas. -/
 def jaroWinkler (s : StrExpr σ) (other : Expr σ .utf8) : Expr σ .float64 :=
-  .zipK (t := .utf8) (u := .utf8) (v := .float64) "str.jaro_winkler" (fun x y => some (Text.jaroWinkler x y)) Text.jaroWinklerK s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .float64) "str.jaro_winkler" (fun x y => some (Text.jaroWinkler x y)) (Text.jaroWinklerK.once (long := 2)) s.e other
 
 /-- **Especificação de `jaroWinkler`**: a definição sobre listas, com os códigos dos caracteres. -/
 theorem eval_jaroWinkler (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :
@@ -105,7 +106,7 @@ theorem eval_commonPrefixLen (s : StrExpr σ) (other : Expr σ .utf8) (r : Row �
 
 /-- O comprimento da maior subsequência comum: caracteres que estão nos dois textos na mesma ordem, seguidos ou não. -/
 def lcsLen (s : StrExpr σ) (other : Expr σ .utf8) : Expr σ .int64 :=
-  .zipK (t := .utf8) (u := .utf8) (v := .int64) "str.lcs_len" (fun x y => some (Int64.ofNat (Text.lcsLen x y))) Text.lcsLenK s.e other
+  .zipK (t := .utf8) (u := .utf8) (v := .int64) "str.lcs_len" (fun x y => some (Int64.ofNat (Text.lcsLen x y))) Text.lcsLenK.once s.e other
 
 /-- **Especificação de `lcsLen`**: é a definição recursiva `Text.lcs`. -/
 theorem eval_lcsLen (s : StrExpr σ) (other : Expr σ .utf8) (r : Row σ) :

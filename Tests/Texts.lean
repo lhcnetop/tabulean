@@ -373,6 +373,41 @@ def utf8 : IO Bool := do
         if Utf8.validate c != c.validateUTF8 then bad := bad + 1
   return (← check "validação UTF-8, textos cortados e com um byte trocado" (bad == 0)) && ok
 
+/-! ## Uma vez por texto distinto -/
+
+/-- Colunas que repetem, contra um texto fixo: o resultado não muda, e o atalho é usado quando deve. -/
+def repeated : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    for (d, ls) in [(1, [0]), (1, [7]), (30, [0, 1, 5, 9, 17]), (30, [100, 129, 200]), (2500, [9, 12])] do
+      let pool := (pairs (UInt64.ofNat (777 + k + d)) d ls alpha).toArray
+      let n := 3000
+      let ps := (Array.range n).map fun i => pool[i * 7919 % pool.size]!
+      let good := frame ps 11
+      let c : Column .utf8 good.nrows := good.col "a"
+      -- o mesmo, com um byte inválido no meio
+      let s : StrBuf good.nrows := c.data
+      let s' : StrBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF }
+      let c' : Column .utf8 good.nrows := { data := s', valid := c.valid }
+      let bad : DataFrame P := ⟨good.nrows, .cons "a" c' (.cons "b" c .nil), good.small⟩
+      ok := (← check s!"distintos achados, {d} textos, alfabeto {k}" ((Distinct.find s).isSome == decide (d < 1000))) && ok
+      if s.data.size > 0 then ok := (← check "bytes inválidos: sem atalho" (Distinct.find s').isNone) && ok
+      for (df, nm) in [(good, "repetidos"), (bad, "repetidos, com bytes inválidos")] do
+        let a : Expr P .utf8 := col "a"
+        let y := pool[0]!.2
+        let nm := s!"{nm}, {d} textos, alfabeto {k}"
+        ok := (← checkPair (t := .int64) s!"str.levenshtein, {nm}" df (a.str.levenshtein (lit y)) fun a _ => a.map fun a => Int64.ofNat (levRef a y)) && ok
+        ok := (← checkPair (t := .int64) s!"str.levenshtein à esquerda, {nm}" df ((lit y : Expr P .utf8).str.levenshtein a) fun a _ => a.map fun a => Int64.ofNat (levRef y a)) && ok
+        ok := (← checkPair (t := .bool) s!"str.levenshteinAtMost, {nm}" df (a.str.levenshteinAtMost (lit y) 6) fun a _ => a.map fun a => decide (levRef a y ≤ 6)) && ok
+        ok := (← checkPair (t := .float64) s!"str.cosine, {nm}" df (a.str.cosine (lit y)) fun a _ => a.bind fun a => Text.cosine a y) && ok
+        ok := (← checkPair (t := .bool) s!"str.jaccardAtLeast, {nm}" df (a.str.jaccardAtLeast (lit y) 1 2) fun a _ => a.bind fun a => Text.jaccardAtLeast 1 2 a y) && ok
+        ok := (← checkPair (t := .float64) s!"str.jaroWinkler, {nm}" df (a.str.jaroWinkler (lit y)) fun a _ => a.map fun a => jaroRef a y) && ok
+        ok := (← checkPair (t := .int64) s!"str.lcsLen, {nm}" df (a.str.lcsLen (lit y)) fun a _ => a.map fun a => Int64.ofNat (lcsRef a y)) && ok
+  return ok
+
+#print axioms Kern2.once
+#print axioms Column.get_once
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
   ok := (← balance) && ok
@@ -382,5 +417,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← edges) && ok
   ok := (← limits) && ok
   ok := (← utf8) && ok
+  ok := (← repeated) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

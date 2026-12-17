@@ -95,7 +95,7 @@ def rawCols : {σ : Schema} → {n : Nat} → Cols σ n → Array RawCol → Arr
 
 def physOf (t : DType) : Nat :=
   match t.prim with
-  | .bool => 0 | .int8 | .int16 | .uint8 | .uint16 | .int32 => 1 | .int64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6
+  | .bool => 0 | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .int32 => 1 | .int64 | .uint64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6
 
 def schemaElem (c : RawCol) : W :=
   let base : Array (Nat × W) := #[(1, .i32 (physOf c.t)), (3, .i32 1), (4, .str c.name)]
@@ -106,13 +106,15 @@ def schemaElem (c : RawCol) : W :=
     | .int16 => base ++ #[(6, .i32 16)]
     | .uint8 => base ++ #[(6, .i32 11)]
     | .uint16 => base ++ #[(6, .i32 12)]
+    | .uint32 => base ++ #[(6, .i32 13)]
+    | .uint64 => base ++ #[(6, .i32 14)]
     | .date => base ++ #[(6, .i32 6), (10, .struct #[(6, .empty)])]
     | _ => base
 
 /-- `kind` de `E.statsFixed`. -/
 def statKind (t : DType) : Nat :=
   match t.prim with
-  | .int8 | .int16 | .uint8 | .uint16 | .int32 => 0 | .float32 => 2 | .float64 => 3 | _ => 1
+  | .int8 | .int16 | .uint8 | .uint16 | .int32 => 0 | .float32 => 2 | .float64 => 3 | .uint32 => 4 | .uint64 => 5 | _ => 1
 
 /-! ## Páginas -/
 

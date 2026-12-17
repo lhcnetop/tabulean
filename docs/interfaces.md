@@ -64,14 +64,14 @@ As duas divisões inteiras e os dois restos valem para todos os inteiros. Diviso
 
 Com 23 ou 126 casas decimais, o último bit de `round` pode diferir do polars no Windows, que usa uma potência de 10 com erro de arredondamento.
 
-### Inteiros de 8 e 16 bits
+### Inteiros de 8 e 16 bits e sem sinal
 
-`int8`, `int16`, `uint8` e `uint16` ocupam 1 e 2 bytes por valor na memória.
+`int8`, `int16`, `uint8` e `uint16` ocupam 1 e 2 bytes por valor na memória; `uint32` e `uint64`, 4 e 8.
 
 - **`+`, `-`, `*`** ficam no próprio tipo e dão a volta, como no polars. Está provado em `Api/SmallInts.lean`: o resultado é o inteiro exato, reduzido ao tipo (`Expr.add_int8`, `Expr.mul_uint16` e os outros).
-- **`sum`, `cum_sum` e `rolling_sum`** somam em `int64`. Até 2⁴⁶ linhas, `sum` é a soma exata (`sum_int8`, `sum_int16`, `sum_uint8`, `sum_uint16`). `mean`, `std`, `median` e `quantile` partem dos mesmos valores.
+- **`sum`, `cum_sum` e `rolling_sum`** somam em `int64`. Até 2⁴⁶ linhas, `sum` é a soma exata (`sum_int8`, `sum_int16`, `sum_uint8`, `sum_uint16`). `mean`, `std`, `median` e `quantile` partem dos mesmos valores. Em `uint32` e `uint64` as somas ficam no próprio tipo, como no polars: o resultado é a soma exata módulo 2³² ou 2⁶⁴ (`sum_uint32`, `sum_uint64`).
 - **Tipos misturados** pedem `cast` em Lean: `(col "a").cast .int32 + col "b"`. Para um tipo onde o valor pode não caber, o `cast` dá nulo nas linhas em que não cabe.
-- **No Parquet** os valores ocupam palavras de 32 bits, com a anotação do tipo. A ida e volta está provada.
+- **No Parquet** os de 8 e 16 bits ocupam palavras de 32 bits, com a anotação do tipo; `uint32` e `uint64` têm a sua largura, e o mínimo e o máximo de cada bloco seguem a ordem sem sinal. A ida e volta está provada.
 
 ## Texto (`.str`), em `Api/Str.lean`, `Api/StrCut.lean` e `Api/StrReplace.lean`
 
@@ -134,6 +134,8 @@ Os trigramas de um texto são os seus trechos de três caracteres seguidos. **Co
 `Text.lcs` é de fato a maior: existe uma subsequência comum com esse comprimento (`lcs_sublist`), e nenhuma é mais longa (`lcs_max`). O mesmo vale para o começo em comum (`prefixLen_take`, `prefixLen_max`). Dois textos vazios têm Jaro-Winkler 1; se só um é vazio, 0. `jaroWinkler` leva tempo linear em textos de até 4096 bytes com caracteres de código menor que 4096 (latinos, gregos, cirílicos, árabes, devanágari). Nos outros (chinês, japonês, emoji), compara cada caractere com os vizinhos do outro texto, um a um.
 
 Fora das expressões, `Text.levenshtein` e `Text.levenshteinAtMost` recebem duas `String` (`levenshtein_spec`, `levenshteinAtMost_spec`). `Text.lev` é uma distância: `lev_eq_zero`, `lev_comm`, `lev_triangle`, e os limites `lev_lower` e `lev_upper`. São mais lentos os textos com caracteres de código 256 ou mais (cirílico, chinês, emoji): cada um é procurado no outro texto, 64 por vez. Com um buffer de texto de 1 GiB ou mais por bloco, cada linha é lida como `String`.
+
+Contra um texto fixo à direita ou à esquerda, estas funções (menos `hamming`, `commonPrefixLen` e `levenshteinAtMost` com `k` até 3) calculam uma vez por texto distinto do bloco quando a coluna repete bastante (`Kern2.once`). Uma amostra decide se vale a pena; ela muda o tempo, nunca o resultado (`Column.get_once`). Com muitos textos distintos, o cálculo é linha a linha, como antes.
 
 Uma expressão que lê mais de 128 KiB de texto é dividida entre as tarefas pela quantidade de bytes, não de linhas (`Column.blocksAt`). O resultado não depende do número de tarefas (`get_evalColT`).
 
@@ -275,7 +277,7 @@ Lista de 14/dez/2026, com os nomes do polars 2.2.0. A prioridade é uma estimati
 ## Decisões tomadas aqui
 
 1. **`concat []` é um frame vazio.** No polars é erro, porque lá não se sabe o schema; aqui ele está no tipo.
-2. **Contagens e índices são `int64`.** O polars usa `UInt32`, que não existe em `DType`. Partes de data são `int32` (no polars, `year` é `Int32` e o resto é `Int8`).
+2. **Contagens e índices são `int64`.** O polars usa `UInt32`, que dá a volta em diferenças negativas. Partes de data são `int32` (no polars, `year` é `Int32` e o resto é `Int8`).
 3. **`dropNullsIn` é um nome à parte** de `dropNulls`, porque o schema das colunas escolhidas é calculado no tipo.
 4. **Nulos nos contratos:** só `notNull` reclama deles, como no SQL (`CHECK`, `UNIQUE` e chave estrangeira).
 5. **`str.contains` é sempre literal.** No polars o padrão é expressão regular (`literal=False`), que não temos.

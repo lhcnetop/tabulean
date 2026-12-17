@@ -39,6 +39,8 @@ def u64 : (t : DType) → t.Val → UInt64
   | .int16, x => x.toInt64.toUInt64
   | .uint8, x => x.toUInt64
   | .uint16, x => x.toUInt64
+  | .uint32, x => x.toUInt64
+  | .uint64, x => x
   | .int64, x => x.toUInt64
   | .float64, x => x.toBits
   | .float32, x => x.toBits.toUInt64
@@ -54,6 +56,8 @@ def parseVal : (t : DType) → String → Option t.Val
   | .int16, s => s.toInt?.map Int16.ofInt
   | .uint8, s => s.toInt?.map UInt8.ofInt
   | .uint16, s => s.toInt?.map UInt16.ofInt
+  | .uint32, s => s.toInt?.map UInt32.ofInt
+  | .uint64, s => s.toInt?.map UInt64.ofInt
   | .int64, s => s.toInt?.map Int64.ofInt
   | .float64, s => s.toNat?.map fun n => Float.ofBits n.toUInt64
   | .float32, s => s.toNat?.map fun n => Float32.ofBits n.toUInt32
@@ -172,8 +176,11 @@ def unit : List (String × Bool) :=
     ("coluna REQUIRED: zero nulos", (cs { i64 with rep := 0 } {}).nulls == some 0),
     ("nulos negativos", (cs i64 { st with nullCount := some (-1) }).nulls.isNone),
     ("nulos demais", (cs i64 { st with nullCount := some 11 }).nulls.isNone),
-    ("uint64 (convertido)", (cs { i64 with conv := some 14 } st).lo.isNone),
-    ("uint64 (lógico)", (cs { i64 with logical := some (.struct #[(10, .struct #[(1, .int 64), (2, .bool false)])]) } st).lo.isNone),
+    ("uint64 na ordem sem sinal", let s := colStats (fm { i64 with conv := some 14 }) (10, #[cm { st with max := some (b64 0x8000000000000001) }]) "x" .uint64
+      s.lo == some 1 && s.hi == some 0x8000000000000001),
+    ("uint32 na ordem sem sinal", statBounds .uint32 { min := some (b32 5), max := some (b32 0xFFFFFFFF) } == (some 5, some 0xFFFFFFFF)),
+    ("uint64 lido como int64 (convertido)", (cs { i64 with conv := some 14 } st).lo.isNone),
+    ("uint64 lido como int64 (lógico)", (cs { i64 with logical := some (.struct #[(10, .struct #[(1, .int 64), (2, .bool false)])]) } st).lo.isNone),
     ("int64 (lógico)", (cs { i64 with logical := some (.struct #[(10, .struct #[(1, .int 64), (2, .bool true)])]) } st).lo == some 1),
     ("anotação desconhecida", (cs { i64 with logical := some (.struct #[(99, .struct #[])]) } st).lo.isNone),
     ("tipo diferente do schema", (colStats (fm i64) (10, #[cm st]) "x" .float64).nulls.isNone),
@@ -228,10 +235,10 @@ def tipos : List (String × Bool) :=
   (List.range 30).flatMap (fun c =>
     [(s!"INT32 convertido {c}", ty 1 (some c) ==
        match c with
-       | 6 => some .date | 11 => some .uint8 | 12 => some .uint16 | 15 => some .int8 | 16 => some .int16
+       | 6 => some .date | 11 => some .uint8 | 12 => some .uint16 | 13 => some .uint32 | 15 => some .int8 | 16 => some .int16
        | c => r ([17, 18].contains c) .int32),
      (s!"INT64 convertido {c}", ty 2 (some c) ==
-       if c == 10 then some .timestamp else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
+       if c == 10 then some .timestamp else if c == 14 then some .uint64 else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
      (s!"BYTE_ARRAY convertido {c}", ty 6 (some c) == r ([0, 4, 19].contains c) .utf8),
      (s!"DOUBLE convertido {c}", ty 5 (some c) == none)]) ++
   -- novas
@@ -245,10 +252,12 @@ def tipos : List (String × Bool) :=
     ("timestamp sem unidade", ty 2 none (un 8) == none),
     ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == none),
     ("lógico vazio", ty 2 none (some (st #[])) == none),
-    ("uint32 em INT32", ty 1 none (un 10 (int 32 false)) == none),
+    ("uint32 em INT32", ty 1 none (un 10 (int 32 false)) == some .uint32),
     ("uint16 em INT32", ty 1 none (un 10 (int 16 false)) == some .uint16),
     ("int8 em INT32", ty 1 none (un 10 (int 8 true)) == some .int8),
-    ("uint64 em INT64", ty 2 none (un 10 (int 64 false)) == none),
+    ("uint64 em INT64", ty 2 none (un 10 (int 64 false)) == some .uint64),
+    ("uint32 em INT64", ty 2 none (un 10 (int 32 false)) == some .int64),
+    ("uint64 em INT32", ty 1 none (un 10 (int 64 false)) == none),
     ("int64 em INT64", ty 2 none (un 10 (int 64 true)) == some .int64),
     ("inteiro sem sinal declarado", ty 1 none (un 10 #[(1, .int 32)]) == none) ]
 
@@ -266,7 +275,7 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
       pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
     | none =>
       if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
-      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date].flatMap fun t =>
+      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date].flatMap fun t =>
         let σ : Schema := [(l.name, t)]
         let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
         [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),

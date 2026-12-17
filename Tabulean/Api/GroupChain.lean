@@ -25,6 +25,8 @@ igualdade (`DType.code_eq`). -/
   | .int16, x => x.toInt16.toInt64.toUInt64
   | .uint8, x => x.toUInt64
   | .uint16, x => x.toUInt64
+  | .uint32, x => x.toUInt64
+  | .uint64, x => x
   | .int64, x => x
   | .float64, x => FloatKey.bkey64 x
   | .float32, x => (FloatKey.bkey32 x).toUInt64
@@ -59,12 +61,14 @@ theorem DType.code_of_eq (t : DType) (a b : t.Val) (h : (a == b) = true) : t.cod
 para `p` qualquer, o laço testaria `p` e criaria um objeto em cada linha. -/
 def Prim.codes : (p : Prim) → {n : Nat} → p.layout.Store n → n * 8 < USize.size → Buf UInt64 n
   | .int64, _, d, _ => d
+  | .uint64, _, d, _ => d
   | .bool, n, d, h => Buf.ofFn n (fun i => Prim.code .bool (Bitmap.get d i)) h
   | .int32, n, d, h => Buf.ofFn n (fun i => Prim.code .int32 (Buf.get d i)) h
   | .int8, n, d, h => Buf.ofFn n (fun i => Prim.code .int8 (Buf.get d i)) h
   | .int16, n, d, h => Buf.ofFn n (fun i => Prim.code .int16 (Buf.get d i)) h
   | .uint8, n, d, h => Buf.ofFn n (fun i => Prim.code .uint8 (Buf.get d i)) h
   | .uint16, n, d, h => Buf.ofFn n (fun i => Prim.code .uint16 (Buf.get d i)) h
+  | .uint32, n, d, h => Buf.ofFn n (fun i => Prim.code .uint32 (Buf.get d i)) h
   | .float64, n, d, h => Buf.ofFn n (fun i => Prim.code .float64 (Buf.get d i)) h
   | .float32, n, d, h => Buf.ofFn n (fun i => Prim.code .float32 (Buf.get d i)) h
   | .utf8, n, d, h => Buf.ofFn n (fun i => Prim.code .utf8 (StrBuf.load d i)) h
@@ -72,7 +76,7 @@ def Prim.codes : (p : Prim) → {n : Nat} → p.layout.Store n → n * 8 < USize
 theorem Prim.get_codes (p : Prim) {n : Nat} (d : p.layout.Store n) (h : n * 8 < USize.size) (i : Fin n) :
     (p.codes d h).get i = p.code (p.layout.load d i) := by
   cases p with
-  | int64 => rfl
+  | int64 | uint64 => rfl
   | _ => exact Buf.get_ofFn n _ h i
 
 /-- `DType.code` de todas as linhas (o valor sob um nulo não importa). -/

@@ -72,21 +72,21 @@ end Layout
 
 /-- O que o valor é por dentro: uma data é um `int32` e um instante é um `int64`. Chaves de ordem, de agrupamento e de hash saem daqui. -/
 inductive Prim where
-  | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | float32 | float64 | utf8
+  | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | uint64 | float32 | float64 | utf8
   deriving DecidableEq, Repr, Inhabited
 
 abbrev Prim.layout : Prim → Layout
   | .bool => .bit
   | .int8 | .uint8 => .w8
   | .int16 | .uint16 => .w16
-  | .int32 | .float32 => .w32
-  | .int64 | .float64 => .w64
+  | .int32 | .uint32 | .float32 => .w32
+  | .int64 | .uint64 | .float64 => .w64
   | .utf8 => .str
 
 /-- Os valores estão em correspondência com inteiros de 64 bits que crescem com eles (`Prim.ordCode`)? Nos floats não: `-0.0` e `0.0`
 empatam. -/
 @[inline] def Prim.exact : Prim → Bool
-  | .bool | .int8 | .int16 | .int32 | .int64 | .uint8 | .uint16 => true
+  | .bool | .int8 | .int16 | .int32 | .int64 | .uint8 | .uint16 | .uint32 | .uint64 => true
   | .float32 | .float64 | .utf8 => false
 
 /-- Inteiro com sinal? Só importa ao alargar um valor de 8 ou 16 bits. -/
@@ -103,6 +103,8 @@ empatam. -/
   | .int16 => f .int16
   | .uint8 => f .uint8
   | .uint16 => f .uint16
+  | .uint32 => f .uint32
+  | .uint64 => f .uint64
   | .int64 => f .int64
   | .float32 => f .float32
   | .float64 => f .float64
@@ -111,7 +113,7 @@ empatam. -/
 theorem Prim.split_eq {C : Prim → Sort u} (p : Prim) (f : (p : Prim) → C p) : p.split f = f p := by cases p <;> rfl
 
 inductive DType where
-  | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | float64
+  | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | uint64 | float64
   | utf8 | float32 | timestamp | date   -- io: strings (offsets int32), FLOAT, TIMESTAMP(MICROS), DATE
   deriving DecidableEq, Repr, Inhabited
 
@@ -125,6 +127,8 @@ abbrev Val : DType → Type
   | .int16 => Int16
   | .uint8 => UInt8
   | .uint16 => UInt16
+  | .uint32 => UInt32
+  | .uint64 => UInt64
   | .int64 => Int64
   | .float64 => Float
   | .utf8 => String
@@ -140,6 +144,8 @@ abbrev prim : DType → Prim
   | .int16 => .int16
   | .uint8 => .uint8
   | .uint16 => .uint16
+  | .uint32 => .uint32
+  | .uint64 => .uint64
   | .int64 | .timestamp => .int64
   | .float32 => .float32
   | .float64 => .float64
@@ -161,6 +167,8 @@ abbrev Store (t : DType) (n : Nat) : Type := t.layout.Store n
   | .int16 => f .int16
   | .uint8 => f .uint8
   | .uint16 => f .uint16
+  | .uint32 => f .uint32
+  | .uint64 => f .uint64
   | .int64 => f .int64
   | .float64 => f .float64
   | .utf8 => f .utf8
@@ -180,6 +188,8 @@ a função escolhida e não faria o laço de cada tipo. -/
   | .int16, x => f .int16 x
   | .uint8, x => f .uint8 x
   | .uint16, x => f .uint16 x
+  | .uint32, x => f .uint32 x
+  | .uint64, x => f .uint64 x
   | .int64, x => f .int64 x
   | .float64, x => f .float64 x
   | .utf8, x => f .utf8 x
@@ -204,6 +214,8 @@ instance : (t : DType) → Inhabited t.Val
   | .int16 => inferInstanceAs (Inhabited Int16)
   | .uint8 => inferInstanceAs (Inhabited UInt8)
   | .uint16 => inferInstanceAs (Inhabited UInt16)
+  | .uint32 => inferInstanceAs (Inhabited UInt32)
+  | .uint64 => inferInstanceAs (Inhabited UInt64)
   | .int64 => inferInstanceAs (Inhabited Int64)
   | .float64 => inferInstanceAs (Inhabited Float)
   | .utf8 => inferInstanceAs (Inhabited String)
@@ -218,6 +230,8 @@ instance : (t : DType) → ToString t.Val
   | .int16 => inferInstanceAs (ToString Int16)
   | .uint8 => inferInstanceAs (ToString UInt8)
   | .uint16 => inferInstanceAs (ToString UInt16)
+  | .uint32 => inferInstanceAs (ToString UInt32)
+  | .uint64 => inferInstanceAs (ToString UInt64)
   | .int64 => inferInstanceAs (ToString Int64)
   | .float64 => inferInstanceAs (ToString Float)
   | .utf8 => inferInstanceAs (ToString String)
@@ -238,6 +252,8 @@ instance : (t : DType) → BEq t.Val
   | .int16 => inferInstanceAs (BEq Int16)
   | .uint8 => inferInstanceAs (BEq UInt8)
   | .uint16 => inferInstanceAs (BEq UInt16)
+  | .uint32 => inferInstanceAs (BEq UInt32)
+  | .uint64 => inferInstanceAs (BEq UInt64)
   | .int64 => inferInstanceAs (BEq Int64)
   | .float64 => ⟨floatEq⟩
   | .utf8 => inferInstanceAs (BEq String)
@@ -253,6 +269,8 @@ instance : (t : DType) → BEq t.Val
   | .int16, x => x.toInt16
   | .uint8, x => x
   | .uint16, x => x
+  | .uint32, x => x
+  | .uint64, x => x
   | .int64, x => x.toInt64
   | .float64, x => Float.ofBits x
   | .utf8, x => x
@@ -271,6 +289,8 @@ instance : (t : DType) → BEq t.Val
   | .int16 => w16 fun x => Int16.toUInt16 x
   | .uint8 => w8 fun x => x
   | .uint16 => w16 fun x => x
+  | .uint32 => w32 fun x => x
+  | .uint64 => w64 fun x => x
   | .int64 => w64 fun x => Int64.toUInt64 x
   | .float64 => w64 fun x => Float.toBits x
   | .utf8 => str fun x => x
@@ -290,6 +310,8 @@ instance : (t : DType) → BEq t.Val
   | .int16, _, s, i => (Buf.get s i).toInt16
   | .uint8, _, s, i => Buf.get s i
   | .uint16, _, s, i => Buf.get s i
+  | .uint32, _, s, i => Buf.get s i
+  | .uint64, _, s, i => Buf.get s i
   | .int64, _, s, i => (Buf.get s i).toInt64
   | .float64, _, s, i => Float.ofBits (Buf.get s i)
   | .utf8, _, s, i => StrBuf.load s i
@@ -326,6 +348,8 @@ dividem um laço, com a conversão numa chamada indireta por linha. -/
   | .int16, n, f, h => Buf.ofFn n (fun i => Int16.toUInt16 (f i)) (by show _ * 2 < _; omega)
   | .uint8, n, f, h => Buf.ofFn n f (by show _ * 1 < _; omega)
   | .uint16, n, f, h => Buf.ofFn n f (by show _ * 2 < _; omega)
+  | .uint32, n, f, h => Buf.ofFn n f (by show _ * 4 < _; omega)
+  | .uint64, n, f, h => Buf.ofFn n f h
   | .int64, n, f, h => Buf.ofFn n (fun i => Int64.toUInt64 (f i)) h
   | .float64, n, f, h => Buf.ofFn n (fun i => Float.toBits (f i)) h
   | .utf8, n, f, h => StrBuf.build n f h
