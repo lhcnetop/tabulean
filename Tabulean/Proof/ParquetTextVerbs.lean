@@ -820,12 +820,14 @@ def PlanWF : {σ : Schema} → Plan σ → Prop
   | _, .filter p _ | _, .sort p _ | _, .slice p _ _ => PlanWF p
   | _, .select p es => PlanWF p ∧ ExprsWF es
   | _, .withCols p es U => PlanWF p ∧ ExprsWF es ∧ UpsertWF U
+  | _, .groupAgg p _ _ A => PlanWF p ∧ SAppendWF A
 
 theorem dfWF_collect : ∀ {σ : Schema} (p : Plan σ), PlanWF p → DfWF p.collect
   | _, .scan _, h => h
   | _, .filter p _, h => dfWF_filterE (dfWF_collect p h) ..
   | _, .sort p _, h => dfWF_sort (dfWF_collect p h) ..
   | _, .slice p _ _, h => dfWF_slice (dfWF_collect p h) ..
+  | _, .groupAgg _ _ _ A, h => @dfWF_agg _ _ _ _ A h.2 ..
   | _, .select p _, h => dfWF_select (dfWF_collect p h.1) h.2
   | _, .withCols p _ U, h => @dfWF_withColumns _ _ (dfWF_collect p h.1) _ _ _ h.2.1 16 U h.2.2
 
@@ -835,6 +837,7 @@ theorem planWF_pushFilter : ∀ {σ : Schema} (p : Plan σ) (e : Expr σ .bool),
   | scan _ => intro _ h; exact h
   | sort _ _ _ => intro _ h; exact h
   | slice _ _ _ _ => intro _ h; exact h
+  | groupAgg _ _ _ _ _ => intro _ h; exact h
   | filter _ _ ih => intro _ h; exact ih _ h
   | select _ _ ih =>
     intro _ h
@@ -854,6 +857,7 @@ theorem planWF_optimize : ∀ {σ : Schema} (p : Plan σ), PlanWF p → PlanWF p
   | _, .filter p e, h => planWF_pushFilter _ e (planWF_optimize p h)
   | _, .sort p _, h => planWF_optimize p h
   | _, .slice p _ _, h => planWF_optimize p h
+  | _, .groupAgg p _ _ _, h => ⟨planWF_optimize p h.1, h.2⟩
   | _, .select p _, h => ⟨planWF_optimize p h.1, h.2⟩
   | _, .withCols p _ _, h => ⟨planWF_optimize p h.1, h.2⟩
 
