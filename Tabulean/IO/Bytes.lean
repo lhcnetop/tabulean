@@ -24,6 +24,10 @@ namespace Tabulean.IO
     (gb a i).toUInt32 ||| ((gb a (i+1)).toUInt32 <<< 8) ||| ((gb a (i+2)).toUInt32 <<< 16) |||
     ((gb a (i+3)).toUInt32 <<< 24)
 
+/-- Um valor de 8 bits na palavra de 32 bits do Parquet, com a extensão de sinal se o tipo tem sinal. -/
+@[inline] def wide8 (signed : Bool) (x : UInt8) : UInt32 := if signed then x.toInt8.toInt32.toUInt32 else x.toUInt32
+@[inline] def wide16 (signed : Bool) (x : UInt16) : UInt32 := if signed then x.toInt16.toInt32.toUInt32 else x.toUInt32
+
 /-- Escreve 8 bytes LE no byte `i` (nada se não couber). -/
 @[inline] def wr64 (a : ByteArray) (i : Nat) (v : UInt64) : ByteArray :=
   let u := USize.ofNat i

@@ -71,9 +71,15 @@ def boxedToArrow (a : Array String) : ByteArray × ByteArray := Id.run do
     offs := wr32 offs (4 * (i + 1)) data.size.toUInt32
   return (offs, data)
 
+/-- Os valores de uma coluna estreita em palavras de 32 bits. O teste de tamanho nunca falha numa coluna de dataframe. -/
+@[inline] def widen {α : Type} [Word α] {n : Nat} (f : α → UInt32) (d : Buf α n) : ByteArray :=
+  if h : n * 4 < USize.size then (Buf.ofFn (α := UInt32) n (fun i => f (d.get i)) h).bytes else .empty
+
 def rawOf {t : DType} {n : Nat} (name : String) (c : Column t n) : RawCol :=
   let vals : RawVals := match (motive := (l : Layout) → l.Store n → RawVals) t.layout, c.data with
     | .bit, d => .bits d.bytes
+    | .w8, d => .fixed 4 (if t.prim.signed then widen (wide8 true) d else widen (wide8 false) d)
+    | .w16, d => .fixed 4 (if t.prim.signed then widen (wide16 true) d else widen (wide16 false) d)
     | .w32, d => .fixed 4 d.bytes
     | .w64, d => .fixed 8 d.bytes
     | .str, d => match d.boxed with
@@ -89,20 +95,24 @@ def rawCols : {σ : Schema} → {n : Nat} → Cols σ n → Array RawCol → Arr
 
 def physOf (t : DType) : Nat :=
   match t.prim with
-  | .bool => 0 | .int32 => 1 | .int64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6
+  | .bool => 0 | .int8 | .int16 | .uint8 | .uint16 | .int32 => 1 | .int64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6
 
 def schemaElem (c : RawCol) : W :=
   let base : Array (Nat × W) := #[(1, .i32 (physOf c.t)), (3, .i32 1), (4, .str c.name)]
   .struct <| match c.t with
     | .utf8 => base ++ #[(6, .i32 0), (10, .struct #[(1, .empty)])]
     | .timestamp => base ++ #[(10, .struct #[(8, .struct #[(1, .bool false), (2, .struct #[(2, .empty)])])])]
+    | .int8 => base ++ #[(6, .i32 15)]
+    | .int16 => base ++ #[(6, .i32 16)]
+    | .uint8 => base ++ #[(6, .i32 11)]
+    | .uint16 => base ++ #[(6, .i32 12)]
     | .date => base ++ #[(6, .i32 6), (10, .struct #[(6, .empty)])]
     | _ => base
 
 /-- `kind` de `E.statsFixed`. -/
 def statKind (t : DType) : Nat :=
   match t.prim with
-  | .int32 => 0 | .float32 => 2 | .float64 => 3 | _ => 1
+  | .int8 | .int16 | .uint8 | .uint16 | .int32 => 0 | .float32 => 2 | .float64 => 3 | _ => 1
 
 /-! ## Páginas -/
 

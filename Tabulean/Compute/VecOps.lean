@@ -533,6 +533,8 @@ theorem get_trueBits (h : n * 8 < USize.size) (c : Column .bool n) (i : Fin n) :
 where
   go : (l : Layout) → l.Store n → l.Store n → l.Store n
   | .bit, a, b => Bitmap.ofFn n (fun i => if m.get i then Bitmap.get a i else Bitmap.get b i) h
+  | .w8, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 1 < _; omega)
+  | .w16, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 2 < _; omega)
   | .w32, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 4 < _; omega)
   | .w64, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 8 < _; omega)
   | .str, a, b => StrBuf.build n (fun i => if m.get i then StrBuf.load a i else StrBuf.load b i) h
@@ -542,6 +544,8 @@ theorem load_pickData (t : DType) (h : n * 8 < USize.size) (m : Bitmap n) (a b :
   have go : ∀ (l : Layout) (a b : l.Store n), l.load (pickData.go h m l a b) i = if m.get i then l.load a i else l.load b i := fun l a b => by
     cases l
     case bit => exact Bitmap.get_ofFn _ _ h _
+    case w8 => exact Buf.get_ofFn _ _ (by show _ * 1 < _; omega) _
+    case w16 => exact Buf.get_ofFn _ _ (by show _ * 2 < _; omega) _
     case w32 => exact Buf.get_ofFn _ _ (by show _ * 4 < _; omega) _
     case w64 => exact Buf.get_ofFn _ _ (by show _ * 8 < _; omega) _
     case str => exact StrBuf.load_build _ _ h _

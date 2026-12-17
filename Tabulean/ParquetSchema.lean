@@ -25,6 +25,10 @@ instance : ToExpr DType where
   toExpr
     | .bool => mkConst ``DType.bool
     | .int32 => mkConst ``DType.int32
+    | .int8 => mkConst ``DType.int8
+    | .int16 => mkConst ``DType.int16
+    | .uint8 => mkConst ``DType.uint8
+    | .uint16 => mkConst ``DType.uint16
     | .int64 => mkConst ``DType.int64
     | .float64 => mkConst ``DType.float64
     | .utf8 => mkConst ``DType.utf8

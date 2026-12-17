@@ -13,7 +13,7 @@ universe u v
 
 /-- Como os valores de uma coluna ficam na memória. Um laço que só copia valores tem um caso por forma, e não por tipo. -/
 inductive Layout where
-  | bit | w32 | w64
+  | bit | w8 | w16 | w32 | w64
   /-- Texto: offsets de 32 bits e bytes. -/
   | str
   deriving DecidableEq, Repr, Inhabited
@@ -23,24 +23,32 @@ namespace Layout
 /-- Um valor como está no buffer. -/
 abbrev Raw : Layout → Type
   | .bit => Bool
+  | .w8 => UInt8
+  | .w16 => UInt16
   | .w32 => UInt32
   | .w64 => UInt64
   | .str => String
 
 abbrev Store : Layout → Nat → Type
   | .bit, n => Bitmap n
+  | .w8, n => Buf UInt8 n
+  | .w16, n => Buf UInt16 n
   | .w32, n => Buf UInt32 n
   | .w64, n => Buf UInt64 n
   | .str, n => StrBuf n
 
 @[inline] def load : (l : Layout) → {n : Nat} → l.Store n → Fin n → l.Raw
   | .bit, _, s, i => Bitmap.get s i
+  | .w8, _, s, i => Buf.get s i
+  | .w16, _, s, i => Buf.get s i
   | .w32, _, s, i => Buf.get s i
   | .w64, _, s, i => Buf.get s i
   | .str, _, s, i => StrBuf.load s i
 
 @[inline] def gather : (l : Layout) → {n m : Nat} → l.Store n → (Fin m → Fin n) → m * 8 < USize.size → l.Store m
   | .bit, _, _, s, idx, h => Bitmap.gather s idx h
+  | .w8, _, _, s, idx, h => Buf.gather s idx (by show _ * 1 < _; omega)
+  | .w16, _, _, s, idx, h => Buf.gather s idx (by show _ * 2 < _; omega)
   | .w32, _, _, s, idx, h => Buf.gather s idx (by show _ * 4 < _; omega)
   | .w64, _, _, s, idx, h => Buf.gather s idx (by show _ * 8 < _; omega)
   | .str, _, m, s, idx, h => StrBuf.build m (fun i => s.load (idx i)) h
@@ -51,6 +59,8 @@ theorem load_gather (l : Layout) {n m : Nat} (s : l.Store n) (idx : Fin m → Fi
 
 @[inline] def build : (l : Layout) → (n : Nat) → (Fin n → l.Raw) → n * 8 < USize.size → l.Store n
   | .bit, n, f, h => Bitmap.ofFn n f h
+  | .w8, n, f, h => Buf.ofFn n f (by show _ * 1 < _; omega)
+  | .w16, n, f, h => Buf.ofFn n f (by show _ * 2 < _; omega)
   | .w32, n, f, h => Buf.ofFn n f (by show _ * 4 < _; omega)
   | .w64, n, f, h => Buf.ofFn n f (by show _ * 8 < _; omega)
   | .str, n, f, h => StrBuf.build n f h
@@ -62,11 +72,13 @@ end Layout
 
 /-- O que o valor é por dentro: uma data é um `int32` e um instante é um `int64`. Chaves de ordem, de agrupamento e de hash saem daqui. -/
 inductive Prim where
-  | bool | int32 | int64 | float32 | float64 | utf8
+  | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | float32 | float64 | utf8
   deriving DecidableEq, Repr, Inhabited
 
 abbrev Prim.layout : Prim → Layout
   | .bool => .bit
+  | .int8 | .uint8 => .w8
+  | .int16 | .uint16 => .w16
   | .int32 | .float32 => .w32
   | .int64 | .float64 => .w64
   | .utf8 => .str
@@ -74,14 +86,23 @@ abbrev Prim.layout : Prim → Layout
 /-- Os valores estão em correspondência com inteiros de 64 bits que crescem com eles (`Prim.ordCode`)? Nos floats não: `-0.0` e `0.0`
 empatam. -/
 @[inline] def Prim.exact : Prim → Bool
-  | .bool | .int32 | .int64 => true
+  | .bool | .int8 | .int16 | .int32 | .int64 | .uint8 | .uint16 => true
   | .float32 | .float64 | .utf8 => false
+
+/-- Inteiro com sinal? Só importa ao alargar um valor de 8 ou 16 bits. -/
+@[inline] def Prim.signed : Prim → Bool
+  | .int8 | .int16 | .int32 | .int64 => true
+  | _ => false
 
 /-- `f p`, com um ramo para cada caso, como `DType.split`. -/
 @[inline] def Prim.split {C : Prim → Sort u} (p : Prim) (f : (p : Prim) → C p) : C p :=
   match p with
   | .bool => f .bool
   | .int32 => f .int32
+  | .int8 => f .int8
+  | .int16 => f .int16
+  | .uint8 => f .uint8
+  | .uint16 => f .uint16
   | .int64 => f .int64
   | .float32 => f .float32
   | .float64 => f .float64
@@ -90,7 +111,7 @@ empatam. -/
 theorem Prim.split_eq {C : Prim → Sort u} (p : Prim) (f : (p : Prim) → C p) : p.split f = f p := by cases p <;> rfl
 
 inductive DType where
-  | bool | int32 | int64 | float64
+  | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | float64
   | utf8 | float32 | timestamp | date   -- io: strings (offsets int32), FLOAT, TIMESTAMP(MICROS), DATE
   deriving DecidableEq, Repr, Inhabited
 
@@ -100,6 +121,10 @@ namespace DType
 abbrev Val : DType → Type
   | .bool => Bool
   | .int32 => Int32
+  | .int8 => Int8
+  | .int16 => Int16
+  | .uint8 => UInt8
+  | .uint16 => UInt16
   | .int64 => Int64
   | .float64 => Float
   | .utf8 => String
@@ -111,6 +136,10 @@ abbrev Val : DType → Type
 abbrev prim : DType → Prim
   | .bool => .bool
   | .int32 | .date => .int32
+  | .int8 => .int8
+  | .int16 => .int16
+  | .uint8 => .uint8
+  | .uint16 => .uint16
   | .int64 | .timestamp => .int64
   | .float32 => .float32
   | .float64 => .float64
@@ -128,6 +157,10 @@ abbrev Store (t : DType) (n : Nat) : Type := t.layout.Store n
   match t with
   | .bool => f .bool
   | .int32 => f .int32
+  | .int8 => f .int8
+  | .int16 => f .int16
+  | .uint8 => f .uint8
+  | .uint16 => f .uint16
   | .int64 => f .int64
   | .float64 => f .float64
   | .utf8 => f .utf8
@@ -143,6 +176,10 @@ a função escolhida e não faria o laço de cada tipo. -/
   match t, x with
   | .bool, x => f .bool x
   | .int32, x => f .int32 x
+  | .int8, x => f .int8 x
+  | .int16, x => f .int16 x
+  | .uint8, x => f .uint8 x
+  | .uint16, x => f .uint16 x
   | .int64, x => f .int64 x
   | .float64, x => f .float64 x
   | .utf8, x => f .utf8 x
@@ -163,6 +200,10 @@ theorem splitOn_eq {F : DType → Type u} {β : Type v} (t : DType) (x : F t) (f
 instance : (t : DType) → Inhabited t.Val
   | .bool => inferInstanceAs (Inhabited Bool)
   | .int32 => inferInstanceAs (Inhabited Int32)
+  | .int8 => inferInstanceAs (Inhabited Int8)
+  | .int16 => inferInstanceAs (Inhabited Int16)
+  | .uint8 => inferInstanceAs (Inhabited UInt8)
+  | .uint16 => inferInstanceAs (Inhabited UInt16)
   | .int64 => inferInstanceAs (Inhabited Int64)
   | .float64 => inferInstanceAs (Inhabited Float)
   | .utf8 => inferInstanceAs (Inhabited String)
@@ -173,6 +214,10 @@ instance : (t : DType) → Inhabited t.Val
 instance : (t : DType) → ToString t.Val
   | .bool => inferInstanceAs (ToString Bool)
   | .int32 => inferInstanceAs (ToString Int32)
+  | .int8 => inferInstanceAs (ToString Int8)
+  | .int16 => inferInstanceAs (ToString Int16)
+  | .uint8 => inferInstanceAs (ToString UInt8)
+  | .uint16 => inferInstanceAs (ToString UInt16)
   | .int64 => inferInstanceAs (ToString Int64)
   | .float64 => inferInstanceAs (ToString Float)
   | .utf8 => inferInstanceAs (ToString String)
@@ -189,6 +234,10 @@ IEEE não serve para agrupar, deduplicar ou juntar). Vale em `group_by`, `unique
 instance : (t : DType) → BEq t.Val
   | .bool => inferInstanceAs (BEq Bool)
   | .int32 => inferInstanceAs (BEq Int32)
+  | .int8 => inferInstanceAs (BEq Int8)
+  | .int16 => inferInstanceAs (BEq Int16)
+  | .uint8 => inferInstanceAs (BEq UInt8)
+  | .uint16 => inferInstanceAs (BEq UInt16)
   | .int64 => inferInstanceAs (BEq Int64)
   | .float64 => ⟨floatEq⟩
   | .utf8 => inferInstanceAs (BEq String)
@@ -200,6 +249,10 @@ instance : (t : DType) → BEq t.Val
 @[inline] def ofRaw : (t : DType) → t.layout.Raw → t.Val
   | .bool, x => x
   | .int32, x => x.toInt32
+  | .int8, x => x.toInt8
+  | .int16, x => x.toInt16
+  | .uint8, x => x
+  | .uint16, x => x
   | .int64, x => x.toInt64
   | .float64, x => Float.ofBits x
   | .utf8, x => x
@@ -207,13 +260,17 @@ instance : (t : DType) → BEq t.Val
   | .timestamp, x => ⟨x.toInt64⟩
   | .date, x => ⟨x.toInt32⟩
 
-/-- O que vai para o buffer. `t.store` recebe um laço por forma e lhe dá a conversão do tipo. Dentro do laço a palavra é um `UInt32` ou um
-`UInt64`, e não um `t.layout.Raw`: o compilador não sabe o que este é e faria um objeto por valor. -/
-@[inline] def store {C : Layout → Type} (t : DType) (bit : (t.Val → Bool) → C .bit) (w32 : (t.Val → UInt32) → C .w32)
+/-- O que vai para o buffer. `t.store` recebe um laço por forma e lhe dá a conversão do tipo. Dentro do laço a palavra é um `UInt8`, …, `UInt64`, e não um `t.layout.Raw`: o compilador não sabe o que este é e faria um objeto por valor. -/
+@[inline] def store {C : Layout → Type} (t : DType) (bit : (t.Val → Bool) → C .bit) (w8 : (t.Val → UInt8) → C .w8)
+    (w16 : (t.Val → UInt16) → C .w16) (w32 : (t.Val → UInt32) → C .w32)
     (w64 : (t.Val → UInt64) → C .w64) (str : (t.Val → String) → C .str) : C t.layout :=
   match t with
   | .bool => bit fun x => x
   | .int32 => w32 fun x => Int32.toUInt32 x
+  | .int8 => w8 fun x => Int8.toUInt8 x
+  | .int16 => w16 fun x => Int16.toUInt16 x
+  | .uint8 => w8 fun x => x
+  | .uint16 => w16 fun x => x
   | .int64 => w64 fun x => Int64.toUInt64 x
   | .float64 => w64 fun x => Float.toBits x
   | .utf8 => str fun x => x
@@ -223,12 +280,16 @@ instance : (t : DType) → BEq t.Val
 
 /-- Um valor como fica no buffer. -/
 @[inline] def toRaw (t : DType) (x : t.Val) : t.layout.Raw :=
-  t.store (C := Layout.Raw) (fun c => c x) (fun c => c x) (fun c => c x) (fun c => c x)
+  t.store (C := Layout.Raw) (fun c => c x) (fun c => c x) (fun c => c x) (fun c => c x) (fun c => c x) (fun c => c x)
 
 /-- Um caso por tipo, e não a forma e depois o tipo: onde o tipo só é conhecido na execução, seriam dois testes por valor. -/
 @[inline] def load : (t : DType) → {n : Nat} → t.Store n → Fin n → t.Val
   | .bool, _, s, i => Bitmap.get s i
   | .int32, _, s, i => (Buf.get s i).toInt32
+  | .int8, _, s, i => (Buf.get s i).toInt8
+  | .int16, _, s, i => (Buf.get s i).toInt16
+  | .uint8, _, s, i => Buf.get s i
+  | .uint16, _, s, i => Buf.get s i
   | .int64, _, s, i => (Buf.get s i).toInt64
   | .float64, _, s, i => Float.ofBits (Buf.get s i)
   | .utf8, _, s, i => StrBuf.load s i
@@ -261,6 +322,10 @@ dividem um laço, com a conversão numa chamada indireta por linha. -/
 @[inline] def build : (t : DType) → (n : Nat) → (Fin n → t.Val) → n * 8 < USize.size → t.Store n
   | .bool, n, f, h => Bitmap.ofFn n f h
   | .int32, n, f, h => Buf.ofFn n (fun i => Int32.toUInt32 (f i)) (by show _ * 4 < _; omega)
+  | .int8, n, f, h => Buf.ofFn n (fun i => Int8.toUInt8 (f i)) (by show _ * 1 < _; omega)
+  | .int16, n, f, h => Buf.ofFn n (fun i => Int16.toUInt16 (f i)) (by show _ * 2 < _; omega)
+  | .uint8, n, f, h => Buf.ofFn n f (by show _ * 1 < _; omega)
+  | .uint16, n, f, h => Buf.ofFn n f (by show _ * 2 < _; omega)
   | .int64, n, f, h => Buf.ofFn n (fun i => Int64.toUInt64 (f i)) h
   | .float64, n, f, h => Buf.ofFn n (fun i => Float.toBits (f i)) h
   | .utf8, n, f, h => StrBuf.build n f h

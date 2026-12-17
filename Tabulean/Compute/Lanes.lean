@@ -71,6 +71,8 @@ theorem catT?_eq {α : Type} [Word α] (ts : List (Task ((n : Nat) × Buf α n))
 def storeT? (t : DType) (ts : List (Task ((n : Nat) × t.Store n))) (m : Nat) : Option (t.Store m) := go t.layout ts
 where
   go : (l : Layout) → List (Task ((n : Nat) × l.Store n)) → Option (l.Store m)
+    | .w8, ts => catT? (α := UInt8) ts m
+    | .w16, ts => catT? (α := UInt16) ts m
     | .w32, ts => catT? (α := UInt32) ts m
     | .w64, ts => catT? (α := UInt64) ts m
     | l, ts => storeL? l (ts.map Task.get) m

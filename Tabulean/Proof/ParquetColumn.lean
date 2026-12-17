@@ -341,7 +341,9 @@ theorem groups_loopP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : WriteOpt
 
 theorem leafOf_dtype (c : RawCol) : (leafOf c).dtype? = some c.t := by
   unfold leafOf leafRaw Leaf.dtype? Leaf.annot schemaElem
-  cases c.t <;> simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot]
+  cases c.t <;> simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot, convAnnot, Val.int?]
+
+theorem readsAs_self (t : DType) : readsAs t t = true := by unfold readsAs; simp
 
 /-- A conferência de nome e tipo passa para as colunas gravadas. -/
 theorem checkColumn_leafOf {fm : FileMeta} {cols : Array RawCol} {c : RawCol} {l1 l2 : List RawCol}
@@ -364,7 +366,7 @@ theorem checkColumn_leafOf {fm : FileMeta} {cols : Array RawCol} {c : RawCol} {l
     rw [hl, List.countP_toArray, List.map_append, List.map_cons, List.countP_append, List.countP_cons, hz l1 h1, hz l2 h2]
     simp [leafOf, leafRaw]
   unfold checkColumn
-  simp only [hf, hk, leafOf_dtype]
+  simp only [hf, hk, leafOf_dtype, readsAs_self]
   simp [leafOf, leafRaw]
   rfl
 

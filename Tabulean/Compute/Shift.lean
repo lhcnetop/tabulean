@@ -267,6 +267,8 @@ end Bitmap
 /-- Os valores `8 * q … 8 * q + len - 1` do buffer deslocado. Onde não há origem, qualquer valor. -/
 def Layout.shiftWin : (l : Layout) → {N : Nat} → l.Store N → (up down q len : Nat) → len * 8 < USize.size → l.Store len
   | .bit, _, s, up, down, q, len, h => Bitmap.shiftWin (some s) up down q len h
+  | .w8, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 1 < _; omega)
+  | .w16, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 2 < _; omega)
   | .w32, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len (by show _ * 4 < _; omega)
   | .w64, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
   | .str, N, s, up, down, q, len, h =>
@@ -278,6 +280,8 @@ theorem Layout.load_shiftWin (l : Layout) {N : Nat} (s : l.Store N) (up down q l
   cases l
   case bit => exact (Bitmap.get_shiftWin (some s) up down q len h i).trans (dite_eq_left hi)
   case str => simp only [load, shiftWin, StrBuf.load_build]; exact dite_eq_left hi.2
+  case w8 => exact Buf.get_shiftWin s up down _ len (by show _ * 1 < _; omega) i hi
+  case w16 => exact Buf.get_shiftWin s up down _ len (by show _ * 2 < _; omega) i hi
   case w32 => exact Buf.get_shiftWin s up down _ len (by show _ * 4 < _; omega) i hi
   case w64 => exact Buf.get_shiftWin s up down _ len h i hi
 

@@ -100,6 +100,8 @@ def gatherBlock : Nat := 8192
 /-- `Layout.gather` em `T` tarefas. O texto tem o seu próprio caminho (`Column.gatherT`). -/
 @[inline] def Layout.gatherT : (l : Layout) → {n m : Nat} → l.Store n → (Fin m → Fin n) → m * 8 < USize.size → Nat → l.Store m
   | .bit, _, m, s, idx, h, T => Bitmap.ofFnT m (fun i => Bitmap.get s (idx i)) h T
+  | .w8, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 1 < _; omega) T
+  | .w16, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 2 < _; omega) T
   | .w32, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
   | .w64, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
   | .str, _, _, s, idx, h, _ => Layout.gather .str s idx h

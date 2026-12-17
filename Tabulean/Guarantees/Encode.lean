@@ -22,6 +22,10 @@ def float32Num (x : Float32) : Int := if x.isNaN then inf32 + 1 else Float32Key.
 def num : (t : DType) → t.Val → Int
   | .bool, b => cond b 1 0
   | .int32, x => x.toInt
+  | .int8, x => x.toInt
+  | .int16, x => x.toInt
+  | .uint8, x => x.toNat
+  | .uint16, x => x.toNat
   | .int64, x => x.toInt
   | .timestamp, x => x.micros.toInt
   | .date, x => x.days.toInt
@@ -30,7 +34,9 @@ def num : (t : DType) → t.Val → Int
   | .utf8, _ => 0
 
 def lowest : DType → Int
-  | .bool | .utf8 => 0
+  | .bool | .utf8 | .uint8 | .uint16 => 0
+  | .int8 => -2 ^ 7
+  | .int16 => -2 ^ 15
   | .int32 | .date => -2 ^ 31
   | .int64 | .timestamp => -2 ^ 63
   | .float64 => -inf64
@@ -39,6 +45,10 @@ def lowest : DType → Int
 def highest : DType → Int
   | .utf8 => 0
   | .bool => 1
+  | .int8 => 2 ^ 7 - 1
+  | .int16 => 2 ^ 15 - 1
+  | .uint8 => 2 ^ 8 - 1
+  | .uint16 => 2 ^ 16 - 1
   | .int32 | .date => 2 ^ 31 - 1
   | .int64 | .timestamp => 2 ^ 63 - 1
   | .float64 => inf64 + 1
@@ -48,6 +58,10 @@ def highest : DType → Int
 def ofNum : (t : DType) → Int → t.Val
   | .bool, n => decide (n = 1)
   | .int32, n => Int32.ofInt n
+  | .int8, n => Int8.ofInt n
+  | .int16, n => Int16.ofInt n
+  | .uint8, n => UInt8.ofInt n
+  | .uint16, n => UInt16.ofInt n
   | .int64, n => Int64.ofInt n
   | .timestamp, n => ⟨Int64.ofInt n⟩
   | .date, n => ⟨Int32.ofInt n⟩
@@ -94,6 +108,10 @@ theorem float32Num_lt (a b : Float32) : DType.float32Lt a b = decide (float32Num
 theorem ordLt_num : (t : DType) → t ≠ .utf8 → ∀ a b : t.Val, t.ordLt a b = decide (num t a < num t b)
   | .bool, _, a, b => by revert a b; decide
   | .int32, _, a, b => decide_eq_decide.mpr Int32.lt_iff_toInt_lt
+  | .int8, _, a, b => decide_eq_decide.mpr Int8.lt_iff_toInt_lt
+  | .int16, _, a, b => decide_eq_decide.mpr Int16.lt_iff_toInt_lt
+  | .uint8, _, a, b => decide_eq_decide.mpr (UInt8.lt_iff_toNat_lt.trans Int.ofNat_lt.symm)
+  | .uint16, _, a, b => decide_eq_decide.mpr (UInt16.lt_iff_toNat_lt.trans Int.ofNat_lt.symm)
   | .int64, _, a, b => decide_eq_decide.mpr Int64.lt_iff_toInt_lt
   | .timestamp, _, ⟨a⟩, ⟨b⟩ => by
     show decide (a < b) = decide (a.toInt < b.toInt); rw [decide_eq_decide]; exact Int64.lt_iff_toInt_lt
@@ -106,6 +124,10 @@ theorem ordLt_num : (t : DType) → t ≠ .utf8 → ∀ a b : t.Val, t.ordLt a b
 theorem num_range : (t : DType) → (x : t.Val) → lowest t ≤ num t x ∧ num t x ≤ highest t
   | .bool, b => by revert b; decide
   | .int32, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
+  | .int8, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
+  | .int16, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
+  | .uint8, x => by have := x.toNat_lt; simp only [lowest, highest, num]; omega
+  | .uint16, x => by have := x.toNat_lt; simp only [lowest, highest, num]; omega
   | .int64, x => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .timestamp, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
   | .date, ⟨x⟩ => by have := x.le_toInt; have := x.toInt_lt; simp only [lowest, highest, num]; omega
@@ -126,6 +148,14 @@ theorem num_ofNum : (t : DType) → t ≠ .utf8 → ∀ n : Int, lowest t ≤ n 
     have : n = 0 ∨ n = 1 := by omega
     rcases this with rfl | rfl <;> rfl
   | .int32, _, n, h, h' => Int32.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
+  | .int8, _, n, h, h' => Int8.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
+  | .int16, _, n, h, h' => Int16.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
+  | .uint8, _, n, h, h' => by
+    simp only [lowest, highest] at h h'; simp only [num, ofNum]
+    rw [toNat_ofIntU8]; omega
+  | .uint16, _, n, h, h' => by
+    simp only [lowest, highest] at h h'; simp only [num, ofNum]
+    rw [toNat_ofIntU16]; omega
   | .int64, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .timestamp, _, n, h, h' => Int64.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)
   | .date, _, n, h, h' => Int32.toInt_ofInt_of_le h (by simp only [highest] at h'; omega)

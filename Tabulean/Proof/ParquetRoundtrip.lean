@@ -1,4 +1,5 @@
 import Tabulean.Proof.ParquetColumn
+import Tabulean.Proof.ParquetNarrow
 
 /-! # Ida e volta do Parquet
 
@@ -38,14 +39,14 @@ theorem dense_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0
     (hn : n * 8 < USize.size) : Dense (rawOf nm c) n (width t) (srcOf (rawOf nm c)) := by
   refine ⟨rfl, hw, by simp [rawOf, hv], ?_, ?_, hn⟩
   · cases t <;> first | rfl | (simp [width] at hw)
-  · cases t <;> first | exact c.data.size_eq | (simp [width] at hw)
+  · cases t <;> first | exact c.data.size_eq | exact size_widen (by omega) _ _ | (simp [width] at hw)
 
 theorem dite_ok {P : Prop} [Decidable P] {α : Type} {x : P → Except String α} {y : ¬ P → Except String α} {r : Except String α}
     (h : P) (e : x h = r) : dite P x y = r := by
   rw [← e]; exact dite_eq_left h
 
 /-- O buffer original vira a coluna original. -/
-theorem mkColumn_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hv : c.valid = none) :
+theorem mkColumn_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hv : c.valid = none) (hn : n * 8 < USize.size) :
     mkColumn t n { vals := srcOf (rawOf nm c), offs := .empty, valid := none } = .ok c := by
   obtain ⟨d, v⟩ := c
   subst hv
@@ -53,6 +54,14 @@ theorem mkColumn_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw 
     | (simp [width] at hw; done)
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column _ n))
         (dite_ok (α := DType.Store _ n) ⟨d.size_eq, d.lt_usize⟩ rfl)
+    | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .int8 n))
+        (mkStore_wide8 hn ⟨widen (wide8 true) d, .empty, none⟩ true d rfl)
+    | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .int16 n))
+        (mkStore_wide16 hn ⟨widen (wide16 true) d, .empty, none⟩ true d rfl)
+    | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .uint8 n))
+        (mkStore_wide8 hn ⟨widen (wide8 false) d, .empty, none⟩ false d rfl)
+    | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .uint16 n))
+        (mkStore_wide16 hn ⟨widen (wide16 false) d, .empty, none⟩ false d rfl)
 
 /-- As colunas do arquivo, lidas na ordem do schema. `l1` são as já vistas. -/
 theorem buildCols_dense {o : WriteOpts} {cols : Array RawCol} {n : Nat} (hc : o.codec = .uncompressed)
@@ -78,7 +87,7 @@ theorem buildCols_dense {o : WriteOpts} {cols : Array RawCol} {n : Nat} (hc : o.
     · rw [List.mapM_cons]
       have k1' : columnTask bs fm (groupSpec cols o.codec (layoutOf cols n o) 4).toArray n par nm t = .ok tk := k1
       simp only [k1', t1]; rfl
-    · simp only [buildCols.go, k2, bind, Except.bind, mkColumn_rawOf nm c d1 d2, t2]; rfl
+    · simp only [buildCols.go, k2, bind, Except.bind, mkColumn_rawOf nm c d1 d2 hn, t2]; rfl
 
 /-! ## Os limites de tamanho -/
 

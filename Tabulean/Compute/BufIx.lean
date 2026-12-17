@@ -62,6 +62,8 @@ namespace Layout
 
 @[inline] def buildIx : (l : Layout) → (n : Nat) → ((k : USize) → k.toNat < n → l.Raw) → n * 8 < USize.size → l.Store n
   | .bit, n, f, h => Bitmap.ofFn n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
+  | .w8, n, f, h => Buf.ofFnIx n f (by show _ * 1 < _; omega)
+  | .w16, n, f, h => Buf.ofFnIx n f (by show _ * 2 < _; omega)
   | .w32, n, f, h => Buf.ofFnIx n f (by show _ * 4 < _; omega)
   | .w64, n, f, h => Buf.ofFnIx n f (by show _ * 8 < _; omega)
   | .str, n, f, h => StrBuf.build n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
@@ -78,6 +80,8 @@ theorem buildIx_eq (l : Layout) (n : Nat) (f : (k : USize) → k.toNat < n → l
 /-- O valor da linha `o + k`, com `o` já convertido. -/
 @[inline] def loadOff : (l : Layout) → {N : Nat} → l.Store N → (o : Nat) → (oU : USize) → oU = USize.ofNat o → (k : USize) → o + k.toNat < N → l.Raw
   | .bit, _, s, o, _, _, k, h => Bitmap.get s ⟨o + k.toNat, h⟩
+  | .w8, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
+  | .w16, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
   | .w32, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
   | .w64, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
   | .str, _, s, o, _, _, k, h => StrBuf.load s ⟨o + k.toNat, h⟩
@@ -94,6 +98,8 @@ namespace DType
 @[inline] def buildIx (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → t.Val) (h : n * 8 < USize.size) : t.Store n :=
   t.store (C := fun l => l.Store n)
     (fun c => Bitmap.ofFn n (fun i => c (f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt))) h)
+    (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 1 < _; omega))
+    (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 2 < _; omega))
     (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 4 < _; omega))
     (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 8 < _; omega))
     (fun c => StrBuf.build n (fun i => c (f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt))) h)
