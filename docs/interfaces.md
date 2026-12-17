@@ -60,9 +60,18 @@ Elemento a elemento; nulo dá nulo. Todas têm versão por coluna, com a prova d
 | `.is_finite()`, `.is_infinite()`, `.is_not_nan()` | `a.isFinite`, `a.isInfinite`, `a.isNotNan` | `eval_isFinite`, `eval_isInfinite`, `eval_isNotNan` |
 | `.fill_nan(v)` | `a.fillNan v` | `eval_fillNan`: troca `NaN` por um número; o nulo continua nulo |
 
-As duas divisões inteiras e os dois restos valem para `int32` e `int64`. Divisor zero dá nulo. `minValue` por `-1` não cabe no tipo e dá `minValue` nas duas divisões, como no polars (`floorDivI64_minValue`); nos outros casos o resultado é exatamente o de `Int` (`toInt_floorDivI64`, `toInt_floorModI64` e os de `I32`). `Expr.floordiv` é o nome antigo de `tdiv` e está obsoleto.
+As duas divisões inteiras e os dois restos valem para todos os inteiros. Divisor zero dá nulo. `minValue` por `-1` não cabe no tipo e dá `minValue` nas duas divisões, como no polars (`floorDivI64_minValue`); nos outros casos o resultado é exatamente o de `Int` (`toInt_floorDivI64`, `toInt_floorModI64` e os de `I32`; para todos, `eval_floorDiv` e `eval_floorMod`). `Expr.floordiv` é o nome antigo de `tdiv` e está obsoleto.
 
 Com 23 ou 126 casas decimais, o último bit de `round` pode diferir do polars no Windows, que usa uma potência de 10 com erro de arredondamento.
+
+### Inteiros de 8 e 16 bits
+
+`int8`, `int16`, `uint8` e `uint16` ocupam 1 e 2 bytes por valor na memória.
+
+- **`+`, `-`, `*`** ficam no próprio tipo e dão a volta, como no polars. Está provado em `Api/SmallInts.lean`: o resultado é o inteiro exato, reduzido ao tipo (`Expr.add_int8`, `Expr.mul_uint16` e os outros).
+- **`sum`, `cum_sum` e `rolling_sum`** somam em `int64`. Até 2⁴⁶ linhas, `sum` é a soma exata (`sum_int8`, `sum_int16`, `sum_uint8`, `sum_uint16`). `mean`, `std`, `median` e `quantile` partem dos mesmos valores.
+- **Tipos misturados** pedem `cast` em Lean: `(col "a").cast .int32 + col "b"`. Para um tipo onde o valor pode não caber, o `cast` dá nulo nas linhas em que não cabe.
+- **No Parquet** os valores ocupam palavras de 32 bits, com a anotação do tipo. A ida e volta está provada.
 
 ## Texto (`.str`), em `Api/Str.lean`, `Api/StrCut.lean` e `Api/StrReplace.lean`
 
@@ -184,7 +193,7 @@ No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outr
 `QuantileMethod` tem os seis métodos do polars: `.nearest`, `.lower`, `.higher`, `.midpoint`, `.linear` e `.equiprobable`. As contas são as de lá, na mesma ordem, e o resultado saiu igual bit a bit nos testes. Como lá, nulos ficam de fora, `NaN` é o maior valor e grupo sem valores dá nulo. Diferenças:
 - `q` fora de `[0, 1]` ou `NaN` dá nulo; no polars é erro. Um `agg` aqui não tem como falhar.
 - `q` é um número só; lá também pode ser uma lista ou uma expressão.
-- Só colunas `int32`, `int64` e `float64`, como em `mean` e `std`. No polars `bool`, `float32` e datas também valem.
+- Só colunas de inteiros e `float64`, como em `mean` e `std`. No polars `bool`, `float32` e datas também valem.
 - `-0.0` vem antes de `0.0`. No polars a ordem entre os dois não é definida.
 
 ## Leitura preguiçosa, em `Api/Scan.lean`, `Api/ScanCols.lean` e `Api/ScanSkip.lean`
