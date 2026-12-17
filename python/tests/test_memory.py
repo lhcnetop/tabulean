@@ -174,13 +174,25 @@ class Exchange(unittest.TestCase):
         cols["none"] = pa.array([None] * n, pa.string())
         cls.table = pa.table(cols)
 
+    @staticmethod
+    def nanos(table):
+        """The columns in nanoseconds as integers: pyarrow without pandas refuses to make a `datetime` that loses some."""
+        return {f.name: table[f.name].cast(pa.int64()).to_pylist() for f in table.schema if getattr(f.type, "unit", None) == "ns"}
+
+    @staticmethod
+    def python(table):
+        """The columns as Python values, with the nanoseconds cut to microseconds as `to_dict` does."""
+        cols = [c.cast(pa.timestamp("us"), safe=False) if getattr(c.type, "unit", None) == "ns" else c for c in table.columns]
+        return dict(zip(table.column_names, (c.to_pylist() for c in cols)))
+
     def same(self, df, table):
-        want = table.to_pydict()
+        want, exact = self.python(table), self.nanos(table)
         self.assertEqual(df.to_dict(), want)
         got = df.to_arrow()
         got.validate(full=True)
-        self.assertEqual(got.to_pydict(), want)
+        self.assertEqual((self.python(got), self.nanos(got)), (want, exact))
         self.assertEqual(df.to_polars().to_dict(as_series=False), want)
+        self.assertEqual(self.nanos(df.to_polars().to_arrow()), exact)
         self.assertEqual(len(df), table.num_rows)
 
     def test_slices(self):
