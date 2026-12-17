@@ -452,7 +452,7 @@ def DType.ordLt : (t : DType) → t.Val → t.Val → Bool
   | .timestampMs, a, b => decide (a < b)
   | .timestampNs, a, b => decide (a < b)
   | .time, a, b => decide (a < b)
-  | .decimal p s ok, a, b => decide (a < b)
+  | .decimal _ _ _, a, b => decide (a < b)
 
 /-- É `NaN`? (só floats) -/
 def DType.ordNaN : (t : DType) → t.Val → Bool

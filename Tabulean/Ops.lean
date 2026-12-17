@@ -24,7 +24,7 @@ def le : (t : DType) → t.Val → t.Val → Bool
   | .timestampMs, a, b => a ≤ b
   | .timestampNs, a, b => a ≤ b
   | .time, a, b => a ≤ b
-  | .decimal p s ok, a, b => a ≤ b
+  | .decimal _ _ _, a, b => a ≤ b
 end DType
 
 namespace Column

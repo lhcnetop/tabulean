@@ -238,7 +238,7 @@ ERRORS = [
     ("unsupported", un("select", exprs=[["x", ["+", c("m"), c("m")]]])),
     ("unsupported", un("select", exprs=[["x", ["sum", c("m")]]])),
     ("invalid_argument", un("select", exprs=[["x", ["==", c("m"), ["lit", "decimal(5,3)", "1"]]]])),
-    ("unsupported", un("select", exprs=[["x", ["lit", "decimal(19,0)", "1"]]])),
+    ("unsupported_type", un("select", exprs=[["x", ["cast", c("i"), "decimal(19,0)", True]]])),
     ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), c("t")]]])),
     ("type_mismatch", [{"op": "join", "left": 0, "right": 1, "how": "left", "left_on": ["k"], "right_on": ["i"]}]),
     ("duplicate_column", un("select", exprs=[["x", c("i")], ["x", c("j")]])),

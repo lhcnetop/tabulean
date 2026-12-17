@@ -33,7 +33,7 @@ def num : (t : DType) → t.Val → Int
   | .timestampMs, x => x.ticks.toInt
   | .timestampNs, x => x.ticks.toInt
   | .time, x => x.nanos.toInt
-  | .decimal p s ok, x => x.units.toInt
+  | .decimal _ _ _, x => x.units.toInt
   | .date, x => x.days.toInt
   | .float64, x => floatNum x
   | .float32, x => float32Num x
@@ -77,7 +77,7 @@ def ofNum : (t : DType) → Int → t.Val
   | .timestampMs, n => ⟨Int64.ofInt n⟩
   | .timestampNs, n => ⟨Int64.ofInt n⟩
   | .time, n => ⟨Int64.ofInt n⟩
-  | .decimal p s ok, n => ⟨Int64.ofInt n⟩
+  | .decimal _ _ _, n => ⟨Int64.ofInt n⟩
   | .date, n => ⟨Int32.ofInt n⟩
   | .float64, n => if n = inf64 + 1 then Float.ofBits 0x7FF8000000000000 else Float.ofBits (UInt64.ofNat (if 0 ≤ n then n.toNat else (2 ^ 63 - n).toNat))
   | .float32, n => if n = inf32 + 1 then Float32.ofBits 0x7FC00000 else Float32.ofBits (UInt32.ofNat (if 0 ≤ n then n.toNat else (2 ^ 31 - n).toNat))

@@ -309,7 +309,7 @@ instance : (t : DType) → BEq t.Val
   | .timestampMs, x => ⟨x.toInt64⟩
   | .timestampNs, x => ⟨x.toInt64⟩
   | .time, x => ⟨x.toInt64⟩
-  | .decimal p s ok, x => ⟨x.toInt64⟩
+  | .decimal _ _ _, x => ⟨x.toInt64⟩
 
 /-- O que vai para o buffer. `t.store` recebe um laço por forma e lhe dá a conversão do tipo. Dentro do laço a palavra é um `UInt8`, …, `UInt64`, e não um `t.layout.Raw`: o compilador não sabe o que este é e faria um objeto por valor. -/
 @[inline] def store {C : Layout → Type} (t : DType) (bit : (t.Val → Bool) → C .bit) (w8 : (t.Val → UInt8) → C .w8)
@@ -333,7 +333,7 @@ instance : (t : DType) → BEq t.Val
   | .timestampMs => w64 fun x => (Instant.ticks x).toUInt64
   | .timestampNs => w64 fun x => (Instant.ticks x).toUInt64
   | .time => w64 fun x => (Time.nanos x).toUInt64
-  | .decimal p s ok => w64 fun x => (Decimal.units x).toUInt64
+  | .decimal _ _ _ => w64 fun x => (Decimal.units x).toUInt64
 
 /-- Um valor como fica no buffer. -/
 @[inline] def toRaw (t : DType) (x : t.Val) : t.layout.Raw :=
