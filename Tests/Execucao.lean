@@ -628,6 +628,47 @@ def testaDistintosPorGrupo (p : IO.Ref Placar) (k t : DType) (n m v : Nat) (nulo
 
 abbrev Jan (t : DType) : Schema := [("k", t), ("s", .utf8), ("i", .int64), ("j", .int32), ("f", .float64), ("b", .bool)]
 
+/-- As tabelas feitas com os grupos já numerados (`PartBase.tabOf`) contra as do kernel, palavra por palavra, e a recusa de uma numeração que não
+segue a ordem dos grupos. -/
+def testaNumerados (p : IO.Ref Placar) (k : DType) (n m v : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    if hn : KernelFits n then
+      let c := coluna k n m 5 nulos h
+      let nome := s!"numerados {nomeTipo k} {n} linhas m={m} v={v} nulos={nulos}"
+      for T in [1, 3, 16] do
+        match partsOfCol c h T with
+        | none => confere p s!"{nome} T={T}: sem partição" false
+        | some ⟨q, hq⟩ =>
+          match PartBase.of c q hq h T with
+          | none => confere p s!"{nome} T={T}: recusou a numeração na ordem" false
+          | some B =>
+            let um := fun {t : DType} (rot : String) (kd : KernIn t) => do
+              let x := coluna t n v 11 nulos h
+              match tabOf c kd x 1, B.tabOf hn kd x h T with
+              | some a, some b =>
+                confere p s!"{nome} {rot} T={T}" (a.ng == b.ng && (List.range a.ng).all fun j => [1, 2, 3, 4].all fun f => a.raw j f == b.raw j f)
+              | a, b => confere p s!"{nome} {rot} T={T}: {a.isSome} {b.isSome}" false
+            um "sumF" .sumF
+            um "sum64" .sum64
+            um "sum32" .sum32
+            for mx in [false, true] do
+              um s!"ext bool {mx}" (.ext (t := .bool) mx rfl)
+              um s!"ext int32 {mx}" (.ext (t := .int32) mx rfl)
+              um s!"ext int64 {mx}" (.ext (t := .int64) mx rfl)
+              um s!"extF {mx}" (.extF mx)
+            um "valid" (.valid (t := .utf8))
+            let ult := (lastTab c hn 1).map fun a => (List.range a.1.ng).all fun j => a.1.raw j 3 == (B.lastTab hn h T).1.raw j 3
+            confere p s!"{nome} última T={T}" (ult == some true)
+          -- os mesmos grupos, numerados de trás para a frente
+          if 1 < q.ng && n ≤ 500 then
+            let gid : Buf UInt32 n := Buf.ofFn n (fun i => UInt32.ofNat (q.ng - 1 - q.g i)) (by show n * 4 < _; omega)
+            match Parts.ofGid gid T with
+            | none => confere p s!"{nome} T={T}: números trocados" false
+            | some r =>
+              if hr : ∀ i j, (r.g i == r.g j) = (c.get i == c.get j) then
+                confere p s!"{nome} T={T}: aceitou a ordem trocada" (PartBase.of c r hr h T).isNone
+              else confere p s!"{nome} T={T}: números trocados" false
+
 /-- A janela em buffers contra a das listas, e o kernel não pode recusar. -/
 def testaJanela (p : IO.Ref Placar) {σ : Schema} {u : DType} (nome : String) (df : DataFrame σ) (w : WinExpr σ u) : IO Unit := do
   let ref := w.evalArr df
@@ -2176,6 +2217,11 @@ def testes : IO UInt32 := do
   for (k, t) in [(DType.int64, DType.int64), (.int32, .float64), (.int64, .int32), (.date, .timestamp), (.float64, .bool), (.timestamp, .float32), (.bool, .date)] do
     for (n, m, v) in [(0, 1, 1), (1, 1, 1), (900, 1, 50), (900, 5, 400), (900, 20, 30), (900, 300, 4), (900, 100000, 100000)] do
       for nulos in [false, true] do testaDistintosPorGrupo p k t n m v nulos
+  -- poucos grupos (uma tabela por tarefa e, na soma, por bloco), muitos (por partição) e quase um por linha
+  for (n, m, v) in [(0, 1, 1), (1, 1, 1), (400, 5, 30), (400, 300, 9), (150000, 50, 5000), (150000, 13000, 40), (200000, 30000, 200000), (200000, 1000000, 7)] do
+    for nulos in [false, true] do
+      testaNumerados p .int32 n m v nulos
+      testaNumerados p .int64 n m v nulos
   for t in tipos do
     for (n, m) in [(0, 1), (1, 1), (9, 4), (400, 12), (600, 900)] do
       testaChaves p t n m true

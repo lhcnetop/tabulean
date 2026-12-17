@@ -554,8 +554,8 @@ variable [A : SAppend κ α ρ] [W : SAppendWF A]
 
 theorem aggHash_wf (g : GroupBy σ κ) (as : Aggs σ α) : DfWF (g.aggHash as).1 := W.wf (colsWF_pick ..) (colsWF_slowCols ..)
 
-theorem aggKernel_wf (g : GroupBy σ κ) {t : DType} (c : Column t g.df.nrows) (hc) (p) (as : Aggs σ α) (T : Nat) {d}
-    (h : g.aggKernel c hc p as T = some d) : DfWF d.1 := by
+theorem aggKernel_wf (g : GroupBy σ κ) {t : DType} (c : Column t g.df.nrows) (hc) (p) (as : Aggs σ α) (T : Nat) {b} {d}
+    (h : g.aggKernel c hc p as T b = some d) : DfWF d.1 := by
   unfold GroupBy.aggKernel at h
   split at h
   case isFalse => cases h

@@ -11,7 +11,8 @@ import Tabulean.Api.PickPar
   grupo de cada linha (`Parts.ofCols?` ou `Cols.gidCol`), se forem várias ou texto. Uma chave só, de textos de até 7 bytes,
   vira uma coluna de inteiros (`Column.shortKey?`);
   `first`, `last`, `n_unique`, `mean` de inteiros, `std`, `median` e `quantile` saem pelo mesmo caminho, cada uma com seu
-  cálculo por grupo (`Api/AggGroup.lean`);
+  cálculo por grupo (`Api/AggGroup.lean`). Quando compensa (`numeraAntes`), os grupos são numerados uma vez só, e cada
+  agregação soma na posição do grupo (`PartBase`, em `Api/PartTab.lean`);
 * se houver alguma outra (`min` e `max` de texto, por exemplo): grupos por `Std.HashMap`, em série.
 
 `DataFrame.agg`, sem `group_by`, reduz cada coluna em blocos (`Api/AggWhole.lean`).
@@ -111,22 +112,35 @@ def aggHash {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend 
       simp only [List.getElem_ofFn, A.row_cols, Cols.row_pick, Aggs.row_slowCols, List.getElem_map,
         Array.getElem_toList, Fin.getElem_fin]⟩
 
-/-- Caminho pelo kernel, por uma coluna `c` que separa as linhas como as chaves do grupo. -/
+/-- Caminho pelo kernel, por uma coluna `c` que separa as linhas como as chaves do grupo. `numerada`: os números dos grupos já existem. -/
 def aggKernel {t : DType} {α ρ : Schema} (g : GroupBy σ κ) (c : Column t g.df.nrows)
     (hc : ∀ i j, (c.get i == c.get j) = (g.keyCols.row i == g.keyCols.row j))
     (parts : Nat → Option { p : Parts g.df.nrows // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) })
-    (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) : Option (g.Output as) :=
+    (as : Aggs σ α) [A : SAppend κ α ρ] (T : Nat) (numerada : Bool := false) : Option (g.Output as) :=
   if hn : KernelFits g.df.nrows then
     let T := if g.df.nrows < minParRows then 1 else T
-    let X : GroupCtx c := { last := ⟨fun _ => lastTab c hn T⟩, parts := ⟨fun _ => parts T⟩ }
+    let ps : Thunk _ := ⟨fun _ => parts T⟩
+    let bs : Thunk (Option (PartBase c)) := ⟨fun _ => if numerada || numeraAntes c g.df.small as.passadas then match ps.get with
+      | none => none
+      | some p => PartBase.of c p.1 p.2 g.df.small T
+      else none⟩
+    let X : GroupCtx c := {
+      last := ⟨fun _ => match bs.get with
+        | some B => some (B.lastTab hn g.df.small T)
+        | none => lastTab c hn T⟩
+      parts := ps
+      base := bs }
     match as.fast g.df c hn X T [] with
     | none => none
     | some (tabs, r) =>
       let base : Option (Tab g.df c) := match tabs with
         | b :: _ => some b
-        | [] => match h : c.groupAggLen T with
-          | none => none
-          | some gt => some ⟨gt, none, ⟨_, _, groupAggLen_spec c hn T gt h⟩, fun s hs => by cases hs⟩
+        | [] => match bs.get with
+          | some B => some ⟨_, none, ⟨_, _, B.build_of hn .count true (fun _ => true) (fun _ => 0) g.df.small T (fun _ => some 0) (fun _ => rfl) (fun _ _ => rfl)⟩,
+              fun s hs => by cases hs⟩
+          | none => match h : c.groupAggLen T with
+            | none => none
+            | some gt => some ⟨gt, none, ⟨_, _, groupAggLen_spec c hn T gt h⟩, fun s hs => by cases hs⟩
       match base with
       | none => none
       | some b =>
@@ -173,9 +187,9 @@ def aggCoded {α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) [A : SAppend
         show ((p.1.gid.get i).toInt32 == (p.1.gid.get j).toInt32) = ((p.1.gid.get i).toNat == (p.1.gid.get j).toNat)
         rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
         exact ⟨fun e => by simpa using congrArg (fun x : Int32 => x.toUInt32.toNat) e, fun e => by rw [UInt32.toNat_inj.mp e]⟩
-      aggKernel g c (fun i j => (hg i j).trans (p.2 i j)) (fun _ => some ⟨p.1, fun i j => (hg i j).symm⟩) as T
+      aggKernel g c (fun i j => (hg i j).trans (p.2 i j)) (fun _ => some ⟨p.1, fun i j => (hg i j).symm⟩) as T true
     | none => match g.keyCols.gidCol g.df.small T' with
-      | some ⟨c, hc⟩ => aggKernel g c hc (Parts.ofCol c) as T
+      | some ⟨c, hc⟩ => aggKernel g c hc (Parts.ofCol c) as T true
       | none => none
   else none
 
