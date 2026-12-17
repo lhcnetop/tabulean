@@ -37,8 +37,8 @@ theorem sum_int8 (e : Expr σ .int8) (rows : List (Row σ × Nat)) (h : rows.len
   have k : ∀ x : Int8, x.toInt64.toInt = x.toInt ∧ (x.toInt).natAbs ≤ 2 ^ 16 := fun x => by
     have := And.intro x.le_toInt x.toInt_lt
     exact ⟨Int8.toInt_toInt64 x, by omega⟩
-  let g : Option Int8 → Option Int64 := fun o => o.bind fun x => some x.toInt64
-  have q : (rows.map fun r => ((e.cast .int64).eval r.1, r.2)).map (·.1) = (rows.map fun r => e.eval r.1).map g := by
+  let g : Option Int8 → Option Int64 := fun o => o.map fun x => x.toInt64
+  have q : ((rows.map fun r => (e.eval r.1, r.2)).map fun r => g r.1) = (rows.map fun r => e.eval r.1).map g := by
     rw [List.map_map, List.map_map]; rfl
   refine ⟨sumI64 ((rows.map fun r => e.eval r.1).map g), ?_, ?_⟩
   · show some (sumI64 _) = _
@@ -61,8 +61,8 @@ theorem sum_int16 (e : Expr σ .int16) (rows : List (Row σ × Nat)) (h : rows.l
   have k : ∀ x : Int16, x.toInt64.toInt = x.toInt ∧ (x.toInt).natAbs ≤ 2 ^ 16 := fun x => by
     have := And.intro x.le_toInt x.toInt_lt
     exact ⟨Int16.toInt_toInt64 x, by omega⟩
-  let g : Option Int16 → Option Int64 := fun o => o.bind fun x => some x.toInt64
-  have q : (rows.map fun r => ((e.cast .int64).eval r.1, r.2)).map (·.1) = (rows.map fun r => e.eval r.1).map g := by
+  let g : Option Int16 → Option Int64 := fun o => o.map fun x => x.toInt64
+  have q : ((rows.map fun r => (e.eval r.1, r.2)).map fun r => g r.1) = (rows.map fun r => e.eval r.1).map g := by
     rw [List.map_map, List.map_map]; rfl
   refine ⟨sumI64 ((rows.map fun r => e.eval r.1).map g), ?_, ?_⟩
   · show some (sumI64 _) = _
@@ -85,8 +85,8 @@ theorem sum_uint8 (e : Expr σ .uint8) (rows : List (Row σ × Nat)) (h : rows.l
   have k : ∀ x : UInt8, x.toUInt64.toInt64.toInt = (x.toNat : Int) ∧ ((x.toNat : Int)).natAbs ≤ 2 ^ 16 := fun x => by
     have := x.toNat_lt
     exact ⟨toInt_ofU8 x, by omega⟩
-  let g : Option UInt8 → Option Int64 := fun o => o.bind fun x => some x.toUInt64.toInt64
-  have q : (rows.map fun r => ((e.cast .int64).eval r.1, r.2)).map (·.1) = (rows.map fun r => e.eval r.1).map g := by
+  let g : Option UInt8 → Option Int64 := fun o => o.map fun x => x.toUInt64.toInt64
+  have q : ((rows.map fun r => (e.eval r.1, r.2)).map fun r => g r.1) = (rows.map fun r => e.eval r.1).map g := by
     rw [List.map_map, List.map_map]; rfl
   refine ⟨sumI64 ((rows.map fun r => e.eval r.1).map g), ?_, ?_⟩
   · show some (sumI64 _) = _
@@ -109,8 +109,8 @@ theorem sum_uint16 (e : Expr σ .uint16) (rows : List (Row σ × Nat)) (h : rows
   have k : ∀ x : UInt16, x.toUInt64.toInt64.toInt = (x.toNat : Int) ∧ ((x.toNat : Int)).natAbs ≤ 2 ^ 16 := fun x => by
     have := x.toNat_lt
     exact ⟨toInt_ofU16 x, by omega⟩
-  let g : Option UInt16 → Option Int64 := fun o => o.bind fun x => some x.toUInt64.toInt64
-  have q : (rows.map fun r => ((e.cast .int64).eval r.1, r.2)).map (·.1) = (rows.map fun r => e.eval r.1).map g := by
+  let g : Option UInt16 → Option Int64 := fun o => o.map fun x => x.toUInt64.toInt64
+  have q : ((rows.map fun r => (e.eval r.1, r.2)).map fun r => g r.1) = (rows.map fun r => e.eval r.1).map g := by
     rw [List.map_map, List.map_map]; rfl
   refine ⟨sumI64 ((rows.map fun r => e.eval r.1).map g), ?_, ?_⟩
   · show some (sumI64 _) = _

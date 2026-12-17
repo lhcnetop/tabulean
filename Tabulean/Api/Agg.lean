@@ -277,7 +277,7 @@ theorem agg_sum_total {ρ : Schema} (g : GroupBy σ κ) (nm : String) (e : Expr 
     ← List.map_map, ← List.map_map, toRows_agg_right, List.map_map, List.map_map,
     ← map_eval_rowsIdx, ← sum_sums_groupList (g.key ·.1) (e.eval ·.1) g.rowsIdx]
   congr 1; apply List.map_congr_left; intro kr _
-  simp only [Function.comp, Aggs.eval, AggExpr.eval, Expr.sum, sumPos, List.map_map]
+  simp only [Function.comp, Aggs.eval, AggExpr.eval, Expr.sum, SumAgg.agg, sumPos, List.map_map]
   rfl
 
 end GroupBy

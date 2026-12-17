@@ -131,6 +131,21 @@ obter `f` dos três números, com a prova. -/
 
 open GAgg (Op)
 
+/-- Inteiros de 8 e 16 bits, que se somam em 64. -/
+def _root_.Tabulean.Prim.narrow : Prim → Bool
+  | .int8 | .int16 | .uint8 | .uint16 => true
+  | _ => false
+
+theorem _root_.Tabulean.Prim.exact_of_narrow {p : Prim} (h : p.narrow = true) : p.exact = true := by cases p <;> first | rfl | cases h
+
+/-- O inteiro de 8 ou 16 bits em 64, com o sinal. -/
+@[inline] def _root_.Tabulean.Prim.wide : (p : Prim) → p.layout.Raw → UInt64
+  | .int8, x => x.toInt8.toInt64.toUInt64
+  | .int16, x => x.toInt16.toInt64.toUInt64
+  | .uint8, x => x.toUInt64
+  | .uint16, x => x.toUInt64
+  | _, _ => 0
+
 /-- O que o kernel lê da expressão agregada e o que acumula. -/
 inductive KernIn : DType → Type where
   /-- Soma em blocos (bits do `Float`). -/
@@ -139,6 +154,8 @@ inductive KernIn : DType → Type where
   | sum64 : KernIn .int64
   /-- Soma modular de 64 bits dos valores estendidos com sinal. -/
   | sum32 : KernIn .int32
+  /-- Soma em 64 bits dos inteiros de 8 e 16 bits. -/
+  | sumN {t : DType} (h : t.prim.narrow = true) : KernIn t
   /-- Máximo (`mx`) ou mínimo dos tipos exatos, pelo código que cresce com o valor (`Prim.ordCode`). -/
   | ext {t : DType} (mx : Bool) (h : t.prim.exact = true) : KernIn t
   | extF (mx : Bool) : KernIn .float64
@@ -152,7 +169,7 @@ variable {t : DType}
 
 def op : {t : DType} → KernIn t → Op
   | _, .sumF => .sumF
-  | _, .sum64 | _, .sum32 => .sumI
+  | _, .sum64 | _, .sum32 | _, .sumN _ => .sumI
   | _, .ext mx _ => .extU mx
   | _, .extF mx => .extF mx
   | _, .valid | _, .none => .count
@@ -162,6 +179,7 @@ def enc : {t : DType} → KernIn t → t.Val → UInt64
   | _, .sumF, x => Float.toBits x
   | _, .sum64, x => Int64.toUInt64 x
   | _, .sum32, x => (Int32.toInt64 x).toUInt64
+  | t, .sumN _, x => t.prim.wide (t.toRaw x)
   | t, .ext _ _, x => t.prim.ordCode (t.toRaw x)
   | _, .extF _, x => Float.toBits x
   | _, .valid, _ | _, .none, _ => 0
@@ -179,7 +197,7 @@ def Sees : {t : DType} → KernIn t → List (Option t.Val × Nat) → UInt64 �
 /-- A tabela feita para `a` responde também a `b`? Toda tabela conta os não nulos. -/
 def serves : {t : DType} → (a b : KernIn t) → Bool
   | _, _, .none | _, _, .valid => true
-  | _, .sumF, .sumF | _, .sum64, .sum64 | _, .sum32, .sum32 => true
+  | _, .sumF, .sumF | _, .sum64, .sum64 | _, .sum32, .sum32 | _, .sumN _, .sumN _ => true
   | _, .ext a _, .ext b _ | _, .extF a, .extF b => a == b
   | _, _, _ => false
 
@@ -212,6 +230,7 @@ theorem KernIn.serves_pass {t : DType} (a : KernIn t) : a.pass.serves a = true :
   cases a with
   | valid | none => cases t <;> rfl
   | ext mx _ => cases t <;> cases mx <;> rfl
+  | sumN _ => cases t <;> rfl
   | extF mx => cases mx <;> rfl
   | _ => rfl
 
@@ -351,6 +370,27 @@ theorem sum32_pair (vs : List (Option Int32 × Nat)) :
         rw [UInt64.toInt64_add, Int64.toInt64_toUInt64, Int64.toInt32_add, Int32.toInt32_toInt64, Int32.add_assoc]; rfl
   rw [KernIn.pair, show KernIn.sum32.op = .sumI from rfl, sumI_run, Op.run, this]
   exact Int32.zero_add _
+
+/-- A soma em 64 bits dos inteiros de 8 e 16 bits é a dos valores levados a `int64` por `to64`. -/
+theorem sumN_pair {t : DType} (h : t.prim.narrow = true) (to64 : t.Val → Int64) (he : ∀ x, t.prim.wide (t.toRaw x) = (to64 x).toUInt64)
+    (vs : List (Option t.Val × Nat)) : ((KernIn.sumN h).pair vs).1.toInt64 = sumI64 (vs.map fun r => r.1.map to64) := by
+  have e : (vs.map fun r => r.1.map to64) = (vs.map fun r => ((r.1.map to64, r.2) : Option Int64 × Nat)).map (·.1) := by
+    rw [List.map_map]; rfl
+  rw [e, ← sum64_pair]
+  unfold KernIn.pair
+  rw [List.map_map]
+  congr 3
+  refine List.map_congr_left fun r _ => ?_
+  obtain ⟨o, i⟩ := r
+  cases o with
+  | none => rfl
+  | some x => exact congrArg (fun w => (some w, i)) (he x)
+
+/-- `sum` em `int64` de um inteiro de 8 ou 16 bits, direto dos valores. -/
+def Kern.sumN {t : DType} (h : t.prim.narrow = true) (to64 : t.Val → Int64) (he : ∀ x, t.prim.wide (t.toRaw x) = (to64 x).toUInt64) :
+    Kern (t := t) (u := .int64) (fun vs => some (sumI64 (vs.map fun r => r.1.map to64))) :=
+  { kind := .sumN h, out := fun _ s _ => some s.toInt64
+    ok := fun vs _ s c e => by rw [show s = _ from congrArg Prod.fst e, sumN_pair h to64 he] }
 
 def Kern.sum : (t : DType) → [NumT t] → Option (Kern (t := t) (u := t) (fun vs => some (sumPos t vs)))
   | .float64, _ => some
@@ -655,12 +695,26 @@ instance : ToString (AggExpr σ u) := ⟨fun a => s!"{a.e}.{a.name}()"⟩
 
 end AggExpr
 
+/-- O `sum` de uma coluna de tipo `t`, que sai no tipo `u`. -/
+class SumAgg (t : DType) (u : outParam DType) where
+  agg {σ : Schema} (e : Expr σ t) : AggExpr σ u
+
+instance (priority := low) SumAgg.refl {t : DType} [NumT t] : SumAgg t t :=
+  ⟨fun e => { name := "sum", e, f := fun vs => some (sumPos t vs), kern := Kern.sum t }⟩
+instance : SumAgg .int8 .int64 :=
+  ⟨fun e => { name := "sum", e, f := fun vs => some (sumI64 (vs.map fun r => r.1.map Int8.toInt64)), kern := some (Kern.sumN (t := .int8) rfl _ fun _ => rfl) }⟩
+instance : SumAgg .int16 .int64 :=
+  ⟨fun e => { name := "sum", e, f := fun vs => some (sumI64 (vs.map fun r => r.1.map Int16.toInt64)), kern := some (Kern.sumN (t := .int16) rfl _ fun _ => rfl) }⟩
+instance : SumAgg .uint8 .int64 :=
+  ⟨fun e => { name := "sum", e, f := fun vs => some (sumI64 (vs.map fun r => r.1.map fun x : UInt8 => x.toUInt64.toInt64)), kern := some (Kern.sumN (t := .uint8) rfl _ fun _ => rfl) }⟩
+instance : SumAgg .uint16 .int64 :=
+  ⟨fun e => { name := "sum", e, f := fun vs => some (sumI64 (vs.map fun r => r.1.map fun x : UInt16 => x.toUInt64.toInt64)), kern := some (Kern.sumN (t := .uint16) rfl _ fun _ => rfl) }⟩
+
 namespace Expr
 variable {σ : Schema} {t : DType}
 
 /-- Soma dos valores não nulos. Inteiros de 8 e 16 bits somam em `int64`; os de 32 e 64 mantêm o tipo e dão a volta. -/
-def sum {u : DType} [S : SumT t u] [NumT u] (e : Expr σ t) : AggExpr σ u :=
-  { name := "sum", e := S.wide e, f := fun vs => some (sumPos u vs), kern := Kern.sum u }
+def sum {u : DType} [S : SumAgg t u] (e : Expr σ t) : AggExpr σ u := S.agg e
 def mean {u : DType} [S : SumT t u] [NumT u] (e : Expr σ t) : AggExpr σ .float64 :=
   { name := "mean", e := S.wide e, f := meanPos u, kern := Kern.mean u, direct := Direct.mean u,
     group := PerGroup.mean u }

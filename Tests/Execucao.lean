@@ -663,6 +663,10 @@ def testaNumerados (p : IO.Ref Placar) (k : DType) (n m v : Nat) (nulos : Bool) 
             um "sumF" .sumF
             um "sum64" .sum64
             um "sum32" .sum32
+            um "sumN int8" (.sumN (t := .int8) rfl)
+            um "sumN int16" (.sumN (t := .int16) rfl)
+            um "sumN uint8" (.sumN (t := .uint8) rfl)
+            um "sumN uint16" (.sumN (t := .uint16) rfl)
             for mx in [false, true] do
               um s!"ext bool {mx}" (.ext (t := .bool) mx rfl)
               um s!"ext int32 {mx}" (.ext (t := .int32) mx rfl)
@@ -1386,7 +1390,7 @@ def testaNumExpr (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] [Ca
 
 /-- Inteiros de 8 e 16 bits: conversões contra a conta em `Int`, e somas e janelas contra as da coluna em `int64`. `paraInt` é o valor. -/
 def testaPequenos (p : IO.Ref Placar) (t : DType) [NumT t] [IntT t] [OrdT t] [CastT t .int64] [CastT t .float64] [CastT t .bool] [CastT .int64 t] [CastT .float64 t]
-    [SumT t .int64] [CumPickT t] [RollBestT t] (menor maior : Int) (n : Nat) (nulos : Bool) : IO Unit := do
+    [SumT t .int64] [SumAgg t .int64] [CumPickT t] [RollBestT t] (menor maior : Int) (n : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let vs : Array Int := #[menor - 1, menor, menor + 1, -1, 0, 1, maior - 1, maior, maior + 1, 300, -300, 70000, -2 ^ 63, 2 ^ 63 - 1]
     let larga : Column .int64 n := Column.ofFn n (fun i => if nulos && mistura i.val 5 1 == 0 then none else some (Int64.ofInt (vs.getD (mistura i.val vs.size 3) 0))) h
