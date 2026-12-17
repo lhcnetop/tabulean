@@ -20,6 +20,18 @@ def valor : (t : DType) → Nat → t.Val
   | .int32, k => match k with
     | 0 => 0 | 1 => -1 | 2 => Int32.minValue | 3 => Int32.maxValue
     | k => Int32.ofNat (k * 7919)
+  | .int8, k => match k with
+    | 0 => 0 | 1 => -1 | 2 => Int8.minValue | 3 => Int8.maxValue
+    | k => Int8.ofNat (k * 37)
+  | .int16, k => match k with
+    | 0 => 0 | 1 => -1 | 2 => Int16.minValue | 3 => Int16.maxValue
+    | k => Int16.ofNat (k * 37)
+  | .uint8, k => match k with
+    | 0 => 0 | 1 => 1 | 2 => 128 | 3 => 255
+    | k => UInt8.ofNat (k * 37)
+  | .uint16, k => match k with
+    | 0 => 0 | 1 => 1 | 2 => 32768 | 3 => 65535
+    | k => UInt16.ofNat (k * 37)
   | .int64, k => match k with
     | 0 => 0 | 1 => -1 | 2 => Int64.minValue | 3 => Int64.maxValue | 4 => Int64.ofNat (2 ^ 32)
     | k => Int64.ofNat (k * 1099511627791)
@@ -81,7 +93,7 @@ def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
   p.modify fun s => { casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
   unless ok do IO.println s!"FALHOU: {nome}"
 
-def tipos : List DType := [.bool, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8]
+def tipos : List DType := [.bool, .int8, .int16, .uint8, .uint16, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8]
 
 /-! ## Textos pelos bytes -/
 
@@ -1326,6 +1338,36 @@ def testaNumExpr (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] [Ca
       ver "a - b * a" (a - b * a)
       ver "cast float64" (a.cast .float64); ver "cast int64" (a.cast .int64)
 
+/-- Inteiros de 8 e 16 bits: conversões contra a conta em `Int`, e somas e janelas contra as da coluna em `int64`. `paraInt` é o valor. -/
+def testaPequenos (p : IO.Ref Placar) (t : DType) [NumT t] [IntT t] [OrdT t] [CastT t .int64] [CastT t .float64] [CastT t .bool] [CastT .int64 t] [CastT .float64 t]
+    [SumT t .int64] [CumPickT t] [RollBestT t] (menor maior : Int) (n : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let vs : Array Int := #[menor - 1, menor, menor + 1, -1, 0, 1, maior - 1, maior, maior + 1, 300, -300, 70000, -2 ^ 63, 2 ^ 63 - 1]
+    let larga : Column .int64 n := Column.ofFn n (fun i => if nulos && mistura i.val 5 1 == 0 then none else some (Int64.ofInt (vs.getD (mistura i.val vs.size 3) 0))) h
+    let d : DataFrame [("a", t), ("w", .int64), ("k", .int64)] := ⟨n, .cons "a" (coluna t n 400 3 nulos h) (.cons "w" larga (.cons "k" (coluna .int64 n 7 5 false h) .nil)), h⟩
+    let a : Expr [("a", t), ("w", .int64), ("k", .int64)] t := col "a"
+    let w : Expr [("a", t), ("w", .int64), ("k", .int64)] .int64 := col "w"
+    let nome := s!"{nomeTipo t} n={n} nulos={nulos}"
+    let l := a.cast .int64
+    let ca := a.evalColT d 1
+    confere p s!"cast int64 {nome}" (colIgual d l && (List.finRange n).all fun i => ((l.evalColT d 1).get i).map (·.toInt) == (ca.get i).map IntT.toInt)
+    confere p s!"cast float64 {nome}" (colIgual d (a.cast .float64) && colIgual d (a.cast .bool))
+    for (rot, e) in [("int64", w.cast t), ("float64", (w.cast .float64).cast t)] do
+      let c := e.evalColT d 1
+      confere p s!"cast de {rot} {nome}" (colIgual d e && (List.finRange n).all fun i =>
+        (c.get i).map IntT.toInt == (larga.get i).bind fun x => if menor ≤ x.toInt && x.toInt ≤ maior then some x.toInt else none)
+    let igual {u : DType} (x y : Option u.Val) : Bool := x.map (bits u) == y.map (bits u)
+    let janela {u : DType} (op : String) (x : WinExpr _ u) (y : Option (WinExpr _ u)) : IO Unit := do
+      let ref := (y.getD x).evalArr d
+      for T in [1, 16] do
+        let c := x.evalColT d T
+        confere p s!"{op} T={T} {nome}" ((List.finRange d.nrows).all fun i => igual (c.get i) (ref[i.val]?).join)
+    janela "cum_sum" a.cumSum (some l.cumSum); janela "rolling_sum" (a.rollingSum 5 2) (some (l.rollingSum 5 2))
+    janela "rolling_mean" (a.rollingMean 5 2) none; janela "rolling_max" (a.rollingMax 5 2) none; janela "rolling_min" (a.rollingMin 5 2) none
+    janela "diff" a.diff none; janela "shift" (a.shift 3) none
+    janela "sum over" (a.sum.over ["k"]) (some (l.sum.over ["k"])); janela "mean over" (a.mean.over ["k"]) (some (l.mean.over ["k"]))
+    janela "median over" (a.median.over ["k"]) (some (l.median.over ["k"])); janela "max over" (a.max.over ["k"]) none
+
 /-- Trechos de coluna (`Column.slice`): todo começo múltiplo de 8 e todo tamanho. -/
 def testaTrecho (p : IO.Ref Placar) (t : DType) (n : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -1394,15 +1436,23 @@ def testaBlocosNum (p : IO.Ref Placar) (t : DType) [NumT t] [CastT t .float64] (
 def testaExprs (p : IO.Ref Placar) : IO Unit := do
   for (n, na, nb) in [(65536 + 77, true, true), (131072 + 9, false, true), (140003, false, false)] do
     testaBlocosNum p .int32 n na nb
+    testaBlocosNum p .int8 n na nb
+    testaBlocosNum p .int16 n na nb
+    testaBlocosNum p .uint8 n na nb
+    testaBlocosNum p .uint16 n na nb
     testaBlocosNum p .int64 n na nb
     testaBlocosNum p .float64 n na nb
   testaSelBuf p
   for nulos in [false, true] do
     for n in [1, 8, 29] do
-      for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8] do testaTrecho p t n nulos
+      for t in tipos do testaTrecho p t n nulos
   for (n, na, nb) in [(0, true, true), (65537, false, false), (65536 + 77, true, true)] do
     testaBlocos p .bool n na nb
     testaBlocos p .int32 n na nb
+    testaBlocos p .int8 n na nb
+    testaBlocos p .int16 n na nb
+    testaBlocos p .uint8 n na nb
+    testaBlocos p .uint16 n na nb
     testaBlocos p .int64 n na nb
     testaBlocos p .float64 n na nb
     testaBlocos p .float32 n na nb
@@ -1413,6 +1463,10 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
     for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
       testaExpr p .bool n m na nb
       testaExpr p .int32 n m na nb
+      testaExpr p .int8 n m na nb
+      testaExpr p .int16 n m na nb
+      testaExpr p .uint8 n m na nb
+      testaExpr p .uint16 n m na nb
       testaExpr p .int64 n m na nb
       testaExpr p .float64 n m na nb
       testaExpr p .float32 n m na nb
@@ -1420,6 +1474,10 @@ def testaExprs (p : IO.Ref Placar) : IO Unit := do
       testaExpr p .date n m na nb
       testaExpr p .utf8 n m na nb
       testaNumExpr p .int32 n m na nb
+      testaNumExpr p .int8 n m na nb
+      testaNumExpr p .int16 n m na nb
+      testaNumExpr p .uint8 n m na nb
+      testaNumExpr p .uint16 n m na nb
       testaNumExpr p .int64 n m na nb
       testaNumExpr p .float64 n m na nb
       if h : n * 8 < USize.size then
@@ -1575,7 +1633,7 @@ def testaEscolha (p : IO.Ref Placar) : IO Unit := do
       for nulos in [false, true] do
         for (nome, idx) in [("misturadas", fun i => mistura i n 5), ("em ordem", fun i => i * n / (m + 1)), ("a última", fun _ => n - 1)] do
           let ix : Fin m → Fin n := fun i => ⟨idx i.val % n, Nat.mod_lt _ hn⟩
-          for t in [DType.bool, .int32, .int64, .float64, .float32, .timestamp, .date, .utf8] do
+          for t in tipos do
             let c := coluna t n 300 3 nulos h
             for T in (if grande then [16] else [1, 2, 16]) do
               let r := c.takeFn ix hm T
@@ -2084,9 +2142,19 @@ def testes : IO UInt32 := do
     for (n, ma, mb, passo) in [(0, 1, 1, 1), (1, 1, 1, 1), (511, 3, 3, 1), (5000, 1, 1, 1), (5000, 9, 11, 1), (70000, 20, 30, 1), (70000, 130, 130, 1),
         (70000, 140, 140, 1), (70000, 40, 30, 1000), (200000, 265, 180, 1), (200000, 50000, 3, 1), (200000, 3, 50000, 1), (200000, 70, 40, 1000000007)] do
       testaVariasChaves p n ma mb passo nulos
+  for n in [0, 1, 9, 600, 70003] do
+    for nulos in [false, true] do
+      testaPequenos p .int8 (-128) 127 n nulos
+      testaPequenos p .int16 (-32768) 32767 n nulos
+      testaPequenos p .uint8 (0) 255 n nulos
+      testaPequenos p .uint16 (0) 65535 n nulos
   testaPalpites p
   testaPassadas p .bool
   testaPassadas p .int32
+  testaPassadas p .int8
+  testaPassadas p .int16
+  testaPassadas p .uint8
+  testaPassadas p .uint16
   testaPassadas p .int64
   testaPassadas p .float64
   testaPassadas p .float32
@@ -2095,6 +2163,10 @@ def testes : IO UInt32 := do
   testaPassadas p .utf8
   testaEscolha p
   testaRestoDivisao p .int32 Int32.ofInt (-2147483648) 2147483647
+  testaRestoDivisao p .uint16 UInt16.ofInt (0) 65535
+  testaRestoDivisao p .uint8 UInt8.ofInt (0) 255
+  testaRestoDivisao p .int16 Int16.ofInt (-32768) 32767
+  testaRestoDivisao p .int8 Int8.ofInt (-128) 127
   testaRestoDivisao p .int64 Int64.ofInt (-9223372036854775808) 9223372036854775807
   testaTextoColunas p
   for (na, nb) in [(false, false), (true, false), (false, true), (true, true)] do
@@ -2113,6 +2185,10 @@ def testes : IO UInt32 := do
   for n in [65535, 65536, 150001] do
     testaRadixPar p .bool n
     testaRadixPar p .int32 n
+    testaRadixPar p .int8 n
+    testaRadixPar p .int16 n
+    testaRadixPar p .uint8 n
+    testaRadixPar p .uint16 n
     testaRadixPar p .int64 n
     testaRadixPar p .float64 n
     testaRadixPar p .float32 n
@@ -2123,6 +2199,10 @@ def testes : IO UInt32 := do
     for nulos in [false, true] do
       testaMinMax p .bool n m v nulos
       testaMinMax p .int32 n m v nulos
+      testaMinMax p .int8 n m v nulos
+      testaMinMax p .int16 n m v nulos
+      testaMinMax p .uint8 n m v nulos
+      testaMinMax p .uint16 n m v nulos
       testaMinMax p .int64 n m v nulos
       testaMinMax p .float64 n m v nulos
       testaMinMax p .float32 n m v nulos
@@ -2146,6 +2226,10 @@ def testes : IO UInt32 := do
     for nulos in [false, true] do
       testaUnpivot p .bool n nulos
       testaUnpivot p .int32 n nulos
+      testaUnpivot p .int8 n nulos
+      testaUnpivot p .int16 n nulos
+      testaUnpivot p .uint8 n nulos
+      testaUnpivot p .uint16 n nulos
       testaUnpivot p .int64 n nulos
       testaUnpivot p .float64 n nulos
       testaUnpivot p .float32 n nulos
@@ -2156,6 +2240,10 @@ def testes : IO UInt32 := do
     for nulos in (if n < 70000 then [true, false] else [true]) do
       testaSort p .bool n m nulos
       testaSort p .int32 n m nulos
+      testaSort p .int8 n m nulos
+      testaSort p .int16 n m nulos
+      testaSort p .uint8 n m nulos
+      testaSort p .uint16 n m nulos
       testaSort p .int64 n m nulos
       testaSort p .float64 n m nulos
       testaSort p .float32 n m nulos
@@ -2166,6 +2254,10 @@ def testes : IO UInt32 := do
     for nulos in (if n < 70000 then [true, false] else [true]) do
       testaRank p .bool n m nulos
       testaRank p .int32 n m nulos
+      testaRank p .int8 n m nulos
+      testaRank p .int16 n m nulos
+      testaRank p .uint8 n m nulos
+      testaRank p .uint16 n m nulos
       testaRank p .int64 n m nulos
       testaRank p .float64 n m nulos
       testaRank p .float32 n m nulos

@@ -54,6 +54,10 @@ where
     | .float32, u, v => u.toBits == v.toBits
     | .bool, u, v => u == v
     | .int32, u, v => u == v
+    | .int8, u, v => u == v
+    | .int16, u, v => u == v
+    | .uint8, u, v => u == v
+    | .uint16, u, v => u == v
     | .int64, u, v => u == v
     | .utf8, u, v => u == v
     | .timestamp, u, v => u == v

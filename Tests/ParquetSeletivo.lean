@@ -35,6 +35,10 @@ def fnv (b : ByteArray) : UInt64 := b.foldl (fun h x => (h ^^^ x.toUInt64) * 0x1
 def u64 : (t : DType) → t.Val → UInt64
   | .bool, b => if b then 1 else 0
   | .int32, x => x.toInt64.toUInt64
+  | .int8, x => x.toInt64.toUInt64
+  | .int16, x => x.toInt64.toUInt64
+  | .uint8, x => x.toUInt64
+  | .uint16, x => x.toUInt64
   | .int64, x => x.toUInt64
   | .float64, x => x.toBits
   | .float32, x => x.toBits.toUInt64
@@ -46,6 +50,10 @@ def u64 : (t : DType) → t.Val → UInt64
 def parseVal : (t : DType) → String → Option t.Val
   | .bool, s => some (s == "1")
   | .int32, s => s.toInt?.map Int32.ofInt
+  | .int8, s => s.toInt?.map Int8.ofInt
+  | .int16, s => s.toInt?.map Int16.ofInt
+  | .uint8, s => s.toInt?.map UInt8.ofInt
+  | .uint16, s => s.toInt?.map UInt16.ofInt
   | .int64, s => s.toInt?.map Int64.ofInt
   | .float64, s => s.toNat?.map fun n => Float.ofBits n.toUInt64
   | .float32, s => s.toNat?.map fun n => Float32.ofBits n.toUInt32
@@ -219,7 +227,9 @@ def tipos : List (String × Bool) :=
   -- antigas em INT32, INT64 e BYTE_ARRAY: tudo o que não está na lista é recusado
   (List.range 30).flatMap (fun c =>
     [(s!"INT32 convertido {c}", ty 1 (some c) ==
-       if c == 6 then some .date else r ([11, 12, 15, 16, 17, 18].contains c) .int32),
+       match c with
+       | 6 => some .date | 11 => some .uint8 | 12 => some .uint16 | 15 => some .int8 | 16 => some .int16
+       | c => r ([17, 18].contains c) .int32),
      (s!"INT64 convertido {c}", ty 2 (some c) ==
        if c == 10 then some .timestamp else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
      (s!"BYTE_ARRAY convertido {c}", ty 6 (some c) == r ([0, 4, 19].contains c) .utf8),
@@ -236,8 +246,8 @@ def tipos : List (String × Bool) :=
     ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == none),
     ("lógico vazio", ty 2 none (some (st #[])) == none),
     ("uint32 em INT32", ty 1 none (un 10 (int 32 false)) == none),
-    ("uint16 em INT32", ty 1 none (un 10 (int 16 false)) == some .int32),
-    ("int8 em INT32", ty 1 none (un 10 (int 8 true)) == some .int32),
+    ("uint16 em INT32", ty 1 none (un 10 (int 16 false)) == some .uint16),
+    ("int8 em INT32", ty 1 none (un 10 (int 8 true)) == some .int8),
     ("uint64 em INT64", ty 2 none (un 10 (int 64 false)) == none),
     ("int64 em INT64", ty 2 none (un 10 (int 64 true)) == some .int64),
     ("inteiro sem sinal declarado", ty 1 none (un 10 #[(1, .int 32)]) == none) ]
@@ -256,7 +266,7 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
       pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
     | none =>
       if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
-      let errs := [DType.bool, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date].flatMap fun t =>
+      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date].flatMap fun t =>
         let σ : Schema := [(l.name, t)]
         let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
         [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),
