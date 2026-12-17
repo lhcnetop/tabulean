@@ -7,12 +7,42 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 ### Removed
 
 - The low-level joins `DataFrame.innerJoin` and `DataFrame.leftJoin`, and the per-group aggregations of `GroupIdx` (`size`, `sumI64`, `sumF64`, `meanF64` and the others), which had tests but no proofs. Use `join`, or `joinWith` with `(coalesce := false)` to keep the key columns of both sides, and `groupBy` with `agg`. Unlike the old joins, these add the suffix `_right` to repeated column names. ([#127](https://github.com/lhcnetop/tabulean/pull/127))
+- The low-level kernels `DataFrame.sortByFast`, `Column.argsortFast`, `DataFrame.takePerm`, `Column.topKF64` and `DataFrame.groupIdx` (with `GroupIdx`), which had tests but no proofs. Use `sort`, `topK` and `groupBy` with `agg`. `sort` puts nulls first unless the key has `(nullsLast := true)`. `topK` returns rows, and counts NaN as the largest value, while `topKF64` dropped it. ([#185](https://github.com/lhcnetop/tabulean/pull/185), [#186](https://github.com/lhcnetop/tabulean/pull/186))
+
+### Deprecated
+
+- `Expr.floordiv` is now `Expr.tdiv`, because it rounds toward zero. The old name still works, with a warning. ([#178](https://github.com/lhcnetop/tabulean/pull/178))
 
 ### Library
 
 #### Dataframes
 
 - `withColumns` and `withWindows` accept many more new columns at once on wide dataframes, without `set_option synthInstance.maxSize`: 23 instead of 5 on a dataframe with 19 columns, and 10 instead of 1 on one with 100. ([#136](https://github.com/lhcnetop/tabulean/pull/136))
+- New column type `date`, days since 1970-01-01, like `Date` in polars. It works in filters, `sort`, `groupBy`, joins and windows, and `.dt` has `year`, `month`, `day`, `weekday`, `quarter`, `ordinalDay` and `truncate`. Parquet `DATE` columns, refused before, can be read and written. The difference between two `date` columns is still missing. ([#167](https://github.com/lhcnetop/tabulean/pull/167))
+- `minHorizontal` and `maxHorizontal`, the minimum and maximum of several columns row by row, and the whole days between two timestamps, `(a - b).dt.totalDays`. ([#162](https://github.com/lhcnetop/tabulean/pull/162))
+- `Expr.floorDiv` and `Expr.floorMod` for `int32` and `int64` round down, like `//` and `%` in Python and polars. They are proved equal to `Int.fdiv` and `Int.fmod`. ([#178](https://github.com/lhcnetop/tabulean/pull/178))
+
+#### Text comparison
+
+Each function has a theorem (`eval_*`) that ties the result of each row to its definition on characters.
+
+- `.str.levenshtein` and `.str.levenshteinAtMost`, between two columns or a column and a fixed text. The distance is proved to be zero only for equal texts, symmetric, and to follow the triangle inequality. ([#164](https://github.com/lhcnetop/tabulean/pull/164), [#168](https://github.com/lhcnetop/tabulean/pull/168))
+- `.str.cosine` and `.str.jaccard` on character trigrams, `.str.cosineAtLeast` and `.str.jaccardAtLeast` without rounding, `.str.jaroWinkler`, `.str.hamming`, `.str.commonPrefixLen` and `.str.lcsLen`. `cosine` and `jaccard` give null when a text has fewer than 3 characters. ([#172](https://github.com/lhcnetop/tabulean/pull/172))
+- `.str.normalize`, `.str.stripAccents` and `.str.collapseSpaces`, to compare names written in different ways. **Tested only:** the table of accents, against Unicode 15.0. `ø`, `ł`, `ß` and `æ` do not change. ([#166](https://github.com/lhcnetop/tabulean/pull/166))
+
+#### Guarantees about rules
+
+- `Tabulean.Guarantees` takes a list of cases, as conditions on the columns, and the assumptions about the data, and looks for rows that fall in no case. It answers that the cases are complete, shows a row that is missing, or says that it could not decide. Both answers are proved: "complete" holds for any data that meets the assumptions, and the row it shows falls in no case. There is no Python API yet. ([#174](https://github.com/lhcnetop/tabulean/pull/174))
+- Conditions can compare sums and differences of columns, such as `total_days(payment - issue) <= 30`, and take integer overflow into account. ([#175](https://github.com/lhcnetop/tabulean/pull/175))
+- Conditions can count related rows of other tables, such as "exactly one contract in force on the date of the invoice". The example then shows the rows of each table. ([#176](https://github.com/lhcnetop/tabulean/pull/176))
+
+#### Python package
+
+An early package in [`python/`](python/README.md), with the names of polars and no need to know Lean. It is not on PyPI, and installing it with `pip` is not tested.
+
+- Read and write Parquet, filter, select, sort, group and join, and convert from and to polars, pandas and pyarrow. The work runs in `tabulean-engine`, a separate process written in Lean, with the same operations as the library. **Tested only:** how the engine reads a plan, against polars. ([#163](https://github.com/lhcnetop/tabulean/pull/163), [#170](https://github.com/lhcnetop/tabulean/pull/170))
+- Data goes to the engine and back in memory, as Arrow buffers through a pipe, without temporary files. The engine checks the sizes, offsets and UTF-8 of every buffer (**tested only**). A dataframe made in memory stays in the engine until nothing uses it; if the engine stops, using that data raises `DataLostError`. The same is meant to happen in the child of a `fork`, which is **not tested**. ([#191](https://github.com/lhcnetop/tabulean/pull/191))
+- The engine is in `Tabulean.Dyn`, which `import Tabulean` does not bring. ([#177](https://github.com/lhcnetop/tabulean/pull/177))
 
 #### Parquet
 
@@ -46,6 +76,15 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `slice`, `head'` and `tail` copy text as bytes instead of rebuilding each value: on one million rows with text, 4.7 ms instead of 180. In exchange, `dfWF_slice`, `dfWF_head'` and `dfWF_tail` now need the input to be well formed, like the theorems of the other verbs. ([#155](https://github.com/lhcnetop/tabulean/pull/155))
 - `std` per group and over groups is about 2.5 times as fast with one thread, and takes about a quarter less time with 16. `mean` of integers per group is about twice as fast with one thread, and takes about 10% less time with 16. Both still give, bit for bit, the sum in row order. With 20,000 groups and 16 threads, they take 3% to 4% longer. ([#147](https://github.com/lhcnetop/tabulean/pull/147))
 - `groupBy` with two or more integer keys in a small range takes about a third less time with one thread, and about 40% less with 16. Windows over such keys gain about as much. With almost one group per row, on up to 20,000 rows, it takes up to 9% longer. ([#149](https://github.com/lhcnetop/tabulean/pull/149))
+- `groupBy` on several keys with many groups is up to 24 times as fast with 16 threads, on 10 million rows. With one thread, some group-bys on text keys are 15% to 25% **slower**. ([#165](https://github.com/lhcnetop/tabulean/pull/165))
+- `nUnique` per group is up to twice as fast when there are many small groups and neither the keys nor the values are text. In the worst case measured, with one thread, it is 5% **slower**. ([#190](https://github.com/lhcnetop/tabulean/pull/190))
+- `mean` of integer columns by group is 2.5 to 4 times as fast, with the same result as before. ([#169](https://github.com/lhcnetop/tabulean/pull/169))
+- Inner `join` is up to twice as fast when some rows have no match and the key is unique on the right. ([#171](https://github.com/lhcnetop/tabulean/pull/171))
+- Dividing `int32` and `int64` columns by a constant (`tdiv`, `%`, `floorDiv`, `floorMod`) is 2.5 to 4.8 times as fast with one thread when the values fit in ±2³¹. With 16 threads, `int32` is 1.5 to 1.9 times as fast and `int64` 1% to 6% **slower**. ([#189](https://github.com/lhcnetop/tabulean/pull/189))
+- Integer division, remainder and text equality between two columns have their own loop for each type. ([#162](https://github.com/lhcnetop/tabulean/pull/162))
+- Checking the UTF-8 of text with accents is about 4 times as fast, which speeds up the cheap `.str` functions. Text with mostly 3- and 4-byte characters, such as Chinese or emojis, does not gain. `Utf8.validate_eq` proves that the answer is that of `ByteArray.validateUTF8`. ([#180](https://github.com/lhcnetop/tabulean/pull/180))
+- `levenshteinAtMost` on long texts depends on the limit and not on the length: with a limit of 10 edits, 3 to 11 times as fast with one thread. ([#173](https://github.com/lhcnetop/tabulean/pull/173))
+- Each column type now declares its representation and memory layout once, which makes new types cheaper to add. Whole-column `min` and `max` of integers, dates, timestamps and booleans take about a quarter less time with one thread. ([#187](https://github.com/lhcnetop/tabulean/pull/187))
 
 ### Proved
 
@@ -61,6 +100,8 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 - `docs/gpu.md` studies whether a GPU would help, with measurements (`scripts/gpu/medir.py`, `gpu-perfil`) and a cost model proved in `Tests/GpuCusto.lean`. The answer is not now: the library does not use the GPU, and the study is not part of it. ([#126](https://github.com/lhcnetop/tabulean/pull/126))
 - `scripts/bench.py` groups its queries by dataset and tag. `--conjunto rapido` runs at least one query of each family in about 25 seconds, and `--etiqueta` adds those with a given tag. ([#157](https://github.com/lhcnetop/tabulean/pull/157))
 - New benchmarks against polars: the H2O db-benchmark with 10 and 100 million rows ([#158](https://github.com/lhcnetop/tabulean/pull/158)), reading and writing synthetic Parquet files ([#159](https://github.com/lhcnetop/tabulean/pull/159)), and 20 of the 22 TPC-H queries, with a list of what the API lacks for the others ([#160](https://github.com/lhcnetop/tabulean/pull/160)). They show gaps that the taxi data did not, above all in grouping by several keys with many groups.
+- `scripts/bench.py run … --memoria` measures the memory of each query against polars, and `docs/desempenho-memoria.md` has the results. In total, Tabulean usually takes about as much as polars or less; some group-bys with many groups take much more on top of the data. ([#179](https://github.com/lhcnetop/tabulean/pull/179))
+- `docs/ineficiencias.md` explains, by cause, where the extra time against polars goes in the H2O and TPC-H queries. ([#188](https://github.com/lhcnetop/tabulean/pull/188))
 
 ## 0.1.0 (2026-12-14)
 
