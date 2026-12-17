@@ -376,11 +376,11 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
 (`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
 def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
   match enc, t.prim with
-  | 5, .int32 | 5, .int64 =>
+  | 5, .int8 | 5, .int16 | 5, .uint8 | 5, .uint16 | 5, .int32 | 5, .int64 =>
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
-  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 =>
+  | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .int32 | 9, .int64 =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | _, _ => .ok (enc, b, s, e)
 
