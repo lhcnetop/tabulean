@@ -250,7 +250,7 @@ section
 variable {σ : Schema} {k : DType}
 
 /-- Os inteiros de 8 e 16 bits vão para palavras de 32, e a tabela é a de `int32`. -/
-def tabWide {n : Nat} (c : Column k n) (mx : Bool) {t : DType} (v : Column t n) (f : Fin n → UInt32) (T : Nat) : Option (GroupAgg n) :=
+@[inline] def tabWide {n : Nat} (c : Column k n) (mx : Bool) {t : DType} (v : Column t n) (f : Fin n → UInt32) (T : Nat) : Option (GroupAgg n) :=
   if h : n * 4 < USize.size then c.groupAggI32 (.extU mx) 0x8000000000000000 ⟨Buf.ofFnT n f h T, v.valid⟩ T else none
 
 theorem tabWide_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {t : DType} (v : Column t n) (f : Fin n → UInt32) (code : Fin n → UInt64) (T : Nat)
