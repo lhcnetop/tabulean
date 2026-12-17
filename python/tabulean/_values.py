@@ -2,6 +2,7 @@
 
 import array
 import datetime as dt
+import decimal
 import itertools
 import sys
 
@@ -28,6 +29,39 @@ def nanos(t):
     if t.tzinfo is not None:
         raise ValueError("times with a time zone are not supported")
     return ((t.hour * 60 + t.minute) * 60 + t.second) * 1000000000 + t.microsecond * 1000
+
+
+# enough digits for any value that gets here, whatever the context of the caller
+_EXACT = decimal.Context(prec=60, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN, traps=[decimal.InvalidOperation])
+
+
+def units(v, scale):
+    """A `decimal.Decimal` or an integer as a number of units of 10**-scale; None if it has digits after that."""
+    if isinstance(v, decimal.Decimal):
+        sign, digits, exp = v.as_tuple()
+        n = int("".join(map(str, digits)))
+        if not isinstance(exp, int):
+            raise ValueError(f"{v} is not a finite number")
+        if not n:
+            return 0
+        if abs(exp) > 1000:
+            return None if exp < 0 else 1 << 64
+        n, exp = -n if sign else n, exp + scale
+    else:
+        n, exp = v, scale
+    if exp >= 0:
+        return n * 10 ** exp
+    q, r = divmod(n, 10 ** -exp)
+    return None if r else q
+
+
+def digits(v):
+    """Precision and scale of the smallest type that holds the `decimal.Decimal`, with the zeros that it was written with."""
+    _, ds, exp = v.as_tuple()
+    if not isinstance(exp, int):
+        raise ValueError(f"{v} is not a finite number")
+    scale = max(0, -exp)
+    return max(1, scale, len(ds) + max(0, exp)), scale
 
 
 def _bits(flags):
@@ -77,14 +111,16 @@ def request(columns):
             data = buffer(b"".join(texts))
         else:
             layout = "fixed"
-            if kind in _TICKS:
+            if t.precision is not None:
+                values = [0 if v is None else units(v, t.scale) for v in values]
+            elif kind in _TICKS:
                 ticks = _TICKS[kind]
                 values = [0 if v is None else ticks(v) for v in values]
             elif kind == "date":
                 values = [0 if v is None else v.toordinal() - EPOCH_DAY for v in values]
             elif valid is not None:
                 values = [0 if v is None else v for v in values]
-            data = buffer(_pack(_CODE[kind], values))
+            data = buffer(_pack(_CODE.get(kind, "q"), values))
         out.append({"name": name, "type": kind, "layout": layout, "values": data,
                     "parts": [{"rows": rows, "bit": 0, "valid": valid, "buffers": own}]})
     return {"rows": rows, "columns": out, "buffers": [len(b) for b in pieces]}, pieces
@@ -98,6 +134,9 @@ def _values(t, n, offsets, data):
         at = _unpack("i", offsets)
         data = bytes(data)
         return [str(data[a:b], "utf-8") for a, b in zip(at, at[1:])]
+    if t.precision is not None:
+        # 16 bytes for each value, and it fits in the first 8
+        return _unpack("q", data)[::2]
     return _unpack(_CODE[t.engine], data)
 
 
@@ -109,6 +148,9 @@ def read(schema, result, buffers):
         offsets = None if offsets is None else next(buffers)
         values = _values(t, n, offsets, next(buffers))
         show = _SHOW.get(t.engine)
+        if t.precision is not None:
+            def show(v, exp=-t.scale):
+                return decimal.Decimal(v).scaleb(exp, _EXACT)
         try:
             if show is not None:
                 values = [show(v) if ok else None for v, ok in zip(values, itertools.repeat(True) if valid is None else valid)]
@@ -140,6 +182,8 @@ def infer(name, values):
             found.add(T.Date)
         elif issubclass(k, dt.time):
             found.add(T.Time)
+        elif issubclass(k, decimal.Decimal):
+            found.add("decimal")
         elif issubclass(k, str):
             found.add(T.String)
         elif issubclass(k, float) or k.__module__ == "numpy" and k.__name__.startswith("float"):
@@ -148,6 +192,16 @@ def infer(name, values):
             found.add(T.Int64)
         else:
             raise TypeError(f"column {name!r}: values of type {k.__name__} are not supported")
+    if "decimal" in found:
+        if len(found) > 1:
+            raise TypeError(f"column {name!r} mixes decimals and other types; pass its type in schema")
+        try:
+            scale = max(digits(v)[1] for v in values if v is not None)
+        except ValueError as e:
+            raise ValueError(f"column {name!r}: {e}") from None
+        if scale > 18:
+            raise T.UnsupportedError(f"column {name!r} has {scale} digits after the point; decimals are limited to 18 digits")
+        return T.Decimal(18, scale)
     if found == {T.Int64, T.Float64}:
         return T.Float64
     if len(found) > 1:
@@ -211,6 +265,14 @@ def _instant_ns(v):
     return v
 
 
+def _decimal(v):
+    if not isinstance(v, decimal.Decimal):
+        return _whole(v)
+    if not v.is_finite():
+        raise ValueError(f"{v} is not a finite number")
+    return v
+
+
 _CHECK = {"bool": _flag, "int8": _whole, "int16": _whole, "uint8": _whole, "uint16": _whole, "uint32": _whole, "uint64": _whole, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
           "date": _day, "timestamp": _instant, "timestamp_ms": _instant, "timestamp_ns": _instant_ns, "time": _clock}
 # the values that fit: from the first to the one before the second
@@ -220,7 +282,7 @@ _LIMIT = {"int8": (-1 << 7, 1 << 7), "int16": (-1 << 15, 1 << 15), "uint8": (0, 
 
 def column(name, values, t):
     """The values with the Python type of the column, or an error that names the column and the value."""
-    check, limit, out = _CHECK[t.engine], _LIMIT.get(t.engine), []
+    check, limit, out = _CHECK.get(t.engine, _decimal), _LIMIT.get(t.engine), []
     for v in values:
         if v is not None:
             try:
@@ -231,6 +293,10 @@ def column(name, values, t):
                 raise TypeError(f"column {name!r} is {t.name} and got {v!r}, of type {type(v).__name__}") from None
             except ValueError as e:
                 raise ValueError(f"column {name!r}: {e}") from None
+            if t.precision is not None:
+                n = units(w, t.scale)
+                if n is None or abs(n) >= 10 ** t.precision:
+                    raise OverflowError(f"column {name!r}: {v} does not fit in {t.name}")
             if limit is not None and not limit[0] <= w < limit[1]:
                 raise OverflowError(f"column {name!r}: {v} does not fit in {t.name}")
             v = w

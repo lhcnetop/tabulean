@@ -5,12 +5,12 @@ import os
 
 from . import _arrow, _values, expr as E
 from ._engine import Table, engine, engine_path, remove, temp_name
-from .datatypes import BY_ENGINE, Int64, parse
+from .datatypes import Int64, by_engine, parse
 from .exceptions import ColumnNotFoundError, InvalidArgumentError, ParquetError, SourceChangedError, UnsupportedError
 
 
 def _columns(schema_json):
-    return {name: BY_ENGINE[t] for name, t in schema_json}
+    return {name: by_engine(t) for name, t in schema_json}
 
 
 def _json(schema):

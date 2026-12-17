@@ -6,13 +6,16 @@ from .exceptions import UnsupportedError
 
 
 class DataType:
-    """A column type. The instances below are the only ones."""
+    """A column type. The instances below and the ones that `Decimal` gives are the only ones."""
 
-    __slots__ = ("name", "engine")
+    __slots__ = ("name", "engine", "precision", "scale")
 
-    def __init__(self, name, engine):
+    def __init__(self, name, engine, precision=None, scale=None):
         self.name = name
         self.engine = engine
+        # of a `Decimal`; None for the other types
+        self.precision = precision
+        self.scale = scale
 
     def __repr__(self):
         return self.name
@@ -28,6 +31,8 @@ class DataType:
         return _UNITS[time_unit]
 
     def __reduce__(self):
+        if self.precision is not None:
+            return Decimal, (self.precision, self.scale)
         return (Datetime, (self.unit,)) if self.unit in ("ms", "ns") else self.name
 
     @property
@@ -56,6 +61,29 @@ _UNITS = {"ms": DataType("Datetime('ms')", "timestamp_ms"), "us": Datetime, "ns"
 
 BY_ENGINE = {t.engine: t for t in (
     Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, String, Date, Time, *_UNITS.values())}
+_DECIMALS = {}
+
+
+def Decimal(precision=18, scale=0):
+    """Exact decimals with `precision` digits, up to 18, `scale` of them after the point."""
+    p, s = precision, scale
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (p, s)):
+        raise TypeError(f"Decimal takes two integers, got {p!r} and {s!r}")
+    if p > 18:
+        raise UnsupportedError(f"Decimal({p}, {s}): decimals with more than 18 digits are not supported yet")
+    if not (0 < p and 0 <= s <= p):
+        raise ValueError(f"Decimal({p}, {s}): the precision goes from 1 to 18, and the scale from 0 to the precision")
+    # one object for each type, so that equal types are the same object
+    return _DECIMALS.setdefault((p, s), DataType(f"Decimal({p}, {s})", f"decimal({p},{s})", p, s))
+
+
+def by_engine(name):
+    """The type that the engine calls `name`."""
+    if name.startswith("decimal("):
+        return Decimal(*map(int, name[8:-1].split(",")))
+    return BY_ENGINE[name]
+
+
 _PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime, _dt.time: Time}
 
 
@@ -65,4 +93,4 @@ def parse(t):
         return t
     if isinstance(t, type) and t in _PYTHON:
         return _PYTHON[t]
-    raise TypeError(f"expected a tabulean type, got {t!r}; types: {', '.join(x.name for x in BY_ENGINE.values())}")
+    raise TypeError(f"expected a tabulean type, got {t!r}; types: {', '.join(x.name for x in BY_ENGINE.values())}, Decimal(precision, scale)")

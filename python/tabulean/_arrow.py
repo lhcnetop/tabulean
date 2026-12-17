@@ -4,6 +4,7 @@ In: the Arrow C stream (`__arrow_c_stream__`), which polars, pyarrow and others 
 engine as they are, without a copy in Python. Out: the buffers of the engine inside an Arrow IPC stream, which polars and pyarrow
 read. https://arrow.apache.org/docs/format/CStreamInterface.html and https://arrow.apache.org/docs/format/IPC.html"""
 
+import array
 import ctypes as C
 import struct
 
@@ -30,6 +31,15 @@ TYPES = {
     "timestamp_ns": (8, (10, [("h", 3)])),
     "time": (8, (9, [("h", 3), ("i", 64)])),
 }
+
+
+def type_of(name):
+    """The entry of a type in `TYPES`. A decimal leaves the engine in 16 bytes, the form that every reader of Arrow has."""
+    if name.startswith("decimal("):
+        precision, scale = map(int, name[8:-1].split(","))
+        return 16, (7, [("i", precision), ("i", scale), ("i", 128)])
+    return TYPES[name]
+
 
 # format in the C interface -> name in the engine, layout (see Tabulean/Dyn/Wire.lean)
 FORMATS = {
@@ -154,9 +164,10 @@ class Stream:
                 bits = o // 8, (o % 8 + n + 7) // 8
                 # null_count is -1 when it was not computed
                 valid = buffer(_view(b[0], *bits)) if c.null_count != 0 and b[0] else None
-                if layout == "fixed":
-                    w = TYPES[kind][0]
-                    values.append(_view(b[1], o * w, n * w))
+                if layout in ("fixed", "wide", "narrow"):
+                    w = {"wide": 16, "narrow": 4}.get(layout) or (8 if kind.startswith("decimal(") else TYPES[kind][0])
+                    v = _view(b[1], o * w, n * w)
+                    values.append(v if layout != "narrow" else memoryview(array.array("q", v.cast("i"))).cast("B"))
                     own = []
                 elif layout == "bits":
                     own = [buffer(_view(b[1], *bits))]
@@ -173,11 +184,20 @@ class Stream:
                     own = [buffer(offsets)]
                     values.append(_view(b[2], first, last - first))
                 parts.append({"rows": n, "bit": o % 8, "valid": valid, "buffers": own})
-            columns.append({"name": name, "type": kind, "layout": layout, "parts": parts, "values": buffer(*values) if values else None})
+            columns.append({"name": name, "type": kind, "layout": "fixed" if layout == "narrow" else layout, "parts": parts, "values": buffer(*values) if values else None})
         return {"rows": rows, "columns": columns, "buffers": sizes}, pieces
 
 
+def _decimal(precision, scale):
+    """Is it a decimal that the engine has?"""
+    return precision is not None and 0 < precision <= 18 and 0 <= scale <= precision
+
+
 def _known(fmt):
+    if fmt.startswith("d:"):
+        precision, scale, bits = (*map(int, fmt[2:].split(",")), 128)[:3]
+        layout = {32: "narrow", 64: "fixed", 128: "wide"}.get(bits)
+        return (f"decimal({precision},{scale})", layout) if layout and _decimal(precision, scale) else None
     # the time zone only says how to show an instant: the value is UTC
     return FORMATS.get(fmt[:4] if fmt[:4] in ("tsm:", "tsu:", "tsn:") else fmt)
 
@@ -219,6 +239,7 @@ def plain_pyarrow(table):
 def _in_engine(x, t):
     return (t.is_boolean(x) or t.is_int8(x) or t.is_int16(x) or t.is_uint8(x) or t.is_uint16(x) or t.is_uint32(x) or t.is_uint64(x) or t.is_int32(x) or t.is_int64(x) or t.is_float32(x) or t.is_float64(x) or t.is_date32(x)
             or t.is_timestamp(x) or t.is_time64(x) or t.is_string(x) or t.is_large_string(x) or t.is_string_view(x)
+            or t.is_decimal(x) and _decimal(x.precision, x.scale)
             or t.is_binary(x) or t.is_large_binary(x) or t.is_binary_view(x))
 
 
@@ -232,7 +253,7 @@ def plain_polars(df):
         base = t.base_type()
         if base in to:
             casts.append(pl.col(name).cast(to[base]))
-        elif base not in same:
+        elif base not in same and not (base == pl.Decimal and _decimal(t.precision, t.scale)):
             bad.append(f"{name} ({t})")
     if bad:
         raise unsupported(bad)
@@ -326,7 +347,7 @@ END = b"\xff\xff\xff\xff\0\0\0\0"
 def stream_head(schema, rows, columns, places, body):
     """What comes before the buffers in an IPC stream with one table. `columns` is the answer of the engine, and `places` the
     position and the size of each buffer in the body."""
-    fields = [[_string(name), ("b", 1), ("b", TYPES[t][1][0]), _nested(TYPES[t][1][1]), None, _tables([])] for name, t in schema]
+    fields = [[_string(name), ("b", 1), ("b", type_of(t)[1][0]), _nested(type_of(t)[1][1]), None, _tables([])] for name, t in schema]
     first = _message(1, [("h", 0), _tables(fields)], 0, 0)
     nodes, buffers, places = [], [], iter(places)
     for (_, t), (nulls, valid, _, _) in zip(schema, columns):
