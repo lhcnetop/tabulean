@@ -167,6 +167,12 @@ theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaEl
     · exact ⟨lt64 rfl, hn⟩
     · exact ⟨lt64 rfl, h6⟩
     · exact ⟨lt64 rfl, hd⟩
+  case int8 | int16 | uint8 | uint16 =>
+    rcases hf with rfl | rfl | rfl | rfl
+    · exact ⟨lt64 rfl, hp⟩
+    · exact ⟨lt64 rfl, h1⟩
+    · exact ⟨lt64 rfl, hn⟩
+    · exact ⟨lt64 rfl, wf_nat32 (by decide)⟩
   all_goals
     rcases hf with rfl | rfl | rfl
     · exact ⟨lt64 rfl, hp⟩

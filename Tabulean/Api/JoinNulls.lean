@@ -167,8 +167,7 @@ theorem pairsN_spec (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) 
   simp only
   rw [e]
   have S : Chain.Sides (validOf (none : Option (Bitmap nr))) hb ha eq := ⟨hr32, by omega, K.hash⟩
-  have := Chain.pairs_spec S (validOf (none : Option (Bitmap nl))) (fun i => i) inj miss (Chain.buckets nr) (Chain.buckets_pos _)
-    (Chain.buckets_lt _) (by omega) (by omega) T
+  have := Chain.pairsS_spec S (validOf (none : Option (Bitmap nl))) (fun i => i) inj miss (by omega) (by omega) T
   have hm : ∀ i, Chain.matchesOf (validOf (none : Option (Bitmap nl))) (fun i => i) (validOf (none : Option (Bitmap nr))) eq i =
       (List.finRange nr).filter fun r => (Cols.cons k d ds).row r == (Cols.cons k c cs).row i := by
     intro i

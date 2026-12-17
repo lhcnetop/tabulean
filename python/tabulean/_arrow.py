@@ -13,6 +13,10 @@ from .exceptions import InvalidArgumentError, UnsupportedError
 # a type in the metadata is (number in `Schema.fbs`, its fields)
 TYPES = {
     "bool": (None, (6, [])),
+    "int8": (1, (2, [("i", 8), ("b", 1)])),
+    "int16": (2, (2, [("i", 16), ("b", 1)])),
+    "uint8": (1, (2, [("i", 8), ("b", 0)])),
+    "uint16": (2, (2, [("i", 16), ("b", 0)])),
     "int32": (4, (2, [("i", 32), ("b", 1)])),
     "int64": (8, (2, [("i", 64), ("b", 1)])),
     "float32": (4, (3, [("h", 1)])),
@@ -25,6 +29,7 @@ TYPES = {
 # format in the C interface -> name in the engine, layout (see Tabulean/Dyn/Wire.lean)
 FORMATS = {
     "b": ("bool", "bits"), "i": ("int32", "fixed"), "l": ("int64", "fixed"), "f": ("float32", "fixed"), "g": ("float64", "fixed"),
+    "c": ("int8", "fixed"), "s": ("int16", "fixed"), "C": ("uint8", "fixed"), "S": ("uint16", "fixed"),
     "tdD": ("date", "fixed"), "tsu:": ("timestamp", "fixed"),
     "u": ("utf8", "text"), "U": ("utf8", "large_text"), "vu": ("utf8", "view"),
     "z": ("utf8", "text"), "Z": ("utf8", "large_text"), "vz": ("utf8", "view"),
@@ -176,14 +181,14 @@ def unsupported(columns):
 
 
 def plain_pyarrow(table):
-    """The table with the types that the engine has: smaller integers become int32, and dictionaries their values."""
+    """The table with the types that the engine has: a column of nulls becomes int32, and dictionaries their values."""
     import pyarrow as pa
     import pyarrow.types as t
 
     def target(x):
         if t.is_dictionary(x):
             return target(x.value_type)
-        if t.is_int8(x) or t.is_int16(x) or t.is_uint8(x) or t.is_uint16(x) or t.is_null(x):
+        if t.is_null(x):
             return pa.int32()
         if t.is_date64(x):
             return pa.date32()
@@ -203,7 +208,7 @@ def plain_pyarrow(table):
 
 
 def _in_engine(x, t):
-    return (t.is_boolean(x) or t.is_int32(x) or t.is_int64(x) or t.is_float32(x) or t.is_float64(x) or t.is_date32(x)
+    return (t.is_boolean(x) or t.is_int8(x) or t.is_int16(x) or t.is_uint8(x) or t.is_uint16(x) or t.is_int32(x) or t.is_int64(x) or t.is_float32(x) or t.is_float64(x) or t.is_date32(x)
             or t.is_timestamp(x) or t.is_string(x) or t.is_large_string(x) or t.is_string_view(x)
             or t.is_binary(x) or t.is_large_binary(x) or t.is_binary_view(x))
 
@@ -211,9 +216,8 @@ def _in_engine(x, t):
 def plain_polars(df):
     """The same for polars."""
     import polars as pl
-    to = {pl.Int8: pl.Int32, pl.Int16: pl.Int32, pl.UInt8: pl.Int32, pl.UInt16: pl.Int32, pl.Null: pl.Int32,
-          pl.Categorical: pl.String, pl.Enum: pl.String, pl.Duration: pl.Int64}
-    same = (pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Boolean, pl.Date, pl.String, pl.Binary)
+    to = {pl.Null: pl.Int32, pl.Categorical: pl.String, pl.Enum: pl.String, pl.Duration: pl.Int64}
+    same = (pl.Int8, pl.Int16, pl.UInt8, pl.UInt16, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Boolean, pl.Date, pl.String, pl.Binary)
     casts, bad = [], []
     for name, t in df.schema.items():
         base = t.base_type()

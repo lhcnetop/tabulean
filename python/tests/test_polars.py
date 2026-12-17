@@ -227,5 +227,125 @@ class Verbs(Case):
         self.check(f)
 
 
+class SmallIntegers(unittest.TestCase):
+    """Integers of 8 and 16 bits: the same values and the same types as in polars."""
+    LIMITS = {"Int8": (-128, 127), "Int16": (-32768, 32767), "UInt8": (0, 255), "UInt16": (0, 65535)}
+    WIDE = {"Int32": (-2**31, 2**31 - 1), "Int64": (-2**63, 2**63 - 1)}
+
+    def frames(self, a, b):
+        """Columns `a` and `b` with the ends of their types, zeros and nulls."""
+        every = {**self.LIMITS, **self.WIDE, "Float32": (-1.5, 2.5), "Float64": (-1.5, 1e300)}
+        (a0, a1), (b0, b1) = every[a], every[b]
+        data = {"k": [1, 2, 1, 2, 1, 1, 2, 3], "a": [a0, a1, a1, 7, 7, 0, None, None], "b": [b1, b1, b0, 2, 3, 1, 4, None]}
+        for rows in (None, 0):
+            yield [m.DataFrame({n: v[:rows] for n, v in data.items()}, schema={"k": m.Int64, "a": getattr(m, a), "b": getattr(m, b)})
+                   for m in (pl, tb)]
+
+    def same(self, a, b, f):
+        for p, t in self.frames(a, b):
+            with self.subTest(a=a, b=b, rows=p.height):
+                want, got = f(pl, p), f(tb, t).to_polars()
+                # there is no UInt32 yet
+                want = want.with_columns(pl.col(pl.UInt32).cast(pl.Int64))
+                assert_frame_equal(got, want, rel_tol=1e-12, abs_tol=0)
+
+    def test_two_columns(self):
+        types = [*self.LIMITS, *self.WIDE]
+        for a in types:
+            for b in types:
+                if a in self.LIMITS or b in self.LIMITS:
+                    self.same(a, b, lambda m, d: d.select(
+                        (m.col("a") + m.col("b")).alias("add"), (m.col("a") - m.col("b")).alias("sub"), (m.col("a") * m.col("b")).alias("mul"),
+                        (m.col("a") / m.col("b")).alias("div"), (m.col("a") < m.col("b")).alias("lt"), (m.col("a") == m.col("b")).alias("eq"),
+                        (m.col("a") >= m.col("b")).alias("ge"), m.col("a").fill_null(m.col("b")).alias("fill"),
+                        m.when(m.col("b") > 1).then(m.col("a")).otherwise(m.col("b")).alias("when")))
+            for b in ("Float32", "Float64"):
+                if a in self.LIMITS:
+                    self.same(a, b, lambda m, d: d.select((m.col("a") < m.col("b")).alias("lt"), m.col("a").fill_null(m.col("b")).alias("fill")))
+
+    def test_literals(self):
+        for a, (lo, hi) in self.LIMITS.items():
+            for n in (0, 1, -1, lo, hi, lo - 1, hi + 1, 200, 300, -300, 40000, 65535, 70000, -70000, 3 * 10**9):
+                self.same(a, "Int64", lambda m, d: d.select(
+                    (m.col("a") + n).alias("add"), (n - m.col("a")).alias("sub"), (m.col("a") == n).alias("eq"), (m.col("a") < n).alias("lt"),
+                    m.col("a").fill_null(n).alias("fill")))
+            self.same(a, "Int64", lambda m, d: d.select(
+                (m.col("a") * 1.5).alias("f"), m.col("a").is_in([7, lo]).alias("in"), m.col("a").is_between(1, hi).alias("between"),
+                m.col("a").clip(1, 100).alias("clip")))
+
+    def test_division(self):
+        # the remainder of the smallest value by a negative one is left out: polars overflows there
+        for a, (lo, hi) in self.LIMITS.items():
+            for n in (1, 2, 7, hi) + ((-3, -7) if lo else ()):
+                self.same(a, "Int64", lambda m, d: d.select((m.col("a") // n).alias("q"), (m.col("a") % n).alias("r")))
+
+    def test_one_column(self):
+        for a, (lo, _) in self.LIMITS.items():
+            self.same(a, "Int64", lambda m, d: d.select(
+                m.col("a").sign().alias("sign"), m.col("a").floor().alias("floor"), m.col("a").ceil().alias("ceil"), m.col("a").round(1).alias("round"),
+                m.col("a").is_null().alias("null"), m.col("a").cast(m.String).alias("text"), m.col("a").cast(m.Boolean).alias("bool"),
+                m.col("a").cast(m.Float64).alias("f")))
+            if lo:
+                self.same(a, "Int64", lambda m, d: d.filter(m.col("a") != lo).select((-m.col("a")).alias("neg"), m.col("a").abs().alias("abs")))
+            else:
+                self.assertRaises(tb.TabuleanError, lambda: tb.DataFrame({"a": [1]}, schema={"a": getattr(tb, a)}).select(-tb.col("a")))
+
+    def test_casts(self):
+        types = [*self.LIMITS, *self.WIDE, "Float64", "Boolean"]
+        for a in self.LIMITS:
+            for b in types:
+                self.same(a, "Int64", lambda m, d: d.select(m.col("a").cast(getattr(m, b), strict=False)))
+                if b != "Boolean":
+                    self.same("Int64", b, lambda m, d: d.select(m.col("b").cast(getattr(m, a), strict=False)))
+        x = {"a": [200.7, -0.5, -1.0, 255.9, 256.0, nan, inf, None, -128.9, -129.0, 65535.5, 65536.0]}
+        for a in self.LIMITS:
+            for f in ("Float32", "Float64"):
+                want, got = [m.DataFrame(x, schema={"a": getattr(m, f)}).select(m.col("a").cast(getattr(m, a), strict=False)) for m in (pl, tb)]
+                assert_frame_equal(got.to_polars(), want)
+
+    def test_aggregations(self):
+        def every(m):
+            c = m.col("a")
+            return [c.sum().alias("sum"), c.mean().alias("mean"), c.min().alias("min"), c.max().alias("max"), c.std().alias("std"),
+                    c.median().alias("median"), c.quantile(0.3, "linear").alias("q"), c.count().alias("count"), c.null_count().alias("nulls"),
+                    c.n_unique().alias("unique"), c.first().alias("first"), c.last().alias("last")]
+        for a in self.LIMITS:
+            self.same(a, "Int64", lambda m, d: d.select(*every(m)))
+            self.same(a, "Int64", lambda m, d: d.group_by("k", maintain_order=True).agg(*every(m)))
+            self.same(a, "Int64", lambda m, d: d.group_by("a", maintain_order=True).agg(m.col("b").sum(), m.len()))
+            self.same(a, "Int64", lambda m, d: d.group_by("a", "k", maintain_order=True).agg(m.len()))
+
+    def test_keys(self):
+        for a in self.LIMITS:
+            for down in (False, True):
+                for last in (False, True):
+                    self.same(a, "Int64", lambda m, d: d.sort("a", descending=down, nulls_last=last, maintain_order=True))
+            self.same(a, "Int64", lambda m, d: d.sort("k", "a", descending=[True, False], maintain_order=True))
+            self.same(a, "Int64", lambda m, d: d.unique("a", keep="first", maintain_order=True))
+            for how in ("inner", "left", "semi", "anti"):
+                self.same(a, "Int64", lambda m, d: d.join(d.select(m.col("a"), m.col("k").alias("z")).unique("a", keep="first", maintain_order=True),
+                                                          on="a", how=how, maintain_order="left"))
+            self.same(a, "Int64", lambda m, d: m.concat([d, d.filter(m.col("a") > 3), d]))
+
+    def test_parquet(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(pathlib.Path(folder) / "small.parquet")
+            for a in self.LIMITS:
+                for p, t in self.frames(a, "Int64"):
+                    t.write_parquet(path)
+                    assert_frame_equal(pl.read_parquet(path), p)
+                    p.write_parquet(path)
+                    assert_frame_equal(tb.read_parquet(path).to_polars(), p)
+                    assert_frame_equal(tb.scan_parquet(path).filter(tb.col("a") > 5).collect().to_polars(), p.filter(pl.col("a") > 5))
+
+    def test_python_values(self):
+        for a, (lo, hi) in self.LIMITS.items():
+            t = getattr(tb, a)
+            self.assertEqual(tb.DataFrame({"a": [lo, None, hi]}, schema={"a": t}).to_dict(), {"a": [lo, None, hi]})
+            for n in (lo - 1, hi + 1):
+                self.assertRaises(OverflowError, tb.DataFrame, {"a": [n]}, schema={"a": t})
+
+
 if __name__ == "__main__":
     unittest.main()

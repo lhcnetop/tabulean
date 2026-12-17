@@ -44,6 +44,7 @@ def case_split(n, p):
     cols = {"f32": pa.array(with_nulls([struct.unpack("f", struct.pack("f", rng.uniform(-1e6, 1e6)))[0] for _ in range(n)], p), pa.float32()),
             "f64": pa.array(with_nulls([rng.choice([rng.uniform(-1, 1), float("inf"), -0.0, 5e-324]) for _ in range(n)], p), pa.float64()),
             "i32": pa.array(with_nulls(ints(32, n)["full"], p), pa.int32()), "i64": pa.array(with_nulls(ints(64, n)["full"], p), pa.int64()),
+            "i8": pa.array(with_nulls(ints(8, n)["full"], p), pa.int8()), "u16": pa.array(with_nulls([x + 2**15 for x in ints(16, n)["full"]], p), pa.uint16()),
             "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us")),
             "d": pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())}
     return pa.table(cols), "BYTE_STREAM_SPLIT"

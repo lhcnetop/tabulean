@@ -696,6 +696,10 @@ abbrev AnyVal := (t : DType) × Option t.Val
 def sameVal : (t : DType) → t.Val → t.Val → Bool
   | .bool, a, b => decide ((a : Bool) = b)
   | .int32, a, b => decide ((a : Int32) = b)
+  | .int8, a, b => decide ((a : Int8) = b)
+  | .int16, a, b => decide ((a : Int16) = b)
+  | .uint8, a, b => decide ((a : UInt8) = b)
+  | .uint16, a, b => decide ((a : UInt16) = b)
   | .int64, a, b => decide ((a : Int64) = b)
   | .timestamp, a, b => decide ((a : Timestamp) = b)
   | .date, a, b => decide ((a : Date) = b)
@@ -704,7 +708,7 @@ def sameVal : (t : DType) → t.Val → t.Val → Bool
   | .float32, a, b => decide (Float32.toBits a = Float32.toBits b)
 
 theorem sameVal_ok : (t : DType) → {a b : t.Val} → sameVal t a b = true → a = b
-  | .bool, _, _, h | .int32, _, _, h | .int64, _, _, h | .timestamp, _, _, h | .date, _, _, h | .utf8, _, _, h => of_decide_eq_true h
+  | .bool, _, _, h | .int8, _, _, h | .int16, _, _, h | .int32, _, _, h | .int64, _, _, h | .uint8, _, _, h | .uint16, _, _, h | .timestamp, _, _, h | .date, _, _, h | .utf8, _, _, h => of_decide_eq_true h
   | .float64, a, b, h => by rw [← Float.ofBits_toBits a, of_decide_eq_true h, Float.ofBits_toBits]
   | .float32, a, b, h => by rw [← Float32Key.ofBits_toBits a, of_decide_eq_true h, Float32Key.ofBits_toBits]
 

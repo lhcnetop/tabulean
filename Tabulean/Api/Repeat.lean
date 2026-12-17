@@ -113,6 +113,8 @@ variable {t : DType} {n : Nat}
 /-- Cada valor `r` vezes seguidas. O texto é copiado em bytes, em até `T` tarefas. -/
 def _root_.Tabulean.Layout.repeatEach : (l : Layout) → {n : Nat} → l.Store n → (r : Nat) → n * r * 8 < USize.size → Nat → l.Store (n * r)
   | .bit, _, s, r, h, _ => Bitmap.gather s (fun j => ⟨j.val / r, div_lt_of_mul j⟩) h
+  | .w8, _, s, r, h, _ => Buf.repeatEach s r (by show _ * 1 < _; omega)
+  | .w16, _, s, r, h, _ => Buf.repeatEach s r (by show _ * 2 < _; omega)
   | .w32, _, s, r, h, _ => Buf.repeatEach s r (by show _ * 4 < _; omega)
   | .w64, _, s, r, h, _ => Buf.repeatEach s r h
   | .str, _, s, r, h, T => StrBuf.take s (fun j => ⟨j.val / r, div_lt_of_mul j⟩) (fun _ => true) h T

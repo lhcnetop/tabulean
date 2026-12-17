@@ -37,6 +37,10 @@ def table(n, g):
     return pa.table({
         "i64": pa.array(np.sort(rng.integers(-2**62, 2**62, n))),
         "i32": pa.array(i32 - 250, mask=nulls),
+        "i8": pa.array((blk % 12 * 20 + rng.integers(0, 15, n) - 120).astype(np.int8), mask=nulls),
+        "u8": pa.array((blk % 12 * 20 + rng.integers(0, 15, n)).astype(np.uint8), mask=mask(n, 0.1)),
+        "i16": pa.array((blk % 60 * 1000 + rng.integers(0, 500, n) - 30000).astype(np.int16), mask=nulls),
+        "u16": pa.array((blk % 60 * 1000 + rng.integers(0, 500, n) + 5000).astype(np.uint16)),
         "f64": pa.array(f, mask=mask(n, 0.1), from_pandas=False),
         "f32": pa.array(f.astype(np.float32), from_pandas=False),
         "s": pa.array(s, type=pa.string()),
@@ -198,15 +202,15 @@ for p in files:
         add(p, [c] + rnd.sample(others, rnd.randint(0, 2)), c, op, x, full, md)
 
 # inteiros sem sinal: gravados com estatística na ordem sem sinal. uint32 em INT32 é recusado (ver os tipos,
-# no fim); uint16 cabe em int32, mas o min/max não é usado, então nenhum bloco é pulado por comparação.
+# no fim); em uint16 os limites valem, porque todos os valores cabem em INT32 sem dar a volta.
 u = pa.table({"u16": pa.array([1, 2, 2**16 - 5, 7, 2**15, 2**15 + 9], type=pa.uint16())})
 p = os.path.join(out, "uint.parquet"); pq.write_table(u, p, row_group_size=2)
-for op, x in [("<", 0), (">", 5), ("==", 2**16 - 5)]:
+for op, x, k in [("<", 1, 0), (">", 5, 2), ("==", 2**16 - 5, 1)]:
     vs = u["u16"].to_pylist()
     keep = [OPS[op](v, x) for v in vs]
-    s = sums(pa.table({"u16": pa.array(vs, pa.int32())}), keep)
+    s = sums(pa.table({"u16": pa.array(vs, pa.uint16())}), keep)
     line = f"u16\tu16\t{op}\t{x}"
-    work.append(p + "\t" + line); info.append((p, line, (3, 3, sum(keep), s), "igual"))
+    work.append(p + "\t" + line); info.append((p, line, (k, 3, sum(keep), s), "igual"))
 
 # arquivos grandes dados na linha de comando: três colunas, filtros na coluna indicada
 big = sys.argv[3:]
@@ -244,8 +248,8 @@ D = lambda *a: [None if x is None else Decimal(x) for x in a]
 T0 = dt.datetime(2024, 2, 29, 23, 59, 59)
 TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
     ("bool", pa.array([True, None, False]), "bool"),
-    ("i8", pa.array([-128, None, 127], pa.int8()), "int32"), ("i16", pa.array([-2**15, None, 2**15 - 1], pa.int16()), "int32"),
-    ("u8", pa.array([0, None, 255], pa.uint8()), "int32"), ("u16", pa.array([0, None, 65535], pa.uint16()), "int32"),
+    ("i8", pa.array([-128, None, 127], pa.int8()), "int8"), ("i16", pa.array([-2**15, None, 2**15 - 1], pa.int16()), "int16"),
+    ("u8", pa.array([0, None, 255], pa.uint8()), "uint8"), ("u16", pa.array([0, None, 65535], pa.uint16()), "uint16"),
     ("i32", pa.array([-2**31, None, 2**31 - 1], pa.int32()), "int32"), ("i64", pa.array([-2**63, None, 2**63 - 1]), "int64"),
     ("f32", pa.array([1.5, None, -0.0], pa.float32()), "float32"), ("f64", pa.array([1.5, None, -0.0]), "float64"),
     ("s", pa.array(["maçã", None, ""]), "utf8"), ("ls", pa.array(["maçã", None, ""], pa.large_string()), "utf8"),
@@ -275,7 +279,8 @@ def tipos(p, names):
     if r.returncode != 0 or [l[0] for l in ls] != names: print("FALHOU --tipos", r.stdout.decode("utf-8")[-600:], r.stderr.decode("utf-8")[-600:])
     return {l[0]: l[1:] for l in ls}
 
-ALVO = {"bool": pa.bool_(), "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
+ALVO = {"bool": pa.bool_(), "int8": pa.int8(), "int16": pa.int16(), "uint8": pa.uint8(), "uint16": pa.uint16(),
+        "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
         "utf8": pa.string(), "timestamp": pa.timestamp("us"), "date": pa.date32()}
 def confere_tipos(p, cols):
     global bad

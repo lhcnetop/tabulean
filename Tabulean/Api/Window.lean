@@ -293,9 +293,9 @@ fora do frame (ou da partição), nulo. -/
 def shift (e : Expr σ t) (n : Int := 1) : WinExpr σ t :=
   { name := s!"shift[{n}]", e, f := fun vs => shiftList n (vs.map (·.1)), P := .nil, kern := some (.shift n) }
 
-/-- `.cum_sum()`: soma acumulada, sequencial. Inteiros dão a volta no tipo, como no polars. -/
-def cumSum [NumT t] [C : CumT t] (e : Expr σ t) : WinExpr σ t :=
-  { name := "cum_sum", e, f := fun vs => (cumGo NumT.add NumT.zero (vs.map (·.1)) #[]).toList, P := .nil, kern := C.kern }
+/-- `.cum_sum()`: soma acumulada, sequencial. Inteiros de 8 e 16 bits somam em `int64`; os outros dão a volta no tipo, como no polars. -/
+def cumSum {u : DType} [S : SumT t u] [NumT u] [C : CumT u] (e : Expr σ t) : WinExpr σ u :=
+  { name := "cum_sum", e := S.wide e, f := fun vs => (cumGo NumT.add NumT.zero (vs.map (·.1)) #[]).toList, P := .nil, kern := C.kern }
 
 end Expr
 

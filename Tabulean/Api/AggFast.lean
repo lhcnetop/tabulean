@@ -1,3 +1,4 @@
+import Tabulean.Compute.BufPar
 import Tabulean.Api.GroupHash
 import Tabulean.Proof.MergeAgg
 import Tabulean.Proof.FloatKey
@@ -248,6 +249,52 @@ theorem Idx.eq_of_toNat {σ : Schema} {t u : DType} (a : Idx σ t) (b : Idx σ u
 section
 variable {σ : Schema} {k : DType}
 
+/-- Os inteiros de 8 e 16 bits vão para palavras de 32, e a tabela é a de `int32`. -/
+@[inline] def tabWide {n : Nat} (c : Column k n) (mx : Bool) {t : DType} (v : Column t n) (f : Fin n → UInt32) (T : Nat) : Option (GroupAgg n) :=
+  if h : n * 4 < USize.size then c.groupAggI32 (.extU mx) 0x8000000000000000 ⟨Buf.ofFnT n f h T, v.valid⟩ T else none
+
+theorem tabWide_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {t : DType} (v : Column t n) (f : Fin n → UInt32) (code : Fin n → UInt64) (T : Nat)
+    (hf : ∀ i, (f i).toInt32.toInt64.toUInt64 + 0x8000000000000000 = code i) (g : GroupAgg n) (h : tabWide c mx v f T = some g) :
+    GroupOf c (.extU mx) (fun i => if v.validAt i then some (code i) else none) g := by
+  unfold tabWide at h
+  split at h
+  · have H := groupAggI32_spec c hn _ _ _ T g h
+    have e : ∀ w w' : Fin n → Option UInt64, w = w' → GroupOf c (.extU mx) w g → GroupOf c (.extU mx) w' g := fun _ _ e H => e ▸ H
+    refine e _ _ (funext fun i => ?_) H
+    rw [Column.get_eq_validAt]
+    show Option.map _ (if v.validAt i then _ else _) = _
+    cases v.validAt i with
+    | false => rfl
+    | true =>
+      show some ((Buf.get (Buf.ofFnT n f _ T) i).toInt32.toInt64.toUInt64 + 0x8000000000000000) = some _
+      rw [Buf.get_ofFnT, hf]
+  · cases h
+
+theorem code_int8 (x : UInt8) : x.toInt8.toInt32.toUInt32.toInt32.toInt64.toUInt64 + 0x8000000000000000 = Prim.ordCode .int8 x := by
+  show x.toInt8.toInt32.toInt64.toUInt64 + _ = x.toInt8.toInt64.toUInt64 + _
+  rw [show x.toInt8.toInt32.toInt64 = x.toInt8.toInt64 from Int64.toInt_inj.mp (by rw [Int32.toInt_toInt64, Int8.toInt_toInt32, Int8.toInt_toInt64])]
+theorem code_int16 (x : UInt16) : x.toInt16.toInt32.toUInt32.toInt32.toInt64.toUInt64 + 0x8000000000000000 = Prim.ordCode .int16 x := by
+  show x.toInt16.toInt32.toInt64.toUInt64 + _ = x.toInt16.toInt64.toUInt64 + _
+  rw [show x.toInt16.toInt32.toInt64 = x.toInt16.toInt64 from Int64.toInt_inj.mp (by rw [Int32.toInt_toInt64, Int16.toInt_toInt32, Int16.toInt_toInt64])]
+theorem code_uint8 (x : UInt8) : x.toUInt32.toInt32.toInt64.toUInt64 + 0x8000000000000000 = Prim.ordCode .uint8 x := by
+  show x.toUInt32.toInt32.toInt64.toUInt64 + _ = x.toUInt64 + _
+  have := x.toNat_lt
+  have e : x.toUInt32.toInt32.toInt64 = x.toUInt64.toInt64 := Int64.toInt_inj.mp (by
+    rw [Int32.toInt_toInt64, toInt_ofU8]
+    show (x.toUInt32.toBitVec).toInt = _
+    rw [BitVec.toInt_eq_toNat_of_lt (by show 2 * x.toUInt32.toNat < _; rw [UInt8.toNat_toUInt32]; omega)]
+    show ((x.toUInt32.toNat : Nat) : Int) = _; rw [UInt8.toNat_toUInt32])
+  rw [e]; rfl
+theorem code_uint16 (x : UInt16) : x.toUInt32.toInt32.toInt64.toUInt64 + 0x8000000000000000 = Prim.ordCode .uint16 x := by
+  show x.toUInt32.toInt32.toInt64.toUInt64 + _ = x.toUInt64 + _
+  have := x.toNat_lt
+  have e : x.toUInt32.toInt32.toInt64 = x.toUInt64.toInt64 := Int64.toInt_inj.mp (by
+    rw [Int32.toInt_toInt64, toInt_ofU16]
+    show (x.toUInt32.toBitVec).toInt = _
+    rw [BitVec.toInt_eq_toNat_of_lt (by show 2 * x.toUInt32.toNat < _; rw [UInt16.toNat_toUInt32]; omega)]
+    show ((x.toUInt32.toNat : Nat) : Int) = _; rw [UInt16.toNat_toUInt32])
+  rw [e]; rfl
+
 /-- Tabela de `min` ou `max` (`mx`) de uma coluna de tipo exato: um laço por representação. -/
 def tabExt {n : Nat} (c : Column k n) (mx : Bool) {t : DType} (v : Column t n) (T : Nat) : Option (GroupAgg n) := go t.prim v.data
 where
@@ -255,6 +302,10 @@ where
   | .bool, d => c.groupAggBool (.extU mx) ⟨d, v.valid⟩ T
   | .int32, d => c.groupAggI32 (.extU mx) 0x8000000000000000 ⟨d, v.valid⟩ T
   | .int64, d => c.groupAggI64 (.extU mx) 0x8000000000000000 ⟨d, v.valid⟩ T
+  | .int8, d => tabWide c mx v (fun i => (Buf.get d i).toInt8.toInt32.toUInt32) T
+  | .int16, d => tabWide c mx v (fun i => (Buf.get d i).toInt16.toInt32.toUInt32) T
+  | .uint8, d => tabWide c mx v (fun i => (Buf.get d i).toUInt32) T
+  | .uint16, d => tabWide c mx v (fun i => (Buf.get d i).toUInt32) T
   | _, _ => none
 
 theorem tabExt_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {t : DType} (ht : t.prim.exact = true) (v : Column t n)
@@ -282,6 +333,10 @@ theorem tabExt_spec {n : Nat} (c : Column k n) (hn : KernelFits n) (mx : Bool) {
       rw [Column.get_eq_validAt]
       show Option.map _ (if v.validAt i then _ else _) = _
       cases v.validAt i <;> rfl
+    | int8 => exact tabWide_spec c hn mx v _ _ T (fun i => code_int8 _) g h
+    | int16 => exact tabWide_spec c hn mx v _ _ T (fun i => code_int16 _) g h
+    | uint8 => exact tabWide_spec c hn mx v _ _ T (fun i => code_uint8 _) g h
+    | uint16 => exact tabWide_spec c hn mx v _ _ T (fun i => code_uint16 _) g h
     | _ => cases hp
   have e : (fun i => (v.get i).map fun x => t.prim.ordCode (t.toRaw x)) =
       fun i => if v.validAt i then some (t.prim.ordCode (t.layout.load v.data i)) else none := funext fun i => by
@@ -316,6 +371,16 @@ theorem tabOf_spec {n : Nat} (c : Column k n) (hn : KernelFits n) {t : DType} (k
   | extF mx => exact groupAggF64_spec c hn mx v T g h
   | valid => exact groupAggValid_spec c hn v T g h
   | none => exact groupAggValid_spec c hn v T g h
+
+/-- Uma tabela com a prova do que ela tem. -/
+abbrev TabFor {n : Nat} (c : Column k n) {t : DType} (kd : KernIn t) (v : Column t n) : Type :=
+  { g : GroupAgg n // GroupOf c kd.op (fun i => (v.get i).map kd.enc) g }
+
+/-- `tabOf` com a prova. -/
+def tabFor {n : Nat} (c : Column k n) (hn : KernelFits n) (T : Nat) {t : DType} (kd : KernIn t) (v : Column t n) : Option (TabFor c kd v) :=
+  match hg : tabOf c kd v T with
+  | none => none
+  | some g => some ⟨g, tabOf_spec c hn kd v T g hg⟩
 
 /-- Coluna do frame e o que o kernel leu dela. -/
 structure Src (σ : Schema) where
@@ -449,8 +514,8 @@ def findTab {t : DType} (ix : Idx σ t) (kd : KernIn t) : (tabs : List (Tab df c
 theorem evalCol_get {t : DType} (e : Expr σ t) : (e.evalCol df).get = fun i => e.eval (df.row i) :=
   funext fun i => by rw [Expr.get_evalCol, Expr.evalM_eq_map_canon e _ t.canon_id]
 
-/-- Uma agregação pelo kernel, aproveitando as tabelas já feitas. -/
-def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr σ u) (tabs : List (Tab df c)) :
+/-- Uma agregação pelo kernel, aproveitando as tabelas já feitas. `mk` faz uma tabela. -/
+def AggExpr.fast (hn : KernelFits df.nrows) (mk : {t : DType} → (kd : KernIn t) → (v : Column t df.nrows) → Option (TabFor c kd v)) {u : DType} (a : AggExpr σ u) (tabs : List (Tab df c)) :
     Option (List (Tab df c) × Reader df c a.eval) :=
   match a.kern with
   | none => none
@@ -464,17 +529,15 @@ def AggExpr.fast (hn : KernelFits df.nrows) (T : Nat) {u : DType} (a : AggExpr �
         match findTab df c ix kr.kind tabs with
         | some ⟨g, h⟩ => some (tabs, readTab df c hn a kr g (by simpa only [hc] using h))
         | none =>
-          match hg : tabOf c kr.kind.pass (df.cols.getIdx ix) T with
+          match mk kr.kind.pass (df.cols.getIdx ix) with
           | none => none
-          | some g =>
-            have h := tabOf_spec c hn _ _ T g hg
+          | some ⟨g, h⟩ =>
             some (⟨g, some ⟨_, ix, kr.kind.pass⟩, ⟨_, _, h⟩, fun s hs => by cases hs; exact h⟩ :: tabs,
               readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [hc] using h⟩)
       | _ =>
-        match hg : tabOf c kr.kind.pass (a.e.evalCol df) T with
+        match mk kr.kind.pass (a.e.evalCol df) with
         | none => none
-        | some g =>
-          have h := tabOf_spec c hn _ _ T g hg
+        | some ⟨g, h⟩ =>
           some (⟨g, none, ⟨_, _, h⟩, fun s hs => by cases hs⟩ :: tabs,
             readTab df c hn a kr g ⟨_, kr.kind.serves_pass, by simpa only [evalCol_get] using h⟩)
 

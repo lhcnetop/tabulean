@@ -144,16 +144,6 @@ theorem runChunks_ok {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray
 
 /-! ## Dos bytes aos valores -/
 
-theorem buf32_rd {n : Nat} (b : Buf UInt32 n) (i : Fin n) : b.get i = rd32 b.bytes (i.val * 4) := by
-  have hb : b.bytes.size = n * 4 := b.size_eq
-  have hu := b.lt_usize
-  have hi := i.isLt
-  show W32.read b.bytes i.val = _
-  unfold W32.read rd32
-  rw [dite_eq_left ⟨by omega, by omega⟩]
-  dsimp only
-  rw [dite_eq_left (by rw [toNat_ofNat_lt (by omega)]; omega)]
-
 theorem buf64_rd {n : Nat} (b : Buf UInt64 n) (i : Fin n) : b.get i = rd64 b.bytes (i.val * 8) := by
   have hb : b.bytes.size = n * 8 := b.size_eq
   have hu := b.lt_usize
@@ -163,11 +153,6 @@ theorem buf64_rd {n : Nat} (b : Buf UInt64 n) (i : Fin n) : b.get i = rd64 b.byt
   rw [dite_eq_left ⟨by omega, by omega⟩]
   dsimp only
   rw [dite_eq_left (by rw [toNat_ofNat_lt (by omega)]; omega)]
-
-theorem rd32_rowEq {a b : ByteArray} {i j : Nat} (h : ∀ k < 4, gb a (i * 4 + k) = gb b (j * 4 + k)) : rd32 a (i * 4) = rd32 b (j * 4) := by
-  have h0 := h 0 (by omega)
-  simp only [Nat.add_zero] at h0
-  rw [rd32_bytes, rd32_bytes, h0, h 1 (by omega), h 2 (by omega), h 3 (by omega)]
 
 theorem rd64_rowEq {a b : ByteArray} {i j : Nat} (h : ∀ k < 8, gb a (i * 8 + k) = gb b (j * 8 + k)) : rd64 a (i * 8) = rd64 b (j * 8) := by
   have h0 := h 0 (by omega)
@@ -181,6 +166,8 @@ def bufsOf (st : ColState) : ColBufs := { vals := st.vals, offs := .empty, valid
 def loadAt (t : DType) (a : ByteArray) (i : Nat) : t.Val :=
   t.ofRaw (match t.layout with
     | .bit => bitAt a i
+    | .w8 => (rd32 a (i * 4)).toUInt8
+    | .w16 => (rd32 a (i * 4)).toUInt16
     | .w32 => rd32 a (i * 4)
     | .w64 => rd64 a (i * 8)
     | .str => "")
@@ -200,6 +187,12 @@ theorem mkStore_fixed {t : DType} (ht : t ≠ .utf8) {n : Nat} (hn : n * 8 < USi
     | (exact absurd rfl ht)
     | (have hs : c.vals.size = (n + 7) / 8 * 1 ∧ c.vals.size < USize.size := ⟨by omega, by omega⟩
        exact ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => bitmap_get _ i⟩)
+    | exact ⟨_, dite_eq_left (show c.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨hz, hn⟩), fun i => Buf.get_ofFn (α := UInt8) ..⟩
+    | exact ⟨_, dite_eq_left (show c.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨hz, hn⟩), fun i => Buf.get_ofFn (α := UInt16) ..⟩
+    | exact ⟨_, dite_eq_left (show c.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨hz, hn⟩), fun i =>
+        congrArg UInt8.toInt8 (Buf.get_ofFn (α := UInt8) ..)⟩
+    | exact ⟨_, dite_eq_left (show c.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨hz, hn⟩), fun i =>
+        congrArg UInt16.toInt16 (Buf.get_ofFn (α := UInt16) ..)⟩
     | (have hs : c.vals.size = n * 4 ∧ c.vals.size < USize.size := ⟨hz, by omega⟩
        refine ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => ?_⟩
        simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, loadAt]; rw [buf32_rd])

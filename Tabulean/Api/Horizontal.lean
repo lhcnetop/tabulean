@@ -54,6 +54,10 @@ theorem maxOf_nan (t : DType) (a b : t.Val) : (t.ordNaN a = true → t.maxOf a b
 /-- `minOf` por coluna, com um laço por tipo. -/
 def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf)
   | .bool => .pick (DType.minOf .bool)
+  | .int8 => .pick (DType.minOf .int8)
+  | .int16 => .pick (DType.minOf .int16)
+  | .uint8 => .pick (DType.minOf .uint8)
+  | .uint16 => .pick (DType.minOf .uint16)
   | .int32 => (KernOpt.pick (t := .int32) fun a b => selI32 (decide (a < b)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
       rw [selI32_eq]; rfl)) x) y
   | .int64 => (KernOpt.pick (t := .int64) fun a b => selI64 (decide (a < b)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
@@ -71,6 +75,10 @@ def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf
 /-- `maxOf` por coluna, com um laço por tipo. -/
 def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf)
   | .bool => .pick (DType.maxOf .bool)
+  | .int8 => .pick (DType.maxOf .int8)
+  | .int16 => .pick (DType.maxOf .int16)
+  | .uint8 => .pick (DType.maxOf .uint8)
+  | .uint16 => .pick (DType.maxOf .uint16)
   | .int32 => (KernOpt.pick (t := .int32) fun a b => selI32 (decide (b < a)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by
       rw [selI32_eq]; rfl)) x) y
   | .int64 => (KernOpt.pick (t := .int64) fun a b => selI64 (decide (b < a)) a b).congr fun x y => congrFun (congrFun (congrArg pickOpt (funext fun a => funext fun b => by

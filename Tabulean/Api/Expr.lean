@@ -66,6 +66,87 @@ instance : NumT .int32 where
     (fun x y => by rw [f64OfI32_eq, f64OfI32_eq])
   negK := .total (t := .int32) (u := .int32) (fun x => -x)
 
+theorem f64OfI8_eq (x : Int8) : f64OfI64 x.toInt64 = Float.ofInt x.toInt := by rw [f64OfI64_eq, Int8.toInt_toInt64]
+theorem f64OfI16_eq (x : Int16) : f64OfI64 x.toInt64 = Float.ofInt x.toInt := by rw [f64OfI64_eq, Int16.toInt_toInt64]
+
+theorem toNat_ofIntU8 (n : Int) : ((UInt8.ofInt n).toNat : Int) = n % 2 ^ 8 := by
+  unfold UInt8.ofInt; rw [UInt8.toNat_ofNat']; omega
+theorem toNat_ofIntU16 (n : Int) : ((UInt16.ofInt n).toNat : Int) = n % 2 ^ 16 := by
+  unfold UInt16.ofInt; rw [UInt16.toNat_ofNat']; omega
+
+/-- Um `UInt64` que cabe em `Int64` é o mesmo número lá. -/
+theorem toInt_toInt64_of_lt (x : UInt64) (h : x.toNat < 2 ^ 63) : x.toInt64.toInt = x.toNat := by
+  show x.toBitVec.toInt = _
+  rw [BitVec.toInt_eq_toNat_of_lt (by show 2 * x.toNat < 2 ^ 64; omega)]; rfl
+
+theorem toInt_ofU8 (x : UInt8) : x.toUInt64.toInt64.toInt = x.toNat := by
+  have := x.toNat_lt; rw [toInt_toInt64_of_lt _ (by rw [UInt8.toNat_toUInt64]; omega), UInt8.toNat_toUInt64]
+theorem toInt_ofU16 (x : UInt16) : x.toUInt64.toInt64.toInt = x.toNat := by
+  have := x.toNat_lt; rw [toInt_toInt64_of_lt _ (by rw [UInt16.toNat_toUInt64]; omega), UInt16.toNat_toUInt64]
+
+theorem f64OfU8_eq (x : UInt8) : f64OfI64 x.toUInt64.toInt64 = Float.ofInt x.toNat := by rw [f64OfI64_eq, toInt_ofU8]
+theorem f64OfU16_eq (x : UInt16) : f64OfI64 x.toUInt64.toInt64 = Float.ofInt x.toNat := by rw [f64OfI64_eq, toInt_ofU16]
+
+instance : NumT .int8 where
+  add := (· + ·)
+  sub := (· - ·)
+  mul := (· * ·)
+  neg x := -x
+  zero := 0
+  ofNat n := Int8.ofNat n
+  toFloat x := Float.ofInt x.toInt
+  addK := .total (t := .int8) (u := .int8) (v := .int8) (· + ·)
+  subK := .total (t := .int8) (u := .int8) (v := .int8) (· - ·)
+  mulK := .total (t := .int8) (u := .int8) (v := .int8) (· * ·)
+  divK := (Kern2.total (t := .int8) (u := .int8) (v := .float64) (fun x y => f64OfI64 x.toInt64 / f64OfI64 y.toInt64)).congr
+    (fun x y => by rw [f64OfI8_eq, f64OfI8_eq])
+  negK := .total (t := .int8) (u := .int8) (fun x => -x)
+
+instance : NumT .int16 where
+  add := (· + ·)
+  sub := (· - ·)
+  mul := (· * ·)
+  neg x := -x
+  zero := 0
+  ofNat n := Int16.ofNat n
+  toFloat x := Float.ofInt x.toInt
+  addK := .total (t := .int16) (u := .int16) (v := .int16) (· + ·)
+  subK := .total (t := .int16) (u := .int16) (v := .int16) (· - ·)
+  mulK := .total (t := .int16) (u := .int16) (v := .int16) (· * ·)
+  divK := (Kern2.total (t := .int16) (u := .int16) (v := .float64) (fun x y => f64OfI64 x.toInt64 / f64OfI64 y.toInt64)).congr
+    (fun x y => by rw [f64OfI16_eq, f64OfI16_eq])
+  negK := .total (t := .int16) (u := .int16) (fun x => -x)
+
+instance : NumT .uint8 where
+  add := (· + ·)
+  sub := (· - ·)
+  mul := (· * ·)
+  neg x := -x
+  zero := 0
+  ofNat n := UInt8.ofNat n
+  toFloat x := Float.ofInt x.toNat
+  addK := .total (t := .uint8) (u := .uint8) (v := .uint8) (· + ·)
+  subK := .total (t := .uint8) (u := .uint8) (v := .uint8) (· - ·)
+  mulK := .total (t := .uint8) (u := .uint8) (v := .uint8) (· * ·)
+  divK := (Kern2.total (t := .uint8) (u := .uint8) (v := .float64) (fun x y => f64OfI64 x.toUInt64.toInt64 / f64OfI64 y.toUInt64.toInt64)).congr
+    (fun x y => by rw [f64OfU8_eq, f64OfU8_eq])
+  negK := .total (t := .uint8) (u := .uint8) (fun x => -x)
+
+instance : NumT .uint16 where
+  add := (· + ·)
+  sub := (· - ·)
+  mul := (· * ·)
+  neg x := -x
+  zero := 0
+  ofNat n := UInt16.ofNat n
+  toFloat x := Float.ofInt x.toNat
+  addK := .total (t := .uint16) (u := .uint16) (v := .uint16) (· + ·)
+  subK := .total (t := .uint16) (u := .uint16) (v := .uint16) (· - ·)
+  mulK := .total (t := .uint16) (u := .uint16) (v := .uint16) (· * ·)
+  divK := (Kern2.total (t := .uint16) (u := .uint16) (v := .float64) (fun x y => f64OfI64 x.toUInt64.toInt64 / f64OfI64 y.toUInt64.toInt64)).congr
+    (fun x y => by rw [f64OfU16_eq, f64OfU16_eq])
+  negK := .total (t := .uint16) (u := .uint16) (fun x => -x)
+
 instance : NumT .int64 where
   add := (· + ·)
   sub := (· - ·)
@@ -156,11 +237,117 @@ instance : IntT .int64 where
   floorDiv_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) (floorDivI64_eq x y)
   floorMod_eq x y := guard_eq y Int64.toInt (by simp [← Int64.toInt_inj]) fun _ => floorModI64_eq x y
 
+theorem UInt8.ofInt_natCast_div (x y : UInt8) : UInt8.ofInt ((x.toNat / y.toNat : Nat) : Int) = x / y := by
+  apply UInt8.toNat_inj.mp; have := x.toNat_lt; have := Nat.div_le_self x.toNat y.toNat
+  have := toNat_ofIntU8 ((x.toNat / y.toNat : Nat) : Int)
+  rw [UInt8.toNat_div]
+  generalize x.toNat / y.toNat = q at *; omega
+theorem UInt8.ofInt_natCast_mod (x y : UInt8) : UInt8.ofInt ((x.toNat % y.toNat : Nat) : Int) = x % y := by
+  apply UInt8.toNat_inj.mp; have := x.toNat_lt; have := Nat.mod_le x.toNat y.toNat
+  have := toNat_ofIntU8 ((x.toNat % y.toNat : Nat) : Int)
+  rw [UInt8.toNat_mod]
+  generalize x.toNat % y.toNat = q at *; omega
+
+theorem UInt16.ofInt_natCast_div (x y : UInt16) : UInt16.ofInt ((x.toNat / y.toNat : Nat) : Int) = x / y := by
+  apply UInt16.toNat_inj.mp; have := x.toNat_lt; have := Nat.div_le_self x.toNat y.toNat
+  have := toNat_ofIntU16 ((x.toNat / y.toNat : Nat) : Int)
+  rw [UInt16.toNat_div]
+  generalize x.toNat / y.toNat = q at *; omega
+theorem UInt16.ofInt_natCast_mod (x y : UInt16) : UInt16.ofInt ((x.toNat % y.toNat : Nat) : Int) = x % y := by
+  apply UInt16.toNat_inj.mp; have := x.toNat_lt; have := Nat.mod_le x.toNat y.toNat
+  have := toNat_ofIntU16 ((x.toNat % y.toNat : Nat) : Int)
+  rw [UInt16.toNat_mod]
+  generalize x.toNat % y.toNat = q at *; omega
+
+instance : IntT .int8 where
+  div x y := if y == 0 then none else some (x / y)
+  mod x y := if y == 0 then none else some (x % y)
+  divK := Kern2.guardR (t := .int8) (u := .int8) (v := .int8) (· == 0) (· / ·)
+  modK := Kern2.guardR (t := .int8) (u := .int8) (v := .int8) (· == 0) (· % ·)
+  floorDiv x y := if y == 0 then none else some (floorDivI64 x.toInt64 y.toInt64).toInt8
+  floorMod x y := if y == 0 then none else some (floorModI64 x.toInt64 y.toInt64).toInt8
+  floorDivK := Kern2.guardR (t := .int8) (u := .int8) (v := .int8) (· == 0) fun x y => (floorDivI64 x.toInt64 y.toInt64).toInt8
+  floorModK := Kern2.guardR (t := .int8) (u := .int8) (v := .int8) (· == 0) fun x y => (floorModI64 x.toInt64 y.toInt64).toInt8
+  toInt := Int8.toInt
+  ofInt := Int8.ofInt
+  div_eq x y := guard_eq y Int8.toInt (by simp [← Int8.toInt_inj]) fun _ => by
+    rw [Int8.ofInt_tdiv x.minValue_le_toInt x.toInt_le y.minValue_le_toInt y.toInt_le, Int8.ofInt_toInt, Int8.ofInt_toInt]
+  mod_eq x y := guard_eq y Int8.toInt (by simp [← Int8.toInt_inj]) fun _ => by rw [← Int8.toInt_mod, Int8.ofInt_toInt]
+  floorDiv_eq x y := guard_eq y Int8.toInt (by simp [← Int8.toInt_inj]) fun h => by
+    rw [floorDivI64_eq _ _ (by rw [Int8.toInt_toInt64]; exact h), Int64.toInt8_ofInt, Int8.toInt_toInt64, Int8.toInt_toInt64]
+  floorMod_eq x y := guard_eq y Int8.toInt (by simp [← Int8.toInt_inj]) fun _ => by
+    rw [floorModI64_eq, Int64.toInt8_ofInt, Int8.toInt_toInt64, Int8.toInt_toInt64]
+
+instance : IntT .int16 where
+  div x y := if y == 0 then none else some (x / y)
+  mod x y := if y == 0 then none else some (x % y)
+  divK := Kern2.guardR (t := .int16) (u := .int16) (v := .int16) (· == 0) (· / ·)
+  modK := Kern2.guardR (t := .int16) (u := .int16) (v := .int16) (· == 0) (· % ·)
+  floorDiv x y := if y == 0 then none else some (floorDivI64 x.toInt64 y.toInt64).toInt16
+  floorMod x y := if y == 0 then none else some (floorModI64 x.toInt64 y.toInt64).toInt16
+  floorDivK := Kern2.guardR (t := .int16) (u := .int16) (v := .int16) (· == 0) fun x y => (floorDivI64 x.toInt64 y.toInt64).toInt16
+  floorModK := Kern2.guardR (t := .int16) (u := .int16) (v := .int16) (· == 0) fun x y => (floorModI64 x.toInt64 y.toInt64).toInt16
+  toInt := Int16.toInt
+  ofInt := Int16.ofInt
+  div_eq x y := guard_eq y Int16.toInt (by simp [← Int16.toInt_inj]) fun _ => by
+    rw [Int16.ofInt_tdiv x.minValue_le_toInt x.toInt_le y.minValue_le_toInt y.toInt_le, Int16.ofInt_toInt, Int16.ofInt_toInt]
+  mod_eq x y := guard_eq y Int16.toInt (by simp [← Int16.toInt_inj]) fun _ => by rw [← Int16.toInt_mod, Int16.ofInt_toInt]
+  floorDiv_eq x y := guard_eq y Int16.toInt (by simp [← Int16.toInt_inj]) fun h => by
+    rw [floorDivI64_eq _ _ (by rw [Int16.toInt_toInt64]; exact h), Int64.toInt16_ofInt, Int16.toInt_toInt64, Int16.toInt_toInt64]
+  floorMod_eq x y := guard_eq y Int16.toInt (by simp [← Int16.toInt_inj]) fun _ => by
+    rw [floorModI64_eq, Int64.toInt16_ofInt, Int16.toInt_toInt64, Int16.toInt_toInt64]
+
+/-- Sem sinal, as duas divisões são a mesma, e os dois restos também. -/
+instance : IntT .uint8 where
+  div x y := if y == 0 then none else some (x / y)
+  mod x y := if y == 0 then none else some (x % y)
+  divK := Kern2.guardR (t := .uint8) (u := .uint8) (v := .uint8) (· == 0) (· / ·)
+  modK := Kern2.guardR (t := .uint8) (u := .uint8) (v := .uint8) (· == 0) (· % ·)
+  floorDiv x y := if y == 0 then none else some (x / y)
+  floorMod x y := if y == 0 then none else some (x % y)
+  floorDivK := Kern2.guardR (t := .uint8) (u := .uint8) (v := .uint8) (· == 0) (· / ·)
+  floorModK := Kern2.guardR (t := .uint8) (u := .uint8) (v := .uint8) (· == 0) (· % ·)
+  toInt x := x.toNat
+  ofInt := UInt8.ofInt
+  div_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt8.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_tdiv]; exact (UInt8.ofInt_natCast_div x y).symm
+  mod_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt8.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_tmod]; exact (UInt8.ofInt_natCast_mod x y).symm
+  floorDiv_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt8.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_fdiv]; exact (UInt8.ofInt_natCast_div x y).symm
+  floorMod_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt8.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_fmod]; exact (UInt8.ofInt_natCast_mod x y).symm
+
+/-- Sem sinal, as duas divisões são a mesma, e os dois restos também. -/
+instance : IntT .uint16 where
+  div x y := if y == 0 then none else some (x / y)
+  mod x y := if y == 0 then none else some (x % y)
+  divK := Kern2.guardR (t := .uint16) (u := .uint16) (v := .uint16) (· == 0) (· / ·)
+  modK := Kern2.guardR (t := .uint16) (u := .uint16) (v := .uint16) (· == 0) (· % ·)
+  floorDiv x y := if y == 0 then none else some (x / y)
+  floorMod x y := if y == 0 then none else some (x % y)
+  floorDivK := Kern2.guardR (t := .uint16) (u := .uint16) (v := .uint16) (· == 0) (· / ·)
+  floorModK := Kern2.guardR (t := .uint16) (u := .uint16) (v := .uint16) (· == 0) (· % ·)
+  toInt x := x.toNat
+  ofInt := UInt16.ofInt
+  div_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt16.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_tdiv]; exact (UInt16.ofInt_natCast_div x y).symm
+  mod_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt16.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_tmod]; exact (UInt16.ofInt_natCast_mod x y).symm
+  floorDiv_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt16.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_fdiv]; exact (UInt16.ofInt_natCast_div x y).symm
+  floorMod_eq x y := guard_eq y (fun x => (x.toNat : Int)) (by simp [← UInt16.toNat_inj]) fun _ => by
+    rw [← Int.ofNat_fmod]; exact (UInt16.ofInt_natCast_mod x y).symm
+
 /-- `a < b` na ordem do tipo. Em floats é a do polars: `NaN` é igual a si mesmo e maior que todos os
 outros valores; `-0.0` e `0.0` são iguais. Em textos, a dos códigos Unicode, que é a dos bytes. -/
 def DType.ordLt : (t : DType) → t.Val → t.Val → Bool
   | .bool, a, b => !a && b
   | .int32, a, b => decide (a < b)
+  | .int8, a, b => decide (a < b)
+  | .int16, a, b => decide (a < b)
+  | .uint8, a, b => decide (a < b)
+  | .uint16, a, b => decide (a < b)
   | .int64, a, b => decide (a < b)
   | .float64, a, b => DType.floatLt a b
   | .float32, a, b => DType.float32Lt a b
@@ -180,6 +367,10 @@ namespace DType
 def _root_.Tabulean.Prim.lt : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
   | .bool, a, b => !a && b
   | .int32, a, b => decide (a.toInt32 < b.toInt32)
+  | .int8, a, b => decide (a.toInt8 < b.toInt8)
+  | .int16, a, b => decide (a.toInt16 < b.toInt16)
+  | .uint8, a, b => decide ((a : UInt8) < b)
+  | .uint16, a, b => decide ((a : UInt16) < b)
   | .int64, a, b => decide (a.toInt64 < b.toInt64)
   | .float64, a, b => DType.floatLt (Float.ofBits a) (Float.ofBits b)
   | .float32, a, b => DType.float32Lt (Float32.ofBits a) (Float32.ofBits b)
@@ -193,6 +384,10 @@ theorem ordLt_eq_prim (t : DType) (a b : t.Val) : t.ordLt a b = t.prim.lt (t.toR
 theorem _root_.Tabulean.Prim.lt_asymm : (p : Prim) → {a b : p.layout.Raw} → p.lt a b = true → p.lt b a = false
   | .bool, a, b, h => by revert a b; decide
   | .int32, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  | .int8, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, Int8.lt_iff_toInt_lt] at *; omega
+  | .int16, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, Int16.lt_iff_toInt_lt] at *; omega
+  | .uint8, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, UInt8.lt_iff_toNat_lt] at *; omega
+  | .uint16, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, UInt16.lt_iff_toNat_lt] at *; omega
   | .int64, _, _, h => by simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not, Int64.lt_iff_toInt_lt] at *; omega
   | .float64, _, _, h => floatLt_asymm h
   | .float32, _, _, h => float32Lt_asymm h
@@ -202,6 +397,10 @@ theorem _root_.Tabulean.Prim.lt_asymm : (p : Prim) → {a b : p.layout.Raw} → 
 theorem _root_.Tabulean.Prim.lt_trans_false : (p : Prim) → {a b c : p.layout.Raw} → p.lt a b = false → p.lt b c = false → p.lt a c = false
   | .bool, a, b, c, h1, h2 => by revert a b c; decide
   | .int32, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at *; omega
+  | .int8, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, Int8.lt_iff_toInt_lt] at *; omega
+  | .int16, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, Int16.lt_iff_toInt_lt] at *; omega
+  | .uint8, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, UInt8.lt_iff_toNat_lt] at *; omega
+  | .uint16, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, UInt16.lt_iff_toNat_lt] at *; omega
   | .int64, _, _, _, h1, h2 => by simp only [Prim.lt, decide_eq_false_iff_not, Int64.lt_iff_toInt_lt] at *; omega
   | .float64, _, _, _, h1, h2 => floatLt_trans_false h1 h2
   | .float32, _, _, _, h1, h2 => float32Lt_trans_false h1 h2
@@ -214,6 +413,22 @@ theorem _root_.Tabulean.Prim.beq_eq_lt : (p : Prim) → (a b : p.layout.Raw) →
   | .int32, a, b => by
     rw [show Prim.beq .int32 a b = decide (a.toInt32 = b.toInt32) from (beq_map UInt32.toInt32 Int32.toUInt32 (fun _ => rfl) a b).symm, Bool.eq_iff_iff]
     simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int32.lt_iff_toInt_lt, ← Int32.toInt_inj]
+    omega
+  | .int8, a, b => by
+    rw [show Prim.beq .int8 a b = decide (a.toInt8 = b.toInt8) from (beq_map UInt8.toInt8 Int8.toUInt8 (fun _ => rfl) a b).symm, Bool.eq_iff_iff]
+    simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int8.lt_iff_toInt_lt, ← Int8.toInt_inj]
+    omega
+  | .int16, a, b => by
+    rw [show Prim.beq .int16 a b = decide (a.toInt16 = b.toInt16) from (beq_map UInt16.toInt16 Int16.toUInt16 (fun _ => rfl) a b).symm, Bool.eq_iff_iff]
+    simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, Int16.lt_iff_toInt_lt, ← Int16.toInt_inj]
+    omega
+  | .uint8, a, b => by
+    rw [show Prim.beq .uint8 a b = decide ((a : UInt8) = b) from rfl, Bool.eq_iff_iff]
+    simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, UInt8.lt_iff_toNat_lt, ← UInt8.toNat_inj]
+    omega
+  | .uint16, a, b => by
+    rw [show Prim.beq .uint16 a b = decide ((a : UInt16) = b) from rfl, Bool.eq_iff_iff]
+    simp only [Prim.lt, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, UInt16.lt_iff_toNat_lt, ← UInt16.toNat_inj]
     omega
   | .int64, a, b => by
     rw [show Prim.beq .int64 a b = decide (a.toInt64 = b.toInt64) from (beq_map UInt64.toInt64 Int64.toUInt64 (fun _ => rfl) a b).symm, Bool.eq_iff_iff]
@@ -268,6 +483,26 @@ instance : OrdT .int32 where
   lt a b := a < b
   le a b := a ≤ b
   le_eq a b := by simp only [DType.ordLt]; rw [← decide_not, decide_eq_decide, Int32.not_lt]
+
+instance : OrdT .int8 where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := by simp only [DType.ordLt]; rw [← decide_not, decide_eq_decide, Int8.not_lt]
+
+instance : OrdT .int16 where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := by simp only [DType.ordLt]; rw [← decide_not, decide_eq_decide, Int16.not_lt]
+
+instance : OrdT .uint8 where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := by simp only [DType.ordLt]; rw [← decide_not, decide_eq_decide, UInt8.not_lt]
+
+instance : OrdT .uint16 where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := by simp only [DType.ordLt]; rw [← decide_not, decide_eq_decide, UInt16.not_lt]
 
 instance : OrdT .int64 where
   lt a b := a < b
@@ -342,12 +577,99 @@ instance : CastT .int32 .bool where
   cast x := some (x != 0)
   castK := .total (t := .int32) (u := .bool) (fun x => x != 0)
 
+/-! Entre inteiros: `w` alarga para `Int64`, sem perda, e `g` estreita. O que não cabe dá nulo. -/
+
+@[inline] def CastT.fits {t u : DType} (w : t.Val → Int64) (g : Int64 → u.Val) : CastT t u where
+  cast x := some (g (w x))
+  castK := .total (fun x => g (w x))
+@[inline] def CastT.checks {t u : DType} (w : t.Val → Int64) (g : Int64 → u.Val) (lo hi : Int64) : CastT t u where
+  cast x := if w x < lo || hi < w x then none else some (g (w x))
+  castK := .partial (fun x => w x < lo || hi < w x) (fun x => g (w x))
+/-- De `float64`: corta a fração, e o que fica tem de caber em `[lo, hi]`. -/
+@[inline] def CastT.ofF64 {u : DType} (g : Int64 → u.Val) (lo hi : Float) : CastT .float64 u where
+  cast (x : Float) := if lo < x && x < hi then some (g x.toInt64) else none
+  castK := (Kern1.partial (t := .float64) (u := u) (fun x => !(lo < x && x < hi)) (fun x => g x.toInt64)).congr fun x => by
+    cases (decide (lo < x) && decide (x < hi)) <;> rfl
+
+instance : CastT .int8 .int16 := .fits (fun x : Int8 => x.toInt64) (fun x => x.toInt16)
+instance : CastT .int8 .uint8 := .checks (fun x : Int8 => x.toInt64) (fun x => x.toUInt64.toUInt8) (0) 255
+instance : CastT .int8 .uint16 := .checks (fun x : Int8 => x.toInt64) (fun x => x.toUInt64.toUInt16) (0) 65535
+instance : CastT .int8 .int32 := .fits (fun x : Int8 => x.toInt64) (fun x => x.toInt32)
+instance : CastT .int8 .int64 := .fits (fun x : Int8 => x.toInt64) id
+instance : CastT .int16 .int8 := .checks (fun x : Int16 => x.toInt64) (fun x => x.toInt8) (-128) 127
+instance : CastT .int16 .uint8 := .checks (fun x : Int16 => x.toInt64) (fun x => x.toUInt64.toUInt8) (0) 255
+instance : CastT .int16 .uint16 := .checks (fun x : Int16 => x.toInt64) (fun x => x.toUInt64.toUInt16) (0) 65535
+instance : CastT .int16 .int32 := .fits (fun x : Int16 => x.toInt64) (fun x => x.toInt32)
+instance : CastT .int16 .int64 := .fits (fun x : Int16 => x.toInt64) id
+instance : CastT .uint8 .int8 := .checks (fun x : UInt8 => x.toUInt64.toInt64) (fun x => x.toInt8) (-128) 127
+instance : CastT .uint8 .int16 := .fits (fun x : UInt8 => x.toUInt64.toInt64) (fun x => x.toInt16)
+instance : CastT .uint8 .uint16 := .fits (fun x : UInt8 => x.toUInt64.toInt64) (fun x => x.toUInt64.toUInt16)
+instance : CastT .uint8 .int32 := .fits (fun x : UInt8 => x.toUInt64.toInt64) (fun x => x.toInt32)
+instance : CastT .uint8 .int64 := .fits (fun x : UInt8 => x.toUInt64.toInt64) id
+instance : CastT .uint16 .int8 := .checks (fun x : UInt16 => x.toUInt64.toInt64) (fun x => x.toInt8) (-128) 127
+instance : CastT .uint16 .int16 := .checks (fun x : UInt16 => x.toUInt64.toInt64) (fun x => x.toInt16) (-32768) 32767
+instance : CastT .uint16 .uint8 := .checks (fun x : UInt16 => x.toUInt64.toInt64) (fun x => x.toUInt64.toUInt8) (0) 255
+instance : CastT .uint16 .int32 := .fits (fun x : UInt16 => x.toUInt64.toInt64) (fun x => x.toInt32)
+instance : CastT .uint16 .int64 := .fits (fun x : UInt16 => x.toUInt64.toInt64) id
+instance : CastT .int32 .int8 := .checks (fun x : Int32 => x.toInt64) (fun x => x.toInt8) (-128) 127
+instance : CastT .int32 .int16 := .checks (fun x : Int32 => x.toInt64) (fun x => x.toInt16) (-32768) 32767
+instance : CastT .int32 .uint8 := .checks (fun x : Int32 => x.toInt64) (fun x => x.toUInt64.toUInt8) (0) 255
+instance : CastT .int32 .uint16 := .checks (fun x : Int32 => x.toInt64) (fun x => x.toUInt64.toUInt16) (0) 65535
+instance : CastT .int64 .int8 := .checks id (fun x => x.toInt8) (-128) 127
+instance : CastT .int64 .int16 := .checks id (fun x => x.toInt16) (-32768) 32767
+instance : CastT .int64 .uint8 := .checks id (fun x => x.toUInt64.toUInt8) (0) 255
+instance : CastT .int64 .uint16 := .checks id (fun x => x.toUInt64.toUInt16) (0) 65535
+instance : CastT .int8 .float64 where
+  cast x := some (Float.ofInt x.toInt)
+  castK := (Kern1.total (t := .int8) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI8_eq])
+instance : CastT .float64 .int8 := .ofF64 (fun x => x.toInt8) (-129) 128
+instance : CastT .int8 .bool where
+  cast x := some (x != 0)
+  castK := .total (t := .int8) (u := .bool) (fun x => x != 0)
+instance : CastT .bool .int8 where
+  cast b := some (if b then 1 else 0)
+  castK := .total (t := .bool) (u := .int8) (fun b => if b then 1 else 0)
+instance : CastT .int16 .float64 where
+  cast x := some (Float.ofInt x.toInt)
+  castK := (Kern1.total (t := .int16) (u := .float64) (fun x => f64OfI64 x.toInt64)).congr (fun x => by rw [f64OfI16_eq])
+instance : CastT .float64 .int16 := .ofF64 (fun x => x.toInt16) (-32769) 32768
+instance : CastT .int16 .bool where
+  cast x := some (x != 0)
+  castK := .total (t := .int16) (u := .bool) (fun x => x != 0)
+instance : CastT .bool .int16 where
+  cast b := some (if b then 1 else 0)
+  castK := .total (t := .bool) (u := .int16) (fun b => if b then 1 else 0)
+instance : CastT .uint8 .float64 where
+  cast x := some (Float.ofInt x.toNat)
+  castK := (Kern1.total (t := .uint8) (u := .float64) (fun x => f64OfI64 x.toUInt64.toInt64)).congr (fun x => by rw [f64OfU8_eq])
+instance : CastT .float64 .uint8 := .ofF64 (fun x => x.toUInt64.toUInt8) (-1) 256
+instance : CastT .uint8 .bool where
+  cast x := some (x != 0)
+  castK := .total (t := .uint8) (u := .bool) (fun x => x != 0)
+instance : CastT .bool .uint8 where
+  cast b := some (if b then 1 else 0)
+  castK := .total (t := .bool) (u := .uint8) (fun b => if b then 1 else 0)
+instance : CastT .uint16 .float64 where
+  cast x := some (Float.ofInt x.toNat)
+  castK := (Kern1.total (t := .uint16) (u := .float64) (fun x => f64OfI64 x.toUInt64.toInt64)).congr (fun x => by rw [f64OfU16_eq])
+instance : CastT .float64 .uint16 := .ofF64 (fun x => x.toUInt64.toUInt16) (-1) 65536
+instance : CastT .uint16 .bool where
+  cast x := some (x != 0)
+  castK := .total (t := .uint16) (u := .bool) (fun x => x != 0)
+instance : CastT .bool .uint16 where
+  cast b := some (if b then 1 else 0)
+  castK := .total (t := .bool) (u := .uint16) (fun b => if b then 1 else 0)
+
 /-- Tipo Lean ↦ `DType`, para `lit`. -/
 class LitT (α : Type) (t : outParam DType) where
   toVal : α → t.Val
 
 instance : LitT Bool .bool := ⟨id⟩
 instance : LitT Int32 .int32 := ⟨id⟩
+instance : LitT Int8 .int8 := ⟨id⟩
+instance : LitT Int16 .int16 := ⟨id⟩
+instance : LitT UInt8 .uint8 := ⟨id⟩
+instance : LitT UInt16 .uint16 := ⟨id⟩
 instance : LitT Int64 .int64 := ⟨id⟩
 instance : LitT Float .float64 := ⟨id⟩
 instance : LitT String .utf8 := ⟨id⟩
@@ -370,6 +692,18 @@ instance : AbsT .int64 where
 instance : AbsT .float64 where
   abs (x : Float) := x.abs
   absK := .bits64 Float64Key.absB Float.abs Float64Key.ofBits_absB
+instance : AbsT .int8 where
+  abs (x : Int8) := if x < 0 then -x else x
+  absK := .total (t := .int8) (u := .int8) (fun x => if x < 0 then -x else x)
+instance : AbsT .int16 where
+  abs (x : Int16) := if x < 0 then -x else x
+  absK := .total (t := .int16) (u := .int16) (fun x => if x < 0 then -x else x)
+instance : AbsT .uint8 where
+  abs x := x
+  absK := ⟨fun _ c => c, fun _ c i => by cases c.get i <;> rfl, none⟩
+instance : AbsT .uint16 where
+  abs x := x
+  absK := ⟨fun _ c => c, fun _ c i => by cases c.get i <;> rfl, none⟩
 /-- Para um tipo genérico, com as classes que `abs` pedia antes. -/
 instance (priority := low) {t : DType} [NumT t] [OrdT t] : AbsT t where
   abs x := if OrdT.lt x NumT.zero then NumT.neg x else x
@@ -381,6 +715,14 @@ instance (priority := low) {t : DType} [NumT t] [OrdT t] : AbsT t where
 /-- `clip` por coluna, com um laço por tipo numérico. -/
 def clipK : (t : DType) → (lo hi : t.Val) → Kern1 (t := t) (u := t) (fun x => some (t.clip lo hi x))
   | .int32, lo, hi => (Kern1.total (t := .int32) (u := .int32) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .int8, lo, hi => (Kern1.total (t := .int8) (u := .int8) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .int16, lo, hi => (Kern1.total (t := .int16) (u := .int16) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .uint8, lo, hi => (Kern1.total (t := .uint8) (u := .uint8) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .uint16, lo, hi => (Kern1.total (t := .uint16) (u := .uint16) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .int64, lo, hi => (Kern1.total (t := .int64) (u := .int64) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
@@ -420,6 +762,10 @@ def CmpOp.run (op : CmpOp) (t : DType) (a b : t.Val) : Bool :=
 def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (t.ordLt a b))
   | .bool => .test (t := .bool) (u := .bool) fun a b => !a && b
   | .int32 => .test (t := .int32) (u := .int32) fun a b => decide (a < b)
+  | .int8 => .test (t := .int8) (u := .int8) fun a b => decide (a < b)
+  | .int16 => .test (t := .int16) (u := .int16) fun a b => decide (a < b)
+  | .uint8 => .test (t := .uint8) (u := .uint8) fun a b => decide (a < b)
+  | .uint16 => .test (t := .uint16) (u := .uint16) fun a b => decide (a < b)
   | .int64 => .test (t := .int64) (u := .int64) fun a b => decide (a < b)
   | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatLt a b
   | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Lt a b
@@ -431,6 +777,10 @@ def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
 def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
   | .bool => .test (t := .bool) (u := .bool) fun a b => a == b
   | .int32 => .test (t := .int32) (u := .int32) fun a b => a == b
+  | .int8 => .test (t := .int8) (u := .int8) fun a b => a == b
+  | .int16 => .test (t := .int16) (u := .int16) fun a b => a == b
+  | .uint8 => .test (t := .uint8) (u := .uint8) fun a b => a == b
+  | .uint16 => .test (t := .uint16) (u := .uint16) fun a b => a == b
   | .int64 => .test (t := .int64) (u := .int64) fun a b => a == b
   | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatEq a b
   | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Eq a b
@@ -837,6 +1187,23 @@ def null : Expr σ t := .lit none
 def not (a : Expr σ .bool) : Expr σ .bool := .mapK "not" (fun b => some (!b)) .not a
 def isNotNull (a : Expr σ t) : Expr σ .bool := not a.isNull
 def cast (a : Expr σ t) (u : DType) [CastT t u] : Expr σ u := .mapK s!"cast[{repr u}]" CastT.cast CastT.castK a
+
+end Expr
+
+/-- O tipo em que se somam valores de `t`: `int64` para os inteiros de 8 e 16 bits, e o próprio `t` nos outros. Vale para `sum`,
+`cum_sum` e `rolling_sum`, e as médias e quantis partem dos mesmos valores. -/
+class SumT (t : DType) (u : outParam DType) where
+  /-- A expressão no tipo da soma, sem perda. -/
+  wide {σ : Schema} (e : Expr σ t) : Expr σ u
+
+instance (priority := low) SumT.refl {t : DType} : SumT t t := ⟨fun e => e⟩
+instance : SumT .int8 .int64 := ⟨fun e => e.cast .int64⟩
+instance : SumT .int16 .int64 := ⟨fun e => e.cast .int64⟩
+instance : SumT .uint8 .int64 := ⟨fun e => e.cast .int64⟩
+instance : SumT .uint16 .int64 := ⟨fun e => e.cast .int64⟩
+
+namespace Expr
+variable {σ : Schema} {t u : DType}
 
 def eq (a b : Expr σ t) : Expr σ .bool := .cmp "==" .eq (fun x y => some (x == y)) (fun _ _ => rfl) a b
 def ne (a b : Expr σ t) : Expr σ .bool := .cmp "!=" .ne (fun x y => some (x != y)) (fun _ _ => rfl) a b

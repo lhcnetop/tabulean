@@ -30,8 +30,12 @@ class DataType:
 
 
 Boolean = DataType("Boolean", "bool")
+Int8 = DataType("Int8", "int8")
+Int16 = DataType("Int16", "int16")
 Int32 = DataType("Int32", "int32")
 Int64 = DataType("Int64", "int64")
+UInt8 = DataType("UInt8", "uint8")
+UInt16 = DataType("UInt16", "uint16")
 Float32 = DataType("Float32", "float32")
 Float64 = DataType("Float64", "float64")
 String = DataType("String", "utf8")
@@ -39,7 +43,8 @@ Utf8 = String
 Date = DataType("Date", "date")
 Datetime = DataType("Datetime", "timestamp")
 
-BY_ENGINE = {t.engine: t for t in (Boolean, Int32, Int64, Float32, Float64, String, Date, Datetime)}
+BY_ENGINE = {t.engine: t for t in (
+    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, Float32, Float64, String, Date, Datetime)}
 _PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime}
 
 
