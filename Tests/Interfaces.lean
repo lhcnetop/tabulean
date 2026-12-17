@@ -1691,6 +1691,7 @@ def blocos : IO Bool := do
 #print axioms Timestamp.truncate_fixed
 #print axioms ScanPlan.denote_optimize
 #print axioms PlanOf.denote_groupBy
+#print axioms AggStream.streamAgg_spec
 #print axioms ScanPlan.runWith_implements
 #print axioms ScanPlan.runCols_implements
 #print axioms Timestamp.date_datetime
@@ -1801,6 +1802,68 @@ def entreColunas : IO Bool := do
 #print axioms DurationDtExpr.eval_totalDays
 #print axioms Timestamp.toInt_totalDays
 
+/-! ## `group_by` lendo alguns row groups por vez -/
+
+abbrev GS : Schema := [("k", .utf8), ("i", .int64), ("f", .float64), ("x", .float64), ("n", .int32), ("b", .bool)]
+
+/-- Chaves com nulos, `NaN` e os dois zeros; valores cuja soma depende da ordem e dos blocos. -/
+def muitas (m : Nat) : DataFrame GS := DataFrame.ofRows GS <| (List.range m).map fun j =>
+  let h := (j * 7919 + 13) % 100003
+  (if h % 11 == 0 then none else some s!"chave {h % 37}",
+   some (Int64.ofNat j),
+   if h % 13 == 0 then none else some (if h % 5 == 0 then -0.0 else if h % 5 == 1 then 0.0 else if h % 5 == 2 then 0.0/0.0 else (h % 3).toFloat),
+   if h % 17 == 0 then none else some ((h.toFloat - 50000.0) * 1.1 / 3.0 + 1.0e9 / (j + 1).toFloat),
+   if h % 19 == 0 then none else some (Int32.ofNat (h % 1000)),
+   some (h % 2 == 0), ())
+
+/-- As linhas com os `float64` bit a bit: o texto de um número esconde os últimos dígitos. -/
+def Row.bits : {σ : Schema} → Row σ → List (Option (UInt64 ⊕ String))
+  | [], _ => []
+  | (_, .float64) :: _, r => r.1.map (fun x => .inl (Float.toBits x)) :: Row.bits r.2
+  | (_, t) :: _, r => r.1.map (fun x => .inr (toString (repr (t.enc x)))) :: Row.bits r.2
+
+/-- O plano dá, bit a bit, o que ler tudo dá; `porPartes` diz se ele deve ter agrupado durante a leitura. -/
+def emPartes {σ κ α ρ : Schema} (nome : String) (bs : ByteArray) (p : ScanPlan σ) (ks : Exprs σ κ) (as : Aggs σ α) (A : SAppend κ α ρ)
+    (porPartes : Bool) : IO Bool := do
+  let files : Files := fun _ => .ok bs
+  let q : ScanPlan ρ := .groupAgg p ks as A
+  let bits (r : Except String (DataFrame ρ)) := r.toOption.map fun d => d.toRows.map Row.bits
+  let tudo := bits (ScanPlan.runWith files q false)
+  let ok1 ← check s!"{nome}: igual a ler tudo" (tudo.isSome && bits (ScanPlan.exec files q) == tudo)
+  let direto := AggStream.streamAgg files p ks as A
+  let ok2 ← check s!"{nome}: {if porPartes then "agrupa durante a leitura" else "lê tudo"}" (direto.isSome == porPartes)
+  let ok3 ← if porPartes then check s!"{nome}: o caminho direto" (bits (direto.elim (.error "") .ok) == tudo) else pure true
+  return ok1 && ok2 && ok3
+
+def leituraEmPartes : IO Bool := do
+  let mut ok := true
+  -- cortes de 7001 linhas: nenhum cai num limite de bloco da soma (65 536)
+  let bs ← IO.ofExcept (Parquet.writeBytes (muitas 150000) { rowGroupRows := 7001 })
+  let scan : ScanPlan GS := scanParquet GS "m"
+  let todas := aggs![n := len, sx := (col "x").sum, mx := (col "x").mean, menor := (col "x").min, maior := (col "x").max,
+    si := (col "i").sum, sn := (col "n").sum, menorN := (col "n").min, maiorI := (col "i").max, cx := (col "x").count, nx := (col "x").nullCount,
+    maiorB := (col "b").max, conta := (col "x" * 2.0 + 1.0).sum]
+  ok := (← emPartes "chave de texto" bs scan sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "chave float64" bs scan sel![f := col "f"] todas inferInstance true) && ok
+  ok := (← emPartes "duas chaves" bs scan sel![k := col "k", b := col "b"] todas inferInstance true) && ok
+  ok := (← emPartes "chave calculada" bs scan sel![r := col "i" % 10] todas inferInstance true) && ok
+  ok := (← emPartes "sem chaves" bs scan .nil todas inferInstance true) && ok
+  ok := (← emPartes "com filtro que pula blocos" bs (scan.filter (col "i" >. 60000)) sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "filtro, select e withColumns" bs (scan.filter (col "n" >. 500) |>.withColumns sel![i := col "i" + 1]
+    |>.filter (col "b")) sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "filtro que tira tudo" bs (scan.filter (col "n" >. 5000)) sel![k := col "k"] todas inferInstance false) && ok
+  ok := (← emPartes "nenhuma linha passa, mas os blocos são lidos" bs (scan.filter (col "n" + 0 >. 5000)) sel![k := col "k"] todas inferInstance true) && ok
+  ok := (← emPartes "mediana não é do kernel" bs scan sel![k := col "k"] aggs![m := (col "x").median] inferInstance false) && ok
+  ok := (← emPartes "head antes do group_by" bs (scan.head 50000) sel![k := col "k"] todas inferInstance false) && ok
+  ok := (← emPartes "grupos demais" bs scan sel![i := col "i"] aggs![n := len, sx := (col "x").sum] inferInstance false) && ok
+  let poucos ← IO.ofExcept (Parquet.writeBytes (muitas 3000) { rowGroupRows := 1000 })
+  ok := (← emPartes "poucos row groups" poucos scan sel![k := col "k"] todas inferInstance false) && ok
+  -- pela API, com a ordem por cima
+  let p := ((scan.filter (col "i" >. 100)).groupBy ["k"]).agg aggs![n := len, sx := (col "x").sum] |>.sort [desc (col "sx")] |>.head 5
+  let files : Files := fun _ => .ok bs
+  ok := (← check "group_by, sort e head" ((ScanPlan.exec files p).toOption.map rows == (ScanPlan.runWith files p false).toOption.map rows)) && ok
+  return ok
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
@@ -1827,5 +1890,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← pertinencia) && ok
   ok := (← colunasNovas) && ok
   ok := (← entreColunas) && ok
+  ok := (← leituraEmPartes) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
