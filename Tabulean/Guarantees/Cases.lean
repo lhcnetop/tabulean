@@ -103,9 +103,11 @@ theorem gapForm_ok (as cs : List (Pred σ)) (u : Table σ) {r : Row σ} {ρ : En
 
 /-! ## The unknowns and their ranges -/
 
-/-- The value shown when nothing is asked of it: the first day of 2026 for a `timestamp` or a `date`, zero for the others. -/
+/-- The value shown when nothing is asked of it: the first day of 2026 for a timestamp or a `date`, zero for the others. -/
 def preferred : DType → Int
   | .timestamp => 1767225600000000
+  | .timestampMs => 1767225600000
+  | .timestampNs => 1767225600000000000
   | .date => 20454
   | _ => 0
 

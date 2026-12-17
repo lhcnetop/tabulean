@@ -3,6 +3,7 @@
 Run from anywhere: python -I python/tests/test_package.py"""
 
 import datetime as dt
+import pickle
 import gc
 import math
 import os
@@ -136,6 +137,19 @@ class Values(unittest.TestCase):
         for _ in range(1500):
             df = df.with_columns(tb.col("a") + 1)
         self.assertEqual(df.item(), 1500)
+
+
+class Types(unittest.TestCase):
+    def test_datetime_units(self):
+        for u in ("ms", "us", "ns"):
+            t = tb.Datetime(u)
+            self.assertIs(t, tb.Datetime(u))
+            self.assertIs(pickle.loads(pickle.dumps(t)), t)
+        self.assertIs(tb.Datetime(), tb.Datetime)
+        self.assertEqual(repr(tb.Datetime("ms")), "Datetime('ms')")
+        self.assertEqual(len({tb.Datetime("ms"), tb.Datetime, tb.Datetime("ns")}), 3)
+        self.assertRaises(ValueError, tb.Datetime, "s")
+        self.assertRaises(tb.UnsupportedError, tb.Datetime, "us", "UTC")
 
 
 class Files(unittest.TestCase):

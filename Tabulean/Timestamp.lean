@@ -44,6 +44,51 @@ instance : ToString Timestamp := ⟨toIso⟩
 
 end Timestamp
 
+/-- As unidades de tempo além dos microssegundos, que são de `Timestamp`. -/
+inductive TimeUnit where
+  | ms | ns
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Partes da unidade em um segundo. -/
+@[inline] def TimeUnit.perSec : TimeUnit → Int
+  | .ms => 1000
+  | .ns => 1000000000
+
+/-- Instante sem fuso, contado na unidade `u`. Use `TimestampMs` e `TimestampNs`. -/
+structure Instant (u : TimeUnit) where
+  /-- Unidades desde 1970-01-01 00:00:00 (sem fuso). -/
+  ticks : Int64
+  deriving BEq, DecidableEq, Inhabited, Repr, Hashable, ReflBEq, LawfulBEq
+
+/-- Instante em milissegundos (`timestamp[ms]` do Arrow; Parquet INT64 TIMESTAMP(MILLIS)). -/
+abbrev TimestampMs := Instant .ms
+/-- Instante em nanossegundos (`timestamp[ns]` do Arrow; Parquet INT64 TIMESTAMP(NANOS)): de 1677 a 2262. -/
+abbrev TimestampNs := Instant .ns
+
+namespace Instant
+variable {u : TimeUnit}
+
+instance : LE (Instant u) := ⟨fun a b => a.ticks ≤ b.ticks⟩
+instance : LT (Instant u) := ⟨fun a b => a.ticks < b.ticks⟩
+instance (a b : Instant u) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.ticks ≤ b.ticks))
+instance (a b : Instant u) : Decidable (a < b) := inferInstanceAs (Decidable (a.ticks < b.ticks))
+
+/-- `AAAA-MM-DD hh:mm:ss[.fff]`, com 3 casas em `ms` e 9 em `ns`. -/
+def toIso (t : Instant u) : String :=
+  let secs := Int.fdiv t.ticks.toInt u.perSec
+  let frac := (Int.fmod t.ticks.toInt u.perSec).toNat
+  let days := Int.fdiv secs 86400
+  let sod := (Int.fmod secs 86400).toNat
+  let (y, m, d) := Timestamp.civil days
+  let pad := Timestamp.pad
+  let ys := if y ≥ 0 then pad 4 y.toNat else "-" ++ pad 4 (-y).toNat
+  s!"{ys}-{pad 2 m}-{pad 2 d} {pad 2 (sod / 3600)}:{pad 2 (sod / 60 % 60)}:{pad 2 (sod % 60)}" ++
+    (if frac == 0 then "" else "." ++ pad (match u with | .ms => 3 | .ns => 9) frac)
+
+instance : ToString (Instant u) := ⟨toIso⟩
+
+end Instant
+
 /-- Dia do calendário (`date32` do Arrow; Parquet INT32 DATE). -/
 structure Date where
   /-- Dias desde 1970-01-01. -/

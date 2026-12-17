@@ -18,7 +18,7 @@ variable {σ : Schema}
 
 def showVal : (t : DType) → t.Val → String
   | .utf8, s => String.quote s
-  | .timestamp, x => ((toString x).dropSuffix " 00:00:00").toString
+  | .timestamp, x | .timestampMs, x | .timestampNs, x => ((toString x).dropSuffix " 00:00:00").toString
   | .date, x => toString x
   | .float64, x => if x.isNaN then "NaN" else toString x
   | .float32, x => if x.isNaN then "NaN" else toString x
@@ -122,7 +122,7 @@ def chopNul (s : String) : Option String := if s.endsWith "\x00" then some (s.dr
 
 /-- Types in which nobody counts by the next value. -/
 def dense : DType → Bool
-  | .float64 | .float32 | .timestamp => true
+  | .float64 | .float32 | .timestamp | .timestampMs | .timestampNs => true
   | _ => false
 
 /-- The conditions of a zone, about the expression `e`. -/
@@ -501,6 +501,8 @@ def common (u : Table σ) : Form2 :=
     | .int64 => near i 0 1000000000000
     | .int32 => near i 0 1000000000
     | .timestamp => near i (preferred .timestamp) (100 * 365 * dayLen)
+    | .timestampMs => near i (preferred .timestampMs) (100 * 365 * 86400000)
+    | .timestampNs => near i (preferred .timestampNs) (100 * 365 * 86400000000000)
     | .date => near i (preferred .date) (100 * 365)
     | _ => .tt)
 where

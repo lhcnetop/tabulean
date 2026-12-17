@@ -3,6 +3,7 @@ import Tabulean.Api.Str
 import Tabulean.Api.StrCut
 import Tabulean.Api.StrReplace
 import Tabulean.Api.DtDate
+import Tabulean.Api.DtUnits
 
 /-! # A tabela de funções do motor
 
@@ -114,8 +115,37 @@ def functions : List Fn := [
   ⟨"dt.second", [.expr .timestamp], .int32, fun (e, _) => e.dt.second⟩,
   ⟨"dt.millisecond", [.expr .timestamp], .int32, fun (e, _) => e.dt.millisecond⟩,
   ⟨"dt.microsecond", [.expr .timestamp], .int32, fun (e, _) => e.dt.microsecond⟩,
+  ⟨"dt.nanosecond", [.expr .timestamp], .int32, fun (e, _) => e.dt.nanosecond⟩,
   ⟨"dt.date", [.expr .timestamp], .date, fun (e, _) => e.dt.date⟩,
   ⟨"dt.truncate", [.expr .timestamp, .every], .timestamp, fun (e, x, _) => e.dt.truncate x⟩,
+  ⟨"dt.year", [.expr .timestampMs], .int32, fun (e, _) => e.dt.year⟩,
+  ⟨"dt.quarter", [.expr .timestampMs], .int32, fun (e, _) => e.dt.quarter⟩,
+  ⟨"dt.month", [.expr .timestampMs], .int32, fun (e, _) => e.dt.month⟩,
+  ⟨"dt.day", [.expr .timestampMs], .int32, fun (e, _) => e.dt.day⟩,
+  ⟨"dt.ordinal_day", [.expr .timestampMs], .int32, fun (e, _) => e.dt.ordinalDay⟩,
+  ⟨"dt.weekday", [.expr .timestampMs], .int32, fun (e, _) => e.dt.weekday⟩,
+  ⟨"dt.hour", [.expr .timestampMs], .int32, fun (e, _) => e.dt.hour⟩,
+  ⟨"dt.minute", [.expr .timestampMs], .int32, fun (e, _) => e.dt.minute⟩,
+  ⟨"dt.second", [.expr .timestampMs], .int32, fun (e, _) => e.dt.second⟩,
+  ⟨"dt.millisecond", [.expr .timestampMs], .int32, fun (e, _) => e.dt.millisecond⟩,
+  ⟨"dt.microsecond", [.expr .timestampMs], .int32, fun (e, _) => e.dt.microsecond⟩,
+  ⟨"dt.nanosecond", [.expr .timestampMs], .int32, fun (e, _) => e.dt.nanosecond⟩,
+  ⟨"dt.date", [.expr .timestampMs], .date, fun (e, _) => e.dt.date⟩,
+  ⟨"dt.truncate", [.expr .timestampMs, .every], .timestampMs, fun (e, x, _) => e.dt.truncate x⟩,
+  ⟨"dt.year", [.expr .timestampNs], .int32, fun (e, _) => e.dt.year⟩,
+  ⟨"dt.quarter", [.expr .timestampNs], .int32, fun (e, _) => e.dt.quarter⟩,
+  ⟨"dt.month", [.expr .timestampNs], .int32, fun (e, _) => e.dt.month⟩,
+  ⟨"dt.day", [.expr .timestampNs], .int32, fun (e, _) => e.dt.day⟩,
+  ⟨"dt.ordinal_day", [.expr .timestampNs], .int32, fun (e, _) => e.dt.ordinalDay⟩,
+  ⟨"dt.weekday", [.expr .timestampNs], .int32, fun (e, _) => e.dt.weekday⟩,
+  ⟨"dt.hour", [.expr .timestampNs], .int32, fun (e, _) => e.dt.hour⟩,
+  ⟨"dt.minute", [.expr .timestampNs], .int32, fun (e, _) => e.dt.minute⟩,
+  ⟨"dt.second", [.expr .timestampNs], .int32, fun (e, _) => e.dt.second⟩,
+  ⟨"dt.millisecond", [.expr .timestampNs], .int32, fun (e, _) => e.dt.millisecond⟩,
+  ⟨"dt.microsecond", [.expr .timestampNs], .int32, fun (e, _) => e.dt.microsecond⟩,
+  ⟨"dt.nanosecond", [.expr .timestampNs], .int32, fun (e, _) => e.dt.nanosecond⟩,
+  ⟨"dt.date", [.expr .timestampNs], .date, fun (e, _) => e.dt.date⟩,
+  ⟨"dt.truncate", [.expr .timestampNs, .every], .timestampNs, fun (e, x, _) => e.dt.truncate x⟩,
   ⟨"dt.year", [.expr .date], .int32, fun (e, _) => e.dt.year⟩,
   ⟨"dt.quarter", [.expr .date], .int32, fun (e, _) => e.dt.quarter⟩,
   ⟨"dt.month", [.expr .date], .int32, fun (e, _) => e.dt.month⟩,

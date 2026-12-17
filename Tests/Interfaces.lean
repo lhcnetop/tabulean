@@ -294,6 +294,46 @@ example := Timestamp.datetime 2023 1 1 24
 #guard_msgs (error, substring := true) in
 example := Timestamp.datetime 300000 1 1
 
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := TimestampMs.datetime 2023 2 29
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := TimestampNs.datetime 2262 4 12
+
+abbrev Units : Schema := [("ms", .timestampMs), ("us", .timestamp), ("ns", .timestampNs)]
+
+-- unidades diferentes não se misturam sem `cast`
+#guard_msgs (drop error) in
+#check_failure ((col "ms" : Expr Units .timestampMs) ==. (col "us" : Expr Units .timestamp))
+#guard_msgs (drop error) in
+#check_failure ((col "ns" : Expr Units .timestampNs) -  (col "us" : Expr Units .timestamp))
+example : Expr Units .bool := (col "ns" : Expr Units .timestampNs).cast .timestamp ==. col "us"
+
+/-- `cast` arredonda para baixo, e `castExact` recusa a coluna que perderia algo. -/
+def unidades : IO Bool := do
+  let df : DataFrame [("ns", .timestampNs), ("i", .int64)] :=
+    { nrows := 3, small := by frame_small,
+      cols := .cons "ns" (colOf .timestampNs [some ⟨-1⟩, none, some (TimestampNs.datetime 2024 2 29 23 59 59 1000)])
+        (.cons "i" (colOf .int64 [some 1, some 2, some 3]) .nil) }
+  let exato := df.filterE (col "i" >. 1)
+  let t : Expr [("ns", .timestampNs), ("i", .int64)] .timestampNs := col "ns"
+  let mut ok := true
+  ok := (← checkCol "ns em texto" (df.select sel![x := t]) ["1969-12-31 23:59:59.999999999", "null", "2024-02-29 23:59:59.000001000"]) && ok
+  ok := (← checkCol "ns → us" (df.select sel![x := t.cast .timestamp])
+    ["1969-12-31 23:59:59.999999", "null", "2024-02-29 23:59:59.000001"]) && ok
+  ok := (← checkCol "ns → ms" (df.select sel![x := t.cast .timestampMs]) ["1969-12-31 23:59:59.999", "null", "2024-02-29 23:59:59"]) && ok
+  ok := (← check "castExact recusa" (match df.castExact "ns" .timestamp with
+    | .ok _ => false
+    | .error e => e == "castExact: column 'ns' has 1 of 3 values that Tabulean.DType.timestamp cannot hold exactly; the first is 1969-12-31 23:59:59.999999999. Use cast to round")) && ok
+  ok := (← check "castExact aceita" (match exato.castExact "ns" .timestamp with
+    | .ok d => d.toRows.map Row.toStrings == [["null", "2"], ["2024-02-29 23:59:59.000001", "3"]]
+    | .error _ => false)) && ok
+  ok := (← check "castExact em inteiros" (match df.castExact "i" .int32 with
+    | .ok d => d.toRows.map Row.toStrings == df.toRows.map Row.toStrings
+    | .error _ => false)) && ok
+  return ok
+
 -- valores de execução: o teste serve de prova
 def dataDe (y : Int) (m d : Nat) : Option Timestamp :=
   if h : Timestamp.ValidDatetime y m d 0 0 0 0 then some (Timestamp.datetime y m d) else none
@@ -1695,6 +1735,19 @@ def blocos : IO Bool := do
 #print axioms ScanPlan.runWith_implements
 #print axioms ScanPlan.runCols_implements
 #print axioms Timestamp.date_datetime
+#print axioms Instant.time_spec
+#print axioms Instant.truncate_fixed
+#print axioms Instant.date_ofDate
+#print axioms Instant.toInt_totalDays
+#print axioms TimestampMs.toInt_datetime
+#print axioms TimestampNs.toInt_datetime
+#print axioms Stamp.conv_floor
+#print axioms Stamp.conv_exact
+#print axioms Stamp.conv_none
+#print axioms Stamp.conv_conv
+#print axioms InstantExpr.eval_truncate
+#print axioms InstantDurationDt.eval_totalDays
+#print axioms DataFrame.castExact_ok
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
 #print axioms cumMax_spec
@@ -1914,6 +1967,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← trocas) && ok
   ok := (← recortes) && ok
   ok := (← datas) && ok
+  ok := (← unidades) && ok
   ok := (← variasChaves) && ok
   ok := (← janelasRoll) && ok
   ok := (← janelas) && ok

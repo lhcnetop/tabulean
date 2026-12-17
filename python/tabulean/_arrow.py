@@ -26,6 +26,8 @@ TYPES = {
     "utf8": (None, (5, [])),
     "date": (4, (8, [("h", 0)])),
     "timestamp": (8, (10, [("h", 2)])),
+    "timestamp_ms": (8, (10, [("h", 1)])),
+    "timestamp_ns": (8, (10, [("h", 3)])),
 }
 
 # format in the C interface -> name in the engine, layout (see Tabulean/Dyn/Wire.lean)
@@ -33,7 +35,7 @@ FORMATS = {
     "b": ("bool", "bits"), "i": ("int32", "fixed"), "l": ("int64", "fixed"), "f": ("float32", "fixed"), "g": ("float64", "fixed"),
     "c": ("int8", "fixed"), "s": ("int16", "fixed"), "C": ("uint8", "fixed"), "S": ("uint16", "fixed"),
     "I": ("uint32", "fixed"), "L": ("uint64", "fixed"),
-    "tdD": ("date", "fixed"), "tsu:": ("timestamp", "fixed"),
+    "tdD": ("date", "fixed"), "tsu:": ("timestamp", "fixed"), "tsm:": ("timestamp_ms", "fixed"), "tsn:": ("timestamp_ns", "fixed"),
     "u": ("utf8", "text"), "U": ("utf8", "large_text"), "vu": ("utf8", "view"),
     "z": ("utf8", "text"), "Z": ("utf8", "large_text"), "vz": ("utf8", "view"),
 }
@@ -176,7 +178,7 @@ class Stream:
 
 def _known(fmt):
     # the time zone only says how to show an instant: the value is UTC
-    return FORMATS.get("tsu:" if fmt.startswith("tsu:") else fmt)
+    return FORMATS.get(fmt[:4] if fmt[:4] in ("tsm:", "tsu:", "tsn:") else fmt)
 
 
 def unsupported(columns):
@@ -184,7 +186,8 @@ def unsupported(columns):
 
 
 def plain_pyarrow(table):
-    """The table with the types that the engine has: a column of nulls becomes int32, and dictionaries their values."""
+    """The table with the types that the engine has: a column of nulls becomes int32, dictionaries
+    their values, and instants in seconds microseconds."""
     import pyarrow as pa
     import pyarrow.types as t
 
@@ -195,7 +198,7 @@ def plain_pyarrow(table):
             return pa.int32()
         if t.is_date64(x):
             return pa.date32()
-        if t.is_timestamp(x):
+        if t.is_timestamp(x) and x.unit == "s":
             return pa.timestamp("us", x.tz)
         return pa.int64() if t.is_duration(x) else x
     if isinstance(table, pa.RecordBatch):
@@ -220,13 +223,13 @@ def plain_polars(df):
     """The same for polars."""
     import polars as pl
     to = {pl.Null: pl.Int32, pl.Categorical: pl.String, pl.Enum: pl.String, pl.Duration: pl.Int64}
-    same = (pl.Int8, pl.Int16, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Boolean, pl.Date, pl.String, pl.Binary)
+    same = (pl.Int8, pl.Int16, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Boolean, pl.Date, pl.Datetime, pl.String, pl.Binary)
     casts, bad = [], []
     for name, t in df.schema.items():
         base = t.base_type()
         if base in to:
             casts.append(pl.col(name).cast(to[base]))
-        elif base not in same and not (base == pl.Datetime and t.time_unit == "us"):
+        elif base not in same:
             bad.append(f"{name} ({t})")
     if bad:
         raise unsupported(bad)

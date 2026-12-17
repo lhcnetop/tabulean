@@ -164,7 +164,8 @@ class Exchange(unittest.TestCase):
             "l": (pa.int64(), lambda: rnd.randrange(-1 << 62, 1 << 62)), "f": (pa.float32(), lambda: rnd.randrange(99) / 4),
             "g": (pa.float64(), rnd.random), "s": (pa.string(), lambda: rnd.choice(words)), "u": (pa.large_string(), lambda: rnd.choice(words)),
             "v": (pa.string_view(), lambda: rnd.choice(words)), "d": (pa.date32(), lambda: dt.date(1960, 1, 1) + dt.timedelta(rnd.randrange(40000))),
-            "t": (pa.timestamp("us"), lambda: day + dt.timedelta(microseconds=rnd.randrange(1 << 50)))}
+            "t": (pa.timestamp("us"), lambda: day + dt.timedelta(microseconds=rnd.randrange(1 << 50))),
+            "tm": (pa.timestamp("ms"), lambda: rnd.randrange(1 << 45)), "tn": (pa.timestamp("ns"), lambda: rnd.randrange(1 << 62))}
         cols = {}
         for k, (t, f) in data.items():
             cols[k] = pa.array([f() for _ in range(n)], t)
@@ -233,7 +234,8 @@ class Exchange(unittest.TestCase):
             self.assertEqual((df.dtypes, values(df)), ([want], s.to_list()))
         one = dt.datetime(2020, 1, 2, 3, 4, 5)
         for a, want in ((pa.array(["x", None, "x"]).dictionary_encode(), tb.String), (pa.array([5, None, 5]).dictionary_encode(), tb.Int64),
-                        (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime),
+                        (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime("ns")),
+                        (pa.array([one, None], pa.timestamp("ms", "UTC")), tb.Datetime("ms")),
                         (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([1], pa.uint16()), tb.UInt16),
                         (pa.array([1, 2**32 - 1], pa.uint32()), tb.UInt32), (pa.array([2**64 - 1, None], pa.uint64()), tb.UInt64)):
             df = tb.from_arrow(pa.table({"a": a}))
@@ -242,7 +244,7 @@ class Exchange(unittest.TestCase):
         self.assertEqual(tb.from_arrow(pl.DataFrame({"a": [1]})).rows(), [(1,)])
 
     def test_refused(self):
-        for t in (pl.Time, pl.Decimal(10, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64}), pl.Datetime("ns")):
+        for t in (pl.Time, pl.Decimal(10, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64})):
             with self.assertRaises(tb.UnsupportedError) as e:
                 tb.from_polars(pl.DataFrame({"ok": [1], "wrong": pl.Series([None], dtype=t)}))
             self.assertIn("wrong (", str(e.exception))

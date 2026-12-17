@@ -2,8 +2,8 @@ import Tabulean.Api.Dt
 
 /-! # Mais partes de data: `.dt.minute`, `.dt.second`, `.dt.quarter`, …
 
-Como em `Api/Dt.lean`: `int32`, com nulo propagado. `millisecond` e `microsecond` contam desde o começo
-do segundo, como no polars: em `12:00:01.234567` dão 234 e 234567. -/
+Como em `Api/Dt.lean`: `int32`, com nulo propagado. `millisecond`, `microsecond` e `nanosecond` contam desde o começo
+do segundo, como no polars: em `12:00:01.234567` dão 234, 234567 e 234567000. -/
 
 namespace Tabulean
 
@@ -17,6 +17,8 @@ def second (t : Timestamp) : Int32 := Int32.ofInt (t.micros.toInt / 1000000 % 60
 def millisecond (t : Timestamp) : Int32 := Int32.ofInt (t.micros.toInt / 1000 % 1000)
 /-- Microssegundos desde o começo do segundo, 0 a 999999. -/
 def microsecond (t : Timestamp) : Int32 := Int32.ofInt (t.micros.toInt % 1000000)
+/-- Nanossegundos desde o começo do segundo, 0 a 999999000. -/
+def nanosecond (t : Timestamp) : Int32 := Int32.ofInt (t.micros.toInt % 1000000 * 1000)
 /-- Trimestre, 1 a 4. -/
 def quarter (t : Timestamp) : Int32 := Int32.ofInt (((civil t.days).2.1 + 2) / 3 : Nat)
 /-- Dia do ano, 1 a 366. -/
@@ -115,6 +117,11 @@ def second := part Timestamp.second (partI 1000000 60) fun x => partI_eq _ _ x (
 def millisecond := part Timestamp.millisecond (partI 1000 1000) fun x => partI_eq _ _ x (by decide) (by decide)
 def microsecond := part Timestamp.microsecond (fun x => (fmodI x 1000000).toInt32) fun x => by
   rw [toInt32_eq, toInt_fmodI _ _ (by decide)]; rfl
+def nanosecond := part Timestamp.nanosecond (fun x => (fmodI x 1000000 * 1000).toInt32) fun x => by
+  have m := toInt_fmodI x 1000000 (by decide)
+  have c : (1000000 : Int64).toInt = 1000000 := rfl
+  rw [c] at m
+  rw [toInt32_eq, toInt_mulR (n := 1000) rfl (by omega) (by omega), m]; rfl
 def quarter := part Timestamp.quarter quarterI fun x => quarterI_eq x
 def ordinalDay := part Timestamp.ordinalDay ordinalDayI fun x => ordinalDayI_eq x
 
@@ -133,6 +140,9 @@ def millisecond (d : DtExpr σ) : Expr σ .int32 :=
 /-- `.dt.microsecond()`, desde o começo do segundo. -/
 def microsecond (d : DtExpr σ) : Expr σ .int32 :=
   .mapK (t := .timestamp) (u := .int32) "dt.microsecond" (fun t => some (Timestamp.microsecond t)) DtKern.microsecond d.e
+/-- `.dt.nanosecond()`, desde o começo do segundo. -/
+def nanosecond (d : DtExpr σ) : Expr σ .int32 :=
+  .mapK (t := .timestamp) (u := .int32) "dt.nanosecond" (fun t => some (Timestamp.nanosecond t)) DtKern.nanosecond d.e
 /-- `.dt.quarter()`, 1 a 4. -/
 def quarter (d : DtExpr σ) : Expr σ .int32 := .mapK (t := .timestamp) (u := .int32) "dt.quarter" (fun t => some (Timestamp.quarter t)) DtKern.quarter d.e
 /-- `.dt.ordinal_day()`, 1 a 366. -/
@@ -147,6 +157,8 @@ theorem eval_millisecond (d : DtExpr σ) (r : Row σ) : d.millisecond.eval r = (
   simp only [millisecond, Expr.eval]; cases d.e.eval r <;> rfl
 theorem eval_microsecond (d : DtExpr σ) (r : Row σ) : d.microsecond.eval r = (d.e.eval r).map Timestamp.microsecond := by
   simp only [microsecond, Expr.eval]; cases d.e.eval r <;> rfl
+theorem eval_nanosecond (d : DtExpr σ) (r : Row σ) : d.nanosecond.eval r = (d.e.eval r).map Timestamp.nanosecond := by
+  simp only [nanosecond, Expr.eval]; cases d.e.eval r <;> rfl
 theorem eval_quarter (d : DtExpr σ) (r : Row σ) : d.quarter.eval r = (d.e.eval r).map Timestamp.quarter := by
   simp only [quarter, Expr.eval]; cases d.e.eval r <;> rfl
 theorem eval_ordinalDay (d : DtExpr σ) (r : Row σ) : d.ordinalDay.eval r = (d.e.eval r).map Timestamp.ordinalDay := by

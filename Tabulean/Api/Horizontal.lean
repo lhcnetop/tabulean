@@ -73,6 +73,12 @@ def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf
   | .date => (KernOpt.pick (t := .date) fun a b => ⟨selI32 (decide (a.days < b.days)) a.days b.days⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI32_eq]; exact apply_ite Date.mk _ a b)) x) y
+  | .timestampMs => (KernOpt.pick (t := .timestampMs) fun a b => ⟨selI64 (decide (a.ticks < b.ticks)) a.ticks b.ticks⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite (Instant.mk (u := .ms)) _ a b)) x) y
+  | .timestampNs => (KernOpt.pick (t := .timestampNs) fun a b => ⟨selI64 (decide (a.ticks < b.ticks)) a.ticks b.ticks⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite (Instant.mk (u := .ns)) _ a b)) x) y
 
 /-- `maxOf` por coluna, com um laço por tipo. -/
 def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf)
@@ -96,6 +102,12 @@ def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf
   | .date => (KernOpt.pick (t := .date) fun a b => ⟨selI32 (decide (b.days < a.days)) a.days b.days⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI32_eq]; exact apply_ite Date.mk _ a b)) x) y
+  | .timestampMs => (KernOpt.pick (t := .timestampMs) fun a b => ⟨selI64 (decide (b.ticks < a.ticks)) a.ticks b.ticks⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite (Instant.mk (u := .ms)) _ a b)) x) y
+  | .timestampNs => (KernOpt.pick (t := .timestampNs) fun a b => ⟨selI64 (decide (b.ticks < a.ticks)) a.ticks b.ticks⟩).congr fun x y =>
+      congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
+        rw [selI64_eq]; exact apply_ite (Instant.mk (u := .ns)) _ a b)) x) y
 
 end DType
 

@@ -115,6 +115,7 @@ theorem Prim.split_eq {C : Prim → Sort u} (p : Prim) (f : (p : Prim) → C p) 
 inductive DType where
   | bool | int8 | int16 | int32 | int64 | uint8 | uint16 | uint32 | uint64 | float64
   | utf8 | float32 | timestamp | date   -- io: strings (offsets int32), FLOAT, TIMESTAMP(MICROS), DATE
+  | timestampMs | timestampNs   -- TIMESTAMP(MILLIS) e TIMESTAMP(NANOS)
   deriving DecidableEq, Repr, Inhabited
 
 namespace DType
@@ -135,6 +136,8 @@ abbrev Val : DType → Type
   | .float32 => Float32
   | .timestamp => Timestamp
   | .date => Date
+  | .timestampMs => TimestampMs
+  | .timestampNs => TimestampNs
 
 /-- O que o valor é por dentro. -/
 abbrev prim : DType → Prim
@@ -146,7 +149,7 @@ abbrev prim : DType → Prim
   | .uint16 => .uint16
   | .uint32 => .uint32
   | .uint64 => .uint64
-  | .int64 | .timestamp => .int64
+  | .int64 | .timestamp | .timestampMs | .timestampNs => .int64
   | .float32 => .float32
   | .float64 => .float64
   | .utf8 => .utf8
@@ -175,6 +178,8 @@ abbrev Store (t : DType) (n : Nat) : Type := t.layout.Store n
   | .float32 => f .float32
   | .timestamp => f .timestamp
   | .date => f .date
+  | .timestampMs => f .timestampMs
+  | .timestampNs => f .timestampNs
 
 theorem split_eq {C : DType → Sort u} (t : DType) (f : (t : DType) → C t) : t.split f = f t := by cases t <;> rfl
 
@@ -196,6 +201,8 @@ a função escolhida e não faria o laço de cada tipo. -/
   | .float32, x => f .float32 x
   | .timestamp, x => f .timestamp x
   | .date, x => f .date x
+  | .timestampMs, x => f .timestampMs x
+  | .timestampNs, x => f .timestampNs x
 
 theorem splitMap_eq {F : DType → Type u} {G : DType → Type v} (t : DType) (x : F t) (f : (t : DType) → F t → G t) :
     t.splitMap x f = f t x := by cases t <;> rfl
@@ -222,6 +229,8 @@ instance : (t : DType) → Inhabited t.Val
   | .float32 => inferInstanceAs (Inhabited Float32)
   | .timestamp => inferInstanceAs (Inhabited Timestamp)
   | .date => inferInstanceAs (Inhabited Date)
+  | .timestampMs => inferInstanceAs (Inhabited TimestampMs)
+  | .timestampNs => inferInstanceAs (Inhabited TimestampNs)
 
 instance : (t : DType) → ToString t.Val
   | .bool => inferInstanceAs (ToString Bool)
@@ -238,6 +247,8 @@ instance : (t : DType) → ToString t.Val
   | .float32 => inferInstanceAs (ToString Float32)
   | .timestamp => inferInstanceAs (ToString Timestamp)
   | .date => inferInstanceAs (ToString Date)
+  | .timestampMs => inferInstanceAs (ToString TimestampMs)
+  | .timestampNs => inferInstanceAs (ToString TimestampNs)
 
 /-- Igualdade de valores como no polars: para floats, `NaN == NaN` e `-0.0 == 0.0` (o `==` de
 IEEE não serve para agrupar, deduplicar ou juntar). Vale em `group_by`, `unique`, `join`,
@@ -260,6 +271,8 @@ instance : (t : DType) → BEq t.Val
   | .float32 => ⟨float32Eq⟩
   | .timestamp => inferInstanceAs (BEq Timestamp)
   | .date => inferInstanceAs (BEq Date)
+  | .timestampMs => inferInstanceAs (BEq TimestampMs)
+  | .timestampNs => inferInstanceAs (BEq TimestampNs)
 
 /-- O valor a partir do que está no buffer. -/
 @[inline] def ofRaw : (t : DType) → t.layout.Raw → t.Val
@@ -277,6 +290,8 @@ instance : (t : DType) → BEq t.Val
   | .float32, x => Float32.ofBits x
   | .timestamp, x => ⟨x.toInt64⟩
   | .date, x => ⟨x.toInt32⟩
+  | .timestampMs, x => ⟨x.toInt64⟩
+  | .timestampNs, x => ⟨x.toInt64⟩
 
 /-- O que vai para o buffer. `t.store` recebe um laço por forma e lhe dá a conversão do tipo. Dentro do laço a palavra é um `UInt8`, …, `UInt64`, e não um `t.layout.Raw`: o compilador não sabe o que este é e faria um objeto por valor. -/
 @[inline] def store {C : Layout → Type} (t : DType) (bit : (t.Val → Bool) → C .bit) (w8 : (t.Val → UInt8) → C .w8)
@@ -297,6 +312,8 @@ instance : (t : DType) → BEq t.Val
   | .float32 => w32 fun x => Float32.toBits x
   | .timestamp => w64 fun x => (Timestamp.micros x).toUInt64
   | .date => w32 fun x => (Date.days x).toUInt32
+  | .timestampMs => w64 fun x => (Instant.ticks x).toUInt64
+  | .timestampNs => w64 fun x => (Instant.ticks x).toUInt64
 
 /-- Um valor como fica no buffer. -/
 @[inline] def toRaw (t : DType) (x : t.Val) : t.layout.Raw :=
@@ -318,6 +335,8 @@ instance : (t : DType) → BEq t.Val
   | .float32, _, s, i => Float32.ofBits (Buf.get s i)
   | .timestamp, _, s, i => ⟨(Buf.get s i).toInt64⟩
   | .date, _, s, i => ⟨(Buf.get s i).toInt32⟩
+  | .timestampMs, _, s, i => ⟨(Buf.get s i).toInt64⟩
+  | .timestampNs, _, s, i => ⟨(Buf.get s i).toInt64⟩
 
 theorem load_eq (t : DType) {n : Nat} (s : t.Store n) (i : Fin n) : t.load s i = t.ofRaw (t.layout.load s i) := by
   cases t <;> rfl
@@ -356,6 +375,8 @@ dividem um laço, com a conversão numa chamada indireta por linha. -/
   | .float32, n, f, h => Buf.ofFn n (fun i => Float32.toBits (f i)) (by show _ * 4 < _; omega)
   | .timestamp, n, f, h => Buf.ofFn n (fun i => (Timestamp.micros (f i)).toUInt64) h
   | .date, n, f, h => Buf.ofFn n (fun i => (Date.days (f i)).toUInt32) (by show _ * 4 < _; omega)
+  | .timestampMs, n, f, h => Buf.ofFn n (fun i => (Instant.ticks (f i)).toUInt64) h
+  | .timestampNs, n, f, h => Buf.ofFn n (fun i => (Instant.ticks (f i)).toUInt64) h
 
 theorem build_eq (t : DType) (n : Nat) (f : Fin n → t.Val) (h) : t.build n f h = t.layout.build n (fun i => t.toRaw (f i)) h := by
   cases t <;> rfl

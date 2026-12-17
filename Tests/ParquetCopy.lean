@@ -63,4 +63,6 @@ where
     | .int64, u, v => u == v
     | .utf8, u, v => u == v
     | .timestamp, u, v => u == v
+    | .timestampMs, u, v => u == v
+    | .timestampNs, u, v => u == v
     | .date, u, v => u == v

@@ -53,8 +53,8 @@ The package looks for the executable in `$TABULEAN_ENGINE`, inside the package (
 | Expressions | arithmetic, comparisons, `&`, `\|`, `~`, `when().then().otherwise()`, `is_in`, `is_between`, `is_null`, `fill_null`, `fill_nan`, `coalesce`, `clip`, `cast`, `abs`, `sign`, `round`, `floor`, `ceil`, `truncate`, `sqrt`, `exp`, `log` and others |
 | Aggregations | `sum`, `mean`, `min`, `max`, `count`, `null_count`, `n_unique`, `first`, `last`, `std`, `median`, `quantile`, `len` |
 | `.str` | `len_chars`, `len_bytes`, `to_lowercase`, `to_uppercase`, `contains`, `starts_with`, `ends_with`, `slice`, `head`, `tail`, `replace`, `replace_all`, `strip_chars`, `strip_prefix`, `strip_suffix` |
-| `.dt` | `year`, `quarter`, `month`, `day`, `ordinal_day`, `weekday`, `hour`, `minute`, `second`, `millisecond`, `microsecond`, `truncate`, `date` |
-| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Datetime` (microseconds) |
+| `.dt` | `year`, `quarter`, `month`, `day`, `ordinal_day`, `weekday`, `hour`, `minute`, `second`, `millisecond`, `microsecond`, `nanosecond`, `truncate`, `date` |
+| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Datetime` (microseconds), `Datetime("ms")`, `Datetime("ns")` |
 
 The tests run the same code on polars and on tabulean and compare the results, with nulls, accents and empty dataframes.
 
@@ -78,6 +78,9 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 - Counts are `Int64`, and the parts of a date are `Int32`.
 - `UInt64` does not mix with signed integers, columns or negative literals: cast one of them. polars gives `Int128`, or wraps the values into `Int64`.
 - A `Date` column is not compared with a `Datetime` column: cast one of them. A Python `date` can be compared with both.
+- `Datetime` columns keep the unit that they have in the file or in memory. Mixed units follow polars: a comparison, a subtraction or a `fill_null` rounds both sides down to the less precise unit, `is_in` compares the exact instants, and `join` and `concat` need a `cast`.
+- A strict cast to `Datetime("ns")`, which only holds the years 1677 to 2262, is refused: pass `strict=False` to get null where the value does not fit.
+- `to_dict` and `rows` round `Datetime("ns")` down to microseconds, the most that a Python `datetime` holds, as polars does. `to_polars`, `to_arrow` and `write_parquet` keep the nanoseconds.
 - Casting a `Date` beyond the years ±290,000 to `Datetime` gives null, because it does not fit.
 - The time zone of a timestamp is dropped when it comes in, from a file or from memory; the values stay in UTC.
 - Names of errors are similar, but not all equal. They all derive from `tabulean.TabuleanError`.
