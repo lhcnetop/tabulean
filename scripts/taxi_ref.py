@@ -49,7 +49,7 @@ def checksums(t: pa.Table):
         else:
             if pa.types.is_timestamp(ty) or pa.types.is_date64(ty):
                 col = col.cast(pa.int64())
-            elif pa.types.is_time64(ty):   # o duckdb lê em microssegundos
+            elif pa.types.is_time64(ty):
                 col = col.cast(pa.time64("ns")).cast(pa.int64())
             elif pa.types.is_date32(ty):
                 col = col.cast(pa.int32())

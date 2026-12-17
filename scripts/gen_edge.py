@@ -36,7 +36,7 @@ def table(n):
         "s_allnull": pa.array([None] * n, type=pa.string()),
         "ts": pa.array(rng.integers(-10**15, 10**15, n), type=pa.timestamp("us"), mask=mask(n, 0.3)),
         "ts_ms": pa.array(rng.integers(-10**12, 10**12, n), type=pa.timestamp("ms"), mask=mask(n, 0.3)),
-        "h_ns": pa.array(rng.integers(0, 86400 * 10**6, n) * 1000, type=pa.time64("ns"), mask=mask(n, 0.3)),
+        "h_ns": pa.array(rng.integers(0, 86400 * 10**9, n), type=pa.time64("ns"), mask=mask(n, 0.3)),
         "ts_ns": pa.array(rng.integers(-10**18, 10**18, n), type=pa.timestamp("ns"), mask=mask(n, 0.3)),
         "d": pa.array(rng.integers(-719162, 2932897, n).astype(np.int32), mask=mask(n, 0.3)).cast(pa.date32()),
     })
