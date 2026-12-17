@@ -657,7 +657,8 @@ def testaNumerados (p : IO.Ref Placar) (k : DType) (n m v : Nat) (nulos : Bool) 
               um s!"ext int64 {mx}" (.ext (t := .int64) mx rfl)
               um s!"extF {mx}" (.extF mx)
             um "valid" (.valid (t := .utf8))
-            let ult := (lastTab c hn 1).map fun a => (List.range a.1.ng).all fun j => a.1.raw j 3 == (B.lastTab hn h T).1.raw j 3
+            let u := (B.lastTab hn h T).1
+            let ult := (lastTab c hn 1).map fun a => a.1.ng == u.ng && (List.range a.1.ng).all fun j => a.1.raw j 3 == u.raw j 3
             confere p s!"{nome} última T={T}" (ult == some true)
           -- os mesmos grupos, numerados de trás para a frente
           if 1 < q.ng && n ≤ 500 then
