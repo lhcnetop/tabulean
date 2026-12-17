@@ -117,9 +117,6 @@ def Expr.uses {σ : Schema} : {t : DType} → Expr σ t → List Nat
   | _, .zip _ _ a b | _, .zipK _ _ _ a b | _, .zipOpt _ _ _ a b | _, .cmp _ _ _ _ a b | _, .and a b | _, .or a b | _, .fillNull a b => a.uses ++ b.uses
   | _, .cond c a b => c.uses ++ a.uses ++ b.uses
 
-theorem Expr.evalM_eq_eval {σ : Schema} {t : DType} (e : Expr σ t) (r : Row σ) : e.evalM r = e.eval r :=
-  e.evalM_eq_map_canon r t.canon_id
-
 namespace Exprs
 variable {σ ρ : Schema}
 
@@ -140,19 +137,6 @@ theorem evalRow_lower (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) (r :
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
     obtain ⟨e', he, es', hes, rfl⟩ := h
     simp only [evalRow, ih es' hes, Expr.evalM_eq_eval, hf e e' he]; rfl
-
-/-- Uma expressão por coluna de `τ`. -/
-def ofIdx : (τ : Schema) → (∀ {t : DType}, Idx τ t → Expr σ t) → Exprs σ τ
-  | [], _ => .nil
-  | (nm, _) :: τ, f => .cons nm (f .here) (ofIdx τ fun ix => f (.there ix))
-
-theorem evalRow_ofIdx (τ : Schema) (f : ∀ {t : DType}, Idx τ t → Expr σ t) (r : Row σ) (q : Row τ)
-    (h : ∀ {t : DType} (ix : Idx τ t), (f ix).eval r = q.getIdx ix) : (ofIdx τ f).evalRow r = q := by
-  induction τ with
-  | nil => rfl
-  | cons p τ ih =>
-    refine Prod.ext ?_ (ih _ q.2 fun ix => h (.there ix))
-    exact ((f .here).evalM_eq_eval r).trans (h .here)
 
 /-- A expressão de uma coluna. -/
 def get : {τ : Schema} → Exprs σ τ → {t : DType} → Idx τ t → Expr σ t
@@ -184,6 +168,38 @@ theorem Upsert.evalRow_exprs {σ τ ρ : Schema} (U : Upsert σ τ ρ) (es : Exp
   cases U.src ix with
   | inl jx => rfl
   | inr kx => exact es.eval_get kx r
+
+namespace Aggs
+variable {σ ρ : Schema}
+
+/-- Posições das colunas que as agregações leem. -/
+def uses : {α : Schema} → Aggs σ α → List Nat
+  | _, .nil => []
+  | _, .cons _ a as => a.e.uses ++ as.uses
+
+/-- As mesmas agregações, sobre outro schema. -/
+def lower (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) : {α : Schema} → Aggs ρ α → Option (Aggs σ α)
+  | _, .nil => some .nil
+  | _, .cons nm a as => do
+    let e' ← a.e.lower f; let as' ← as.lower f
+    pure (.cons nm { name := a.name, e := e', f := a.f, kern := a.kern, direct := a.direct, group := a.group } as')
+
+theorem eval_lower (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) (g : Row ρ → Row σ)
+    (hf : ∀ {t : DType} (e : Expr ρ t) (e' : Expr σ t), e.lower f = some e' → ∀ q, e'.eval (g q) = e.eval q)
+    {α : Schema} (as : Aggs ρ α) (as' : Aggs σ α) (h : as.lower f = some as') (rows : List (Row ρ × Nat)) :
+    as'.eval (rows.map fun r => (g r.1, r.2)) = as.eval rows := by
+  induction as with
+  | nil => cases h; rfl
+  | cons nm a as ih =>
+    simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
+    obtain ⟨e', he, as₁, has, rfl⟩ := h
+    refine Prod.ext ?_ (ih as₁ has)
+    show a.f ((rows.map fun r => (g r.1, r.2)).map fun r => (e'.eval r.1, r.2)) = a.f (rows.map fun r => (a.e.eval r.1, r.2))
+    rw [List.map_map]
+    congr 1; apply List.map_congr_left; intro r _
+    exact congrArg (·, r.2) (hf a.e e' he r.1)
+
+end Aggs
 
 namespace DataFrame.SortKey
 variable {σ ρ : Schema}
@@ -404,6 +420,11 @@ def pruneE : {σ : Schema} → ScanPlan σ → {τ : Schema} → Exprs σ τ →
     match es.lower s.2.find with
     | some es' => .select (.slice (pruneE p (s.2.exprs id)) o n) es'
     | none => .select (.slice p o n) es
+  | _, .groupAgg (σ := σ) p ks as A, _, es =>
+    let s := Sub.of (ks.uses ++ as.uses).contains σ
+    match ks.lower s.2.find, as.lower s.2.find with
+    | some ks', some as' => .select (.groupAgg (pruneE p (s.2.exprs id)) ks' as' A) es
+    | _, _ => .select (.groupAgg p ks as A) es
 
 /-- O mesmo plano, lendo do arquivo só as colunas usadas. -/
 def prune {σ : Schema} (p : ScanPlan σ) : ScanPlan σ := pruneE p (.ofIdx σ .col)
@@ -444,6 +465,11 @@ theorem denote_sort (p : ScanPlan σ) (ks : List (DataFrame.SortKey σ)) (rows :
 theorem denote_slice (p : ScanPlan σ) (o n : Nat) (rows : List (Row σ))
     (h : denote files p = .ok rows) : denote files (.slice p o n) = .ok ((rows.drop o).take n) :=
   denote_map files p (.slice p o n) (fun l => (l.drop o).take n) (fun p' hp => ⟨.slice p' o n, by unfold load at hp ⊢; rw [PlanOf.mapSrc, hp]; rfl, rfl⟩) rows h
+
+theorem denote_groupAgg {κ α ρ : Schema} (p : ScanPlan σ) (ks : Exprs σ κ) (as : Aggs σ α) (A : SAppend κ α ρ)
+    (rows : List (Row σ)) (h : denote files p = .ok rows) :
+    denote files (.groupAgg p ks as A) = .ok (groupRows ks.evalRow as A rows) :=
+  denote_map files p _ _ (fun p' hp => ⟨.groupAgg p' ks as A, by unfold load at hp ⊢; rw [PlanOf.mapSrc, hp]; rfl, rfl⟩) rows h
 
 end
 
@@ -552,6 +578,19 @@ theorem denote_pruneE (files : Files) {σ : Schema} (p : ScanPlan σ) {τ : Sche
       rw [denote_slice files _ o n _ (ih _ rows₀ h₀)]
       simp only [funext (evalRow_cols _), List.map_take, List.map_drop]
     · exact denote_select files _ es _ h
+  | @groupAgg σ κ α ρ p ks as A ih =>
+    simp only [pruneE]
+    obtain ⟨rows₀, h₀⟩ := denote_inv files p _ _ rfl h
+    obtain rfl := Except.ok.inj (h.symm.trans (denote_groupAgg files p ks as A rows₀ h₀))
+    split
+    · rename_i ks' as' hk ha
+      refine denote_select files _ es _ ?_
+      rw [denote_groupAgg files _ ks' as' A _ (ih _ rows₀ h₀)]
+      simp only [funext (evalRow_cols _)]
+      refine congrArg Except.ok (groupRows_map _ _ _ _ _ A (fun r => ?_) (fun rs => ?_) rows₀)
+      · exact Exprs.evalRow_lower _ _ r (fun e e' he => Sub.eval_find _ e e' he r) ks ks' hk
+      · exact as.eval_lower _ _ (fun e e' he q => Sub.eval_find _ e e' he q) as' ha rs
+    · exact denote_select files _ es _ h
 
 /-- **Ler só as colunas usadas não muda as linhas.** -/
 theorem denote_prune (files : Files) {σ : Schema} (p : ScanPlan σ) (rows : List (Row σ))
@@ -566,7 +605,7 @@ theorem denote_prune (files : Files) {σ : Schema} (p : ScanPlan σ) (rows : Lis
 /-- O arquivo de origem, com o schema declarado em `scanParquet`. -/
 def source : {σ : Schema} → ScanPlan σ → (τ : Schema) × ParquetFile τ
   | σ, .scan src => ⟨σ, src⟩
-  | _, .filter p _ | _, .select p _ | _, .withCols p _ _ | _, .sort p _ | _, .slice p _ _ => source p
+  | _, .filter p _ | _, .select p _ | _, .withCols p _ _ | _, .sort p _ | _, .slice p _ _ | _, .groupAgg p _ _ _ => source p
 
 theorem checkSource (files : Files) {σ : Schema} (p : ScanPlan σ) (rows : List (Row σ))
     (h : denote files p = .ok rows) : (files (source p).2.path).bind (Parquet.checkSchema (source p).1) = .ok () := by
@@ -583,7 +622,7 @@ theorem checkSource (files : Files) {σ : Schema} (p : ScanPlan σ) (rows : List
       cases hr : Parquet.readBytes σ bs with
       | error e => rw [hr] at h; cases h
       | ok df => exact Parquet.checkSchema_of_readBytes hr
-  | filter p _ ih | select p _ ih | withCols p _ _ ih | sort p _ ih | slice p _ _ ih =>
+  | filter p _ ih | select p _ ih | withCols p _ _ ih | sort p _ ih | slice p _ _ ih | groupAgg p _ _ _ ih =>
     obtain ⟨rows₀, h₀⟩ := denote_inv files p _ _ rfl h
     exact ih rows₀ h₀
 
