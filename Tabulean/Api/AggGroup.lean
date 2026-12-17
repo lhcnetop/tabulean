@@ -2,6 +2,7 @@ import Tabulean.Api.PartQuantile
 import Tabulean.Api.PartUnique
 import Tabulean.Api.GroupUniq
 import Tabulean.Api.PartClass
+import Tabulean.Api.PartTab
 import Tabulean.Api.GroupBest
 import Tabulean.Api.PickPar
 import Tabulean.Api.MeanInt
@@ -89,13 +90,12 @@ theorem maxU_last (l : List (Fin n)) (hn : n < 2 ^ 31) (p : Op.St) (h1 : ∀ i �
       rw [e, UInt64.le_iff_toNat_le, toNat_row hn, toNat_row hn]; exact Nat.le_of_lt (h3 i hi)) h4, e, List.getLast?_cons]
     cases l.getLast? <;> rfl
 
-/-- Tabela com a última linha de cada grupo. -/
-def lastTab (c : Column k n) (hn : KernelFits n) (T : Nat) : Option { g : GroupAgg n //
-    ∀ j (h : j < (grp c).length), some (g.raw j 3).toNat = ((grp c)[j].2.getLast?).map (·.val) } :=
-  match hg : c.groupAggWith .maxU (fun _ => true) (fun i => UInt64.ofNat i.val) T with
-  | none => none
-  | some g => some ⟨g, fun j h => by
-      have G := groupAggWith_of c hn .maxU _ _ (fun i => some (UInt64.ofNat i.val)) (fun _ => rfl) T g hg
+/-- A tabela `g` tem a última linha de cada grupo. -/
+def LastOf (c : Column k n) (g : GroupAgg n) : Prop :=
+  ∀ j (h : j < (grp c).length), some (g.raw j 3).toNat = ((grp c)[j].2.getLast?).map (·.val)
+
+theorem lastOf_of (c : Column k n) (hn : KernelFits n) {g : GroupAgg n} (G : GroupOf c .maxU (fun i => some (UInt64.ofNat i.val)) g) : LastOf c g :=
+    fun j h => by
       have e := congrArg Prod.fst (G.st j h)
       have e : g.raw j 3 = _ := e
       rw [e, show Op.maxU = Op.extU true from rfl, extU_run, Op.run]
@@ -104,7 +104,17 @@ def lastTab (c : Column k n) (hn : KernelFits n) (T : Nat) : Option { g : GroupA
       rw [show Op.extU true = Op.maxU from rfl, maxU_last _ hn.2 _ (fun i _ => UInt64.zero_le) hs]
       obtain ⟨ys, e⟩ := grp_head c _ (List.getElem_mem h)
       rw [e, List.getLast?_cons]
-      simp only [Option.map_some, toNat_row hn.2]⟩
+      simp only [Option.map_some, toNat_row hn.2]
+
+/-- Tabela com a última linha de cada grupo. -/
+def lastTab (c : Column k n) (hn : KernelFits n) (T : Nat) : Option { g : GroupAgg n // LastOf c g } :=
+  match hg : c.groupAggWith .maxU (fun _ => true) (fun i => UInt64.ofNat i.val) T with
+  | none => none
+  | some g => some ⟨g, lastOf_of c hn (groupAggWith_of c hn .maxU _ _ (fun i => some (UInt64.ofNat i.val)) (fun _ => rfl) T g hg)⟩
+
+/-- `lastTab`, com as linhas já numeradas. -/
+def PartBase.lastTab {c : Column k n} (B : PartBase c) (hn : KernelFits n) (h : n * 8 < USize.size) (T : Nat) : { g : GroupAgg n // LastOf c g } :=
+  ⟨_, lastOf_of c hn (B.build_of hn .maxU true (fun _ => true) (fun i => UInt64.ofNat i.val) h T (fun i => some (UInt64.ofNat i.val)) (fun _ => rfl) (fun _ _ => rfl))⟩
 
 /-! ## Valores distintos -/
 
@@ -282,9 +292,19 @@ theorem momentsOf_eq (p : Parts n) (sd : Bool) {t : DType} {tf : t.Val → Float
 
 /-- O que várias agregações do mesmo `agg` aproveitam, calculado quando a primeira precisa. -/
 structure GroupCtx (c : Column k n) where
-  last : Thunk (Option { g : GroupAgg n //
-    ∀ j (h : j < (grp c).length), some (g.raw j 3).toNat = ((grp c)[j].2.getLast?).map (·.val) })
+  last : Thunk (Option { g : GroupAgg n // LastOf c g })
   parts : Thunk (Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) })
+  /-- Os grupos já numerados, se compensa usá-los em todas as tabelas. -/
+  base : Thunk (Option (PartBase c)) := .mk fun _ => none
+
+/-- Uma tabela do kernel: pela posição de cada grupo, se eles estão numerados; senão, por hash. -/
+def GroupCtx.tabFor {c : Column k n} (X : GroupCtx c) (hn : KernelFits n) (h : n * 8 < USize.size) (T : Nat) {t : DType} (kd : KernIn t) (v : Column t n) :
+    Option (TabFor c kd v) :=
+  match X.base.get with
+  | none => Tabulean.tabFor c hn T kd v
+  | some B => match hg : B.tabOf hn kd v h T with
+    | none => none
+    | some g => some ⟨g, B.tabOf_spec hn kd v h T g hg⟩
 
 /-- A partição de uma coluna que já traz números de grupo (`Cols.gidCol`), sem numerar de novo. -/
 def Parts.ofCol (c : Column .int32 n) (T : Nat) : Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
@@ -331,6 +351,26 @@ def chavesJuntas (c : Column k n) : Bool :=
 grupo. Espalhadas, cada passo da cadeia espera a memória, e só compensa até 4. Só escolhe o caminho: o resultado é o mesmo. -/
 def gruposPequenos (c : Column k n) (h : n * 8 < USize.size) : Bool :=
   decide (n ≤ (if chavesJuntas c then 16 else 4) * chavesNaAmostra c h)
+
+/-- Este cálculo usa a partição das linhas? -/
+def PerGroup.numera {t u : DType} {f : List (Option t.Val × Nat) → Option u.Val} : PerGroup f → Bool
+  | .moments .. | .quant .. | .best .. => true
+  | _ => false
+
+/-- Quantas passadas pelas linhas as agregações pedem, e se alguma precisa dos grupos numerados (`Parts`). -/
+def Aggs.passadas {σ : Schema} : {α : Schema} → Aggs σ α → Nat × Bool
+  | [], .nil => (0, false)
+  | _ :: _, .cons _ a rest =>
+    let (m, b) := rest.passadas
+    match a.kern with
+    | some kr => (match kr.kind with | .none => m | _ => m + 1, b)
+    | none => (m + 1, b || match a.group with | some pg => pg.numera | none => false)
+
+/-- Vale a pena numerar os grupos de uma chave que o kernel lê direto? Numerar custa umas três passadas do kernel com poucas chaves, e menos de uma
+quando a tabela delas não cabe no cache. Com as linhas de cada chave juntas, a tabela por blocos do kernel é pequena, e ele ganha.
+Só escolhe o caminho: o resultado é o mesmo. -/
+def numeraAntes (c : Column k n) (h : n * 8 < USize.size) (passadas : Nat × Bool) : Bool :=
+  passadas.2 || (!chavesJuntas c && (3 ≤ passadas.1 || 20000 ≤ chavesNaAmostra c h))
 
 /-- `f` em cada grupo, dada a tabela `b` com as primeiras linhas. -/
 structure GroupReader (c : Column k n) {t u : DType} (f : List (Option t.Val × Nat) → Option u.Val) (v : Column t n) where
@@ -552,7 +592,7 @@ def Aggs.fast (hn : KernelFits df.nrows) (X : GroupCtx c) (T : Nat) : {α : Sche
     Option (List (Tab df c) × ColsReader df c as)
   | [], .nil, tabs => some (tabs, ⟨fun _ _ _ => .nil, fun _ _ _ _ _ => rfl⟩)
   | (_, u) :: _, .cons nm a rest, tabs =>
-    match (match a.fast df c hn T tabs with | some r => some r | none => (a.perGroup df c hn X T).map (tabs, ·)) with
+    match (match a.fast df c hn (X.tabFor hn df.small T) tabs with | some r => some r | none => (a.perGroup df c hn X T).map (tabs, ·)) with
     | none => none
     | some (tabs, r) =>
       match rest.fast hn X T tabs with

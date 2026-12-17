@@ -50,6 +50,7 @@ def usos : List Uso := [
   ⟨``Cols.unpivotCat, 2, ``eachCol_yields, .igual ``Cols.rows_unpivotCat⟩,
   -- n tarefas e junção em ordem
   ⟨``Parts.foldB, 1, ``forkJoin_yields, .igual ``Parts.get_foldB⟩,
+  ⟨``Parts.sumP, 1, ``forkJoin_yields, .igual ``Parts.get_sumP⟩,
   ⟨``Chain.firsts, 1, ``forkJoin_yields, .igual ``Chain.firsts_spec⟩,
   ⟨``GAgg.partTabs, 1, ``forkJoin_yields, .igual ``GAggRep.build_spec⟩,
   ⟨``Parquet.encodeGroups, 1, ``forkJoin_yields, .igual ``Parquet.encodeGroups_eq⟩,
