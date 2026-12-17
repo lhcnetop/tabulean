@@ -15,6 +15,12 @@ def NULLC : UInt64 := 0x9E3779B97F4A7C15
 /-- Bits de um valor (para checksum). Inteiros com sinal: complemento de 2. -/
 def valBits : (t : DType) → t.Val → UInt64
   | .bool, b => if b then 1 else 0
+  | .int8, x => x.toInt64.toUInt64
+  | .int16, x => x.toInt64.toUInt64
+  | .uint8, x => x.toUInt64
+  | .uint16, x => x.toUInt64
+  | .uint32, x => x.toUInt64
+  | .uint64, x => x
   | .int32, x => x.toInt64.toUInt64
   | .int64, x => x.toUInt64
   | .float64, x => x.toBits
