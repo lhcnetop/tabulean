@@ -269,6 +269,12 @@ def carryExt (v : Column t n) (ht : t.prim.exact = true) (mx : Bool) {ng : Nat} 
       | true => carryWith v .maxU F (fun i => p.ordCode (p.layout.load d i))
       | false => carryWith v .minU F (fun i => p.ordCode (p.layout.load d i))) ht v.data
 
+/-- `sum` dos outros inteiros, alargados para 64 bits: também um laço por representação. -/
+def carryN (v : Column t n) {ng : Nat} {ids : Buf UInt32 n} {base : Nat} {a : ByteArray} (F : Fits n ng ids base a) :
+    Carried .sumI ng ids base a (fun i => if v.validAt i then some (t.prim.wide (t.layout.load v.data i)) else none) :=
+  t.prim.split (C := fun p => (d : p.layout.Store n) → Carried .sumI ng ids base a (fun i => if v.validAt i then some (p.wide (p.layout.load d i)) else none))
+    (fun p d => carryWith v .sumI F (fun i => p.wide (p.layout.load d i))) v.data
+
 /-- **Uma coluna de valores continua o estado de cada grupo.** -/
 def carryCol : {t : DType} → (kd : KernIn t) → (v : Column t n) → {ng : Nat} → {ids : Buf UInt32 n} → {base : Nat} → {a : ByteArray} →
     Fits n ng ids base a → Carried kd.op ng ids base a (fun i => (v.get i).map kd.enc)
@@ -283,6 +289,13 @@ def carryCol : {t : DType} → (kd : KernIn t) → (v : Column t n) → {ng : Na
       rw [Column.get_eq_validAt]; cases v.validAt i <;> rfl
   | _, .sum32, v, _, _, _, _, F => (carryWith v .sumI F (fun i => (DType.load .int32 v.data i).toInt64.toUInt64)).congr fun i p j => by
       rw [Column.get_eq_validAt]; cases v.validAt i <;> rfl
+  | t, .sumN ht, v, _, _, _, _, F => (carryN v F).congr fun i p j => by
+      rw [Column.get_eq_validAt]
+      cases v.validAt i with
+      | false => rfl
+      | true =>
+        show Op.add _ _ _ = Op.add _ _ (t.prim.wide (t.toRaw (t.load v.data i)))
+        rw [t.load_eq, t.toRaw_ofRaw (Prim.exact_of_sums64 ht)]
   | t, .ext mx ht, v, _, _, _, _, F => (carryExt v ht mx F).congr fun i p j => by
       rw [Column.get_eq_validAt]
       cases v.validAt i with

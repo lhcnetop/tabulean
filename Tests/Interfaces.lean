@@ -1835,35 +1835,46 @@ def emPartes {σ κ α ρ : Schema} (nome : String) (bs : ByteArray) (p : ScanPl
   let ok3 ← if porPartes then check s!"{nome}: o caminho direto" (bits (direto.elim (.error "") .ok) == tudo) else pure true
   return ok1 && ok2 && ok3
 
-abbrev GP : Schema := [("a", .int8), ("u", .uint16), ("k", .int64)]
+abbrev GP : Schema := [("a", .int8), ("u", .uint16), ("k", .int64), ("v", .uint32), ("w", .uint64)]
 
-/-- Inteiros pequenos com nulos e os extremos de cada tipo; as somas passam do que cabe neles. -/
+/-- Inteiros de 8 e 16 bits e sem sinal, com nulos e os extremos de cada tipo; as somas passam do que cabe neles. -/
 def pequenos (m : Nat) : DataFrame GP := DataFrame.ofRows GP <| (List.range m).map fun j =>
   let h := (j * 7919 + 13) % 100003
   (if h % 11 == 0 then none else some (Int8.ofInt ((h % 256 : Nat) - 128)),
    if h % 13 == 0 then none else some (UInt16.ofNat (65535 - h % 3000 * 21)),
-   some (Int64.ofNat (h % 23)), ())
+   some (Int64.ofNat (h % 23)),
+   if h % 17 == 0 then none else some (UInt32.ofNat (4294967295 - h % 3000 * 1000003)),
+   if h % 19 == 0 then none else some (UInt64.ofNat (18446744073709551615 - h % 3000 * 5000000000000003)), ())
 
-/-- `group_by` por janelas com `int8` e `uint16`, contra o `DataFrame.groupBy`. -/
+/-- `group_by` por janelas com `int8`, `uint16`, `uint32` e `uint64`, contra o `DataFrame.groupBy`. -/
 def pequenosEmPartes : IO Bool := do
   let df := pequenos 60000
   let bs ← IO.ofExcept (Parquet.writeBytes df { rowGroupRows := 7001 })
   let scan : ScanPlan GP := scanParquet GP "p"
   let mut ok := true
   let as := aggs![n := len, sa := (col "a").sum, su := (col "u").sum, menorA := (col "a").min, maiorA := (col "a").max,
-    menorU := (col "u").min, maiorU := (col "u").max, ca := (col "a").count, nu := (col "u").nullCount]
+    menorU := (col "u").min, maiorU := (col "u").max,
+    sv := (col "v").sum, menorV := (col "v").min, maiorV := (col "v").max, sw := (col "w").sum, menorW := (col "w").min, maiorW := (col "w").max, ca := (col "a").count, nu := (col "u").nullCount]
   -- o tipo da soma é `int64`
   let soma : DataFrame [("k", .int64), ("sa", .int64), ("su", .int64)] :=
     (df.groupBy ["k"]).agg aggs![sa := (col "a").sum, su := (col "u").sum]
   let janelas : Option (DataFrame [("k", .int64), ("sa", .int64), ("su", .int64)]) :=
     AggStream.streamAgg (fun _ => .ok bs) scan sel![k := col "k"] aggs![sa := (col "a").sum, su := (col "u").sum] inferInstance 16 15000
   ok := (← check "int8 e uint16: a soma em int64" (janelas.map rows == some (rows soma))) && ok
+  -- em `uint32` e `uint64`, a soma exata módulo 2³² e 2⁶⁴
+  let semSinal : Option (DataFrame [("sv", .uint32), ("sw", .uint64)]) :=
+    AggStream.streamAgg (fun _ => .ok bs) scan .nil aggs![sv := (col "v").sum, sw := (col "w").sum] inferInstance 16 15000
+  let exata (m : Nat) (f : Row GP → Nat) : Nat := (df.toRows.map f).sum % m
+  ok := (← check "uint32 e uint64: a soma dá a volta" (semSinal.map rows == some [[toString (exata (2 ^ 32) fun r => (r.2.2.2.1.map UInt32.toNat).getD 0),
+    toString (exata (2 ^ 64) fun r => (r.2.2.2.2.1.map UInt64.toNat).getD 0)]])) && ok
   let confere {κ ρ : Schema} (nome : String) (d : DataFrame ρ) (ks : Exprs GP κ) (A : SAppend κ _ ρ) : IO Bool := do
     let r := AggStream.streamAgg (fun _ => .ok bs) scan ks as A 16 15000
     check s!"{nome}: por janelas, igual ao DataFrame.groupBy" (r.map (·.toRows.map Row.bits) == some (d.toRows.map Row.bits))
   ok := (← confere "chave int64" ((df.groupBy ["k"]).agg as) sel![k := col "k"] inferInstance) && ok
   ok := (← confere "chave int8" ((df.groupBy ["a"]).agg as) sel![a := col "a"] inferInstance) && ok
   ok := (← confere "chaves int8 e uint16" ((df.groupBy ["a", "u"]).agg as) sel![a := col "a", u := col "u"] inferInstance) && ok
+  ok := (← confere "chave uint32" ((df.groupBy ["v"]).agg as) sel![v := col "v"] inferInstance) && ok
+  ok := (← confere "chaves uint64 e int8" ((df.groupBy ["w", "a"]).agg as) sel![w := col "w", a := col "a"] inferInstance) && ok
   -- a média de inteiros não é do kernel: o plano lê tudo
   ok := (← emPartes "média de int8" bs scan sel![k := col "k"] aggs![ma := (col "a").mean, su := (col "u").sum] inferInstance false) && ok
   return ok
