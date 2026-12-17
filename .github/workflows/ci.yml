@@ -39,7 +39,7 @@ jobs:
           cat saida.txt
           cat saida.txt >> "$GITHUB_OUTPUT"
 
-  # Compila, confere axiomas e roda todos os testes que não usam os arquivos de táxi.
+  # Compila, confere axiomas e roda os testes que não usam os arquivos de táxi, menos o `execucao`.
   testes:
     needs: mudancas
     if: needs.mudancas.outputs.codigo == 'true'
@@ -62,7 +62,31 @@ jobs:
           path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
           restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
-      - run: scripts/check.sh --sem-taxi
+      - run: scripts/check.sh --ci
+
+  # O teste mais demorado, em 4 partes: cada chamada cai em exatamente uma (`vez`, em Tests/Execucao.lean).
+  execucao:
+    needs: mudancas
+    if: needs.mudancas.outputs.codigo == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instala o elan
+        run: bash scripts/ci_elan.sh
+      # só lê: quem grava o cache, com todos os testes compilados, é o trabalho `testes`
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('lakefile.lean', '**/*.lean') }}
+          restore-keys: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
+      - run: scripts/check.sh --execucao ${{ matrix.parte }}/4
 
   # Um projeto novo que usa o Tabulean como dependência, com os arquivos que o README manda criar.
   dependencia:
@@ -108,22 +132,24 @@ jobs:
   verificacao:
     runs-on: ubuntu-24.04
     if: always()
-    needs: [mudancas, testes, dependencia, provas]
+    needs: [mudancas, testes, execucao, dependencia, provas]
     steps:
       - env:
           CODIGO: ${{ needs.mudancas.outputs.codigo }}
           README: ${{ needs.mudancas.outputs.readme }}
           MUDANCAS: ${{ needs.mudancas.result }}
           TESTES: ${{ needs.testes.result }}
+          # só é `success` se as 4 partes passarem
+          EXECUCAO: ${{ needs.execucao.result }}
           DEPENDENCIA: ${{ needs.dependencia.result }}
           PROVAS: ${{ needs.provas.result }}
         run: |
-          echo "codigo=$CODIGO readme=$README mudancas=$MUDANCAS testes=$TESTES dependencia=$DEPENDENCIA provas=$PROVAS"
+          echo "codigo=$CODIGO readme=$README mudancas=$MUDANCAS testes=$TESTES execucao=$EXECUCAO dependencia=$DEPENDENCIA provas=$PROVAS"
           [ "$MUDANCAS" = success ] || exit 1
           # pulado só vale quando a mudança não exige o trabalho
           case "$CODIGO/$README" in
-            true/*)      [ "$TESTES/$DEPENDENCIA/$PROVAS" = success/success/success ] ;;
-            false/true)  [ "$TESTES/$DEPENDENCIA/$PROVAS" = skipped/success/skipped ] ;;
-            false/false) [ "$TESTES/$DEPENDENCIA/$PROVAS" = skipped/skipped/skipped ] ;;
+            true/*)      [ "$TESTES/$EXECUCAO/$DEPENDENCIA/$PROVAS" = success/success/success/success ] ;;
+            false/true)  [ "$TESTES/$EXECUCAO/$DEPENDENCIA/$PROVAS" = skipped/skipped/success/skipped ] ;;
+            false/false) [ "$TESTES/$EXECUCAO/$DEPENDENCIA/$PROVAS" = skipped/skipped/skipped/skipped ] ;;
             *) exit 1 ;;
           esac

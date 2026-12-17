@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Suíte de verificação antes de cada commit: compila tudo, roda os testes e confere a
 # leitura contra o pyarrow. Sai com erro na primeira falha.
-# Uso (na raiz do repositório): PY=caminho/do/python scripts/check.sh [--rapido | --sem-taxi]
+# Uso (na raiz do repositório): PY=caminho/do/python scripts/check.sh [--rapido | --sem-taxi | --ci]
 #   --rapido    lê um arquivo de táxi em vez de três
 #   --sem-taxi  não usa os arquivos de táxi (é o que o CI roda)
+#   --ci        --sem-taxi sem rodar o `execucao`, que no CI roda em partes, noutro trabalho
+#   --execucao i/k  só compila o `execucao` e roda a parte i de k; não usa Python
 # TAXI_ZONES: tabela de zonas em Parquet para o exemplo com os meses reais (sem ela, nomes fictícios)
 set -euo pipefail
 PY=${PY:-python}
@@ -17,7 +19,8 @@ FILES="yellow_tripdata_2023-01 yellow_tripdata_2023-02 taxi_2023q1_snappy"
 case "${1:-}" in
   "") ;;
   --rapido) FILES="yellow_tripdata_2023-02" ;;
-  --sem-taxi) FILES="" ;;
+  --sem-taxi | --ci) FILES="" ;;
+  --execucao) [[ "${2:-}" =~ ^[0-9]+/[0-9]+$ ]] || { echo "uso: $0 --execucao i/k"; exit 2; } ;;
   *) echo "opção desconhecida: $1"; exit 2 ;;
 esac
 
@@ -27,6 +30,14 @@ passo() {
   if "$@" > "$T/log.txt" 2>&1; then echo "ok  $nome ($((SECONDS - s)) s)"
   else echo "FALHOU: $nome"; grep -A20 -E "error|✖" "$T/log.txt" | head -60 || true; tail -40 "$T/log.txt"; exit 1; fi
 }
+
+if [ "${1:-}" = --execucao ]; then
+  passo "compilar o execucao" lake build execucao
+  passo "execucao, parte $2" $B/execucao --parte "$2"
+  tail -2 "$T/log.txt"
+  echo "TUDO OK ($SECONDS s)"
+  exit
+fi
 
 # Testes das frentes: entram quando o arquivo existe (`Tests/X.lean`, com um `lean_exe` de raiz
 # `Tests.X`). Recebem os dois Parquets de `testdata` e falham com código de saída diferente de 0.
@@ -60,7 +71,10 @@ $B/api-tests $TAXI > "$T/api.txt" 2> "$T/err.txt" || { echo "FALHOU: api-tests";
 passo "API contra polars" "$PY" -I scripts/api_diff.py "$T/api.txt"
 grep -q "20/20" "$T/log.txt" || { echo "FALHOU: api-tests"; cat "$T/log.txt"; exit 1; }
 passo "api-teoremas" $B/api-teoremas $TAXI
-for exe in $EXTRAS; do passo "$exe" $B/$exe $TAXI; done
+for exe in $EXTRAS; do
+  if [ "${1:-}" = --ci ] && [ "$exe" = execucao ]; then echo "--  execucao: roda em partes, noutro trabalho"; continue; fi
+  passo "$exe" $B/$exe $TAXI
+done
 # leitura seletiva: linhas, blocos pulados e arquivos com os bytes dispensáveis destruídos
 passo "leitura seletiva contra pyarrow" "$PY" -I Tests/parquet_seletivo.py $B/parquet-seletivo "$T/seletivo"
 grep -qE "^consultas=[1-9][0-9]* .* falhas=0" "$T/log.txt" || { echo "FALHOU: leitura seletiva"; tail "$T/log.txt"; exit 1; }
@@ -89,7 +103,7 @@ if $B/taxi-example "$T/nao.parquet" "$T/ex/zones_repeated.parquet" "$T/ex/month1
 fi
 Y=$D/yellow_tripdata_2023
 case "${1:-}" in
-  --sem-taxi) ;;
+  --sem-taxi | --ci) ;;
   --rapido) exemplo "2 meses reais" "${TAXI_ZONES:-$T/ex/zones_265.parquet}" $Y-01.parquet $Y-02.parquet ;;
   *) exemplo "3 meses reais" "${TAXI_ZONES:-$T/ex/zones_265.parquet}" $Y-01.parquet $Y-02.parquet $Y-03.parquet ;;
 esac
