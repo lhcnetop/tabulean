@@ -2264,6 +2264,16 @@ def testes : IO UInt32 := do
     testaJoin p t 70000 12 40 true false
     testaJoinVarias p t 70000 12 4 true false
     testaJoinCom p t 70000 12 40 true true
+    -- a esquerda bem menor: só as linhas direitas de hash marcado entram na tabela (`Compute/ChainSide.lean`)
+    if t == .int64 || t == .float64 || t == .utf8 then
+      testaJoin p t 0 70000 40 true false
+      testaJoin p t 12 70000 400 true false
+      testaJoin p t 12 70000 90000 false true
+      testaJoinVarias p t 8 66000 900 true true
+      testaJoinCom p t 8 66000 900 true true
+      for ini in [0, 8] do
+        testaJoinUm p t 9 70000 ini true true none
+      testaJoinUm p t 9 70000 8 false false (some 4)
     for ini in [0, 8] do
       for (nl, nr) in [(0, 0), (0, 3), (5, 0), (1, 1), (8, 2), (100, 25), (2000, 7), (65536, 9), (70000, 12)] do
         testaJoinUm p t nl nr ini true true none
