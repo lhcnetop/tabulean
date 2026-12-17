@@ -208,6 +208,20 @@ structure Col where
   parts : List Part
   values : ByteArray
 
+/-- Os valores de largura fixa, como estão no Arrow. No Parquet, e por isso em `mkStore`, os de 8 e 16 bits ocupam palavras de 32. -/
+def fixedStore (t : DType) (n : Nat) (b : ByteArray) : Except String (t.Store n) := go t.layout
+where
+  go : (l : Layout) → Except String (l.Store n)
+  | .w8 => if h : b.size = n * 1 ∧ b.size < USize.size then .ok ⟨b, h.1, h.2⟩ else bad "wrong size"
+  | .w16 => if h : b.size = n * 2 ∧ b.size < USize.size then .ok ⟨b, h.1, h.2⟩ else bad "wrong size"
+  | l => Parquet.mkStore.go n ⟨b, .empty, none⟩ l
+
+def fixedColumn (t : DType) (n : Nat) (b : ByteArray) (valid : Option ByteArray) : Except String (Column t n) := do
+  let data ← fixedStore t n b
+  match valid with
+  | none => .ok { data, valid := none }
+  | some v => if h : v.size = (n + 7) / 8 * 1 ∧ v.size < USize.size then .ok { data, valid := some ⟨v, h.1, h.2⟩ } else bad "wrong size"
+
 def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
   if c.parts.foldl (fun a p => a + p.rows) 0 ≠ n then bad "the parts do not add up to the rows of the table"
   -- uma parte vazia pode vir sem posições
@@ -218,7 +232,7 @@ def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
   match c.layout with
   | "fixed" =>
     if isText || c.type == .bool then bad s!"layout fixed does not hold {typeName c.type}"
-    match Parquet.mkColumn c.type n ⟨c.values, empty, valid⟩ with
+    match fixedColumn c.type n c.values valid with
     | .ok col => return col
     | .error _ => bad s!"the values have the wrong size for {n} rows of {typeName c.type}"
   | "bits" =>
@@ -275,6 +289,18 @@ def table (j : Json) (bufs : Array ByteArray) : Res Frame := do
 
 /-! ## Da tabela para a saída -/
 
+/-- `Parquet.rawOf`, com os inteiros de 8 e 16 bits na largura deles. -/
+def raw {t : DType} {n : Nat} (nm : String) (c : Column t n) : Parquet.RawCol :=
+  let fixed (w : Nat) (b : ByteArray) : Parquet.RawCol := { name := nm, t, valid := c.valid.map (·.bytes), vals := .fixed w b }
+  match (motive := (l : Layout) → l.Store n → Parquet.RawCol) t.layout, c.data with
+  | .w8, d => fixed 1 d.bytes
+  | .w16, d => fixed 2 d.bytes
+  | _, _ => Parquet.rawOf nm c
+
+def raws {n : Nat} : {σ : Schema} → Cols σ n → List Parquet.RawCol
+  | [], .nil => []
+  | _ :: _, .cons nm c rest => raw nm c :: raws rest
+
 /-- Os buffers de uma coluna: nulos, validade, posições (só texto) e valores. As posições começam em 0 e acabam no fim dos valores. -/
 def column (n : Nat) (c : Parquet.RawCol) : Nat × Option ByteArray × Option ByteArray × ByteArray :=
   let nulls := match c.valid with | none => 0 | some v => n - popcount v n
@@ -289,7 +315,7 @@ def column (n : Nat) (c : Parquet.RawCol) : Nat × Option ByteArray × Option By
 /-- Para cada coluna, `[nulos, validade, posições, valores]`, com o tamanho de cada buffer (`null`: não há), e os buffers na mesma ordem. -/
 def send (f : Frame) : Json × Array ByteArray :=
   let n := f.2.nrows
-  let cs := mapT (column n) (Parquet.rawCols f.2.cols #[]).toList
+  let cs := mapT (column n) (raws f.2.cols)
   let size (b : Option ByteArray) : Json := match b with | none => .null | some b => .int b.size
   cs.foldl (fun (js, out) (nulls, v, o, d) =>
     (js.push (.arr #[.int nulls, size v, size o, .int d.size]), out ++ v.toArray ++ o.toArray |>.push d)) ((#[] : Array Json), #[])

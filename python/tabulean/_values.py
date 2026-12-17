@@ -12,7 +12,8 @@ EPOCH_DAY = dt.date(1970, 1, 1).toordinal()
 _US = dt.timedelta(microseconds=1)
 
 # the code in `array` of the types with a fixed width
-_CODE = {"int32": "i", "int64": "q", "float32": "f", "float64": "d", "date": "i", "timestamp": "q"}
+_CODE = {"int8": "b", "int16": "h", "uint8": "B", "uint16": "H", "int32": "i", "int64": "q", "float32": "f", "float64": "d",
+         "date": "i", "timestamp": "q"}
 
 
 def _bits(flags):
@@ -177,9 +178,11 @@ def _instant(v):
     return v
 
 
-_CHECK = {"bool": _flag, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
+_CHECK = {"bool": _flag, "int8": _whole, "int16": _whole, "uint8": _whole, "uint16": _whole, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
           "date": _day, "timestamp": _instant}
-_LIMIT = {"int32": 1 << 31, "int64": 1 << 63}
+# the values that fit: from the first to the one before the second
+_LIMIT = {"int8": (-1 << 7, 1 << 7), "int16": (-1 << 15, 1 << 15), "uint8": (0, 1 << 8), "uint16": (0, 1 << 16),
+          "int32": (-1 << 31, 1 << 31), "int64": (-1 << 63, 1 << 63)}
 
 
 def column(name, values, t):
@@ -195,7 +198,7 @@ def column(name, values, t):
                 raise TypeError(f"column {name!r} is {t.name} and got {v!r}, of type {type(v).__name__}") from None
             except ValueError as e:
                 raise ValueError(f"column {name!r}: {e}") from None
-            if limit is not None and not -limit <= w < limit:
+            if limit is not None and not limit[0] <= w < limit[1]:
                 raise OverflowError(f"column {name!r}: {v} does not fit in {t.name}")
             v = w
         out.append(v)
