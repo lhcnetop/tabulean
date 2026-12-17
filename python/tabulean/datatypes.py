@@ -36,6 +36,8 @@ Int32 = DataType("Int32", "int32")
 Int64 = DataType("Int64", "int64")
 UInt8 = DataType("UInt8", "uint8")
 UInt16 = DataType("UInt16", "uint16")
+UInt32 = DataType("UInt32", "uint32")
+UInt64 = DataType("UInt64", "uint64")
 Float32 = DataType("Float32", "float32")
 Float64 = DataType("Float64", "float64")
 String = DataType("String", "utf8")
@@ -44,7 +46,7 @@ Date = DataType("Date", "date")
 Datetime = DataType("Datetime", "timestamp")
 
 BY_ENGINE = {t.engine: t for t in (
-    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, Float32, Float64, String, Date, Datetime)}
+    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, String, Date, Datetime)}
 _PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime}
 
 
