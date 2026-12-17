@@ -1063,9 +1063,20 @@ def textBytes : {t : DType} → Expr σ t → DataFrame σ → Nat → Nat
   | _, .fillNull a b, df, i => a.textBytes df i + b.textBytes df i
   | _, .cond c a b, df, i => c.textBytes df i + a.textBytes df i + b.textBytes df i
 
+/-- Alguma função da expressão ganha com blocos grandes, de `len` linhas (`Kern2.wide`)? -/
+def wide : {t : DType} → Expr σ t → DataFrame σ → (len : Nat) → Bool
+  | _, .zipK _ _ K (.col ix) (.lit _), df, len => K.wide (df.cols.getIdx ix) len
+  | _, .zipK _ _ _ a b, df, len => a.wide df len || b.wide df len
+  | _, .col _, _, _ | _, .lit _, _, _ => false
+  | _, .map _ _ a, df, len | _, .mapK _ _ _ a, df, len | _, .isNull a, df, len => a.wide df len
+  | _, .zip _ _ a b, df, len | _, .zipOpt _ _ _ a b, df, len | _, .cmp _ _ _ _ a b, df, len | _, .and a b, df, len | _, .or a b, df, len
+  | _, .fillNull a b, df, len => a.wide df len || b.wide df len
+  | _, .cond c a b, df, len => c.wide df len || a.wide df len || b.wide df len
+
 /-- `evalCol` por blocos de linhas, em `T` tarefas. Quando a expressão lê mais de 128 KiB de texto, os blocos são cortados pela
 quantidade de bytes, de 64 KiB a 1 MiB cada um (`Column.blocksAt`): poucas linhas longas também são divididas, e uma parte da tabela
-com textos maiores não fica toda com a mesma tarefa. -/
+com textos maiores não fica toda com a mesma tarefa. Se a expressão ganha com blocos grandes (`wide`), é um bloco por tarefa, de até
+16 MiB. -/
 def evalColT {t : DType} (e : Expr σ t) (df : DataFrame σ) (T : Nat) : Column t df.nrows :=
   match e with
   | .col ix => df.cols.getIdx ix
@@ -1074,7 +1085,7 @@ def evalColT {t : DType} (e : Expr σ t) (df : DataFrame σ) (T : Nat) : Column 
     let total := w df.nrows
     if total ≤ 131072 then Column.blocks (e.evalBlock df) T fun _ => e.evalAll df
     else
-      let goal := min 1048576 (max 65536 (total / (4 * T)))
+      let goal := if 1 < T && e.wide df (min 65536 (df.nrows / T)) then min 16777216 (max 65536 (total / T + 1)) else min 1048576 (max 65536 (total / (4 * T)))
       Column.blocksAt (e.evalBlock df) (fun q => Column.seek w (w (8 * q) + goal) 14 (q + 1) (q + 8192)) T fun _ => e.evalAll df
 
 /-- **Especificação de `evalColT`**: o número de tarefas não muda os valores. -/

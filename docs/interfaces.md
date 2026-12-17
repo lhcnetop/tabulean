@@ -135,6 +135,8 @@ Os trigramas de um texto são os seus trechos de três caracteres seguidos. **Co
 
 Fora das expressões, `Text.levenshtein` e `Text.levenshteinAtMost` recebem duas `String` (`levenshtein_spec`, `levenshteinAtMost_spec`). `Text.lev` é uma distância: `lev_eq_zero`, `lev_comm`, `lev_triangle`, e os limites `lev_lower` e `lev_upper`. São mais lentos os textos com caracteres de código 256 ou mais (cirílico, chinês, emoji): cada um é procurado no outro texto, 64 por vez. Com um buffer de texto de 1 GiB ou mais por bloco, cada linha é lida como `String`.
 
+Contra um texto fixo à direita ou à esquerda, estas funções (menos `hamming`, `commonPrefixLen` e `levenshteinAtMost` com `k` até 3) calculam uma vez por texto distinto do bloco quando a coluna repete bastante (`Kern2.once`). Uma amostra decide se vale a pena; ela muda o tempo, nunca o resultado (`Column.get_once`). Com muitos textos distintos, o cálculo é linha a linha, como antes.
+
 Uma expressão que lê mais de 128 KiB de texto é dividida entre as tarefas pela quantidade de bytes, não de linhas (`Column.blocksAt`). O resultado não depende do número de tarefas (`get_evalColT`).
 
 ## Data (`.dt`), em `Api/Dt.lean` e `Api/DtParts.lean`
