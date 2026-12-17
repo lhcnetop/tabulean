@@ -19,6 +19,10 @@ namespace DType
 @[inline] def keyBool {n : Nat} (s : Bitmap n) (i : Fin n) : UInt64 := if Bitmap.get s i then 1 else 0
 @[inline] def keyI32 {n : Nat} (s : Buf UInt32 n) (i : Fin n) : UInt64 :=
   (Buf.get s i).toInt32.toInt64.toUInt64 ^^^ 0x8000000000000000
+@[inline] def keyI8 {n : Nat} (s : Buf UInt8 n) (i : Fin n) : UInt64 := (Buf.get s i).toInt8.toInt64.toUInt64 ^^^ 0x8000000000000000
+@[inline] def keyI16 {n : Nat} (s : Buf UInt16 n) (i : Fin n) : UInt64 := (Buf.get s i).toInt16.toInt64.toUInt64 ^^^ 0x8000000000000000
+@[inline] def keyU8 {n : Nat} (s : Buf UInt8 n) (i : Fin n) : UInt64 := (Buf.get s i).toUInt64
+@[inline] def keyU16 {n : Nat} (s : Buf UInt16 n) (i : Fin n) : UInt64 := (Buf.get s i).toUInt64
 @[inline] def keyI64 {n : Nat} (s : Buf UInt64 n) (i : Fin n) : UInt64 := Buf.get s i ^^^ 0x8000000000000000
 /-- `float64`: `-0.0` vira `+0.0` e todo `NaN` vira o canônico (igualdade do polars:
 `NaN == NaN`, `-0.0 == 0.0`; `NaN` maior que tudo). -/
@@ -41,6 +45,10 @@ end DType
 def Prim.sortKey : (p : Prim) → Option ({n : Nat} → p.layout.Store n → Fin n → UInt64)
   | .bool => some DType.keyBool
   | .int32 => some DType.keyI32
+  | .int8 => some DType.keyI8
+  | .int16 => some DType.keyI16
+  | .uint8 => some DType.keyU8
+  | .uint16 => some DType.keyU16
   | .int64 => some DType.keyI64
   | .float64 => some DType.keyF64
   | .float32 => some DType.keyF32
@@ -53,6 +61,10 @@ def DType.sortKey (t : DType) : Option ({n : Nat} → t.Store n → Fin n → UI
   match p, s with
   | .bool, s => some (f fun i => DType.keyBool s i)
   | .int32, s => some (f fun i => DType.keyI32 s i)
+  | .int8, s => some (f fun i => DType.keyI8 s i)
+  | .int16, s => some (f fun i => DType.keyI16 s i)
+  | .uint8, s => some (f fun i => DType.keyU8 s i)
+  | .uint16, s => some (f fun i => DType.keyU16 s i)
   | .int64, s => some (f fun i => DType.keyI64 s i)
   | .float64, s => some (f fun i => DType.keyF64 s i)
   | .float32, s => some (f fun i => DType.keyF32 s i)

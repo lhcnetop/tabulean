@@ -32,6 +32,10 @@ def fnv (b : ByteArray) (a z : Nat) : UInt64 := Id.run do
 def u64 : (t : DType) → t.Val → UInt64
   | .bool, b => if b then 1 else 0
   | .int32, x => x.toInt64.toUInt64
+  | .int8, x => x.toInt64.toUInt64
+  | .int16, x => x.toInt64.toUInt64
+  | .uint8, x => x.toUInt64
+  | .uint16, x => x.toUInt64
   | .int64, x => x.toUInt64
   | .float64, x => x.toBits
   | .float32, x => x.toBits.toUInt64

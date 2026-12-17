@@ -351,6 +351,7 @@ def pageLevels (optional : Bool) (pb : PageBuf) (nv : Nat) : Except String (Byte
 def stepValid (optional : Bool) (pv : ByteArray) (pres nv row : Nat) (valid : ByteArray) : ByteArray :=
   if !optional then valid else if pres == nv then IO.K.setRange valid row (row + nv) else IO.K.orBits pv 0 valid row nv
 
+set_option maxHeartbeats 800000 in
 theorem decodeInto_eq (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) (row : Nat) (st : ColState) :
     decodeInto t optional dict pg pb row st = (do
       let l ← pageLevels optional pb pg.nv

@@ -523,6 +523,10 @@ where
   go : (p : Prim) → p.layout.Store n → Option (GroupAgg n)
   | .bool, d => some (cor fun i => if Bitmap.get d i then 1 else 0)
   | .int32, d => some (cor fun i => (Buf.get d i : UInt32).toInt32.toInt64.toUInt64 + 0x8000000000000000)
+  | .int8, d => some (cor fun i => Prim.ordCode .int8 (Buf.get d i))
+  | .int16, d => some (cor fun i => Prim.ordCode .int16 (Buf.get d i))
+  | .uint8, d => some (cor fun i => Prim.ordCode .uint8 (Buf.get d i))
+  | .uint16, d => some (cor fun i => Prim.ordCode .uint16 (Buf.get d i))
   | .int64, d => some (cor fun i => (Buf.get d i : UInt64) + 0x8000000000000000)
   | _, _ => none
   @[inline] cor (vx : Fin n → UInt64) : GroupAgg n := if mx then B.col hn .maxU v vx h T else B.col hn .minU v vx h T
@@ -549,6 +553,10 @@ theorem ext_spec (B : PartBase c) (hn : KernelFits n) (mx : Bool) {t : DType} (h
     cases p with
     | bool => cases e; exact cor _
     | int32 => cases e; exact cor _
+    | int8 => cases e; exact cor _
+    | int16 => cases e; exact cor _
+    | uint8 => cases e; exact cor _
+    | uint16 => cases e; exact cor _
     | int64 => cases e; exact cor _
     | _ => cases hp
   have e2 : (fun i => (v.get i).map fun x => t.prim.ordCode (t.toRaw x)) =

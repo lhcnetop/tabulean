@@ -21,6 +21,10 @@ igualdade (`DType.code_eq`). -/
 @[inline] def Prim.code : (p : Prim) → p.layout.Raw → UInt64
   | .bool, x => if x then 1 else 0
   | .int32, x => x.toInt32.toInt64.toUInt64
+  | .int8, x => x.toInt8.toInt64.toUInt64
+  | .int16, x => x.toInt16.toInt64.toUInt64
+  | .uint8, x => x.toUInt64
+  | .uint16, x => x.toUInt64
   | .int64, x => x
   | .float64, x => FloatKey.bkey64 x
   | .float32, x => (FloatKey.bkey32 x).toUInt64
@@ -57,6 +61,10 @@ def Prim.codes : (p : Prim) → {n : Nat} → p.layout.Store n → n * 8 < USize
   | .int64, _, d, _ => d
   | .bool, n, d, h => Buf.ofFn n (fun i => Prim.code .bool (Bitmap.get d i)) h
   | .int32, n, d, h => Buf.ofFn n (fun i => Prim.code .int32 (Buf.get d i)) h
+  | .int8, n, d, h => Buf.ofFn n (fun i => Prim.code .int8 (Buf.get d i)) h
+  | .int16, n, d, h => Buf.ofFn n (fun i => Prim.code .int16 (Buf.get d i)) h
+  | .uint8, n, d, h => Buf.ofFn n (fun i => Prim.code .uint8 (Buf.get d i)) h
+  | .uint16, n, d, h => Buf.ofFn n (fun i => Prim.code .uint16 (Buf.get d i)) h
   | .float64, n, d, h => Buf.ofFn n (fun i => Prim.code .float64 (Buf.get d i)) h
   | .float32, n, d, h => Buf.ofFn n (fun i => Prim.code .float32 (Buf.get d i)) h
   | .utf8, n, d, h => Buf.ofFn n (fun i => Prim.code .utf8 (StrBuf.load d i)) h

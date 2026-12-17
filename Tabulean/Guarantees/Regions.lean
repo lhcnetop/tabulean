@@ -22,7 +22,7 @@ def showVal : (t : DType) → t.Val → String
   | .date, x => toString x
   | .float64, x => if x.isNaN then "NaN" else toString x
   | .float32, x => if x.isNaN then "NaN" else toString x
-  | .bool, v | .int32, v | .int64, v => toString v
+  | .bool, v | .int8, v | .int16, v | .int32, v | .int64, v | .uint8, v | .uint16, v => toString v
 
 /-- The condition as text. Parts that bind less tightly than what is around them go in parentheses. -/
 def pretty : {t : DType} → Expr σ t → (level : Nat) → String

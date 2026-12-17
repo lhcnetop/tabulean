@@ -108,7 +108,10 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
   | 0, .none | 0, .unknown => some .bool
   | 1, .none | 1, .unknown => some .int32
-  | 1, .int b s => if s || b < 32 then some .int32 else none
+  | 1, .int b s =>
+    if b == 8 then some (if s then .int8 else .uint8)
+    else if b == 16 then some (if s then .int16 else .uint16)
+    else if s || b < 32 then some .int32 else none
   | 1, .date => some .date
   | 2, .none | 2, .unknown => some .int64
   | 2, .int b s => if s || b < 64 then some .int64 else none
@@ -117,6 +120,9 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 5, .none | 5, .unknown => some .float64
   | 6, .none | 6, .text | 6, .unknown => some .utf8
   | _, _ => none
+
+/-- O leitor sabe ler com o tipo `t` uma coluna de tipo `ft`? Inteiros de 8 e 16 bits também se leem como `int32`, sem perda. -/
+def readsAs (ft t : DType) : Bool := ft == t || (t == .int32 && ft matches .int8 | .int16 | .uint8 | .uint16)
 
 /-- Tipo da coluna no arquivo, para mensagens: `INT64 com DECIMAL(10, 2)`. -/
 def Leaf.typeName (l : Leaf) : String :=
@@ -287,10 +293,10 @@ def decompress (codec : Nat) (bs : ByteArray) (a b n : Nat) : Except String (Byt
 
 /-! ## Dicionário e fragmentos -/
 
-/-- Largura em bytes do valor físico (0 = bits ou variável). -/
+/-- Largura em bytes do valor no arquivo (0 = bits ou variável): inteiros de 8 e 16 bits ocupam 4 (`mkStore`). -/
 def width (t : DType) : Nat :=
   match t.prim with
-  | .int32 | .float32 => 4
+  | .int8 | .int16 | .uint8 | .uint16 | .int32 | .float32 => 4
   | .int64 | .float64 => 8
   | _ => 0
 
@@ -370,11 +376,11 @@ def pageBuf (optional : Bool) (bs : ByteArray) (codec : Nat) (pg : Page) : Excep
 (`b[s, e)`). O que não é para converter passa como veio, e quem chama decide. `pres` é o número de valores não nulos. -/
 def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except String (Nat × ByteArray × Nat × Nat) :=
   match enc, t.prim with
-  | 5, .int32 | 5, .int64 =>
+  | 5, .int8 | 5, .int16 | 5, .uint8 | 5, .uint16 | 5, .int32 | 5, .int64 =>
     -- página sem valor nenhum: nem todo escritor grava o cabeçalho
     if pres == 0 then .ok (0, .empty, 0, 0)
     else (IO.K.deltaInts b s e pres (width t)).map fun v => (0, v.1, 0, v.1.size)
-  | 9, .float32 | 9, .float64 | 9, .int32 | 9, .int64 =>
+  | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .int32 | 9, .int64 =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | _, _ => .ok (enc, b, s, e)
 
@@ -498,12 +504,19 @@ def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
     row := row + f.nv
   pure { vals := data, offs, valid := if anyNull then some valid else none }
 
+/-- O Parquet guarda inteiros de 8 e 16 bits em palavras de 32 bits: a página é lida assim, e a coluna fica com a largura do tipo. -/
 def mkStore (t : DType) (n : Nat) (c : ColBufs) : Except String (t.Store n) := go t.layout
 where
   go : (l : Layout) → Except String (l.Store n)
   | .bit =>
     if hv : c.vals.size = (n + 7) / 8 * 1 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer bool com tamanho errado"
+  | .w8 =>
+    if h : c.vals.size = n * 4 ∧ n * 8 < USize.size then pure (Buf.ofFn n (fun i => (rd32 c.vals (i.val * 4)).toUInt8) (by show _ * 1 < _; omega))
+    else throw "buffer de 8 bits com tamanho errado"
+  | .w16 =>
+    if h : c.vals.size = n * 4 ∧ n * 8 < USize.size then pure (Buf.ofFn n (fun i => (rd32 c.vals (i.val * 4)).toUInt16) (by show _ * 2 < _; omega))
+    else throw "buffer de 16 bits com tamanho errado"
   | .w32 =>
     if hv : c.vals.size = n * 4 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer de 32 bits com tamanho errado"
@@ -535,7 +548,7 @@ def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf :
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
   let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo do arquivo ainda não suportado: {leaf.typeName}"
-  if ft != t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
+  if !readsAs ft t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
   pure leaf
 
 /-- O fragmento de uma página de texto, numa `Task` que começa quando o dicionário e a página descomprimida ficam prontos. -/

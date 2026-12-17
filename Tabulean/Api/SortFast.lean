@@ -282,6 +282,10 @@ where
   go : (p : Prim) → p.layout.Store n → Buf UInt64 (m + 1)
   | .bool, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .bool (Layout.load .bit s (permN perm h0 (lo + q.val)))) hm
   | .int32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm
+  | .int8, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int8 (Layout.load .w8 s (permN perm h0 (lo + q.val)))) hm
+  | .int16, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int16 (Layout.load .w16 s (permN perm h0 (lo + q.val)))) hm
+  | .uint8, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .uint8 (Layout.load .w8 s (permN perm h0 (lo + q.val)))) hm
+  | .uint16, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .uint16 (Layout.load .w16 s (permN perm h0 (lo + q.val)))) hm
   | .int64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .int64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
   | .float64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
   | .float32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm

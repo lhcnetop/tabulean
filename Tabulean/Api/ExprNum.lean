@@ -18,6 +18,18 @@ instance : SignT .int32 where
 instance : SignT .int64 where
   sign (x : Int64) := if x < 0 then -1 else if 0 < x then 1 else 0
   signK := .total (t := .int64) (u := .int64) (fun x => if x < 0 then -1 else if 0 < x then 1 else 0)
+instance : SignT .int8 where
+  sign (x : Int8) := if x < 0 then -1 else if 0 < x then 1 else 0
+  signK := .total (t := .int8) (u := .int8) (fun x => if x < 0 then -1 else if 0 < x then 1 else 0)
+instance : SignT .int16 where
+  sign (x : Int16) := if x < 0 then -1 else if 0 < x then 1 else 0
+  signK := .total (t := .int16) (u := .int16) (fun x => if x < 0 then -1 else if 0 < x then 1 else 0)
+instance : SignT .uint8 where
+  sign (x : UInt8) := if x == 0 then 0 else 1
+  signK := .total (t := .uint8) (u := .uint8) (fun x => if x == 0 then 0 else 1)
+instance : SignT .uint16 where
+  sign (x : UInt16) := if x == 0 then 0 else 1
+  signK := .total (t := .uint16) (u := .uint16) (fun x => if x == 0 then 0 else 1)
 /-- `NaN`, `0.0` e `-0.0` ficam como estão. -/
 instance : SignT .float64 where
   sign (x : Float) := if x < 0 then -1 else if 0 < x then 1 else x

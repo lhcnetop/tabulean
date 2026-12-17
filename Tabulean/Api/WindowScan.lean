@@ -392,6 +392,8 @@ def ultimo {n : Nat} (valid : Fin n → Bool) (lo : Nat) : (k : Nat) → k ≤ n
 /-- `pickBuf` para os valores que são palavras; `none` para os outros. -/
 @[inline] def pickStore {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → Fin n → Bool) (fim : Bool) (h : n * 8 < USize.size) (T : Nat) :
     (l : Layout) → l.Store n → Option (l.Store n)
+  | .w8, d => some (pickBuf c cmp fim h T (α := UInt8) (by decide) d)
+  | .w16, d => some (pickBuf c cmp fim h T (α := UInt16) (by decide) d)
   | .w32, d => some (pickBuf c cmp fim h T (α := UInt32) (by decide) d)
   | .w64, d => some (pickBuf c cmp fim h T (α := UInt64) (by decide) d)
   | _, _ => none
@@ -408,6 +410,8 @@ theorem load_pickStore {t : DType} {n : Nat} (c : Column t n) (cmp : Fin n → F
     rw [Buf.get_scanT]; exact dite_eq_left hk
   unfold pickStore at e
   cases l <;> simp only [Option.some.injEq, reduceCtorEq] at e <;> subst e
+  · exact key (α := UInt8) s _
+  · exact key (α := UInt16) s _
   · exact key (α := UInt32) s _
   · exact key (α := UInt64) s _
 
@@ -617,6 +621,10 @@ class CumPickT (t : DType) [OrdT t] where
 instance : CumPickT .bool := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .int32 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .int64 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .int8 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .int16 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .uint8 := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .uint16 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .float64 where
   maxK := .pickK _ _ (cmp := fun c k i => decide (Float64Key.okey 0 (Buf.get c.data k) ≤ Float64Key.okey 0 (Buf.get c.data i)))
     (hc := fun _ _ _ => Float64Key.okey_max _ _)

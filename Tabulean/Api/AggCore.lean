@@ -658,18 +658,20 @@ end AggExpr
 namespace Expr
 variable {σ : Schema} {t : DType}
 
-def sum [NumT t] (e : Expr σ t) : AggExpr σ t := { name := "sum", e, f := fun vs => some (sumPos t vs), kern := Kern.sum t }
-def mean [NumT t] (e : Expr σ t) : AggExpr σ .float64 :=
-  { name := "mean", e, f := meanPos t, kern := Kern.mean t, direct := Direct.mean t,
-    group := PerGroup.mean t }
-def std [NumT t] (e : Expr σ t) : AggExpr σ .float64 :=
-  { name := "std", e, f := fun vs => stdPos t (vs.map (·.1)), direct := Direct.std t,
-    group := PerGroup.std t }
+/-- Soma dos valores não nulos. Inteiros de 8 e 16 bits somam em `int64`; os de 32 e 64 mantêm o tipo e dão a volta. -/
+def sum {u : DType} [S : SumT t u] [NumT u] (e : Expr σ t) : AggExpr σ u :=
+  { name := "sum", e := S.wide e, f := fun vs => some (sumPos u vs), kern := Kern.sum u }
+def mean {u : DType} [S : SumT t u] [NumT u] (e : Expr σ t) : AggExpr σ .float64 :=
+  { name := "mean", e := S.wide e, f := meanPos u, kern := Kern.mean u, direct := Direct.mean u,
+    group := PerGroup.mean u }
+def std {u : DType} [S : SumT t u] [NumT u] (e : Expr σ t) : AggExpr σ .float64 :=
+  { name := "std", e := S.wide e, f := fun vs => stdPos u (vs.map (·.1)), direct := Direct.std u,
+    group := PerGroup.std u }
 /-- Quantil `q`, entre 0 e 1 (fora disso dá nulo; no polars é erro). Como lá, `NaN` é o maior valor. -/
-def quantile [NumT t] (e : Expr σ t) (q : Float) (interpolation : QuantileMethod := .nearest) : AggExpr σ .float64 :=
-  { name := "quantile", e, f := fun vs => quantPos q interpolation t (vs.map (·.1)), group := PerGroup.quantile q interpolation t }
+def quantile {u : DType} [S : SumT t u] [NumT u] (e : Expr σ t) (q : Float) (interpolation : QuantileMethod := .nearest) : AggExpr σ .float64 :=
+  { name := "quantile", e := S.wide e, f := fun vs => quantPos q interpolation u (vs.map (·.1)), group := PerGroup.quantile q interpolation u }
 /-- Mediana: com um número par de valores, a média dos dois do meio. -/
-def median [NumT t] (e : Expr σ t) : AggExpr σ .float64 := { e.quantile 0.5 .linear with name := "median" }
+def median {u : DType} [SumT t u] [NumT u] (e : Expr σ t) : AggExpr σ .float64 := { e.quantile 0.5 .linear with name := "median" }
 def min [OrdT t] (e : Expr σ t) : AggExpr σ t :=
   { name := "min", e, f := fun vs => minVals (vs.map (·.1)), kern := Kern.min t,
     group := some (.best false minVals_ord) }

@@ -21,16 +21,6 @@ theorem ofFn_fun {β : Type} {n : Nat} {f g : Fin n → β} (h : List.ofFn f = L
   have e := congrArg (fun l : List β => l[i.val]?) h
   simpa using e
 
-instance : Cat.WordAppend UInt8 where
-  left a b i h _ := by
-    show W8.read _ _ = W8.read _ _
-    have h : i * 1 + 1 ≤ a.size := h
-    rw [Cat.read_append, if_pos (by omega)]
-  right a b k i ha _ _ := by
-    show W8.read _ _ = W8.read _ _
-    have ha : a.size = k * 1 := ha
-    rw [Cat.read_append, if_neg (by omega)]; congr 1; omega
-
 namespace Buf
 variable {α : Type} [Word α]
 
@@ -121,6 +111,8 @@ end StrBuf
 /-- Os valores `8 * q … 8 * q + len - 1`. -/
 def Layout.slice : (l : Layout) → {n : Nat} → l.Store n → (q len : Nat) → 8 * q + len ≤ n → l.Store len
   | .bit, _, s, q, len, h => Bitmap.slice s q len h
+  | .w8, _, s, q, len, h => Buf.slice s (8 * q) len h
+  | .w16, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .w32, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .w64, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .str, _, s, q, len, h => StrBuf.sub s (8 * q) len h

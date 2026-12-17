@@ -26,6 +26,7 @@ import Tabulean.Thrift
 import Tabulean.Parquet
 import Tabulean.Api
 import Tabulean.Api.GroupSpec
+import Tabulean.Api.SmallInts
 import Tabulean.Proof.FloatBits
 import Tabulean.Proof.FloatInt
 import Tabulean.Proof.RawWords

@@ -10,8 +10,8 @@ nomes e tipos contra um schema e devolve uma `Expr` da API. O que roda, e o que 
 **Literais.** `["lit", "int64", "5"]` tem tipo fixo. `["lit", "int", "5"]` e `["lit", "float", bits]` são os números do Python:
 tomam o tipo do outro lado, como no polars. Números vão como texto, e `float` pelos bits, para não perder nada.
 
-**Conversões.** Só as que não perdem valores são feitas sem pedir: `int32` para `int64`, e inteiros e `float32` para
-`float64`. Um literal `date` vira `timestamp` (a meia-noite) ao lado de um `timestamp`. O resto pede `cast`. Um operador desconhecido é erro. -/
+**Conversões.** Só as que não perdem valores são feitas sem pedir: de um inteiro para outro onde ele cabe, e de inteiros e `float32`
+para `float64`. Um literal `date` vira `timestamp` (a meia-noite) ao lado de um `timestamp`. O resto pede `cast`. Um operador desconhecido é erro. -/
 
 set_option linter.unusedVariables false
 
@@ -30,20 +30,27 @@ inductive Term (σ : Schema) where
 /-! ## Instâncias por tipo -/
 
 def num? : (t : DType) → Option (NumT t)
-  | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance | _ => none
+  | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance
+  | .int8 => some inferInstance | .int16 => some inferInstance | .uint8 => some inferInstance | .uint16 => some inferInstance
+  | _ => none
 
 @[instance_reducible] def ord : (t : DType) → OrdT t
-  | .bool => inferInstance | .int32 => inferInstance | .int64 => inferInstance | .float64 => inferInstance
+  | .bool => inferInstance | .int8 => inferInstance | .int16 => inferInstance | .uint8 => inferInstance | .uint16 => inferInstance
+  | .int32 => inferInstance | .int64 => inferInstance | .float64 => inferInstance
   | .float32 => inferInstance | .utf8 => inferInstance | .timestamp => inferInstance
   | .date => inferInstance
 
 def abs? : (t : DType) → Option (AbsT t)
-  | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance | _ => none
+  | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance
+  | .int8 => some inferInstance | .int16 => some inferInstance | .uint8 => some inferInstance | .uint16 => some inferInstance
+  | _ => none
 
 def sign? : (t : DType) → Option (SignT t)
-  | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance | _ => none
+  | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance
+  | .int8 => some inferInstance | .int16 => some inferInstance | .uint8 => some inferInstance | .uint16 => some inferInstance
+  | _ => none
 
-def allTypes : List DType := [.bool, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date]
+def allTypes : List DType := [.bool, .int8, .int16, .uint8, .uint16, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date]
 
 def typeOf? (s : String) : Option DType := allTypes.find? fun t => typeName t == s
 
@@ -59,29 +66,68 @@ def mismatch {α : Type} (what : String) : Res α := fail "type_mismatch" what
 
 /-! ## Conversões -/
 
+/-- Um inteiro de 8 ou 16 bits cabe inteiro em `float32`. -/
+def toF32 {σ : Schema} {t : DType} (f : t.Val → Float32) (e : Expr σ t) : Expr σ .float32 :=
+  .mapK (t := t) (u := .float32) "cast[float32]" (fun x => some (f x)) (.total (t := t) (u := .float32) f) e
+
 /-- A conversão sem perda de `t` para `u`, se houver. -/
 def widen {σ : Schema} : (t u : DType) → Expr σ t → Option (Expr σ u)
   | .int32, .int64, e => some (e.cast .int64)
   | .int32, .float64, e => some (e.cast .float64)
   | .int64, .float64, e => some (e.cast .float64)
+  | .int8, .int16, e => some (e.cast .int16) | .int8, .int32, e => some (e.cast .int32) | .int8, .int64, e => some (e.cast .int64) | .int8, .float64, e => some (e.cast .float64)
+  | .int16, .int32, e => some (e.cast .int32) | .int16, .int64, e => some (e.cast .int64) | .int16, .float64, e => some (e.cast .float64)
+  | .uint8, .int16, e => some (e.cast .int16) | .uint8, .uint16, e => some (e.cast .uint16) | .uint8, .int32, e => some (e.cast .int32) | .uint8, .int64, e => some (e.cast .int64) | .uint8, .float64, e => some (e.cast .float64)
+  | .uint16, .int32, e => some (e.cast .int32) | .uint16, .int64, e => some (e.cast .int64) | .uint16, .float64, e => some (e.cast .float64)
+  | .int8, .float32, e => some (toF32 (t := .int8) (fun x : Int8 => (Float.ofInt x.toInt).toFloat32) e)
+  | .int16, .float32, e => some (toF32 (t := .int16) (fun x : Int16 => (Float.ofInt x.toInt).toFloat32) e)
+  | .uint8, .float32, e => some (toF32 (t := .uint8) (fun x : UInt8 => (Float.ofInt x.toNat).toFloat32) e)
+  | .uint16, .float32, e => some (toF32 (t := .uint16) (fun x : UInt16 => (Float.ofInt x.toNat).toFloat32) e)
   | .float32, .float64, e => some (.mapK (t := .float32) (u := .float64) "cast[float64]" (fun x => some (Float32.toFloat x))
       (.total (t := .float32) (u := .float64) Float32.toFloat) e)
   | .date, .timestamp, .lit (some d) => d.toTimestamp.map fun t => .lit (t := .timestamp) (some t)
   | t, u, e => if h : t = u then some (h ▸ e) else none
 
-def fitsI32 (n : Int) : Bool := -2147483648 ≤ n && n ≤ 2147483647
-def fitsI64 (n : Int) : Bool := -9223372036854775808 ≤ n && n ≤ 9223372036854775807
+def fits (lo hi n : Int) : Bool := lo ≤ n && n ≤ hi
+
+/-- Os literais que cabem em cada tipo inteiro. -/
+def fitsIn : DType → Int → Bool
+  | .int8 => fits (-128) 127 | .int16 => fits (-32768) 32767 | .uint8 => fits 0 255 | .uint16 => fits 0 65535
+  | .int32 => fits (-2147483648) 2147483647 | .int64 => fits (-9223372036854775808) 9223372036854775807
+  | _ => fun _ => false
+
+def fitsI32 : Int → Bool := fitsIn .int32
+def fitsI64 : Int → Bool := fitsIn .int64
 
 /-- O tipo de um literal inteiro sozinho: `int32`, ou `int64` se não couber. -/
 def intType (n : Int) : DType := if fitsI32 n then .int32 else .int64
 
+/-- O tipo de uma coluna inteira `t` ao lado do literal `n`: `t`, ou o menor onde os dois cabem, como no polars. Lá, um número grande ao
+lado de um tipo sem sinal dá `UInt32`; aqui, `int64`. -/
+def withInt (t : DType) (n : Int) : DType :=
+  let signed : List DType := [.int8, .int16, .int32]
+  let among (ts : List DType) : DType := (ts.find? (fitsIn · n)).getD .int64
+  match t with
+  | .int8 => among signed
+  | .int16 => among (signed.drop 1)
+  | .uint8 => if n < 0 then among (signed.drop 1) else among [.uint8, .uint16]
+  | .uint16 => if n < 0 then among (signed.drop 2) else among [.uint16]
+  | .int32 => intType n
+  | t => t
+
 /-- O tipo que as duas expressões têm em comum. -/
-def join2 (t u : DType) : Option DType :=
-  if t = u then some t else match t, u with
-  | .int32, .int64 | .int64, .int32 => some .int64
-  | .float64, .int32 | .float64, .int64 | .float64, .float32 | .int32, .float64 | .int64, .float64 | .float32, .float64
-  | .float32, .int32 | .float32, .int64 | .int32, .float32 | .int64, .float32 => some .float64
-  | .date, .timestamp | .timestamp, .date => some .timestamp
+def join2 (t u : DType) : Option DType := if t = u then some t else (lub t u).orElse fun _ => lub u t
+where
+  /-- Cada par numa ordem só. -/
+  lub : DType → DType → Option DType
+  | .int8, .int16 | .uint8, .int8 | .uint8, .int16 => some .int16
+  | .uint8, .uint16 => some .uint16
+  | .uint16, .int8 | .uint16, .int16 | .int8, .int32 | .int16, .int32 | .uint8, .int32 | .uint16, .int32 => some .int32
+  | .int8, .int64 | .int16, .int64 | .uint8, .int64 | .uint16, .int64 | .int32, .int64 => some .int64
+  | .int8, .float32 | .int16, .float32 | .uint8, .float32 | .uint16, .float32 => some .float32
+  | .int8, .float64 | .int16, .float64 | .uint8, .float64 | .uint16, .float64 => some .float64
+  | .int32, .float64 | .int64, .float64 | .float32, .float64 | .int32, .float32 | .int64, .float32 => some .float64
+  | .date, .timestamp => some .timestamp
   | _, _ => none
 
 namespace Term
@@ -100,6 +146,10 @@ def to (a : Term σ) (u : DType) : Res (Expr σ u) :=
     | none => no
   | .null => .ok (.lit none)
   | .int n => match u with
+    | .int8 => if fitsIn .int8 n then .ok (.lit (t := .int8) (some (Int8.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in int8"
+    | .int16 => if fitsIn .int16 n then .ok (.lit (t := .int16) (some (Int16.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in int16"
+    | .uint8 => if fitsIn .uint8 n then .ok (.lit (t := .uint8) (some (UInt8.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in uint8"
+    | .uint16 => if fitsIn .uint16 n then .ok (.lit (t := .uint16) (some (UInt16.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in uint16"
     | .int32 => if fitsI32 n then .ok (.lit (t := .int32) (some (Int32.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in int32"
     | .int64 => if fitsI64 n then .ok (.lit (t := .int64) (some (Int64.ofInt n))) else fail "invalid_argument" s!"{n} does not fit in int64"
     | .float64 => .ok (.lit (t := .float64) (some (Float.ofInt n)))
@@ -124,14 +174,13 @@ def typed' (a : Term σ) : Res (Typed σ) := do let t ← a.type; .ok ⟨t, ← 
 def common (op : String) (a b : Term σ) : Res DType := do
   let no {α : Type} : Res α := mismatch s!"'{op}' between {a.describe} and {b.describe}"
   let withLit (t : DType) (n : Int) : Option DType := match t with
-    | .int32 => some (intType n)
-    | .int64 | .float32 | .float64 => some t
+    | .int8 | .int16 | .uint8 | .uint16 | .int32 | .int64 | .float32 | .float64 => some (withInt t n)
     | _ => none
   let r := match a, b with
     | .typed (t := t) _, .typed (t := u) _ => join2 t u
     | .typed (t := t) _, .int n | .int n, .typed (t := t) _ => withLit t n
     | .typed (t := t) _, .float _ | .float _, .typed (t := t) _ => match t with
-      | .int32 | .int64 | .float64 => some .float64
+      | .int8 | .int16 | .uint8 | .uint16 | .int32 | .int64 | .float64 => some .float64
       | .float32 => some .float32
       | _ => none
     | .int n, .int m => some (if fitsI32 n && fitsI32 m then .int32 else .int64)
@@ -156,6 +205,10 @@ variable {σ : Schema}
 def intDiv (op : String) : (t : DType) → Expr σ t → Expr σ t → Res (Term σ)
   | .int64, a, b => .ok (.typed (floor a b))
   | .int32, a, b => .ok (.typed (floor a b))
+  | .int8, a, b => .ok (.typed (floor a b))
+  | .int16, a, b => .ok (.typed (floor a b))
+  | .uint8, a, b => .ok (.typed (floor a b))
+  | .uint16, a, b => .ok (.typed (floor a b))
   | t, _, _ => fail "unsupported" s!"'{op}' is only available for integers, got {typeName t}"
 where
   floor {t : DType} [IntT t] (a b : Expr σ t) : Expr σ t :=
@@ -191,6 +244,23 @@ def conv : (t u : DType) → Expr σ t → (Expr σ u → Res (Term σ)) → Res
   | .float32, .int64, e, lossy => do
     let e ← (Term.typed e).to .float64
     lossy (e.cast .int64)
+  | .int8, .uint8, e, lossy => lossy (e.cast .uint8) | .int8, .uint16, e, lossy => lossy (e.cast .uint16)
+  | .int16, .int8, e, lossy => lossy (e.cast .int8) | .int16, .uint8, e, lossy => lossy (e.cast .uint8) | .int16, .uint16, e, lossy => lossy (e.cast .uint16)
+  | .uint8, .int8, e, lossy => lossy (e.cast .int8)
+  | .uint16, .int8, e, lossy => lossy (e.cast .int8) | .uint16, .int16, e, lossy => lossy (e.cast .int16) | .uint16, .uint8, e, lossy => lossy (e.cast .uint8)
+  | .int32, .int8, e, lossy => lossy (e.cast .int8) | .int32, .int16, e, lossy => lossy (e.cast .int16) | .int32, .uint8, e, lossy => lossy (e.cast .uint8) | .int32, .uint16, e, lossy => lossy (e.cast .uint16)
+  | .int64, .int8, e, lossy => lossy (e.cast .int8) | .int64, .int16, e, lossy => lossy (e.cast .int16) | .int64, .uint8, e, lossy => lossy (e.cast .uint8) | .int64, .uint16, e, lossy => lossy (e.cast .uint16)
+  | .float64, .int8, e, lossy => lossy (e.cast .int8) | .float64, .int16, e, lossy => lossy (e.cast .int16) | .float64, .uint8, e, lossy => lossy (e.cast .uint8) | .float64, .uint16, e, lossy => lossy (e.cast .uint16)
+  | .float32, .int8, e, lossy => do lossy ((← (Term.typed e).to .float64).cast .int8)
+  | .float32, .int16, e, lossy => do lossy ((← (Term.typed e).to .float64).cast .int16)
+  | .float32, .uint8, e, lossy => do lossy ((← (Term.typed e).to .float64).cast .uint8)
+  | .float32, .uint16, e, lossy => do lossy ((← (Term.typed e).to .float64).cast .uint16)
+  | .bool, .int8, e, _ => .ok (.typed (e.cast .int8)) | .bool, .int16, e, _ => .ok (.typed (e.cast .int16)) | .bool, .uint8, e, _ => .ok (.typed (e.cast .uint8)) | .bool, .uint16, e, _ => .ok (.typed (e.cast .uint16))
+  | .int8, .bool, e, _ => .ok (.typed (e.cast .bool)) | .int16, .bool, e, _ => .ok (.typed (e.cast .bool)) | .uint8, .bool, e, _ => .ok (.typed (e.cast .bool)) | .uint16, .bool, e, _ => .ok (.typed (e.cast .bool))
+  | .int8, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .int8) (u := .utf8) "cast[utf8]" (fun x => some (toString x)) e))
+  | .int16, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .int16) (u := .utf8) "cast[utf8]" (fun x => some (toString x)) e))
+  | .uint8, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .uint8) (u := .utf8) "cast[utf8]" (fun x => some (toString x)) e))
+  | .uint16, .utf8, e, _ => .ok (.typed (σ := σ) (t := .utf8) (.map (t := .uint16) (u := .utf8) "cast[utf8]" (fun x => some (toString x)) e))
   | .bool, .int32, e, _ => .ok (.typed (e.cast .int32))
   | .bool, .int64, e, _ => .ok (.typed (e.cast .int64))
   | .bool, .float64, e, _ => .ok (.typed ((e.cast .int64).cast .float64))
@@ -214,7 +284,7 @@ def castTo (a : Term σ) (u : DType) (strict : Bool) : Res (Term σ) := do
     if let some e := widen t u e then return .typed e
     return ← conv t u e lossy
   else match a, u with
-    | .float _, .int32 | .float _, .int64 => fail "unsupported" "a float literal cannot be cast to an integer"
+    | .float _, .int8 | .float _, .int16 | .float _, .uint8 | .float _, .uint16 | .float _, .int32 | .float _, .int64 => fail "unsupported" "a float literal cannot be cast to an integer"
     | a, u => do let e ← a.to u; .ok (.typed e)
 
 end
@@ -262,7 +332,7 @@ def literal {σ : Schema} (ty : String) (v : Json) : Res (Term σ) := do
     .ok (if ty == "float" then .float x else .typed (.lit (t := .float64) (some x)))
   | "bool" => .ok (.typed (.lit (t := .bool) (some (← boolArg "lit" v))))
   | "utf8" => .ok (.typed (.lit (t := .utf8) (some (← strArg "lit" v))))
-  | "int32" | "int64" =>
+  | "int8" | "int16" | "uint8" | "uint16" | "int32" | "int64" =>
     let a : Term σ := .int (← parseInt (← strArg "lit" v))
     let t ← parseType ty
     .ok (.typed (← a.to t))
@@ -351,17 +421,18 @@ partial def compile (σ : Schema) (j : Json) : Res (Term σ) := do
   | "neg" =>
     arity 1 1
     let ⟨t, e⟩ ← (← sub 1).typed'
-    let some N := num? t | mismatch s!"'neg' needs int32, int64 or float64, got {typeName t}"
+    if t = .uint8 || t = .uint16 then mismatch s!"'neg' is not available for {typeName t}, which has no negative values; cast to a signed type first"
+    let some N := num? t | mismatch s!"'neg' needs integers or float64, got {typeName t}"
     .ok (.typed (-e))
   | "abs" =>
     arity 1 1
     let ⟨t, e⟩ ← (← sub 1).typed'
-    let some A := abs? t | mismatch s!"'abs' needs int32, int64 or float64, got {typeName t}"
+    let some A := abs? t | mismatch s!"'abs' needs integers or float64, got {typeName t}"
     .ok (.typed e.abs)
   | "sign" =>
     arity 1 1
     let ⟨t, e⟩ ← (← sub 1).typed'
-    let some S := sign? t | mismatch s!"'sign' needs int32, int64 or float64, got {typeName t}"
+    let some S := sign? t | mismatch s!"'sign' needs integers or float64, got {typeName t}"
     .ok (.typed e.sign)
   | "is_null" => arity 1 1; let ⟨_, e⟩ ← (← sub 1).typed'; .ok (.typed e.isNull)
   | "is_not_null" => arity 1 1; let ⟨_, e⟩ ← (← sub 1).typed'; .ok (.typed e.isNotNull)
@@ -374,7 +445,7 @@ partial def compile (σ : Schema) (j : Json) : Res (Term σ) := do
       | some "half_away_from_zero" => pure .halfAwayFromZero
       | some m => fail "invalid_argument" s!"unknown rounding mode: {m.quote}"
     match a with
-    | .typed (t := .int32) _ | .typed (t := .int64) _ => .ok a
+    | .typed (t := .int8) _ | .typed (t := .int16) _ | .typed (t := .uint8) _ | .typed (t := .uint16) _ | .typed (t := .int32) _ | .typed (t := .int64) _ => .ok a
     | a => .ok (.typed ((← a.to .float64).round d mode))
   | "fill_null" =>
     arity 2 2
@@ -468,8 +539,14 @@ def aggregate (σ : Schema) (j : Json) : Res ((u : DType) × AggExpr σ u) := do
   | "min" => return ⟨_, e.min⟩
   | "max" => return ⟨_, e.max⟩
   | _ => pure ()
-  -- `true` conta como 1
-  let ⟨t, e⟩ : Typed σ := match t, e with | .bool, e => ⟨.int64, e.cast .int64⟩ | t, e => ⟨t, e⟩
+  -- `true` conta como 1, e os inteiros de 8 e 16 bits somam em `int64`
+  let ⟨t, e⟩ : Typed σ := match t, e with
+    | .bool, e => ⟨.int64, e.cast .int64⟩
+    | .int8, e => ⟨.int64, e.cast .int64⟩
+    | .int16, e => ⟨.int64, e.cast .int64⟩
+    | .uint8, e => ⟨.int64, e.cast .int64⟩
+    | .uint16, e => ⟨.int64, e.cast .int64⟩
+    | t, e => ⟨t, e⟩
   let some N := num? t
     | if t = .float32 then fail "unsupported" s!"'{op}' is not available for float32; cast to float64 first"
       else fail "type_mismatch" s!"'{op}' needs numbers, got {typeName t}"

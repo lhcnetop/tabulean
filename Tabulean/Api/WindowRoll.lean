@@ -543,6 +543,10 @@ theorem get_bestOne {n : Nat} (R : RollRep t α) (g g' : α → α → α) (e : 
 
 @[inline] def RollRep.int64 : RollRep .int64 UInt64 := ⟨UInt64.toInt64, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl 8⟩
 @[inline] def RollRep.int32 : RollRep .int32 UInt32 := ⟨UInt32.toInt32, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 4 ≤ 8)⟩
+@[inline] def RollRep.int8 : RollRep .int8 UInt8 := ⟨UInt8.toInt8, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 1 ≤ 8)⟩
+@[inline] def RollRep.int16 : RollRep .int16 UInt16 := ⟨UInt16.toInt16, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 2 ≤ 8)⟩
+@[inline] def RollRep.uint8 : RollRep .uint8 UInt8 := ⟨id, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 1 ≤ 8)⟩
+@[inline] def RollRep.uint16 : RollRep .uint16 UInt16 := ⟨id, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 2 ≤ 8)⟩
 @[inline] def RollRep.float64 : RollRep .float64 UInt64 := ⟨Float.ofBits, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, Nat.le_refl 8⟩
 @[inline] def RollRep.float32 : RollRep .float32 UInt32 := ⟨Float32.ofBits, id, Buf.get, fun _ _ => rfl, fun _ _ => rfl, (by decide : 4 ≤ 8)⟩
 
@@ -864,6 +868,56 @@ theorem RollLaw.minI32 : RollLaw (OrdT.rollMin (t := .int32)) (UInt32.toInt32 0x
     exact Int32.le_antisymm (Int32.le_maxValue x) (Int32.not_lt.mp (of_decide_eq_false h))
   · exact decide_eq_false (Int32.not_lt.mpr (Int32.le_maxValue a))
 
+/-! Os de 8 e 16 bits. -/
+
+theorem RollLaw.maxInt8 : RollLaw (OrdT.rollMax (t := .int8)) (UInt8.toInt8 (0x80 : UInt8)) := by
+  refine .max (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) (fun x h => ?_) fun a => ?_
+  · have h : decide (Int8.minValue < x) = false := h
+    exact Int8.le_antisymm (Int8.not_lt.mp (of_decide_eq_false h)) (Int8.minValue_le x)
+  · exact decide_eq_false (Int8.not_lt.mpr (Int8.minValue_le a))
+
+theorem RollLaw.minInt8 : RollLaw (OrdT.rollMin (t := .int8)) (UInt8.toInt8 (0x7F : UInt8)) := by
+  refine .minN (lt := OrdT.lt (t := .int8)) (nan := fun _ => false) (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) rfl (fun x _ h => ?_) fun a _ => ?_
+  · have h : decide (x < Int8.maxValue) = false := h
+    exact Int8.le_antisymm (Int8.le_maxValue x) (Int8.not_lt.mp (of_decide_eq_false h))
+  · exact decide_eq_false (Int8.not_lt.mpr (Int8.le_maxValue a))
+
+theorem RollLaw.maxInt16 : RollLaw (OrdT.rollMax (t := .int16)) (UInt16.toInt16 (0x8000 : UInt16)) := by
+  refine .max (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) (fun x h => ?_) fun a => ?_
+  · have h : decide (Int16.minValue < x) = false := h
+    exact Int16.le_antisymm (Int16.not_lt.mp (of_decide_eq_false h)) (Int16.minValue_le x)
+  · exact decide_eq_false (Int16.not_lt.mpr (Int16.minValue_le a))
+
+theorem RollLaw.minInt16 : RollLaw (OrdT.rollMin (t := .int16)) (UInt16.toInt16 (0x7FFF : UInt16)) := by
+  refine .minN (lt := OrdT.lt (t := .int16)) (nan := fun _ => false) (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) rfl (fun x _ h => ?_) fun a _ => ?_
+  · have h : decide (x < Int16.maxValue) = false := h
+    exact Int16.le_antisymm (Int16.le_maxValue x) (Int16.not_lt.mp (of_decide_eq_false h))
+  · exact decide_eq_false (Int16.not_lt.mpr (Int16.le_maxValue a))
+
+theorem RollLaw.maxUInt8 : RollLaw (OrdT.rollMax (t := .uint8)) (id (0 : UInt8)) := by
+  refine .max (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) (fun x h => ?_) fun a => ?_
+  · have h : decide ((0 : UInt8) < x) = false := h
+    exact UInt8.le_antisymm (UInt8.not_lt.mp (of_decide_eq_false h)) (UInt8.le_iff_toNat_le.mpr (Nat.zero_le _))
+  · exact decide_eq_false (UInt8.not_lt.mpr (UInt8.le_iff_toNat_le.mpr (Nat.zero_le _)))
+
+theorem RollLaw.minUInt8 : RollLaw (OrdT.rollMin (t := .uint8)) (id (0xFF : UInt8)) := by
+  refine .minN (lt := OrdT.lt (t := .uint8)) (nan := fun _ => false) (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) rfl (fun x _ h => ?_) fun a _ => ?_
+  · have h : decide (x < (0xFF : UInt8)) = false := h
+    exact UInt8.le_antisymm (UInt8.le_iff_toNat_le.mpr (Nat.le_of_lt_succ x.toNat_lt)) (UInt8.not_lt.mp (of_decide_eq_false h))
+  · exact decide_eq_false (UInt8.not_lt.mpr (UInt8.le_iff_toNat_le.mpr (Nat.le_of_lt_succ a.toNat_lt)))
+
+theorem RollLaw.maxUInt16 : RollLaw (OrdT.rollMax (t := .uint16)) (id (0 : UInt16)) := by
+  refine .max (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) (fun x h => ?_) fun a => ?_
+  · have h : decide ((0 : UInt16) < x) = false := h
+    exact UInt16.le_antisymm (UInt16.not_lt.mp (of_decide_eq_false h)) (UInt16.le_iff_toNat_le.mpr (Nat.zero_le _))
+  · exact decide_eq_false (UInt16.not_lt.mpr (UInt16.le_iff_toNat_le.mpr (Nat.zero_le _)))
+
+theorem RollLaw.minUInt16 : RollLaw (OrdT.rollMin (t := .uint16)) (id (0xFFFF : UInt16)) := by
+  refine .minN (lt := OrdT.lt (t := .uint16)) (nan := fun _ => false) (fun _ _ => OrdT.asymm) (fun _ _ _ => OrdT.trans_false) rfl (fun x _ h => ?_) fun a _ => ?_
+  · have h : decide (x < (0xFFFF : UInt16)) = false := h
+    exact UInt16.le_antisymm (UInt16.le_iff_toNat_le.mpr (Nat.le_of_lt_succ x.toNat_lt)) (UInt16.not_lt.mp (of_decide_eq_false h))
+  · exact decide_eq_false (UInt16.not_lt.mpr (UInt16.le_iff_toNat_le.mpr (Nat.le_of_lt_succ a.toNat_lt)))
+
 /-! Um laço por tipo. Ficam fora das instâncias porque o compilador não especializa o código delas. -/
 
 def RollK.mean (w m : Nat) : WinKern (t := .float64) (u := .float64) (fun vs => rollList (α := Float) (β := Float) rollMean w m (vs.map (·.1))) :=
@@ -907,14 +961,34 @@ def RollK.maxKFloat32 (w m : Nat) : WinKern (t := .float32) (u := .float32) (fun
 def RollK.minKFloat32 (w m : Nat) : WinKern (t := .float32) (u := .float32) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
   .rollBestK .float32 (WinKern.bestW (WinKern.RollRep.dec .float32) (OrdT.rollMin (t := .float32))) (WinKern.bestW (WinKern.RollRep.dec .float32) (OrdT.rollMin (t := .float32))) 0x7F800000 (0 : Float32) RollLaw.minF32 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
 instance : RollBestT .float32 := ⟨RollK.maxKFloat32, RollK.minKFloat32⟩
+def RollK.maxKInt8 (w m : Nat) : WinKern (t := .int8) (u := .int8) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
+  .rollBestK .int8 (WinKern.bestW (WinKern.RollRep.dec .int8) (OrdT.rollMax (t := .int8))) (WinKern.bestW (WinKern.RollRep.dec .int8) (OrdT.rollMax (t := .int8))) 0x80 (0 : Int8) RollLaw.maxInt8 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+def RollK.minKInt8 (w m : Nat) : WinKern (t := .int8) (u := .int8) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
+  .rollBestK .int8 (WinKern.bestW (WinKern.RollRep.dec .int8) (OrdT.rollMin (t := .int8))) (WinKern.bestW (WinKern.RollRep.dec .int8) (OrdT.rollMin (t := .int8))) 0x7F (0 : Int8) RollLaw.minInt8 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+instance : RollBestT .int8 := ⟨RollK.maxKInt8, RollK.minKInt8⟩
+def RollK.maxKInt16 (w m : Nat) : WinKern (t := .int16) (u := .int16) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
+  .rollBestK .int16 (WinKern.bestW (WinKern.RollRep.dec .int16) (OrdT.rollMax (t := .int16))) (WinKern.bestW (WinKern.RollRep.dec .int16) (OrdT.rollMax (t := .int16))) 0x8000 (0 : Int16) RollLaw.maxInt16 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+def RollK.minKInt16 (w m : Nat) : WinKern (t := .int16) (u := .int16) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
+  .rollBestK .int16 (WinKern.bestW (WinKern.RollRep.dec .int16) (OrdT.rollMin (t := .int16))) (WinKern.bestW (WinKern.RollRep.dec .int16) (OrdT.rollMin (t := .int16))) 0x7FFF (0 : Int16) RollLaw.minInt16 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+instance : RollBestT .int16 := ⟨RollK.maxKInt16, RollK.minKInt16⟩
+def RollK.maxKUInt8 (w m : Nat) : WinKern (t := .uint8) (u := .uint8) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
+  .rollBestK .uint8 (WinKern.bestW (WinKern.RollRep.dec .uint8) (OrdT.rollMax (t := .uint8))) (WinKern.bestW (WinKern.RollRep.dec .uint8) (OrdT.rollMax (t := .uint8))) 0 (0 : UInt8) RollLaw.maxUInt8 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+def RollK.minKUInt8 (w m : Nat) : WinKern (t := .uint8) (u := .uint8) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
+  .rollBestK .uint8 (WinKern.bestW (WinKern.RollRep.dec .uint8) (OrdT.rollMin (t := .uint8))) (WinKern.bestW (WinKern.RollRep.dec .uint8) (OrdT.rollMin (t := .uint8))) 0xFF (0 : UInt8) RollLaw.minUInt8 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+instance : RollBestT .uint8 := ⟨RollK.maxKUInt8, RollK.minKUInt8⟩
+def RollK.maxKUInt16 (w m : Nat) : WinKern (t := .uint16) (u := .uint16) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
+  .rollBestK .uint16 (WinKern.bestW (WinKern.RollRep.dec .uint16) (OrdT.rollMax (t := .uint16))) (WinKern.bestW (WinKern.RollRep.dec .uint16) (OrdT.rollMax (t := .uint16))) 0 (0 : UInt16) RollLaw.maxUInt16 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+def RollK.minKUInt16 (w m : Nat) : WinKern (t := .uint16) (u := .uint16) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
+  .rollBestK .uint16 (WinKern.bestW (WinKern.RollRep.dec .uint16) (OrdT.rollMin (t := .uint16))) (WinKern.bestW (WinKern.RollRep.dec .uint16) (OrdT.rollMin (t := .uint16))) 0xFFFF (0 : UInt16) RollLaw.minUInt16 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+instance : RollBestT .uint16 := ⟨RollK.maxKUInt16, RollK.minKUInt16⟩
 
 namespace Expr
 variable {σ : Schema} {t : DType}
 
 /-- `.rolling_sum(window_size, min_samples)`: soma dos valores não nulos das últimas `windowSize` linhas, contando a própria; nula se
-forem menos que `minSamples`. Inteiros dão a volta no tipo. -/
-def rollingSum [NumT t] [R : RollSumT t] (e : Expr σ t) (windowSize : Nat) (minSamples : Nat := windowSize) : WinExpr σ t :=
-  { name := s!"rolling_sum[{windowSize}, {minSamples}]", e, f := fun vs => rollList rollSum windowSize minSamples (vs.map (·.1)), P := .nil,
+forem menos que `minSamples`. Inteiros de 8 e 16 bits somam em `int64`; os outros dão a volta no tipo. -/
+def rollingSum {u : DType} [S : SumT t u] [NumT u] [R : RollSumT u] (e : Expr σ t) (windowSize : Nat) (minSamples : Nat := windowSize) : WinExpr σ u :=
+  { name := s!"rolling_sum[{windowSize}, {minSamples}]", e := S.wide e, f := fun vs => rollList rollSum windowSize minSamples (vs.map (·.1)), P := .nil,
     kern := some (R.sumK windowSize minSamples) }
 
 /-- `.rolling_mean(window_size, min_samples)`. Sempre `float64`. -/

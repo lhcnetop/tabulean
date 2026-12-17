@@ -218,7 +218,7 @@ theorem fixed_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0
     have : v.bytes.size = (n + 7) / 8 := v.size_eq.trans (Nat.mul_one _)
     exact ⟨by omega, v.lt_usize⟩
   · cases t <;> first | rfl | (simp [width] at hw)
-  · cases t <;> first | exact c.data.size_eq | (simp [width] at hw)
+  · cases t <;> first | exact c.data.size_eq | exact size_widen (by omega) _ _ | (simp [width] at hw)
 
 theorem vbit_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (i : Fin n) : vbit (rawOf nm c).valid i.val = c.validAt i := by
   obtain ⟨d, v⟩ := c
@@ -262,6 +262,22 @@ theorem mkColumn_got {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 
       fun i hi k hk => z4 i.val i.isLt (by rw [vbit_rawOf]; exact hi) k hk
     cases t <;> first
       | (simp [width] at hw; done)
+      | (refine ⟨_, dite_eq_left (show st.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨z1, hn⟩), fun i hi => ?_⟩
+         refine congrArg UInt8.toInt8 ((Buf.get_ofFn (α := UInt8) ..).trans ?_)
+         refine (congrArg UInt32.toUInt8 ((rd32_rowEq (key i hi)).trans (rd32_widen (by omega) _ c.data i))).trans ?_
+         exact narrow_wide8 _ _)
+      | (refine ⟨_, dite_eq_left (show st.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨z1, hn⟩), fun i hi => ?_⟩
+         refine congrArg UInt16.toInt16 ((Buf.get_ofFn (α := UInt16) ..).trans ?_)
+         refine (congrArg UInt32.toUInt16 ((rd32_rowEq (key i hi)).trans (rd32_widen (by omega) _ c.data i))).trans ?_
+         exact narrow_wide16 _ _)
+      | (refine ⟨_, dite_eq_left (show st.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨z1, hn⟩), fun i hi => ?_⟩
+         refine ((Buf.get_ofFn (α := UInt8) ..).trans ?_)
+         refine (congrArg UInt32.toUInt8 ((rd32_rowEq (key i hi)).trans (rd32_widen (by omega) _ c.data i))).trans ?_
+         exact narrow_wide8 _ _)
+      | (refine ⟨_, dite_eq_left (show st.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨z1, hn⟩), fun i hi => ?_⟩
+         refine ((Buf.get_ofFn (α := UInt16) ..).trans ?_)
+         refine (congrArg UInt32.toUInt16 ((rd32_rowEq (key i hi)).trans (rd32_widen (by omega) _ c.data i))).trans ?_
+         exact narrow_wide16 _ _)
       | (refine ⟨⟨st.vals, z1, hl2⟩, ?_, fun i hi => ?_⟩
          · exact dite_eq_left (show st.vals.size = n * _ ∧ _ from ⟨z1, hl2⟩)
          · simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load]

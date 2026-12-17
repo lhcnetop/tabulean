@@ -226,7 +226,7 @@ class Exchange(unittest.TestCase):
         self.assertTrue(tb.from_polars(d[5:]).filter(tb.col("b")).to_polars().equals(d[5:].filter("b")))
 
     def test_types(self):
-        for s, want in ((pl.Series([200, None], dtype=pl.UInt8), tb.Int32), (pl.Series([1], dtype=pl.Int16), tb.Int32),
+        for s, want in ((pl.Series([200, None], dtype=pl.UInt8), tb.UInt8), (pl.Series([1], dtype=pl.Int16), tb.Int16),
                         (pl.Series(["x", None, "y"], dtype=pl.Categorical), tb.String), (pl.Series(["x"], dtype=pl.Enum(["y", "x"])), tb.String),
                         (pl.Series([None, None]), tb.Int32)):
             df = tb.from_polars(pl.DataFrame({"a": s}))
@@ -234,7 +234,7 @@ class Exchange(unittest.TestCase):
         one = dt.datetime(2020, 1, 2, 3, 4, 5)
         for a, want in ((pa.array(["x", None, "x"]).dictionary_encode(), tb.String), (pa.array([5, None, 5]).dictionary_encode(), tb.Int64),
                         (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime),
-                        (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([1], pa.uint16()), tb.Int32)):
+                        (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([1], pa.uint16()), tb.UInt16)):
             df = tb.from_arrow(pa.table({"a": a}))
             self.assertEqual((df.dtypes, values(df)), ([want], a.to_pylist()))
         self.assertEqual(tb.from_arrow(pa.record_batch({"a": [1]})).rows(), [(1,)])

@@ -24,6 +24,10 @@ theorem getElem_set!' (a : ByteArray) (i j : Nat) (v : UInt8) (hj : j < (a.set! 
 theorem lt_eq_false {a b : Nat} (h : b ≤ a) : (a < b) = False := by simp; omega
 theorem sub_lt_eq {a b c : Nat} (h : b ≤ a) : (a - b < c) = (a < b + c) := by simp; omega
 
+theorem uget_congr_UInt16 (a : ByteArray) {j k : USize} (e : j = k) (h1 h2) :
+    a.ugetUInt16LE j h1 = a.ugetUInt16LE k h2 := by subst e; rfl
+theorem uset_congr_UInt16 (a : ByteArray) (v : UInt16) {j k : USize} (e : j = k) (h1 h2) :
+    a.usetUInt16LE j v h1 = a.usetUInt16LE k v h2 := by subst e; rfl
 theorem uget_congr_UInt32 (a : ByteArray) {j k : USize} (e : j = k) (h1 h2) :
     a.ugetUInt32LE j h1 = a.ugetUInt32LE k h2 := by subst e; rfl
 theorem uset_congr_UInt32 (a : ByteArray) (v : UInt32) {j k : USize} (e : j = k) (h1 h2) :
@@ -46,6 +50,18 @@ theorem usize_toNat_mulc (i : USize) (c : Nat) (hc : c < 2^32) (h : i.toNat * c 
     (i * USize.ofNat c).toNat = i.toNat * c := by
   have hc' : (USize.ofNat c).toNat = c := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le hc USize.le_size)
   rw [usize_toNat_mul_lt _ _ (by rw [hc']; exact h), hc']
+
+/-- Remontagem little-endian de um `UInt16` a partir dos seus bytes (prova bit a bit, sem axiomas nativos). -/
+theorem reassemble_UInt16 (v : UInt16) : (v.toUInt8.toUInt16 ||| (v >>> 8).toUInt8.toUInt16 <<< 8) = v := by
+  apply UInt16.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  simp only [UInt16.toBitVec_or, UInt16.toBitVec_shiftLeft, UInt16.toBitVec_shiftRight,
+    UInt8.toBitVec_toUInt16, UInt16.toBitVec_toUInt8, BitVec.getLsbD_or,
+    BitVec.shiftLeft_eq', BitVec.ushiftRight_eq']
+  simp [BitVec.getLsbD_ushiftRight, BitVec.getLsbD_setWidth, hk]
+  rcases Nat.lt_or_ge k 8 with h1 | h1 <;>
+    first | omega | simp [h1, hk, lt_eq_false, sub_lt_eq]
 
 /-- Remontagem little-endian de um `UInt32` a partir dos seus bytes (prova bit a bit, sem axiomas nativos). -/
 theorem reassemble_UInt32 (v : UInt32) : (v.toUInt8.toUInt32 ||| (v >>> 8).toUInt8.toUInt32 <<< 8 ||| (v >>> 16).toUInt8.toUInt32 <<< 16 ||| (v >>> 24).toUInt8.toUInt32 <<< 24) = v := by
@@ -78,6 +94,99 @@ theorem reassemble_UInt64 (v : UInt64) : (v.toUInt8.toUInt64 ||| (v >>> 8).toUIn
     rcases Nat.lt_or_ge k 48 with h6 | h6 <;>
     rcases Nat.lt_or_ge k 56 with h7 | h7 <;>
     first | omega | simp [h1, h2, h3, h4, h5, h6, h7, hk, lt_eq_false, sub_lt_eq]
+
+namespace W16
+
+@[inline] def read (a : ByteArray) (i : Nat) : UInt16 :=
+  if h : i * 2 + 2 ≤ a.size ∧ a.size < USize.size then
+    a.ugetUInt16LE (USize.ofNat (i * 2)) (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
+  else 0
+
+@[inline] def write (a : ByteArray) (i : Nat) (v : UInt16) : ByteArray :=
+  if h : i * 2 + 2 ≤ a.size ∧ a.size < USize.size then
+    a.usetUInt16LE (USize.ofNat (i * 2)) v (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
+  else a
+
+theorem size_uset (a : ByteArray) (i : USize) (v : UInt16) (h : i.toNat + 2 ≤ a.size) :
+    (a.usetUInt16LE i v h).size = a.size := by
+  unfold ByteArray.usetUInt16LE; simp only [ByteArray.size_set!]
+
+theorem size_write (a : ByteArray) (i : Nat) (v : UInt16) : (write a i v).size = a.size := by
+  unfold write; split
+  · exact size_uset ..
+  · rfl
+
+theorem uset_get_outside (a : ByteArray) (i : USize) (v : UInt16) (h : i.toNat + 2 ≤ a.size)
+    (k : Nat) (hout : k < i.toNat ∨ i.toNat + 2 ≤ k) :
+    (a.usetUInt16LE i v h)[k]! = a[k]! := by
+  unfold ByteArray.usetUInt16LE
+  rw [ByteArray.getElem!_set!_ne _ (i.toNat + 1) k _ (by omega)]
+  rw [ByteArray.getElem!_set!_ne _ (i.toNat) k _ (by omega)]
+
+theorem uget_congr (a b : ByteArray) (i : USize) (ha : i.toNat + 2 ≤ a.size) (hb : i.toNat + 2 ≤ b.size)
+    (heq : ∀ k (hka : k < a.size) (hkb : k < b.size), i.toNat ≤ k → k < i.toNat + 2 → a[k] = b[k]) :
+    a.ugetUInt16LE i ha = b.ugetUInt16LE i hb := by
+  unfold ByteArray.ugetUInt16LE
+  dsimp only
+  rw [heq (i.toNat + 0) (by omega) (by omega) (by omega) (by omega)]
+  rw [heq (i.toNat + 1) (by omega) (by omega) (by omega) (by omega)]
+
+theorem read_write_self (a : ByteArray) (i : Nat) (v : UInt16)
+    (h1 : (i + 1) * 2 ≤ a.size) (h2 : a.size < USize.size) : read (write a i v) i = v := by
+  have hb : i * 2 + 2 ≤ a.size := by rw [Nat.succ_mul] at h1; exact h1
+  unfold read write
+  simp only [hb, h2, and_self, ↓reduceDIte]
+  rw [dite_eq_left_of_eq_true (by simp only [size_uset]; exact eq_true ⟨hb, h2⟩)]
+  unfold ByteArray.ugetUInt16LE ByteArray.usetUInt16LE
+  simp only [toNat_ofNat_lt (show i * 2 < USize.size by omega)]
+  simp only [getElem_set!']
+  simp
+  exact reassemble_UInt16 v
+
+theorem read_write_ne (a : ByteArray) (i j : Nat) (v : UInt16) (hij : i ≠ j) :
+    read (write a i v) j = read a j := by
+  unfold write
+  split
+  · rename_i hw
+    unfold read
+    simp only [size_uset]
+    split
+    · rename_i hr
+      apply uget_congr
+      intro k hka hkb hlo hhi
+      rw [← getElem!_pos _ k hka, ← getElem!_pos _ k hkb]
+      apply uset_get_outside
+      rw [toNat_ofNat_lt (by omega)] at hlo hhi ⊢
+      rcases Nat.lt_or_gt_of_ne hij with hlt | hlt
+      · right; omega
+      · left; omega
+    · rfl
+  · rfl
+
+/-- Leitura rápida: índice de palavra `USize`, limites provados pelo chamador (sem teste em runtime). -/
+@[inline] def uread (a : ByteArray) (i : USize) (h : i.toNat * 2 + 2 ≤ a.size ∧ a.size < USize.size) : UInt16 :=
+  a.ugetUInt16LE (i * USize.ofNat 2) (by rw [usize_toNat_mulc _ _ (by decide) (by omega)]; exact h.1)
+
+@[inline] def uwrite (a : ByteArray) (i : USize) (v : UInt16) (h : i.toNat * 2 + 2 ≤ a.size ∧ a.size < USize.size) : ByteArray :=
+  a.usetUInt16LE (i * USize.ofNat 2) v (by rw [usize_toNat_mulc _ _ (by decide) (by omega)]; exact h.1)
+
+theorem uidx_eq (i : USize) (h : i.toNat * 2 + 2 ≤ USize.size) : USize.ofNat (i.toNat * 2) = i * USize.ofNat 2 := by
+  apply USize.toNat_inj.mp
+  rw [usize_toNat_mulc _ _ (by decide) (by omega), toNat_ofNat_lt (by omega)]
+
+theorem uread_eq (a : ByteArray) (i : USize) (h : i.toNat * 2 + 2 ≤ a.size ∧ a.size < USize.size) :
+    uread a i h = read a i.toNat := by
+  unfold uread read; rw [dif_pos h]
+  have e := uidx_eq i (by omega)
+  exact uget_congr_UInt16 a e.symm _ _
+
+theorem uwrite_eq (a : ByteArray) (i : USize) (v : UInt16) (h : i.toNat * 2 + 2 ≤ a.size ∧ a.size < USize.size) :
+    uwrite a i v h = write a i.toNat v := by
+  unfold uwrite write; rw [dif_pos h]
+  have e := uidx_eq i (by omega)
+  exact uset_congr_UInt16 a v e.symm _ _
+
+end W16
 
 namespace W32
 
@@ -305,6 +414,20 @@ class Word (α : Type) where
   uwrite (a : ByteArray) (i : USize) (v : α) : i.toNat * width + width ≤ a.size ∧ a.size < USize.size → ByteArray
   uread_eq (a : ByteArray) (i : USize) (h) : uread a i h = read a i.toNat
   uwrite_eq (a : ByteArray) (i : USize) (v : α) (h) : uwrite a i v h = write a i.toNat v
+
+instance : Word UInt16 where
+  width := 2
+  width_pos := by decide
+  zero := 0
+  read := W16.read
+  write := W16.write
+  size_write := W16.size_write
+  read_write_self := W16.read_write_self
+  read_write_ne := W16.read_write_ne
+  uread := W16.uread
+  uwrite := W16.uwrite
+  uread_eq := W16.uread_eq
+  uwrite_eq := W16.uwrite_eq
 
 instance : Word UInt32 where
   width := 4

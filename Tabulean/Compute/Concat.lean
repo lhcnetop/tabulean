@@ -51,6 +51,12 @@ theorem uget64_congr (a b : ByteArray) (i j : USize) (ha : i.toNat + 8 ≤ a.siz
     h _ (show 3 < 8 by decide), h _ (show 4 < 8 by decide), h _ (show 5 < 8 by decide),
     h _ (show 6 < 8 by decide), h _ (show 7 < 8 by decide)]
 
+theorem uget16_congr (a b : ByteArray) (i j : USize) (ha : i.toNat + 2 ≤ a.size) (hb : j.toNat + 2 ≤ b.size)
+    (h : ∀ k (hk : k < 2), a[i.toNat + k]'(by omega) = b[j.toNat + k]'(by omega)) :
+    a.ugetUInt16LE i ha = b.ugetUInt16LE j hb := by
+  unfold ByteArray.ugetUInt16LE
+  simp only [h _ (show 0 < 2 by decide), h _ (show 1 < 2 by decide)]
+
 theorem uget32_congr (a b : ByteArray) (i j : USize) (ha : i.toNat + 4 ≤ a.size) (hb : j.toNat + 4 ≤ b.size)
     (h : ∀ k (hk : k < 4), a[i.toNat + k]'(by omega) = b[j.toNat + k]'(by omega)) :
     a.ugetUInt32LE i ha = b.ugetUInt32LE j hb := by
@@ -80,6 +86,31 @@ instance : WordAppend UInt64 where
     intro j hj
     have h1 := toNat_ofNat_lt (show i * 8 < USize.size by omega)
     have h2 := toNat_ofNat_lt (show (k + i) * 8 < USize.size by omega)
+    rw [ByteArray.getElem_append_right (by omega)]
+    congr 1; omega
+
+instance : WordAppend UInt16 where
+  left a b i h hs := by
+    show W16.read _ _ = W16.read _ _
+    have h : i * 2 + 2 ≤ a.size := h
+    have e := ByteArray.size_append (a := a) (b := b)
+    unfold W16.read
+    rw [dite_eq_left (by omega), dite_eq_left (by omega)]
+    apply uget16_congr
+    intro k hk
+    have := toNat_ofNat_lt (show i * 2 < USize.size by omega)
+    exact ByteArray.getElem_append_left (by omega)
+  right a b k i ha h hs := by
+    show W16.read _ _ = W16.read _ _
+    have h : i * 2 + 2 ≤ b.size := h
+    have ha : a.size = k * 2 := ha
+    have e := ByteArray.size_append (a := a) (b := b)
+    unfold W16.read
+    rw [dite_eq_left (by omega), dite_eq_left (by omega)]
+    apply uget16_congr
+    intro j hj
+    have h1 := toNat_ofNat_lt (show i * 2 < USize.size by omega)
+    have h2 := toNat_ofNat_lt (show (k + i) * 2 < USize.size by omega)
     rw [ByteArray.getElem_append_right (by omega)]
     congr 1; omega
 
@@ -595,6 +626,16 @@ theorem strL_catStr? {ps : Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.si
         rw [← (hw.vals i h2).2]; simp [strL, StrBuf.load]; rfl
   · cases h
 
+instance : WordAppend UInt8 where
+  left a b i h _ := by
+    show W8.read _ _ = W8.read _ _
+    have h : i * 1 + 1 ≤ a.size := h
+    rw [read_append, if_pos (by omega)]
+  right a b k i ha _ _ := by
+    show W8.read _ _ = W8.read _ _
+    have ha : a.size = k * 1 := ha
+    rw [read_append, if_neg (by omega)]; congr 1; omega
+
 /-! ## Colunas -/
 
 theorem zipWith_flatMap {P α β γ : Type} (g : α → β → γ) (f : P → List α) (h : P → List β) (ps : List P)
@@ -609,6 +650,8 @@ def loadL (t : DType) {n : Nat} (s : t.Store n) : List t.Val := List.ofFn (t.loa
 /-- Junta os valores, sem olhar a validade. -/
 def storeL? : (l : Layout) → Pieces l.Store → (m : Nat) → Option (l.Store m)
   | .bit, ps, m => catBits? ps (fun p => p.1) (fun p => Buf.bytes (α := UInt8) p.2) m
+  | .w8, ps, m => cat? (α := UInt8) ps m
+  | .w16, ps, m => cat? (α := UInt16) ps m
   | .w32, ps, m => cat? (α := UInt32) ps m
   | .w64, ps, m => cat? (α := UInt64) ps m
   | .str, ps, m => catStr? ps m
