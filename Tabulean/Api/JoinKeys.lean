@@ -245,8 +245,7 @@ theorem withKeys_spec {β : Type} (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, 
 @[specialize] def pairsRun {E : Type} (inj : Fin nr → E) (miss : Option E) (hl : nl < USize.size) (hr : nr < USize.size) (T : Nat)
     (vl : Option (Bitmap nl)) (vr : Option (Bitmap nr)) (ha : Fin nl → UInt64) (hb : Fin nr → UInt64) (eq : Fin nl → Fin nr → Bool) :
     Array (Fin nl) × Array E :=
-  let R := Chain.build (validOf vr) hb (Chain.buckets nr) hr
-  Chain.pairs R (validOf vl) (fun i => i) ha eq inj miss hr hl T
+  Chain.pairsS (validOf vl) (fun i => i) (validOf vr) hb ha eq inj miss hr hl T
 
 /-- Pares `(linha esquerda, linha direita)`, como `joinPairsOf`. -/
 @[specialize] def pairs {E : Type} (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (inj : Fin nr → E) (miss : Option E)
@@ -262,23 +261,19 @@ theorem pairs_spec {E : Type} (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :
   obtain ⟨vl, vr, ha, hb, eq, K, e⟩ := withKeys_spec cl cr hl hr (pairsRun inj miss (by omega) (by omega) T)
   rw [e]
   have S : Chain.Sides (validOf vr) hb ha eq := ⟨hr32, by omega, K.hash⟩
-  have := Chain.pairs_spec S (validOf vl) (fun i => i) inj miss (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) (by omega) T
+  have := Chain.pairsS_spec S (validOf vl) (fun i => i) inj miss (by omega) (by omega) T
   simp only [K.matches_] at this
   exact this
 
 @[specialize] def idxRun (keep : Bool) (hr : nr < USize.size) (T : Nat)
     (vl : Option (Bitmap nl)) (vr : Option (Bitmap nr)) (ha : Fin nl → UInt64) (hb : Fin nr → UInt64) (eq : Fin nl → Fin nr → Bool) :
     Array (Fin nl) :=
-  let R := Chain.build (validOf vr) hb (Chain.buckets nr) hr
-  let nU := USize.ofNat nr
-  DataFrame.selIdxT nl (fun i =>
-    Chain.anyGo R (fun r => eq i r) nU (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (validOf vl i) (ha i)) == keep) T
+  Chain.selS (validOf vl) (fun i => i) (validOf vr) hb ha eq hr T fun _ b => b == keep
 
 @[specialize] def lookRun (hl : nl * 8 < USize.size) (hr : nr < USize.size) (T : Nat)
     (vl : Option (Bitmap nl)) (vr : Option (Bitmap nr)) (ha : Fin nl → UInt64) (hb : Fin nr → UInt64) (eq : Fin nl → Fin nr → Bool) :
     Option (Buf UInt32 nl) :=
-  let R := Chain.build (validOf vr) hb (Chain.buckets nr) hr
-  Chain.look? R (validOf vl) (fun i => i) ha eq hr hl T
+  Chain.lookS? (validOf vl) (fun i => i) (validOf vr) hb ha eq hr hl T
 
 /-- O par de cada linha esquerda, como `lookOf?`. -/
 def look? (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (T : Nat) :
@@ -292,7 +287,7 @@ theorem look?_spec (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (
   obtain ⟨vl, vr, ha, hb, eq, K, e⟩ := withKeys_spec cl cr hl hr (lookRun hl (by omega) T)
   rw [e] at h
   have S : Chain.Sides (validOf vr) hb ha eq := ⟨by omega, by omega, K.hash⟩
-  have := Chain.look?_spec S hr32 (validOf vl) (fun i => i) (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) hl T h i
+  have := Chain.lookS?_spec S hr32 (validOf vl) (fun i => i) (by omega) hl T h i
   rwa [K.matches_] at this
 
 /-- Linhas com par (`keep = true`) ou sem par, como `matchIdx`. -/
@@ -309,11 +304,9 @@ theorem idx_eq (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (keep
   rw [e]
   have S : Chain.Sides (validOf vr) hb ha eq := ⟨hr32, by omega, K.hash⟩
   unfold idxRun
-  simp only [DataFrame.selIdxT_eq]
+  rw [Chain.selS_eq S]
   congr 1; funext i
-  have := Chain.anyGo_matches S (validOf vl) (fun i => i) (Chain.buckets nr) (Chain.buckets_pos _) (Chain.buckets_lt _) (by omega) i
-  simp only [K.matches_] at this
-  exact congrArg (· == keep) this
+  simp only [K.matches_]
 
 end Run
 end JoinKeys
