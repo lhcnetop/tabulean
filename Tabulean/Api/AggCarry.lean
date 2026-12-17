@@ -259,23 +259,15 @@ structure Fits (n ng : Nat) (ids : Buf UInt32 n) (base : Nat) (a : ByteArray) : 
   | none => (carry op F (fun _ => true) x).congr fun i p j => by simp [Column.validAt, h]
   | some b => (carry op F (fun i => b.get i) x).congr fun i p j => by simp [Column.validAt, h]
 
-/-- `min` e `max` de tipo exato: um laço por representação. -/
+/-- `min` e `max` de tipo exato: um laço por representação (`Prim.split`), sem falar de nenhuma em particular. -/
 def carryExt (v : Column t n) (ht : t.prim.exact = true) (mx : Bool) {ng : Nat} {ids : Buf UInt32 n} {base : Nat} {a : ByteArray}
     (F : Fits n ng ids base a) :
     Carried (.extU mx) ng ids base a (fun i => if v.validAt i then some (t.prim.ordCode (t.layout.load v.data i)) else none) :=
-  go t.prim ht v.data
-where
-  go : (p : Prim) → p.exact = true → (d : p.layout.Store n) →
-      Carried (.extU mx) ng ids base a (fun i => if v.validAt i then some (p.ordCode (p.layout.load d i)) else none)
-  | .bool, _, d => match mx with
-    | true => carryWith v .maxU F (fun i => Prim.ordCode .bool (Layout.load .bit d i))
-    | false => carryWith v .minU F (fun i => Prim.ordCode .bool (Layout.load .bit d i))
-  | .int32, _, d => match mx with
-    | true => carryWith v .maxU F (fun i => Prim.ordCode .int32 (Layout.load .w32 d i))
-    | false => carryWith v .minU F (fun i => Prim.ordCode .int32 (Layout.load .w32 d i))
-  | .int64, _, d => match mx with
-    | true => carryWith v .maxU F (fun i => Prim.ordCode .int64 (Layout.load .w64 d i))
-    | false => carryWith v .minU F (fun i => Prim.ordCode .int64 (Layout.load .w64 d i))
+  t.prim.split (C := fun p => p.exact = true → (d : p.layout.Store n) →
+      Carried (.extU mx) ng ids base a (fun i => if v.validAt i then some (p.ordCode (p.layout.load d i)) else none))
+    (fun p _ d => match mx with
+      | true => carryWith v .maxU F (fun i => p.ordCode (p.layout.load d i))
+      | false => carryWith v .minU F (fun i => p.ordCode (p.layout.load d i))) ht v.data
 
 /-- **Uma coluna de valores continua o estado de cada grupo.** -/
 def carryCol : {t : DType} → (kd : KernIn t) → (v : Column t n) → {ng : Nat} → {ids : Buf UInt32 n} → {base : Nat} → {a : ByteArray} →

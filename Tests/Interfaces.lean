@@ -1835,6 +1835,39 @@ def emPartes {σ κ α ρ : Schema} (nome : String) (bs : ByteArray) (p : ScanPl
   let ok3 ← if porPartes then check s!"{nome}: o caminho direto" (bits (direto.elim (.error "") .ok) == tudo) else pure true
   return ok1 && ok2 && ok3
 
+abbrev GP : Schema := [("a", .int8), ("u", .uint16), ("k", .int64)]
+
+/-- Inteiros pequenos com nulos e os extremos de cada tipo; as somas passam do que cabe neles. -/
+def pequenos (m : Nat) : DataFrame GP := DataFrame.ofRows GP <| (List.range m).map fun j =>
+  let h := (j * 7919 + 13) % 100003
+  (if h % 11 == 0 then none else some (Int8.ofInt ((h % 256 : Nat) - 128)),
+   if h % 13 == 0 then none else some (UInt16.ofNat (65535 - h % 3000 * 21)),
+   some (Int64.ofNat (h % 23)), ())
+
+/-- `group_by` por janelas com `int8` e `uint16`, contra o `DataFrame.groupBy`. -/
+def pequenosEmPartes : IO Bool := do
+  let df := pequenos 60000
+  let bs ← IO.ofExcept (Parquet.writeBytes df { rowGroupRows := 7001 })
+  let scan : ScanPlan GP := scanParquet GP "p"
+  let mut ok := true
+  let as := aggs![n := len, sa := (col "a").sum, su := (col "u").sum, menorA := (col "a").min, maiorA := (col "a").max,
+    menorU := (col "u").min, maiorU := (col "u").max, ca := (col "a").count, nu := (col "u").nullCount]
+  -- o tipo da soma é `int64`
+  let soma : DataFrame [("k", .int64), ("sa", .int64), ("su", .int64)] :=
+    (df.groupBy ["k"]).agg aggs![sa := (col "a").sum, su := (col "u").sum]
+  let janelas : Option (DataFrame [("k", .int64), ("sa", .int64), ("su", .int64)]) :=
+    AggStream.streamAgg (fun _ => .ok bs) scan sel![k := col "k"] aggs![sa := (col "a").sum, su := (col "u").sum] inferInstance 16 15000
+  ok := (← check "int8 e uint16: a soma em int64" (janelas.map rows == some (rows soma))) && ok
+  let confere {κ ρ : Schema} (nome : String) (d : DataFrame ρ) (ks : Exprs GP κ) (A : SAppend κ _ ρ) : IO Bool := do
+    let r := AggStream.streamAgg (fun _ => .ok bs) scan ks as A 16 15000
+    check s!"{nome}: por janelas, igual ao DataFrame.groupBy" (r.map (·.toRows.map Row.bits) == some (d.toRows.map Row.bits))
+  ok := (← confere "chave int64" ((df.groupBy ["k"]).agg as) sel![k := col "k"] inferInstance) && ok
+  ok := (← confere "chave int8" ((df.groupBy ["a"]).agg as) sel![a := col "a"] inferInstance) && ok
+  ok := (← confere "chaves int8 e uint16" ((df.groupBy ["a", "u"]).agg as) sel![a := col "a", u := col "u"] inferInstance) && ok
+  -- a média de inteiros não é do kernel: o plano lê tudo
+  ok := (← emPartes "média de int8" bs scan sel![k := col "k"] aggs![ma := (col "a").mean, su := (col "u").sum] inferInstance false) && ok
+  return ok
+
 def leituraEmPartes : IO Bool := do
   let mut ok := true
   -- cortes de 7001 linhas: nenhum cai num limite de bloco da soma (65 536)
@@ -1891,5 +1924,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← colunasNovas) && ok
   ok := (← entreColunas) && ok
   ok := (← leituraEmPartes) && ok
+  ok := (← pequenosEmPartes) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
