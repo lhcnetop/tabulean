@@ -47,6 +47,7 @@ def u64 : (t : DType) → t.Val → UInt64
   | .timestamp, x => x.micros.toUInt64
   | .timestampMs, x => x.ticks.toUInt64
   | .timestampNs, x => x.ticks.toUInt64
+  | .time, x => x.nanos.toUInt64
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8
 
@@ -66,6 +67,7 @@ def parseVal : (t : DType) → String → Option t.Val
   | .timestamp, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .timestampMs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .timestampNs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
+  | .time, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .date, s => s.toInt?.map fun n => ⟨Int32.ofInt n⟩
   | .utf8, s => some s
 
@@ -242,7 +244,7 @@ def tipos : List (String × Bool) :=
        | 6 => some .date | 11 => some .uint8 | 12 => some .uint16 | 13 => some .uint32 | 15 => some .int8 | 16 => some .int16
        | c => r ([17, 18].contains c) .int32),
      (s!"INT64 convertido {c}", ty 2 (some c) ==
-       if c == 9 then some .timestampMs else if c == 10 then some .timestamp else if c == 14 then some .uint64 else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
+       if c == 8 then some .time else if c == 9 then some .timestampMs else if c == 10 then some .timestamp else if c == 14 then some .uint64 else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
      (s!"BYTE_ARRAY convertido {c}", ty 6 (some c) == r ([0, 4, 19].contains c) .utf8),
      (s!"DOUBLE convertido {c}", ty 5 (some c) == none)]) ++
   -- novas
@@ -253,6 +255,11 @@ def tipos : List (String × Bool) :=
   [ ("timestamp ms", ty 2 none (un 8 (unit 1)) == some .timestampMs),
     ("timestamp us", ty 2 none (un 8 (unit 2)) == some .timestamp),
     ("timestamp ns", ty 2 none (un 8 (unit 3)) == some .timestampNs),
+    ("time ms", ty 1 (some 7) (un 7 (unit 1)) == none),
+    ("time us", ty 2 (some 8) (un 7 (unit 2)) == some .time),
+    ("time ns", ty 2 none (un 7 (unit 3)) == some .time),
+    ("time sem unidade", ty 2 none (un 7) == none),
+    ("time em INT32", ty 1 none (un 7 (unit 3)) == none),
     ("timestamp sem unidade", ty 2 none (un 8) == none),
     ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == some .timestampNs),
     ("lógico vazio", ty 2 none (some (st #[])) == none),
@@ -279,7 +286,7 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
       pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
     | none =>
       if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
-      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date, .timestampMs, .timestampNs].flatMap fun t =>
+      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date, .timestampMs, .timestampNs, .time].flatMap fun t =>
         let σ : Schema := [(l.name, t)]
         let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
         [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),
@@ -300,12 +307,39 @@ def arquivoComNaN : Except String Bool := do
   let limites := st.size == 5 && st.all fun g => (g.col "fare" (t := .float64)).hi.isSome
   pure (limites && ((chunkRows sel).filter passFare).length == 4 && pulou > 0 && falhas == 0)
 
+/-- Um arquivo com TIME em microssegundos, feito trocando a unidade no rodapé de um em nanossegundos: em toda forma de leitura, cada valor vem
+multiplicado por mil, as estatísticas também, e o que não é hora do dia não vira hora. -/
+def horasEmMicros : Except String Bool := do
+  let micro (i : Nat) : Option Int64 :=
+    if i % 7 == 3 then none else if i == 100 then some Int64.maxValue else if i == 101 then some Int64.minValue else if i == 102 then some 9223372036854776
+    else some (Int64.ofNat (i * 719999999 + i % 2))
+  let t : Column .time 120 := Column.ofFn 120 (fun i => (micro i.val).map (⟨·⟩)) (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+  let id : Column .int64 120 := Column.ofFn 120 (fun i => some (Int64.ofNat i.val)) (Nat.lt_of_lt_of_le (by decide) USize.le_size)
+  let df : DataFrame [("id", .int64), ("t", .time)] :=
+    { nrows := 120, cols := .cons "id" id (.cons "t" t .nil), small := Nat.lt_of_lt_of_le (by decide) USize.le_size }
+  let bs ← writeBytes df { rowGroupRows := 8 }
+  let lugares := (List.range (bs.size - 4)).filter fun i => [0, 1, 2, 3].map (bs.get! <| i + ·) == [0x7C, 0x12, 0x1C, 0x3C]
+  let [i] := lugares | throw s!"a anotação do rodapé aparece {lugares.length} vezes"
+  let bs := bs.set! (i + 3) 0x2C
+  let quer := (List.range 120).map fun i => (micro i).map fun x =>
+    if i == 100 || i == 102 then Int64.maxValue else if i == 101 then Int64.minValue else x * 1000
+  let σ : Schema := [("t", .time)]
+  let veio (rs : List (Row σ)) : Bool := rs.map (fun r => (Option.map Time.nanos r.1 : Option Int64)) == quer
+  let (_, pulou, falhas) ← selfCheck σ bs
+  let (_, _, falhas') ← selfCheck [("id", .int64), ("t", .time)] bs
+  pure (veio (← readBytes σ bs).toRows && veio (← readBytes σ bs false).toRows && veio (chunkRows (← readChunksBytes σ bs)) &&
+    pulou > 0 && falhas == 0 && falhas' == 0 && ((← readFooter bs).leaves.map (·.annot == .timeMicros)) == #[false, true])
+
 def main (args : List String) : IO UInt32 := do
   let mut bad := 0
   match arquivoComNaN with
   | .ok true => pure ()
   | .ok false => IO.println "FALHOU arquivo com NaN"; bad := bad + 1
   | .error e => IO.println s!"FALHOU arquivo com NaN: {e}"; bad := bad + 1
+  match horasEmMicros with
+  | .ok true => pure ()
+  | .ok false => IO.println "FALHOU horas em microssegundos"; bad := bad + 1
+  | .error e => IO.println s!"FALHOU horas em microssegundos: {e}"; bad := bad + 1
   for (nm, ok) in unit ++ tipos do
     if !ok then IO.println s!"FALHOU {nm}"; bad := bad + 1
   IO.println s!"casos internos: {unit.length + tipos.length}, falhas: {bad}"

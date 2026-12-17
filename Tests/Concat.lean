@@ -16,7 +16,7 @@ def rows {σ : Schema} (df : DataFrame σ) : List (List String) := df.toRows.map
 
 abbrev S : Schema :=
   [("b", .bool), ("i32", .int32), ("i64", .int64), ("f64", .float64), ("s", .utf8), ("f32", .float32), ("ts", .timestamp), ("d", .date),
-   ("tm", .timestampMs), ("tn", .timestampNs)]
+   ("tm", .timestampMs), ("tn", .timestampNs), ("h", .time)]
 
 /-- Mistura determinística. -/
 def rnd (a b : Nat) : Nat :=
@@ -56,7 +56,8 @@ def frame (n seed : Nat) (modo : Nat → Nat) : DataFrame S :=
       <| .cons "ts" (coluna .timestamp n (modo 6) (seed + 60) (fun x => ⟨Int64.ofNat (x % 2 ^ 50)⟩) h)
       <| .cons "d" (coluna .date n (modo 7) (seed + 70) (fun x => ⟨Int32.ofNat x⟩) h)
       <| .cons "tm" (coluna .timestampMs n (modo 6) (seed + 80) (fun x => ⟨Int64.ofNat (x % 2 ^ 40)⟩) h)
-      <| .cons "tn" (coluna .timestampNs n (modo 7) (seed + 90) (fun x => ⟨Int64.ofNat (x % 2 ^ 60)⟩) h) .nil }
+      <| .cons "tn" (coluna .timestampNs n (modo 7) (seed + 90) (fun x => ⟨Int64.ofNat (x % 2 ^ 60)⟩) h)
+      <| .cons "h" (coluna .time n (modo 6) (seed + 100) (fun x => ⟨Int64.ofNat (x % 86400000000000)⟩) h) .nil }
 
 /-- `concat` = linhas em sequência, e o número de linhas é a soma. -/
 def certo {σ : Schema} (dfs : List (DataFrame σ)) : Bool :=

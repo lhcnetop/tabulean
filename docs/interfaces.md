@@ -172,6 +172,16 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.truncate("1h")` | `e.dt.truncate (.h 1)` | `Instant.truncate_fixed`. A duração se conta na unidade da coluna: `"1500us"` em `ms` vale 1 ms, como no polars | rápida |
 | `(a - b).dt.total_days()` | `(a - b).dt.totalDays` | `Instant.toInt_totalDays` | rápida |
 
+**Colunas `time`**, em `Api/DtTime.lean`: a hora do dia, em nanossegundos desde a meia-noite, o `Time` do polars e o `TIME` do Parquet. Um arquivo com TIME em microssegundos (pyarrow e pandas) é lido sem perda (`Parquet.microsToNanos_exact`); em milissegundos, é recusado. Ordena, agrupa, junta, e tem mínimo e máximo. Somar, subtrair e `truncate` não compilam.
+
+| polars | Lean | Significado | Estado |
+|---|---|---|---|
+| `pl.time(9, 30)` | `lit (Time.hms 9 30 0)` | `Time.toInt_hms`: exata. Uma hora que não existe não compila | |
+| `.dt.hour()`, …, `.dt.nanosecond()` | `e.dt.hour`, …, `e.dt.nanosecond` | `Time.parts_spec`: decompõem a hora sem sobra | rápida |
+| `.dt.time()`, `.cast(pl.Time)` | `e.dt.time`, `e.cast .time` | `Stamp.time_spec`: exata, também antes de 1970 | rápida |
+| `.dt.combine(t, "us")` | `d.dt.combine t .timestamp` | a unidade é explícita: arredonda para baixo (`Stamp.combine_floor`), e em `timestampNs` é exata (`Stamp.combine_exact`). Desfaz `.dt.date` e `.dt.time` (`Stamp.combine_split`) | valor a valor |
+| `.cast(pl.Int64)` e de volta | `e.cast .int64`, `e.cast .time` | um número fora do dia dá nulo (`Time.ofInt?_eq_some`) | rápida |
+
 Contas, comparações e `join` entre unidades diferentes não compilam: converta um dos lados. No polars, a comparação converte os dois lados para a unidade menos precisa sem avisar. Literais: `TimestampMs.datetime 2023 1 31` e `TimestampNs.datetime 2023 1 31`.
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.

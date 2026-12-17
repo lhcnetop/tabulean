@@ -249,6 +249,81 @@ class Units(unittest.TestCase):
                 self.assertTrue(pq.read_table(p, columns=list(self.SEC)).equals(a.select(self.SEC).to_arrow()))
 
 
+class Times(unittest.TestCase):
+    """`Time`, with nanoseconds in memory."""
+    DAY = 86400 * 10 ** 9
+
+    def frame(self, rows=None):
+        ns = [0, self.DAY - 1, None, 34200000000000, 1, 45296123456789, 34200000000000, None]
+        at = [D(1969, 12, 31, 23, 59, 59, 999999), D(2024, 2, 29, 1, 2, 3, 456789), None, D(1900, 1, 1), D(2262, 1, 1), D(2000, 2, 29), D(1970, 1, 1), D(1677, 12, 31, 5)]
+        t = pl.Series(ns, dtype=pl.Int64).cast(pl.Time)
+        return pl.DataFrame({"k": list("abcabcab"), "i": list(range(8)), "t": t, "u": t.reverse(), "d": pl.Series(at).dt.date(),
+                             **{x: pl.Series(at).cast(pl.Datetime(x)) for x in ("ms", "us", "ns")}})[:rows]
+
+    def check(self, f, two=False):
+        for rows in (None, 0):
+            with self.subTest(rows=rows):
+                a = self.frame(rows)
+                want = narrow(f(pl, a, *[a[2:7]] * two))
+                got = f(tb, tb.from_polars(a), *[tb.from_polars(a[2:7])] * two).to_polars()
+                assert_frame_equal(got, want)
+
+    def test_parts_and_casts(self):
+        parts = ("hour", "minute", "second", "millisecond", "microsecond", "nanosecond")
+        self.check(lambda m, a: a.select([getattr(m.col("t").dt, p)().alias(p) for p in parts]))
+        self.check(lambda m, a: a.select([m.col(u).dt.time().alias(u) for u in ("ms", "us", "ns")]))
+        self.check(lambda m, a: a.select([m.col(u).cast(m.Time) for u in ("ms", "us", "ns")]))
+        self.check(lambda m, a: a.select([m.col("d").dt.combine(m.col("t"), u).alias(u) for u in ("ms", "us", "ns")]))
+        self.check(lambda m, a: a.select(m.col("d").dt.combine(m.col("t")), x=m.col("d").dt.combine(dt.time(1, 2, 3, 4567))))
+        self.check(lambda m, a: a.select(m.col("t").cast(m.Int64), x=m.col("t").cast(m.Int64).cast(m.Time, strict=False)))
+        self.check(lambda m, a: a.select(((m.col("i") - 1) * 43200000000000).cast(m.Time, strict=False)))
+
+    def test_operations(self):
+        at = dt.time(9, 30)
+        self.check(lambda m, a: a.select(
+            (m.col("t") == m.col("u")).alias("a"), (m.col("t") < m.col("u")).alias("b"), (m.col("t") >= at).alias("c"), (m.col("t") != at).alias("d"),
+            m.col("t").fill_null(m.col("u")).alias("e"), m.col("t").fill_null(at).alias("f"), m.col("t").is_in([at, dt.time(0)]).alias("g"),
+            m.col("t").is_between(dt.time(1), at).alias("h"), m.col("t").clip(dt.time(1), at).alias("j"), m.coalesce("t", "u").alias("l"),
+            m.when(m.col("i") > 3).then(m.col("t")).otherwise(m.col("u")).alias("n"), m.lit(at).alias("o")))
+        self.check(lambda m, a: a.filter(m.col("t") > dt.time(1)))
+
+    def test_verbs(self):
+        for desc in (False, True):
+            self.check(lambda m, a: a.sort("t", descending=desc, maintain_order=True))
+        self.check(lambda m, a: a.group_by("t", maintain_order=True).agg(m.col("i").sum()))
+        self.check(lambda m, a: a.group_by("k", maintain_order=True).agg(
+            m.col("t").min(), m.col("t").max().alias("x"), m.col("t").first().alias("f"), m.col("t").last().alias("l"), m.col("t").n_unique().alias("n")))
+        self.check(lambda m, a: a.select(m.col("t").min(), x=m.col("t").max(), n=m.col("t").null_count()))
+        self.check(lambda m, a: a.unique("t", maintain_order=True, keep="first"))
+        for how in ("inner", "left", "semi", "anti"):
+            self.check(lambda m, a, b: a.join(b, on="t", how=how, maintain_order="left") if m is pl else a.join(b, on="t", how=how), two=True)
+        self.check(lambda m, a, b: m.concat([a, b]), two=True)
+
+    def test_files(self):
+        a = self.frame().select("i", "t", "u")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.parquet")
+            a.write_parquet(p)
+            assert_frame_equal(tb.read_parquet(p).to_polars(), a)
+            tb.from_polars(a).write_parquet(p)
+            assert_frame_equal(pl.read_parquet(p), a)
+
+    def test_files_of_pyarrow(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        at = [1, None, 86399999999, 34200000000, 0]
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.parquet")
+            for kw in ({}, {"use_dictionary": False}, {"data_page_version": "2.0"}, {"row_group_size": 2}):
+                # microseconds, as pandas writes them
+                pq.write_table(pa.table({"t": pa.array(at, pa.time64("us"))}), p, **kw)
+                want = pl.DataFrame({"t": pl.Series([None if x is None else x * 1000 for x in at], dtype=pl.Int64).cast(pl.Time)})
+                assert_frame_equal(tb.read_parquet(p).to_polars(), want)
+                assert_frame_equal(tb.read_parquet(p).filter(tb.col("t") >= dt.time(9, 30)).to_polars(), want.filter(pl.col("t") >= dt.time(9, 30)))
+            pq.write_table(pa.table({"t": pa.array([1], pa.time32("ms"))}), p)
+            self.assertRaisesRegex(tb.TabuleanError, "TIME", tb.read_parquet, p)
+
+
 class Verbs(Case):
     def test_filter(self):
         self.check(lambda m, a, b: a.filter(m.col("i") > 0))

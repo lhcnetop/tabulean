@@ -5,7 +5,7 @@ import datetime as _dt
 import struct as _struct
 
 from . import datatypes as T
-from ._values import EPOCH, EPOCH_DAY
+from ._values import EPOCH, EPOCH_DAY, nanos
 from .exceptions import InvalidArgumentError, UnsupportedError
 
 _US = _dt.timedelta(microseconds=1)
@@ -31,6 +31,10 @@ def _literal(v):
         return ["lit", "timestamp", str((v - EPOCH) // _US)]
     if isinstance(v, _dt.date):
         return ["lit", "date", str(v.toordinal() - EPOCH_DAY)]
+    if isinstance(v, _dt.time):
+        if v.tzinfo is not None:
+            raise UnsupportedError("times with a time zone are not supported")
+        return ["lit", "time", str(nanos(v))]
     if hasattr(v, "__index__"):
         return ["lit", "int", str(v.__index__())]
     raise TypeError(f"cannot use a value of type {type(v).__name__} in an expression")
@@ -288,7 +292,7 @@ class _Str:
 
 
 class _Dt:
-    """`.dt`: parts of a date or datetime."""
+    """`.dt`: parts of a date, a datetime or a time."""
 
     __slots__ = ("_e",)
 
@@ -296,6 +300,14 @@ class _Dt:
 
     def truncate(self, every): return self._e._op("dt.truncate", every)
     def date(self): return self._e._op("dt.date")
+    def time(self): return self._e._op("dt.time")
+
+    def combine(self, time, time_unit="us"):
+        """A `Datetime(time_unit)` with the days of this column and the time, rounded down to the unit."""
+        if time_unit not in ("ms", "us", "ns"):
+            raise ValueError(f"unknown time unit: {time_unit!r}; units: 'ms', 'us', 'ns'")
+        return Expr([f"dt.combine_{time_unit}", self._e._node, _node(time)])
+
     def year(self): return self._e._op("dt.year")
     def quarter(self): return self._e._op("dt.quarter")
     def month(self): return self._e._op("dt.month")

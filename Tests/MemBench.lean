@@ -28,6 +28,7 @@ def valBits : (t : DType) → t.Val → UInt64
   | .timestamp, x => x.micros.toUInt64
   | .timestampMs, x => x.ticks.toUInt64
   | .timestampNs, x => x.ticks.toUInt64
+  | .time, x => x.nanos.toUInt64
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, x => x.hash
 

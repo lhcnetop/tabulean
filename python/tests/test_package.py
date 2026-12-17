@@ -152,6 +152,51 @@ class Types(unittest.TestCase):
         self.assertRaises(tb.UnsupportedError, tb.Datetime, "us", "UTC")
 
 
+class Times(unittest.TestCase):
+    AT = [dt.time(23, 59, 59, 999999), None, dt.time(0), dt.time(9, 30)]
+
+    def test_values(self):
+        for schema in (None, {"t": tb.Time}, {"t": dt.time}):
+            df = tb.DataFrame({"t": self.AT}, schema=schema)
+            self.assertEqual((df.schema, df.to_dict()), ({"t": tb.Time}, {"t": self.AT}))
+        self.assertRaises(ValueError, tb.DataFrame, {"t": [dt.time(1, tzinfo=dt.timezone.utc)]})
+        self.assertRaises(tb.UnsupportedError, lambda: tb.col("t") == dt.time(1, tzinfo=dt.timezone.utc))
+        for bad in (1, "09:30", dt.datetime(2020, 1, 1)):
+            self.assertRaises(TypeError, tb.DataFrame, {"t": [bad]}, {"t": tb.Time})
+
+    def test_expressions(self):
+        df = tb.DataFrame({"t": self.AT, "d": [dt.date(2024, 2, 29), dt.date(2020, 1, 1), None, dt.date(1969, 12, 31)]})
+        t, d = tb.col("t"), tb.col("d")
+        got = df.select(h=t.dt.hour(), us=t.dt.microsecond(), late=t > dt.time(9), n=t.cast(tb.Int64), back=t.cast(tb.Int64).cast(tb.Time, strict=False),
+                        at=d.dt.combine(t), ms=d.dt.combine(dt.time(1, 2, 3, 4567), "ms"))
+        self.assertEqual(got.to_dict(), {
+            "h": [23, None, 0, 9], "us": [999999, None, 0, 0], "late": [True, None, False, True],
+            "n": [86399999999000, None, 0, 34200000000000], "back": self.AT,
+            "at": [dt.datetime(2024, 2, 29, 23, 59, 59, 999999), None, None, dt.datetime(1969, 12, 31, 9, 30)],
+            "ms": [dt.datetime(2024, 2, 29, 1, 2, 3, 4000), dt.datetime(2020, 1, 1, 1, 2, 3, 4000), None, dt.datetime(1969, 12, 31, 1, 2, 3, 4000)]})
+        self.assertEqual(got.select(x=tb.col("at").dt.time()).to_dict(), {"x": [self.AT[0], None, None, self.AT[3]]})
+        ints = tb.DataFrame({"i": [-1, 0, 86399999999999, 86400000000000]})
+        self.assertEqual(ints.select(tb.col("i").cast(tb.Time, strict=False)).to_dict(), {"i": [None, dt.time(0), dt.time(23, 59, 59, 999999), None]})
+        self.assertRaises(ValueError, d.dt.combine, t, "s")
+        for f in (lambda: ints.select(tb.col("i").cast(tb.Time)), lambda: df.select(t.dt.year()), lambda: df.select(t + t), lambda: df.select(t - t),
+                  lambda: df.filter(t == "09:30"), lambda: df.filter(t == dt.datetime(2020, 1, 1)), lambda: df.select(t.sum())):
+            self.assertRaises(tb.TabuleanError, f)
+
+    def test_verbs_and_files(self):
+        df = tb.DataFrame({"t": [*self.AT, dt.time(0)], "i": range(5)})
+        t = tb.col("t")
+        self.assertEqual(df.sort("t", descending=True).to_dict()["i"], [1, 0, 3, 2, 4])
+        self.assertEqual(df.group_by("t").agg(tb.col("i").sum()).rows(), [(self.AT[0], 0), (None, 1), (dt.time(0), 6), (self.AT[3], 3)])
+        self.assertEqual(df.select(a=t.min(), b=t.max()).rows(), [(dt.time(0), self.AT[0])])
+        self.assertEqual(len(df.join(df, on="t")), 6)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.parquet")
+            df.write_parquet(p)
+            back = tb.read_parquet(p)
+            self.assertEqual((back.schema, back.to_dict()), (df.schema, df.to_dict()))
+            self.assertEqual(back.filter(t >= dt.time(9, 30)).to_dict()["i"], [0, 3])
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(prefix="tabulean ação ")
@@ -235,10 +280,14 @@ class Expressions(unittest.TestCase):
         table = set(_engine.engine.ask("functions")["functions"])
         for name in table:
             space, _, method = name.rpartition(".")
+            # one row per unit of the result; here the unit is an argument
+            method = "combine" if method.startswith("combine_") else method
             self.assertTrue(hasattr({"": tb.Expr, "str": _expr._Str, "dt": _expr._Dt}[space], method), name)
         for space, cls in (("str", _expr._Str), ("dt", _expr._Dt)):
             for method in vars(cls):
-                if not method.startswith("_"):
+                if method == "combine":
+                    self.assertLessEqual({f"dt.combine_{u}" for u in ("ms", "us", "ns")}, table)
+                elif not method.startswith("_"):
                     self.assertIn(f"{space}.{method}", table)
 
     def test_nested_calls(self):

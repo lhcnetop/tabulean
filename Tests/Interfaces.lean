@@ -301,6 +301,39 @@ example := TimestampMs.datetime 2023 2 29
 #guard_msgs (error, substring := true) in
 example := TimestampNs.datetime 2262 4 12
 
+/-- error: data ou hora inválida -/
+#guard_msgs (error, substring := true) in
+example := Time.hms 24 0 0
+example : (Time.hms 23 59 59 999999999).InDay := by decide
+
+-- horas não se somam nem se comparam com instantes, e não têm data
+abbrev Horas : Schema := [("d", .date), ("t", .time), ("ts", .timestamp)]
+#guard_msgs (drop error) in
+#check_failure ((col "t" : Expr Horas .time) + (col "t" : Expr Horas .time))
+#guard_msgs (drop error) in
+#check_failure ((col "t" : Expr Horas .time) ==. (col "ts" : Expr Horas .timestamp))
+#guard_msgs (drop error) in
+#check_failure (col "t" : Expr Horas .time).dt.year
+
+def horas : IO Bool := do
+  let df : DataFrame Horas :=
+    { nrows := 3, small := by frame_small,
+      cols := .cons "d" (colOf .date [some (Date.ymd 2024 2 29), some (Date.ymd 1969 12 31), none])
+        (.cons "t" (colOf .time [some (Time.hms 9 30 0 1500), some (Time.hms 23 59 59 999999999), some (Time.hms 0 0 0)])
+        (.cons "ts" (colOf .timestamp [some ⟨-1⟩, none, some (Timestamp.datetime 2024 2 29 1 2 3 4)]) .nil)) }
+  let t : Expr Horas .time := col "t"
+  let d : Expr Horas .date := col "d"
+  let mut ok := true
+  ok := (← checkCol "time em texto" (df.select sel![x := t]) ["09:30:00.000001500", "23:59:59.999999999", "00:00:00"]) && ok
+  ok := (← checkCol "combine us" (df.select sel![x := d.dt.combine t .timestamp])
+    ["2024-02-29 09:30:00.000001", "1969-12-31 23:59:59.999999", "null"]) && ok
+  ok := (← checkCol "combine ns" (df.select sel![x := d.dt.combine t .timestampNs])
+    ["2024-02-29 09:30:00.000001500", "1969-12-31 23:59:59.999999999", "null"]) && ok
+  ok := (← checkCol "dt.time" (df.select sel![x := (col "ts" : Expr Horas .timestamp).dt.time]) ["23:59:59.999999000", "null", "01:02:03.000004000"]) && ok
+  ok := (← checkCol "filtro por hora" ((df.filterE (t >=. lit (Time.hms 9 30 0))).select sel![x := t.dt.hour]) ["9", "23"]) && ok
+  ok := (← check "menor e maior hora" ((df.agg aggs![a := (col "t").min, b := (col "t").max]).toRows.map Row.toStrings == [["00:00:00", "23:59:59.999999999"]])) && ok
+  return ok
+
 abbrev Units : Schema := [("ms", .timestampMs), ("us", .timestamp), ("ns", .timestampNs)]
 
 -- unidades diferentes não se misturam sem `cast`
@@ -1748,6 +1781,18 @@ def blocos : IO Bool := do
 #print axioms InstantExpr.eval_truncate
 #print axioms InstantDurationDt.eval_totalDays
 #print axioms DataFrame.castExact_ok
+#print axioms Time.ofInt?_eq_some
+#print axioms Time.toInt_hms
+#print axioms Time.parts_spec
+#print axioms Time.parts_hms
+#print axioms Time.cast_int64
+#print axioms Stamp.time_spec
+#print axioms Stamp.combine_floor
+#print axioms Stamp.combine_exact
+#print axioms Stamp.combine_split
+#print axioms DateExpr.eval_combine
+#print axioms Parquet.microsToNanos_exact
+#print axioms Parquet.nanosCols_row
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
 #print axioms cumMax_spec
@@ -1968,6 +2013,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← recortes) && ok
   ok := (← datas) && ok
   ok := (← unidades) && ok
+  ok := (← horas) && ok
   ok := (← variasChaves) && ok
   ok := (← janelasRoll) && ok
   ok := (← janelas) && ok

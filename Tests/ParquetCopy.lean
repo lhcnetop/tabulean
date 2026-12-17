@@ -65,4 +65,5 @@ where
     | .timestamp, u, v => u == v
     | .timestampMs, u, v => u == v
     | .timestampNs, u, v => u == v
+    | .time, u, v => u == v
     | .date, u, v => u == v
