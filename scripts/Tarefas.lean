@@ -57,6 +57,12 @@ def usos : List Uso := [
   ⟨``Parts.candidatos, 1, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
   ⟨``GroupFind.build, 2, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
   ⟨``Dyn.Wire.mapT, 1, ``forkJoin_yields, .igual ``Dyn.Wire.mapT_eq⟩,
+  -- `group_by` durante a leitura: uma tarefa por pedaço ou por agregação, e a próxima janela enquanto a atual entra no estado
+  ⟨``AggStream.partAll, 1, ``forkJoin_yields, .igual ``AggStream.streamAgg_spec⟩,
+  ⟨``AggStream.pushAggs, 1, ``forkJoin_yields, .igual ``AggStream.streamAgg_spec⟩,
+  ⟨``AggStream.prepare, 1, ``forkJoin_yields, .igual ``AggStream.streamAgg_spec⟩,
+  ⟨``AggStream.streamGo, 1, ``Graph.spec, .igual ``AggStream.streamAgg_spec⟩,
+  ⟨``AggStream.streamAgg, 1, ``Graph.spec, .igual ``AggStream.streamAgg_spec⟩,
   -- duas levas
   ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .conferido ``DataFrame.toRows_sort⟩,
   ⟨``Split.plan, 1, ``twoPhase_yields, .conferido ``Split.run_ok⟩,

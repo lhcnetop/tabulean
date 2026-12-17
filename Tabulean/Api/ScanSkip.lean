@@ -108,7 +108,7 @@ theorem denote_loadSkip (files : Files) (hs : ∀ path bs, files path = .ok bs �
     obtain ⟨rows₀, h₀⟩ := denote_inv files p _ _ rfl h
     obtain rfl := Except.ok.inj (h.symm.trans (denote_groupAgg files p ks as A rows₀ h₀))
     cases hs' : AggStream.streamAgg files p ks as A with
-    | some d => exact ⟨.scan d, by unfold loadSkip; rw [hs'], AggStream.streamAgg_spec files hs p ks as A 16 hs' h₀⟩
+    | some d => exact ⟨.scan d, by unfold loadSkip; rw [hs'], AggStream.streamAgg_spec files hs p ks as A 16 _ hs' h₀⟩
     | none =>
     obtain ⟨q, e1, e2⟩ := ih rows₀ h₀
     exact ⟨.groupAgg q ks as A, by unfold loadSkip; rw [hs', e1]; rfl, congrArg (groupRows ks.evalRow as A) e2⟩

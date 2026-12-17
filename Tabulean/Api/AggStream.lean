@@ -262,15 +262,17 @@ def AggsOK (key : Row σ → Row κ) (K : DataFrame κ) (xs : List (Row σ)) : {
   | _, .cons _ f as, s :: ss => AggOK f key K xs s ∧ AggsOK key K xs as ss
   | _, .cons .., [] => False
 
-/-- Cada agregação na sua tarefa. -/
+/-- Cada agregação na sua tarefa. Todas começam antes de esperar a primeira: quem espera é o `Thunk` devolvido (com o `get` no mesmo
+corpo, ou com uma função no lugar do `Thunk`, as tarefas rodariam uma por vez). -/
 def pushAggs {ks : Exprs σ κ} (K K' : DataFrame κ) (cs : Parted ks K') (base : Nat) (par : Bool) : {α : Schema} → (as : Aggs σ α) → (ss : List ByteArray) →
-    Option { ss' : List ByteArray // ∀ xs : List (Row σ), xs.length = base → Extends ks.evalRow K K' xs →
-      AggsOK ks.evalRow K xs as ss → AggsOK ks.evalRow K' (xs ++ cs.rows) as ss' }
-  | _, .nil, _ => some ⟨[], fun _ _ _ _ => trivial⟩
-  | _, .cons .., [] => none
+    Thunk (Option { ss' : List ByteArray // ∀ xs : List (Row σ), xs.length = base → Extends ks.evalRow K K' xs →
+      AggsOK ks.evalRow K xs as ss → AggsOK ks.evalRow K' (xs ++ cs.rows) as ss' })
+  | _, .nil, _ => .mk fun _ => some ⟨[], fun _ _ _ _ => trivial⟩
+  | _, .cons .., [] => .mk fun _ => none
   | _, .cons _ f as, s :: ss =>
     let one := if par then Task.spawn fun _ => pushAgg f K K' cs base s else Task.pure (pushAgg f K K' cs base s)
-    match pushAggs K K' cs base par as ss, one.get with
+    let rest := pushAggs K K' cs base par as ss
+    .mk fun _ => match rest.get, one.get with
     | some ⟨ss', H'⟩, some ⟨s', H⟩ => some ⟨s' :: ss', fun xs hx he h => ⟨H xs hx he h.1, H' xs hx he h.2⟩⟩
     | _, _ => none
 
@@ -327,10 +329,11 @@ theorem Acc.empty_ok (ks : Exprs σ κ) {α : Schema} (as : Aggs σ α) (h : as.
     obtain ⟨kr, hk⟩ := Option.isSome_iff_exists.mp h.1
     exact ⟨⟨kr, hk, fun _ => cellsOK_empty h0⟩, ih h.2⟩
 
-/-- Os grupos, no total, das linhas de cada pedaço. As chaves dos pedaços estão em `D` a partir de `off`, na ordem deles. -/
+/-- Os grupos, no total, das linhas de cada pedaço. As chaves dos pedaços estão em `D` a partir de `off`, na ordem deles.
+Uma tarefa por pedaço, como em `pushAggs`. -/
 def partAll {ks : Exprs σ κ} {D : DataFrame κ} (u : Uniq D) : (cs : List (Chunk ks)) → (off : Nat) →
-    D.toRows.drop off = cs.flatMap (·.u.U.toRows) → { ps : Parted ks u.U // ps.rows = cs.flatMap (·.d.toRows) }
-  | [], _, _ => ⟨[], rfl⟩
+    D.toRows.drop off = cs.flatMap (·.u.U.toRows) → Thunk { ps : Parted ks u.U // ps.rows = cs.flatMap (·.d.toRows) }
+  | [], _, _ => .mk fun _ => ⟨[], rfl⟩
   | c :: cs, off, h =>
     have hc : ∀ (l : Nat) (hl : l < c.u.U.nrows), ∃ h' : off + l < D.nrows, D.row ⟨off + l, h'⟩ = c.u.U.row ⟨l, hl⟩ := fun l hl => by
       have := congrArg (·[l]?) h
@@ -341,12 +344,13 @@ def partAll {ks : Exprs σ κ} {D : DataFrame κ} (u : Uniq D) : (cs : List (Chu
       obtain ⟨h3, h4⟩ := List.getElem?_eq_some_iff.mp this
       rw [DataFrame.length_toRows] at h3
       exact ⟨h3, by rw [← h4]; simp [DataFrame.toRows]⟩
+    let one := Task.spawn fun _ => globalIds u c off hc
     let rest := partAll u cs (off + c.u.U.nrows) (by
       rw [← List.drop_drop, h, List.flatMap_cons, List.drop_append_of_le_length (by rw [DataFrame.length_toRows]; exact Nat.le_refl _),
         List.drop_of_length_le (by rw [DataFrame.length_toRows]; exact Nat.le_refl _), List.nil_append])
-    ⟨⟨c.d, globalIds u c off hc⟩ :: rest.1, by
+    .mk fun _ => ⟨⟨c.d, one.get⟩ :: rest.get.1, by
       show List.flatMap _ (_ :: _) = _
-      rw [List.flatMap_cons, List.flatMap_cons]; exact congrArg _ rest.2⟩
+      rw [List.flatMap_cons, List.flatMap_cons]; exact congrArg _ rest.get.2⟩
 
 /-- **Mais alguns frames.** -/
 def Acc.push {ks : Exprs σ κ} {α : Schema} {as : Aggs σ α} (acc : Acc ks as) (cs : List (Chunk ks)) (T : Nat) :
@@ -359,11 +363,11 @@ def Acc.push {ks : Exprs σ κ} {α : Schema} {as : Aggs σ α} (acc : Acc ks as
     match uniq? D T with
     | none => none
     | some u =>
-      let ps := partAll u cs acc.K.nrows (by
+      let ps := (partAll u cs acc.K.nrows (by
         rw [hD, List.drop_append_of_le_length (by rw [DataFrame.length_toRows]; exact Nat.le_refl _),
-          List.drop_of_length_le (by rw [DataFrame.length_toRows]; exact Nat.le_refl _), List.nil_append])
-      match pushAgg rowCount acc.K u.U ps.1 acc.total acc.lens, pushAggs acc.K u.U ps.1 acc.total (decide (1 < T)) as acc.sts with
-      | some ⟨lens, H1⟩, some ⟨sts, H2⟩ =>
+          List.drop_of_length_le (by rw [DataFrame.length_toRows]; exact Nat.le_refl _), List.nil_append])).get
+      match (pushAggs acc.K u.U ps.1 acc.total (decide (1 < T)) (.cons "" rowCount as) (acc.lens :: acc.sts)).get with
+      | some ⟨lens :: sts, H⟩ =>
         some ⟨⟨u.U, acc.total + (cs.map (·.d.nrows)).sum, lens, sts⟩, fun xs ok => by
           have hK : u.U.toRows = distinct ((xs ++ cs.flatMap (·.d.toRows)).map ks.evalRow) := by
             rw [u.rows, hD, ok.keys, distinct_congr_append (distinct_distinct _), List.map_append, List.map_flatMap]
@@ -377,14 +381,13 @@ def Acc.push {ks : Exprs σ κ} {α : Schema} {as : Aggs σ α} (acc : Acc ks as
             rw [Row.enc_spec] at this ⊢
             rw [Bool.eq_false_iff]; intro e; apply this; rw [beq_iff_eq] at e ⊢; exact e.symm
           have hl : acc.total = xs.length := ok.total
-          have h1 := H1 xs hl.symm he ok.lens
-          have h2 := H2 xs hl.symm he ok.sts
+          obtain ⟨h1, h2⟩ := H xs hl.symm he ⟨ok.lens, ok.sts⟩
           rw [ps.2] at h1 h2
           refine ⟨hK, ?_, h1, h2⟩
           show acc.total + _ = _
           rw [hl, List.length_append, List.length_flatMap]
           simp only [DataFrame.length_toRows]⟩
-      | _, _ => none
+      | _ => none
   else none
 
 /-! ## O resultado -/

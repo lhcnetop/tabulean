@@ -87,56 +87,83 @@ theorem readGroups_append {σ : Schema} {bs : ByteArray} {fm : FileMeta} {par : 
 section
 variable {σ κ : Schema}
 
-/-- Prepara os pedaços de uma janela, um por tarefa. -/
+/-- Prepara os pedaços de uma janela, um por tarefa. As tarefas começam todas antes de o `Thunk` devolvido esperar por elas
+(ver `pushAggs`). Um pedaço grande usa várias. -/
 def prepare (F : Feed σ) (ks : Exprs σ κ) : (ds : List (DataFrame F.τ)) →
-    Option { cs : List (Chunk ks) // cs.flatMap (·.d.toRows) = F.f (ds.flatMap (·.toRows)) }
-  | [] => some ⟨[], F.f_nil.symm⟩
+    Thunk (Option { cs : List (Chunk ks) // cs.flatMap (·.d.toRows) = F.f (ds.flatMap (·.toRows)) })
+  | [] => .mk fun _ => some ⟨[], F.f_nil.symm⟩
   | d :: ds =>
-    let one := Task.spawn fun _ => chunk? ks (F.run d) 1
-    match prepare F ks ds, one.get with
+    let one := Task.spawn fun _ => chunk? ks (F.run d) (if d.nrows < 2 ^ 18 then 1 else 16)
+    let rest := prepare F ks ds
+    .mk fun _ => match rest.get, one.get with
     | some ⟨cs, h⟩, some ⟨c, hc⟩ => some ⟨c :: cs, by
         rw [List.flatMap_cons, List.flatMap_cons, F.f_append, h, hc, F.run_rows]⟩
     | _, _ => none
 
-/-- Row groups lidos por vez. -/
-def window : Nat := 8
+/-- Linhas lidas por vez, mais ou menos: uma janela para de crescer quando chega aqui. -/
+def windowRows : Nat := 2 ^ 21
+
+/-- Quantos row groups entram na próxima janela de `W` linhas (pelo menos um). -/
+def window (W : Nat) : (rgs : List (Nat × Array ColMeta)) → (rows : Nat) → Nat
+  | [], _ => 0
+  | rg :: rgs, rows => if W ≤ rows + rg.1 then 1 else 1 + window W rgs (rows + rg.1)
 
 /-- Até aqui, ter muitos grupos não faz desistir. -/
 def fewGroups : Nat := 100000
 
-/-- O laço das janelas. `fuel` limita as voltas. -/
-def streamGo (F : Feed σ) (ks : Exprs σ κ) {α ρ : Schema} (as : Aggs σ α) (A : SAppend κ α ρ) (bs : ByteArray) (fm : FileMeta) (T : Nat) :
-    (fuel : Nat) → (rgs : List (Nat × Array ColMeta)) → (acc : Acc ks as) →
+/-- Os pedaços de alguns row groups, lidos e numerados. -/
+abbrev Loaded (F : Feed σ) (ks : Exprs σ κ) (bs : ByteArray) (fm : FileMeta) (rgs : List (Nat × Array ColMeta)) : Type :=
+  Option { cs : List (Chunk ks) // ∃ ds, readGroups F.τ bs fm rgs true = .ok ds ∧ cs.flatMap (·.d.toRows) = F.f (ds.flatMap (·.toRows)) }
+
+def load (F : Feed σ) (ks : Exprs σ κ) (bs : ByteArray) (fm : FileMeta) (rgs : List (Nat × Array ColMeta)) : Loaded F ks bs fm rgs :=
+  match h : readGroups F.τ bs fm rgs true with
+  | .error _ => none
+  | .ok ds => (prepare F ks ds).get.map fun ⟨cs, hcs⟩ => ⟨cs, ds, h, hcs⟩
+
+/-- As chaves quase não se repetem nem dentro de um pedaço: desistir antes de juntá-las às outras. -/
+def fewRepeats {ks : Exprs σ κ} (cs : List (Chunk ks)) : Bool :=
+  let keys := (cs.map (·.u.U.nrows)).sum
+  fewGroups < keys && (cs.map (·.d.nrows)).sum * 9 < keys * 10
+
+/-- Calcula `f` com a tarefa `t` já em andamento. Sem `noinline`, o compilador poderia criar a tarefa só quando alguém a lê. -/
+@[noinline] def during {α β : Type} (t : Task β) (f : Unit → α) : α × Task β := (f (), t)
+
+/-- O laço das janelas. Enquanto uma janela entra no estado, a próxima é lida: `next` são os `n` primeiros row groups. `fuel` limita as voltas. -/
+def streamGo (F : Feed σ) (ks : Exprs σ κ) {α ρ : Schema} (as : Aggs σ α) (A : SAppend κ α ρ) (bs : ByteArray) (fm : FileMeta) (T W : Nat) :
+    (fuel : Nat) → (rgs : List (Nat × Array ColMeta)) → (n : Nat) → (next : Task (Loaded F ks bs fm (rgs.take n))) → (acc : Acc ks as) →
     Option { d : DataFrame ρ // ∀ xs, acc.OK xs → ∃ dfs, readGroups F.τ bs fm rgs true = .ok dfs ∧
       d.toRows = groupRows ks.evalRow as A (xs ++ F.f (dfs.flatMap (·.toRows))) }
-  | _, [], acc =>
+  | _, [], _, _, acc =>
     match h : readGroups F.τ bs fm [] true with
     | .ok [] =>
       if hn : acc.total < 2 ^ 31 then some ⟨acc.finish A, fun xs ok => ⟨[], rfl, by
         rw [List.flatMap_nil, F.f_nil, List.append_nil]; exact Acc.toRows_finish A ok (ok.total ▸ hn)⟩⟩
       else none
     | _ => none
-  | 0, _ :: _, _ => none
-  | fuel + 1, rg :: rgs, acc =>
-    match h : readGroups F.τ bs fm ((rg :: rgs).take window) true with
-    | .error _ => none
-    | .ok ds => match prepare F ks ds with
+  | 0, _ :: _, _, _, _ => none
+  | fuel + 1, rg :: rgs, n, next, acc =>
+    let rest := (rg :: rgs).drop n
+    match next.get with
+    | none => none
+    | some ⟨cs, hcs⟩ =>
+      if fewRepeats cs then none else
+      let r := during (Task.spawn fun _ => load F ks bs fm (rest.take (window W rest 0))) fun _ => acc.push cs T
+      match r.1 with
       | none => none
-      | some ⟨cs, hcs⟩ => match acc.push cs T with
-        | none => none
-        | some ⟨acc', H⟩ =>
-          if fewGroups < acc'.K.nrows && acc'.total < 4 * acc'.K.nrows then none
-          else match streamGo F ks as A bs fm T fuel ((rg :: rgs).drop window) acc' with
-            | none => none
-            | some ⟨d, hd⟩ => some ⟨d, fun xs ok => by
-                obtain ⟨dfs, e1, e2⟩ := hd _ (H xs ok)
-                refine ⟨ds ++ dfs, ?_, ?_⟩
-                · have := readGroups_append h e1
-                  rwa [List.take_append_drop] at this
-                · rw [e2, hcs, List.flatMap_append, F.f_append, List.append_assoc]⟩
+      | some ⟨acc', H⟩ =>
+        if fewGroups < acc'.K.nrows && acc'.total < 4 * acc'.K.nrows then none
+        else match streamGo F ks as A bs fm T W fuel rest (window W rest 0) r.2 acc' with
+          | none => none
+          | some ⟨d, hd⟩ => some ⟨d, fun xs ok => by
+              obtain ⟨dfs, e1, e2⟩ := hd _ (H xs ok)
+              obtain ⟨ds, h, hcs⟩ := hcs
+              refine ⟨ds ++ dfs, ?_, ?_⟩
+              · have := readGroups_append h e1
+                rwa [List.take_append_drop] at this
+              · rw [e2, hcs, List.flatMap_append, F.f_append, List.append_assoc]⟩
 
 /-- Agrupa lendo alguns row groups por vez. `none`: leia tudo. -/
-def streamAgg (files : Files) (p : ScanPlan σ) (ks : Exprs σ κ) {α ρ : Schema} (as : Aggs σ α) (A : SAppend κ α ρ) (T : Nat := 16) :
+def streamAgg (files : Files) (p : ScanPlan σ) (ks : Exprs σ κ) {α ρ : Schema} (as : Aggs σ α) (A : SAppend κ α ρ) (T : Nat := 16) (W : Nat := windowRows) :
     Option (DataFrame ρ) :=
   if as.canStream then
     match feed? p with
@@ -147,8 +174,8 @@ def streamAgg (files : Files) (p : ScanPlan σ) (ks : Exprs σ κ) {α ρ : Sche
         | .error _ => none
         | .ok fm =>
           let rgs := fm.rowGroups.toList.filter fun rg => F.keep (groupStats F.τ fm rg)
-          if rgs.length ≤ window then none
-          else (streamGo F ks as A bs fm T rgs.length rgs (Acc.empty ks as)).map (·.1)
+          if rgs.length ≤ window W rgs 0 then none
+          else (streamGo F ks as A bs fm T W rgs.length rgs 1 (.spawn fun _ => load F ks bs fm (rgs.take 1)) (Acc.empty ks as)).map (·.1)
   else none
 
 /-! ## Especificação -/
@@ -199,7 +226,7 @@ theorem feed?_denote (files : Files) {σ : Schema} (p : ScanPlan σ) {F : Feed �
 
 /-- **Agrupar em pedaços dá as linhas de ler tudo e agrupar**, se as estatísticas do arquivo estão corretas. -/
 theorem streamAgg_spec (files : Files) (hs : ∀ path bs, files path = .ok bs → StatsCorrect bs) (p : ScanPlan σ) (ks : Exprs σ κ)
-    {α ρ : Schema} (as : Aggs σ α) (A : SAppend κ α ρ) (T : Nat) {d : DataFrame ρ} (hd : streamAgg files p ks as A T = some d)
+    {α ρ : Schema} (as : Aggs σ α) (A : SAppend κ α ρ) (T W : Nat) {d : DataFrame ρ} (hd : streamAgg files p ks as A T W = some d)
     {rows : List (Row σ)} (h : ScanPlan.denote files p = .ok rows) : d.toRows = groupRows ks.evalRow as A rows := by
   unfold streamAgg at hd
   split at hd

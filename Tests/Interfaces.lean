@@ -1830,7 +1830,7 @@ def emPartes {σ κ α ρ : Schema} (nome : String) (bs : ByteArray) (p : ScanPl
   let bits (r : Except String (DataFrame ρ)) := r.toOption.map fun d => d.toRows.map Row.bits
   let tudo := bits (ScanPlan.runWith files q false)
   let ok1 ← check s!"{nome}: igual a ler tudo" (tudo.isSome && bits (ScanPlan.exec files q) == tudo)
-  let direto := AggStream.streamAgg files p ks as A
+  let direto := AggStream.streamAgg files p ks as A 16 30000
   let ok2 ← check s!"{nome}: {if porPartes then "agrupa durante a leitura" else "lê tudo"}" (direto.isSome == porPartes)
   let ok3 ← if porPartes then check s!"{nome}: o caminho direto" (bits (direto.elim (.error "") .ok) == tudo) else pure true
   return ok1 && ok2 && ok3
