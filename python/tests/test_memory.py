@@ -248,12 +248,14 @@ class Exchange(unittest.TestCase):
         one = dt.datetime(2020, 1, 2, 3, 4, 5)
         for a, want in ((pa.array(["x", None, "x"]).dictionary_encode(), tb.String), (pa.array([5, None, 5]).dictionary_encode(), tb.Int64),
                         (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime("ns")),
-                        (pa.array([one, None], pa.timestamp("ms", "UTC")), tb.Datetime("ms")),
                         (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([one.time(), None], pa.time32("s")), tb.Time),
                         (pa.array([one.time(), None], pa.time64("us")), tb.Time), (pa.array([1], pa.uint16()), tb.UInt16),
                         (pa.array([1, 2**32 - 1], pa.uint32()), tb.UInt32), (pa.array([2**64 - 1, None], pa.uint64()), tb.UInt64)):
             df = tb.from_arrow(pa.table({"a": a}))
             self.assertEqual((df.dtypes, values(df)), ([want], a.to_pylist()))
+        # with a time zone, the value is the instant in UTC
+        df = tb.from_arrow(pa.table({"a": pa.array([one, None], pa.timestamp("ms")).cast(pa.int64()).cast(pa.timestamp("ms", "UTC"))}))
+        self.assertEqual((df.dtypes, values(df)), ([tb.Datetime("ms")], [one, None]))
         self.assertEqual(tb.from_arrow(pa.record_batch({"a": [1]})).rows(), [(1,)])
         self.assertEqual(tb.from_arrow(pl.DataFrame({"a": [1]})).rows(), [(1,)])
 
