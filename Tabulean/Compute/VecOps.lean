@@ -198,6 +198,8 @@ structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
     ∀ (i : Fin n) (_ : up ≤ i.val), f (t.load a i) (u.load b ⟨i.val - up, by omega⟩) = some (v.load d i) := by intro _ _ _ _ _ _ e; cases e
   /-- Que função é `f`, se ela é uma das conhecidas. -/
   tag : Option (Tag2 f) := none
+  /-- Contra um valor fixo à direita, a conta sobre esta coluna ganha com blocos grandes, de `len` linhas? Só muda o tempo. -/
+  wide : {n : Nat} → Column t n → (len : Nat) → Bool := fun _ _ => false
 
 /-- Qualquer `f`, valor a valor. -/
 def Kern1.slow {t u : DType} (f : t.Val → Option u.Val) : Kern1 f where
