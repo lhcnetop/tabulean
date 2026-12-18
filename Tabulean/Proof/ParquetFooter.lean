@@ -1,3 +1,4 @@
+import Tabulean.Proof.ParquetTime
 import Tabulean.Proof.ParquetLayout
 import Tabulean.Parquet
 
@@ -119,6 +120,17 @@ theorem schemaLeaves_spec (n : Nat) (cols : List RawCol) :
 
 /-- A folha completa: o escritor declara a ordem do tipo em `column_orders`. -/
 def leafOf (c : RawCol) : Leaf := { leafRaw c with typeOrder := true }
+
+/-- O escritor nunca grava horas em microssegundos. -/
+theorem leafOf_nanos (cols : Array RawCol) : (cols.map leafOf).any (·.annot == .timeMicros) = false := by
+  rw [Array.any_eq_false']
+  intro l hl
+  obtain ⟨⟨nm, t, v, d⟩, _, rfl⟩ := Array.mem_map.1 hl
+  cases t <;> exact Bool.false_ne_true
+
+/-- O que o escritor grava é lido sem conversão. -/
+theorem nanosCols_written {fm : FileMeta} {cols : Array RawCol} (hl : fm.leaves = cols.map leafOf) {n : Nat} (h : n * 8 < USize.size) {σ : Schema}
+    (cs : Cols σ n) : nanosCols fm h cs = cs := nanosCols_id (by rw [hl]; exact leafOf_nanos cols) h cs
 
 /-! ## Row groups e chunks -/
 

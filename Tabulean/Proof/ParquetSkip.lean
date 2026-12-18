@@ -49,13 +49,13 @@ theorem statLe_of_beq (t : DType) {a b : t.Val} (h : (a == b) = true) : t.statLe
   rw [beq_eq_ordLt, Bool.and_eq_true] at h; exact ⟨h.2, h.1⟩
 
 theorem isNaNV_of_not_float : (t : DType) → t.isFloat = false → ∀ v : t.Val, t.isNaNV v = false
-  | .bool, _, _ | .int8, _, _ | .int16, _, _ | .uint8, _, _ | .uint16, _, _ | .uint32, _, _ | .uint64, _, _ | .int32, _, _ | .int64, _, _ | .utf8, _, _ | .timestamp, _, _ | .date, _, _ | .timestampMs, _, _ | .timestampNs, _, _ => rfl
+  | .bool, _, _ | .int8, _, _ | .int16, _, _ | .uint8, _, _ | .uint16, _, _ | .uint32, _, _ | .uint64, _, _ | .int32, _, _ | .int64, _, _ | .utf8, _, _ | .timestamp, _, _ | .date, _, _ | .timestampMs, _, _ | .timestampNs, _, _ | .time, _, _ => rfl
 
 /-- Nada é maior que NaN. -/
 theorem isNaNV_of_lt : (t : DType) → {a b : t.Val} → t.statLt a b = true → t.isNaNV a = false
   | .float64, _, _, h => floatLt_nan h
   | .float32, _, _, h => float32Lt_nan h
-  | .bool, _, _, _ | .int8, _, _, _ | .int16, _, _, _ | .uint8, _, _, _ | .uint16, _, _, _ | .uint32, _, _, _ | .uint64, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ | .date, _, _, _ | .timestampMs, _, _, _ | .timestampNs, _, _, _ => rfl
+  | .bool, _, _, _ | .int8, _, _, _ | .int16, _, _, _ | .uint8, _, _, _ | .uint16, _, _, _ | .uint32, _, _, _ | .uint64, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ | .date, _, _, _ | .timestampMs, _, _, _ | .timestampNs, _, _, _ | .time, _, _, _ => rfl
 
 theorem statLe_nan (t : DType) {a b : t.Val} (h : t.isNaNV b = true) : t.statLe a b = true := by
   cases e : t.statLe a b with
@@ -72,7 +72,7 @@ theorem isNaNV_of_le : (t : DType) → {a b : t.Val} → t.statLe a b = true →
     cases hb : b.isNaN with
     | true => exact hb
     | false => rw [statLe, show DType.float32.ordLt b a = true from float32Lt_nan_right hb ha] at h; cases h
-  | .bool, _, _, _, h | .int8, _, _, _, h | .int16, _, _, _, h | .uint8, _, _, _, h | .uint16, _, _, _, h | .uint32, _, _, _, h | .uint64, _, _, _, h | .int32, _, _, _, h | .int64, _, _, _, h | .utf8, _, _, _, h | .timestamp, _, _, _, h | .date, _, _, _, h | .timestampMs, _, _, _, h | .timestampNs, _, _, _, h => by cases h
+  | .bool, _, _, _, h | .int8, _, _, _, h | .int16, _, _, _, h | .uint8, _, _, _, h | .uint16, _, _, _, h | .uint32, _, _, _, h | .uint64, _, _, _, h | .int32, _, _, _, h | .int64, _, _, _, h | .utf8, _, _, _, h | .timestamp, _, _, _, h | .date, _, _, _, h | .timestampMs, _, _, _, h | .timestampNs, _, _, _, h | .time, _, _, _, h => by cases h
 
 end DType
 
@@ -278,7 +278,7 @@ def StatsSound (σ : Schema) (bs : ByteArray) (dfs : Array (DataFrame σ)) : Pro
 /-- Um bloco lido tem tantas linhas quanto o rodapé diz. Isto é provado, não suposto. -/
 theorem group_nrows {σ : Schema} {bs : ByteArray} {fm : FileMeta} {par : Bool} {rg : Nat × Array ColMeta}
     {q : Nat × List (Task (Except String ColBufs))} {d : DataFrame σ}
-    (h1 : startGroup σ bs fm par rg = .ok q) (h2 : finishGroup σ q = .ok d) : d.nrows = rg.1 := by
+    (h1 : startGroup σ bs fm par rg = .ok q) (h2 : finishGroup σ fm q = .ok d) : d.nrows = rg.1 := by
   have e1 : q.1 = rg.1 := by
     unfold startGroup at h1
     simp only [bind, Except.bind] at h1
@@ -368,12 +368,12 @@ theorem readChunksWhere_filter (σ : Schema) (bs : ByteArray) (par : Bool) (keep
       | ok ps =>
         rw [h1] at hread
         simp only at hread
-        cases h2 : ps.mapM (finishGroup σ) with
+        cases h2 : ps.mapM (finishGroup σ fm) with
         | error e => rw [h2] at hread; cases hread
         | ok ds =>
           rw [h2] at hread
           cases hread
-          obtain ⟨⟨ps', e1, e2⟩, e3, e4⟩ := mapM_filter (startGroup σ bs fm par) (finishGroup σ)
+          obtain ⟨⟨ps', e1, e2⟩, e3, e4⟩ := mapM_filter (startGroup σ bs fm par) (finishGroup σ fm)
             (fun rg => keep (groupStats σ fm rg)) (fun rg d => d.nrows = rg.1) (fun _ _ _ => group_nrows) _ _ _ h1 h2
           refine ⟨_, by rw [e1]; simp only; rw [e2]; rfl, ?_⟩
           have hs := hstats fm hf

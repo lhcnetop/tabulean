@@ -37,6 +37,8 @@ def case_delta(n, p):
             cols[f"{k}_{bits}"] = pa.array(with_nulls(xs, p), t)
     cols["ts"] = pa.array(with_nulls([1_700_000_000_000_000 + 1_000_003 * i for i in range(n)], p), pa.timestamp("us"))
     cols["ts_ms"] = pa.array(with_nulls([1_700_000_000_000 + 1_003 * i for i in range(n)], p), pa.timestamp("ms"))
+    cols["h_us"] = pa.array(with_nulls([86_399_999_999 * i // max(n, 1) for i in range(n)], p), pa.time64("us"))
+    cols["h_ns"] = pa.array(with_nulls([86_399_999_999_999 * i // max(n, 1) for i in range(n)], p), pa.time64("ns"))
     cols["ts_ns"] = pa.array(with_nulls([1_700_000_000_000_000_000 + 1_000_000_007 * i for i in range(n)], p), pa.timestamp("ns"))
     cols["d"] = pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())
     return pa.table(cols), "DELTA_BINARY_PACKED"
@@ -50,6 +52,8 @@ def case_split(n, p):
             "u32": pa.array(with_nulls([x + 2**31 for x in ints(32, n)["full"]], p), pa.uint32()), "u64": pa.array(with_nulls([x + 2**63 for x in ints(64, n)["full"]], p), pa.uint64()),
             "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us")),
             "ts_ms": pa.array(with_nulls([rng.randrange(0, 2 ** 41) for _ in range(n)], p), pa.timestamp("ms")),
+            "h_us": pa.array(with_nulls([rng.randrange(0, 86_400_000_000) for _ in range(n)], p), pa.time64("us")),
+            "h_ns": pa.array(with_nulls([rng.randrange(0, 86_400_000_000_000) for _ in range(n)], p), pa.time64("ns")),
             "ts_ns": pa.array(with_nulls([rng.randrange(0, 2 ** 61) for _ in range(n)], p), pa.timestamp("ns")),
             "d": pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())}
     return pa.table(cols), "BYTE_STREAM_SPLIT"
@@ -78,6 +82,8 @@ def copy(src, out, *opts):
 def values(col):
     # o `date` do Python só vai do ano 1 ao 9999
     # e o `datetime` não tem nanossegundos
+    if pa.types.is_time64(col.type):
+        col = col.cast(pa.time64("ns")).cast(pa.int64())
     to = pa.int32() if pa.types.is_date32(col.type) else pa.int64() if pa.types.is_timestamp(col.type) else col.type
     return col.cast(to).to_pylist()
 
@@ -110,7 +116,9 @@ def main():
             if table.num_rows and pq.ParquetFile(out).metadata.row_group(0).column(0).compression != codec:
                 return f"{f.name}: não está em {codec}"
             for c in table.column_names:
-                if got[c].type != table[c].type or values(got[c]) != values(table[c]):
+                # o leitor traz TIME de microssegundos para nanossegundos
+                want = pa.time64("ns") if pa.types.is_time64(table[c].type) else table[c].type
+                if got[c].type != want or values(got[c]) != values(table[c]):
                     return f"{f.name} {codec}: coluna {c} difere"
         return None
 

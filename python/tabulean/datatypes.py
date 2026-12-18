@@ -50,12 +50,13 @@ Float64 = DataType("Float64", "float64")
 String = DataType("String", "utf8")
 Utf8 = String
 Date = DataType("Date", "date")
+Time = DataType("Time", "time")
 Datetime = DataType("Datetime", "timestamp")
 _UNITS = {"ms": DataType("Datetime('ms')", "timestamp_ms"), "us": Datetime, "ns": DataType("Datetime('ns')", "timestamp_ns")}
 
 BY_ENGINE = {t.engine: t for t in (
-    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, String, Date, *_UNITS.values())}
-_PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime}
+    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, String, Date, Time, *_UNITS.values())}
+_PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime, _dt.time: Time}
 
 
 def parse(t):

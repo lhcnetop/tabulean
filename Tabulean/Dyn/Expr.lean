@@ -43,7 +43,7 @@ def num? : (t : DType) → Option (NumT t)
   | .uint32 => inferInstance | .uint64 => inferInstance
   | .int32 => inferInstance | .int64 => inferInstance | .float64 => inferInstance
   | .float32 => inferInstance | .utf8 => inferInstance | .timestamp => inferInstance
-  | .date => inferInstance | .timestampMs => inferInstance | .timestampNs => inferInstance
+  | .date => inferInstance | .timestampMs => inferInstance | .timestampNs => inferInstance | .time => inferInstance
 
 def abs? : (t : DType) → Option (AbsT t)
   | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance
@@ -57,7 +57,7 @@ def sign? : (t : DType) → Option (SignT t)
   | .uint32 => some inferInstance | .uint64 => some inferInstance
   | _ => none
 
-def allTypes : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date, .timestampMs, .timestampNs]
+def allTypes : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date, .timestampMs, .timestampNs, .time]
 
 def typeOf? (s : String) : Option DType := allTypes.find? fun t => typeName t == s
 
@@ -329,6 +329,11 @@ def conv : (t u : DType) → Expr σ t → (Expr σ u → Res (Term σ)) → Res
   | .date, .timestampNs, e, lossy => lossy (e.cast .timestampNs)
   | .timestamp, .timestampNs, e, lossy => lossy (e.cast .timestampNs)
   | .timestampMs, .timestampNs, e, lossy => lossy (e.cast .timestampNs)
+  | .timestamp, .time, e, _ => .ok (.typed (e.cast .time))
+  | .timestampMs, .time, e, _ => .ok (.typed (e.cast .time))
+  | .timestampNs, .time, e, _ => .ok (.typed (e.cast .time))
+  | .time, .int64, e, _ => .ok (.typed (e.cast .int64))
+  | .int64, .time, e, lossy => lossy (e.cast .time)
   | t, u, _, _ => fail "unsupported" s!"cast from {typeName t} to {typeName u} is not available"
 
 /-- `cast`. `strict`: um valor que não cabe deveria ser erro; aqui ele vira nulo, então a conversão é recusada. -/
@@ -401,6 +406,11 @@ def literal {σ : Schema} (ty : String) (v : Json) : Res (Term σ) := do
     let n ← parseInt (← strArg "lit" v)
     if !fitsI32 n then fail "invalid_argument" s!"{n} does not fit in a date"
     .ok (.typed (.lit (t := .date) (some ⟨Int32.ofInt n⟩)))
+  | "time" =>
+    let n ← parseInt (← strArg "lit" v)
+    let some t := Time.ofInt? (Int64.ofInt n) | fail "invalid_argument" s!"{n} is not a time of day"
+    if !fitsI64 n then fail "invalid_argument" s!"{n} is not a time of day"
+    .ok (.typed (.lit (t := .time) (some t)))
   | _ => fail "unsupported_type" s!"unsupported literal type: {ty}"
 
 /-! ## A tradução -/

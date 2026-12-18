@@ -134,6 +134,7 @@ theorem read_write_each {P : (t : DType) → (n : Nat) → Column t n → Prop} 
     simp only [bind, Except.bind, checkRows_writer, df.small, ↓reduceDIte]
     unfold buildCols
     simp only [t1, bind, Except.bind, t2]
+    rw [nanosCols_written (cols := rawCols df.cols #[]) rfl]
     rfl
   · exact congrArg List.ofFn (funext t3)
 

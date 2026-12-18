@@ -711,10 +711,23 @@ theorem colsRead_wf {bs : ByteArray} {fm : FileMeta} {l : List RG} {n : Nat} (hl
     obtain ⟨leaf, c, rest, _, h2, h3, rfl⟩ := colsRead_cons h
     exact ⟨colRead_wf hl hn h2, colsRead_wf hl hn h3⟩
 
+theorem colsWF_nanos_go (fm : FileMeta) {n : Nat} (h : n * 8 < USize.size) : ∀ {σ : Schema} (cs : Cols σ n), EachCol ColWF cs →
+    EachCol ColWF (nanosCols.go fm h cs)
+  | [], .nil, _ => trivial
+  | (_, t) :: _, .cons _ c rest, hc => ⟨by cases t <;> first | exact hc.1 | exact trivial, colsWF_nanos_go fm h rest hc.2⟩
+
+theorem colsWF_nanos (fm : FileMeta) {n : Nat} (h : n * 8 < USize.size) {σ : Schema} (cs : Cols σ n) (hc : EachCol ColWF cs) :
+    EachCol ColWF (nanosCols fm h cs) := by
+  unfold nanosCols
+  split
+  · exact colsWF_nanos_go fm h cs hc
+  · exact hc
+
 /-- **O que se lê de qualquer arquivo tem as colunas de texto bem formadas.** -/
 theorem readBytes_wf {σ : Schema} {bs : ByteArray} {par : Bool} {df : DataFrame σ} (h : readBytes σ bs par = .ok df) : DfWF df := by
-  obtain ⟨fm, _, h2, h3⟩ := readBytes_inv h
-  exact colsRead_wf h2 df.small h3
+  obtain ⟨fm, cs, _, h2, h3, h4⟩ := readBytes_inv h
+  show EachCol ColWF df.cols
+  rw [h4]; exact colsWF_nanos fm _ cs (colsRead_wf h2 df.small h3)
 
 /-- **Ler, gravar e ler de novo:** o que veio de um arquivo, gravado com quaisquer opções, volta com as mesmas linhas. Só se
 pedem os limites de tamanho. -/

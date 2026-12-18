@@ -16,7 +16,7 @@ from polars.testing import assert_frame_equal
 
 TYPES = {"bool": pl.Boolean, "int32": pl.Int32, "int64": pl.Int64, "float32": pl.Float32, "float64": pl.Float64,
          "utf8": pl.String, "timestamp": pl.Datetime("us"), "date": pl.Date,
-         "timestamp_ms": pl.Datetime("ms"), "timestamp_ns": pl.Datetime("ns")}
+         "timestamp_ms": pl.Datetime("ms"), "timestamp_ns": pl.Datetime("ns"), "time": pl.Time}
 
 
 class Engine:
@@ -142,6 +142,15 @@ def cases():
                            (["is_between", c("d"), DAY, DAY, "both"], p("d").is_between(day, day)), (["is_in", c("d"), [DAY, ["lit", "date", "-1"]]], p("d").is_in([day, dt.date(1969, 12, 31)])),
                            (["fill_null", c("d"), DAY], p("d").fill_null(day)), (["cond", c("b"), c("d"), DAY], pl.when(p("b")).then(p("d")).otherwise(day)),
                            (["clip", c("d"), DAY, None], p("d").clip(day)), (["lit", "date", "19724"], pl.lit(day)))
+    at, NOON = dt.time(12), ["lit", "time", "43200000000000"]
+    h = p("t").dt.time()
+    H = ["dt.time", c("t")]
+    yield "time", *sel((H, h), (["cast", c("t"), "time", True], p("t").cast(pl.Time)), (["cast", H, "int64", True], h.cast(pl.Int64)),
+                       (["cast", c("i"), "time", False], p("i").cast(pl.Time, strict=False)), (["lit", "time", "1000"], pl.lit(dt.time(0, 0, 0, 1))),
+                       *[([f"dt.{o}", H], getattr(h.dt, o)()) for o in ("hour", "minute", "second", "millisecond", "microsecond", "nanosecond")],
+                       (["dt.combine_us", ["dt.date", c("t")], H], p("t").dt.date().dt.combine(h)),
+                       (["dt.combine_ms", ["dt.date", c("t")], H], p("t").dt.date().dt.combine(h, "ms")),
+                       (["<", H, NOON], h < at), (["fill_null", H, NOON], h.fill_null(at)), (["is_in", H, [NOON]], h.is_in([at])), (["clip", H, NOON, None], h.clip(at)))
     yield "filter", un("filter", predicate=["and", c("b"), [">", c("i"), i(-5)]]), lambda a, b: a.filter(p("b") & (p("i") > -5))
     yield "filter none", un("filter", predicate=["is_in", c("k"), []]), lambda a, b: a.filter(pl.lit(False))
     yield "with_columns", un("with_columns", exprs=[["i", ["*", c("i"), i(2)]], ["n", c("k")], ["x", i(1)]]), \

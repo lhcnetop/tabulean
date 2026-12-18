@@ -54,7 +54,7 @@ The package looks for the executable in `$TABULEAN_ENGINE`, inside the package (
 | Aggregations | `sum`, `mean`, `min`, `max`, `count`, `null_count`, `n_unique`, `first`, `last`, `std`, `median`, `quantile`, `len` |
 | `.str` | `len_chars`, `len_bytes`, `to_lowercase`, `to_uppercase`, `contains`, `starts_with`, `ends_with`, `slice`, `head`, `tail`, `replace`, `replace_all`, `strip_chars`, `strip_prefix`, `strip_suffix` |
 | `.dt` | `year`, `quarter`, `month`, `day`, `ordinal_day`, `weekday`, `hour`, `minute`, `second`, `millisecond`, `microsecond`, `nanosecond`, `truncate`, `date` |
-| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Datetime` (microseconds), `Datetime("ms")`, `Datetime("ns")` |
+| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Time`, `Datetime` (microseconds), `Datetime("ms")`, `Datetime("ns")` |
 
 The tests run the same code on polars and on tabulean and compare the results, with nulls, accents and empty dataframes.
 
@@ -69,7 +69,7 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 - Strict casts that may fail, such as `Float64` to `Int64`: pass `strict=False` to get null where the value does not fit. There are no casts from text, or from dates to text.
 - Arithmetic on `Float32` (cast to `Float64` first), and `//` and `%` on floats.
 - `unique(keep="last")` and `keep="none"`, `join(validate=...)`, `fill_null(strategy=...)`, `log(base)`, negative numbers in `head`, `tail` and `slice`.
-- Time zones, decimals, times, categories, lists and structs. `read_parquet`, `from_polars` and `from_arrow` refuse such columns and name them. Categories become text in `from_polars`, `from_arrow` and `from_pandas`.
+- Time zones, decimals, times in milliseconds in a Parquet file, categories, lists and structs. `read_parquet`, `from_polars` and `from_arrow` refuse such columns and name them. Categories become text in `from_polars`, `from_arrow` and `from_pandas`.
 - `Series`, CSV and SQL.
 
 ## Differences from polars
@@ -81,6 +81,8 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 - `Datetime` columns keep the unit that they have in the file or in memory. Mixed units follow polars: a comparison, a subtraction or a `fill_null` rounds both sides down to the less precise unit, `is_in` compares the exact instants, and `join` and `concat` need a `cast`.
 - A strict cast to `Datetime("ns")`, which only holds the years 1677 to 2262, is refused: pass `strict=False` to get null where the value does not fit.
 - `to_dict` and `rows` round `Datetime("ns")` down to microseconds, the most that a Python `datetime` holds, as polars does. `to_polars`, `to_arrow` and `write_parquet` keep the nanoseconds.
+- `Time` has no arithmetic: `a - b` gives a duration in polars, and here it is refused; cast to `Int64` to subtract nanoseconds. A strict cast from `Int64` to `Time` is refused too.
+- `to_dict` and `rows` round `Time` down to microseconds, like `Datetime("ns")`.
 - Casting a `Date` beyond the years ±290,000 to `Datetime` gives null, because it does not fit.
 - The time zone of a timestamp is dropped when it comes in, from a file or from memory; the values stay in UTC.
 - Names of errors are similar, but not all equal. They all derive from `tabulean.TabuleanError`.

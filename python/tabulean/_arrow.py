@@ -28,6 +28,7 @@ TYPES = {
     "timestamp": (8, (10, [("h", 2)])),
     "timestamp_ms": (8, (10, [("h", 1)])),
     "timestamp_ns": (8, (10, [("h", 3)])),
+    "time": (8, (9, [("h", 3), ("i", 64)])),
 }
 
 # format in the C interface -> name in the engine, layout (see Tabulean/Dyn/Wire.lean)
@@ -35,7 +36,7 @@ FORMATS = {
     "b": ("bool", "bits"), "i": ("int32", "fixed"), "l": ("int64", "fixed"), "f": ("float32", "fixed"), "g": ("float64", "fixed"),
     "c": ("int8", "fixed"), "s": ("int16", "fixed"), "C": ("uint8", "fixed"), "S": ("uint16", "fixed"),
     "I": ("uint32", "fixed"), "L": ("uint64", "fixed"),
-    "tdD": ("date", "fixed"), "tsu:": ("timestamp", "fixed"), "tsm:": ("timestamp_ms", "fixed"), "tsn:": ("timestamp_ns", "fixed"),
+    "tdD": ("date", "fixed"), "tsu:": ("timestamp", "fixed"), "tsm:": ("timestamp_ms", "fixed"), "tsn:": ("timestamp_ns", "fixed"), "ttn": ("time", "fixed"),
     "u": ("utf8", "text"), "U": ("utf8", "large_text"), "vu": ("utf8", "view"),
     "z": ("utf8", "text"), "Z": ("utf8", "large_text"), "vz": ("utf8", "view"),
 }
@@ -187,7 +188,7 @@ def unsupported(columns):
 
 def plain_pyarrow(table):
     """The table with the types that the engine has: a column of nulls becomes int32, dictionaries
-    their values, and instants in seconds microseconds."""
+    their values, instants in seconds microseconds, and times of day nanoseconds."""
     import pyarrow as pa
     import pyarrow.types as t
 
@@ -200,6 +201,8 @@ def plain_pyarrow(table):
             return pa.date32()
         if t.is_timestamp(x) and x.unit == "s":
             return pa.timestamp("us", x.tz)
+        if t.is_time(x):
+            return pa.time64("ns")
         return pa.int64() if t.is_duration(x) else x
     if isinstance(table, pa.RecordBatch):
         table = pa.Table.from_batches([table])
@@ -215,7 +218,7 @@ def plain_pyarrow(table):
 
 def _in_engine(x, t):
     return (t.is_boolean(x) or t.is_int8(x) or t.is_int16(x) or t.is_uint8(x) or t.is_uint16(x) or t.is_uint32(x) or t.is_uint64(x) or t.is_int32(x) or t.is_int64(x) or t.is_float32(x) or t.is_float64(x) or t.is_date32(x)
-            or t.is_timestamp(x) or t.is_string(x) or t.is_large_string(x) or t.is_string_view(x)
+            or t.is_timestamp(x) or t.is_time64(x) or t.is_string(x) or t.is_large_string(x) or t.is_string_view(x)
             or t.is_binary(x) or t.is_large_binary(x) or t.is_binary_view(x))
 
 
@@ -223,7 +226,7 @@ def plain_polars(df):
     """The same for polars."""
     import polars as pl
     to = {pl.Null: pl.Int32, pl.Categorical: pl.String, pl.Enum: pl.String, pl.Duration: pl.Int64}
-    same = (pl.Int8, pl.Int16, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Boolean, pl.Date, pl.Datetime, pl.String, pl.Binary)
+    same = (pl.Int8, pl.Int16, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.Int32, pl.Int64, pl.Float32, pl.Float64, pl.Boolean, pl.Date, pl.Datetime, pl.Time, pl.String, pl.Binary)
     casts, bad = [], []
     for name, t in df.schema.items():
         base = t.base_type()

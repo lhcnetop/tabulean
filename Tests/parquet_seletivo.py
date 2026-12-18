@@ -65,7 +65,7 @@ def u64(ty, v):
 
 def pylist(col):
     ty = col.type
-    if pa.types.is_timestamp(ty): col = col.cast(pa.int64())
+    if pa.types.is_timestamp(ty) or pa.types.is_time64(ty): col = col.cast(pa.int64())
     if pa.types.is_date32(ty): col = col.cast(pa.int32())
     return ty, col.to_pylist()
 
@@ -269,8 +269,8 @@ TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
     ("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "timestampNs"),
     ("date", pa.array([T0.date(), None, T0.date()]), "date"),
     ("t32", pa.array([1, None, 2], pa.time32("ms")), "INT32 com TIME em milissegundos"),
-    ("t64", pa.array([1, None, 2], pa.time64("us")), "INT64 com TIME em microssegundos"),
-    ("t64n", pa.array([1, None, 2], pa.time64("ns")), "INT64 com TIME em nanossegundos"),
+    ("t64", pa.array([1, None, 2], pa.time64("us")), "time"),
+    ("t64n", pa.array([1, None, 2], pa.time64("ns")), "time"),
     ("f16", pa.array(np.array([1.5, 2, 3], np.float16)), "com FLOAT16"),
     ("fixo", pa.array([b"abcd", None, b"efgh"], pa.binary(4)), "FIXED_LEN_BYTE_ARRAY"),
 ]
@@ -284,7 +284,7 @@ def tipos(p, names):
 ALVO = {"bool": pa.bool_(), "int8": pa.int8(), "int16": pa.int16(), "uint8": pa.uint8(), "uint16": pa.uint16(), "uint32": pa.uint32(), "uint64": pa.uint64(),
         "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
         "utf8": pa.string(), "timestamp": pa.timestamp("us"), "date": pa.date32(),
-        "timestampMs": pa.timestamp("ms"), "timestampNs": pa.timestamp("ns")}
+        "timestampMs": pa.timestamp("ms"), "timestampNs": pa.timestamp("ns"), "time": pa.time64("ns")}
 def confere_tipos(p, cols):
     global bad
     got = tipos(p, [n for n, _, _ in cols])
@@ -304,7 +304,7 @@ i96 = [("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "INT96")]
 pq.write_table(pa.table({"ns": i96[0][1]}), base + "_i96.parquet", use_deprecated_int96_timestamps=True); confere_tipos(base + "_i96.parquet", i96)
 import polars as pl
 fora = {"fixo", "f16", "t32"}   # o polars grava estes com outro tipo
-ptab = [(n, a, "INT64 com TIME em nanossegundos" if n == "t64" else w) for n, a, w in TIPOS if n not in fora]
+ptab = [(n, a, w) for n, a, w in TIPOS if n not in fora]
 pl.from_arrow(tab.select([n for n, _, _ in ptab])).write_parquet(base + "_pl.parquet")
 
 confere_tipos(base + "_pl.parquet", ptab)

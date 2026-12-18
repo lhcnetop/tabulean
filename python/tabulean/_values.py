@@ -13,13 +13,21 @@ _US = dt.timedelta(microseconds=1)
 
 # the code in `array` of the types with a fixed width
 _CODE = {"int8": "b", "int16": "h", "uint8": "B", "uint16": "H", "uint32": "I", "uint64": "Q", "int32": "i", "int64": "q", "float32": "f", "float64": "d",
-         "date": "i", "timestamp": "q", "timestamp_ms": "q", "timestamp_ns": "q"}
+         "date": "i", "timestamp": "q", "timestamp_ms": "q", "timestamp_ns": "q", "time": "q"}
 
 # a datetime in the unit of the column, rounded down, and back; Python has microseconds
 _TICKS = {"timestamp": lambda v: (v - EPOCH) // _US, "timestamp_ms": lambda v: (v - EPOCH) // (1000 * _US),
-          "timestamp_ns": lambda v: (v - EPOCH) // _US * 1000}
+          "timestamp_ns": lambda v: (v - EPOCH) // _US * 1000, "time": lambda v: nanos(v)}
 _SHOW = {"timestamp": lambda v: EPOCH + dt.timedelta(microseconds=v), "timestamp_ms": lambda v: EPOCH + dt.timedelta(milliseconds=v),
-         "timestamp_ns": lambda v: EPOCH + dt.timedelta(microseconds=v // 1000), "date": lambda v: dt.date.fromordinal(v + EPOCH_DAY)}
+         "timestamp_ns": lambda v: EPOCH + dt.timedelta(microseconds=v // 1000), "date": lambda v: dt.date.fromordinal(v + EPOCH_DAY),
+         "time": lambda v: dt.time(v // 3600000000000, v // 60000000000 % 60, v // 1000000000 % 60, v // 1000 % 1000000)}
+
+
+def nanos(t):
+    """Nanoseconds since midnight of a `datetime.time`."""
+    if t.tzinfo is not None:
+        raise ValueError("times with a time zone are not supported")
+    return ((t.hour * 60 + t.minute) * 60 + t.second) * 1000000000 + t.microsecond * 1000
 
 
 def _bits(flags):
@@ -109,6 +117,8 @@ def read(schema, result, buffers):
             else:
                 values = list(values)
         except (OverflowError, ValueError):
+            if t.engine == "time":
+                raise OverflowError(f"column {name!r} has a time outside the day") from None
             raise OverflowError("a date is outside the years 1 to 9999, the ones that Python can represent") from None
         out[name] = values
     return out
@@ -128,6 +138,8 @@ def infer(name, values):
             found.add(T.Datetime)
         elif issubclass(k, dt.date):
             found.add(T.Date)
+        elif issubclass(k, dt.time):
+            found.add(T.Time)
         elif issubclass(k, str):
             found.add(T.String)
         elif issubclass(k, float) or k.__module__ == "numpy" and k.__name__.startswith("float"):
@@ -185,6 +197,13 @@ def _instant(v):
     return v
 
 
+def _clock(v):
+    if not isinstance(v, dt.time):
+        raise TypeError
+    nanos(v)
+    return v
+
+
 def _instant_ns(v):
     v = _instant(v)
     if not -1 << 63 <= _TICKS["timestamp_ns"](v) < 1 << 63:
@@ -193,7 +212,7 @@ def _instant_ns(v):
 
 
 _CHECK = {"bool": _flag, "int8": _whole, "int16": _whole, "uint8": _whole, "uint16": _whole, "uint32": _whole, "uint64": _whole, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
-          "date": _day, "timestamp": _instant, "timestamp_ms": _instant, "timestamp_ns": _instant_ns}
+          "date": _day, "timestamp": _instant, "timestamp_ms": _instant, "timestamp_ns": _instant_ns, "time": _clock}
 # the values that fit: from the first to the one before the second
 _LIMIT = {"int8": (-1 << 7, 1 << 7), "int16": (-1 << 15, 1 << 15), "uint8": (0, 1 << 8), "uint16": (0, 1 << 16), "uint32": (0, 1 << 32), "uint64": (0, 1 << 64),
           "int32": (-1 << 31, 1 << 31), "int64": (-1 << 63, 1 << 63)}

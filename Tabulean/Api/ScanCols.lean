@@ -1,4 +1,5 @@
 import Tabulean.Api.Scan
+import Tabulean.Proof.ParquetTime
 
 /-! # `scanParquet` lê só as colunas que o plano usa
 
@@ -296,6 +297,11 @@ theorem buildCols_go_sub {τ σ : Schema} (s : Sub τ σ) {n : Nat}
               rw [hr] at h2; cases h2
               exact ih tks cs0 hl hr
 
+theorem nanosRow_sub (fm : FileMeta) : ∀ {τ σ : Schema} (s : Sub τ σ) (r : Row σ), nanosRow fm (s.row r) = s.row (nanosRow fm r)
+  | _, _, .nil, _ => rfl
+  | _, _, .keep s, r => congrArg (Prod.mk _) (nanosRow_sub fm s r.2)
+  | _, _, .drop s, r => nanosRow_sub fm s r.2
+
 /-- **Ler um subconjunto das colunas é ler tudo e projetar**, sempre que ler tudo funciona. -/
 theorem readBytes_sub {τ σ : Schema} (s : Sub τ σ) (bs : ByteArray) (par : Bool) (df : DataFrame σ)
     (h : readBytes σ bs par = .ok df) :
@@ -325,8 +331,10 @@ theorem readBytes_sub {τ σ : Schema} (s : Sub τ σ) (bs : ByteArray) (par : B
           obtain ⟨ts', cs', e1, e2, e3⟩ := buildCols_go_sub s _ ts cs hts hcs
           rw [e1]; dsimp only; rw [e2]
           refine ⟨_, rfl, ?_⟩
-          show List.ofFn cs'.row = (List.ofFn cs.row).map s.row
-          rw [List.map_ofFn]; congr 1; funext i; exact e3 i
+          show List.ofFn (nanosCols fm hn cs').row = (List.ofFn (nanosCols fm hn cs).row).map s.row
+          rw [List.map_ofFn]; congr 1; funext i
+          show _ = s.row _
+          rw [nanosCols_row, nanosCols_row, e3, nanosRow_sub]
     · rw [dite_eq_right hn] at h; cases h
 
 /-- Confere nomes e tipos de `σ` contra o rodapé, sem ler coluna nenhuma. -/

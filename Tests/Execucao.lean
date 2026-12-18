@@ -56,6 +56,8 @@ def valor : (t : DType) → Nat → t.Val
   | .timestampMs, k => ⟨Int64.ofNat (k * 86400000) - 5⟩
   | .timestampNs, k => match k with
     | 0 => ⟨Int64.minValue⟩ | 1 => ⟨Int64.maxValue⟩ | k => ⟨Int64.ofNat (k * 86400000000000) - 5⟩
+  | .time, k => match k with
+    | 0 => ⟨Int64.minValue⟩ | 1 => ⟨Int64.maxValue⟩ | k => ⟨Int64.ofNat (k * 86400000000000) - 5⟩
   | .date, k => match k with
     | 0 => ⟨-2147483648⟩ | 1 => ⟨2147483647⟩ | 2 => ⟨-1⟩ | k => ⟨Int32.ofNat k⟩
   | .utf8, k => match k with
@@ -1992,6 +1994,7 @@ def testaInstantes (p : IO.Ref Placar) (t : DType) (perSec : Int) (mk : Int64 �
         let e : Expr [("t", .timestamp)] .timestamp := col "t"
         confere p s!"cast ms {nome}" (colIgual d (e.cast .timestampMs))
         confere p s!"cast ns {nome}" (colIgual d (e.cast .timestampNs))
+        confere p s!"cast time {nome}" (colIgual d (e.cast .time) && colIgual d e.dt.time)
       | .timestampMs, d =>
         let e : Expr [("t", .timestampMs)] .timestampMs := col "t"
         confere p s!"cast us {nome}" (colIgual d (e.cast .timestamp))
@@ -2004,7 +2007,7 @@ def testaInstantes (p : IO.Ref Placar) (t : DType) (perSec : Int) (mk : Int64 �
         instante d e nome
       | _, _ => pure ()
 where
-  instante {t : DType} {u : TimeUnit} [InstantT t u] [CastT t .date] (d : DataFrame [("t", t)]) (e : Expr [("t", t)] t) (nome : String) : IO Unit := do
+  instante {t : DType} {u : TimeUnit} [InstantT t u] [CastT t .date] [TimeT t] [CastT t .time] (d : DataFrame [("t", t)]) (e : Expr [("t", t)] t) (nome : String) : IO Unit := do
     let x : InstantExpr t _ := ⟨e⟩
     for (op, f) in [("year", x.year), ("quarter", x.quarter), ("month", x.month), ("day", x.day), ("ordinal_day", x.ordinalDay), ("weekday", x.weekday),
         ("hour", x.hour), ("minute", x.minute), ("second", x.second), ("millisecond", x.millisecond), ("microsecond", x.microsecond),
@@ -2014,6 +2017,8 @@ where
       for ev in [Timestamp.Every.us k, .ms k, .s k, .m k, .h k, .d k, .w k, .mo k, .q k, .y k] do
         confere p s!"dt.truncate {ev.toStr} {nome}" (colIgual d (x.truncate ev))
     confere p s!"dt.date {nome}" (colIgual d x.date)
+    confere p s!"dt.time {nome}" (colIgual d x.time && colIgual d (e.cast .time))
+    confere p s!"separar e juntar {nome}" (d.toRows.all fun r => (x.date.eval r).isNone || ((x.date.dt.combine x.time t).eval r == e.eval r))
     confere p s!"cast date {nome}" (colIgual d (e.cast .date))
     confere p s!"total_days {nome}" (colIgual d (InstantDuration.mk e (x.truncate (.mo 1))).dt.totalDays)
 
@@ -2045,6 +2050,26 @@ def testaDatas (p : IO.Ref Placar) : IO Unit := do
   testaInstantes p .timestampMs 1000 fun x => ⟨x⟩
   testaInstantes p .timestampNs 1000000000 fun x => ⟨x⟩
   testaInstantes p .timestamp 1000000 fun x => ⟨x⟩
+  -- horas: o dia todo de passo em passo, as viradas, e números que não são hora do dia
+  let um : Int := 86400000000000
+  let horas := ((List.range 500).map (fun (i : Nat) => (i : Int) * 172800000007) ++ (List.range 25).flatMap (fun (h : Nat) => [(h : Int) * 3600000000000 - 1, h * 3600000000000]) ++
+    [1, 999, 1000, um - 1, um, -1, -um, 2 ^ 63 - 1, -(2 ^ 63)]).toArray
+  for (nome, xs) in [("todas", horas), ("do dia", horas.filter fun x => 0 ≤ x && x < um), ("nenhuma", #[])] do
+    if h : xs.size * 8 < USize.size then
+      let nulo (i k : Nat) : Bool := mistura i k 1 == 0
+      let c : Column .time xs.size := Column.ofFn xs.size (fun i => if nulo i.val 9 then none else some ⟨Int64.ofInt xs[i]⟩) h
+      let n : Column .int64 xs.size := Column.ofFn xs.size (fun i => if nulo i.val 8 then none else some (Int64.ofInt xs[i])) h
+      let dd : Column .date xs.size := Column.ofFn xs.size (fun i => if nulo i.val 7 then none else some ⟨Int32.ofInt (xs[i] % 200000 - 100000)⟩) h
+      let d : DataFrame [("t", .time), ("n", .int64), ("d", .date)] := ⟨xs.size, .cons "t" c (.cons "n" n (.cons "d" dd .nil)), h⟩
+      let t : Expr [("t", .time), ("n", .int64), ("d", .date)] .time := col "t"
+      let n : Expr [("t", .time), ("n", .int64), ("d", .date)] .int64 := col "n"
+      let dia : Expr [("t", .time), ("n", .int64), ("d", .date)] .date := col "d"
+      for (op, e) in [("hour", t.dt.hour), ("minute", t.dt.minute), ("second", t.dt.second), ("millisecond", t.dt.millisecond),
+          ("microsecond", t.dt.microsecond), ("nanosecond", t.dt.nanosecond)] do
+        confere p s!"time.{op} {nome}" (colIgual d e)
+      confere p s!"cast[int64] de time {nome}" (colIgual d (t.cast .int64))
+      confere p s!"cast[time] de int64 {nome}" (colIgual d (n.cast .time))
+      confere p s!"combine {nome}" (colIgual d (dia.dt.combine t .timestamp) && colIgual d (dia.dt.combine t .timestampMs) && colIgual d (dia.dt.combine t .timestampNs))
   -- datas: os dias dessas viradas, os extremos de `Int32` e os limites da conta rápida
   let dias := ((perto limites ++ perto viradas ++ meses).map (· / dia) ++
     [2 ^ 31 - 1, -(2 ^ 31), 100000000, 100000001, -100000000, -100000001, 106751991, 106751992, -106751992, -106751993]).filter
