@@ -60,6 +60,9 @@ def valor : (t : DType) → Nat → t.Val
     | 0 => ⟨Int64.minValue⟩ | 1 => ⟨Int64.maxValue⟩ | k => ⟨Int64.ofNat (k * 86400000000000) - 5⟩
   | .decimal p _ _, k => match k with
     | 0 => ⟨Int64.ofNat (10 ^ p - 1)⟩ | 1 => ⟨-Int64.ofNat (10 ^ p - 1)⟩ | k => ⟨Int64.ofNat (k * 7919) - 99999⟩
+  | .decimal128 p _ _, k => match k with
+    | 0 => ⟨I128.ofInt (10 ^ p - 1)⟩ | 1 => ⟨I128.ofInt (-(10 ^ p - 1))⟩ | 2 => ⟨I128.ofInt (2 ^ 64)⟩ | 3 => ⟨I128.ofInt (-(2 ^ 64) - 1)⟩
+    | k => ⟨I128.ofInt ((k * 7919 : Int) * 18446744073709551557 - 99999)⟩
   | .date, k => match k with
     | 0 => ⟨-2147483648⟩ | 1 => ⟨2147483647⟩ | 2 => ⟨-1⟩ | k => ⟨Int32.ofNat k⟩
   | .utf8, k => match k with
@@ -138,7 +141,7 @@ def confere (p : IO.Ref Placar) (nome : String) (ok : Bool) : IO Unit := do
   p.modify fun s => { s with casos := s.casos + 1, falhas := s.falhas + (if ok then 0 else 1) }
   unless ok do IO.println s!"FALHOU: {nome}"
 
-def tipos : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .float32, .timestamp, .date, .timestampMs, .timestampNs, .decimal 10 2, .utf8]
+def tipos : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .float32, .timestamp, .date, .timestampMs, .timestampNs, .decimal 10 2, .decimal128 38 4, .utf8]
 
 /-! ## Textos pelos bytes -/
 
@@ -2412,7 +2415,8 @@ def testes : IO UInt32 := do
   testaOrdem p .float64 id
   testaOrdem p .float32 Float.toFloat32
   testaConferencia p
-  for t in tipos do
+  -- os núcleos de códigos de 64 bits: os decimais de 16 bytes não passam por eles (`SortCol.step` dá `none`)
+  for t in tipos.filter (·.prim != .int128) do
     for nulos in [true, false] do
       for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 3), (600, 40)] do testaMarcas p t n m nulos
       testaMarcas p t 70003 900 nulos
@@ -2459,7 +2463,7 @@ def testes : IO UInt32 := do
     testaTopK p .float64 140000 130000 nulos true
     testaTopK p .int32 140000 3 nulos false
     testaTopK p .utf8 100000 70000 nulos false
-  for t in tipos do
+  for t in tipos.filter (·.prim != .int128) do
     for nulos in [true, false] do
       for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 3), (700, 40), (70003, 900)] do testaConfereCodigos p t n m nulos
   for n in [0, 1, 2, 300, 70000] do

@@ -88,7 +88,7 @@ theorem schemaElem_name (c : RawCol) : (schemaElem c).toVal.getStr 4 = some c.na
   all_goals exact fromUTF8?_toUTF8 _
 
 theorem schemaElem_phys (c : RawCol) : (schemaElem c).toVal.getNat 1 = some (physOf c.t) := by
-  unfold schemaElem; cases c.t <;> simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]
+  unfold schemaElem; cases c.t <;> simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?] <;> rfl
 
 theorem schemaElem_rep (c : RawCol) : (schemaElem c).toVal.getNat 3 = some 1 := by
   unfold schemaElem; cases c.t <;> simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]

@@ -176,6 +176,27 @@ theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaEl
           rcases hf with rfl | rfl
           · exact ⟨lt64 rfl, hS⟩
           · exact ⟨lt64 rfl, hP⟩)⟩)⟩
+  case decimal128 p s ok =>
+    have h5 : (W.i32 5).WF := wf_nat32 (n := 5) (by decide)
+    have h7 : (W.i32 7).WF := wf_nat32 (n := 7) (by decide)
+    have h16 : (W.i32 16).WF := wf_nat32 (n := 16) (by decide)
+    have hP : (W.i32 p).WF := wf_nat32 (n := p) (by have := ok.2.1; omega)
+    have hS : (W.i32 s).WF := wf_nat32 (n := s) (by have := ok.2.1; have := ok.2.2; omega)
+    rcases hf with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact ⟨lt64 rfl, h7⟩
+    · exact ⟨lt64 rfl, h16⟩
+    · exact ⟨lt64 rfl, h1⟩
+    · exact ⟨lt64 rfl, hn⟩
+    · exact ⟨lt64 rfl, h5⟩
+    · exact ⟨lt64 rfl, hS⟩
+    · exact ⟨lt64 rfl, hP⟩
+    · exact ⟨lt64 rfl, wf_struct _ (by
+        intro f hf; simp at hf; subst hf
+        exact ⟨lt64 rfl, wf_struct _ (by
+          intro f hf; simp at hf
+          rcases hf with rfl | rfl
+          · exact ⟨lt64 rfl, hS⟩
+          · exact ⟨lt64 rfl, hP⟩)⟩)⟩
   case date =>
     have h6 : (W.i32 6).WF := wf_nat32 (n := 6) (by decide)
     have hd : (W.struct #[(6, .empty)]).WF := wf_struct _ (by intro f hf; simp at hf; subst hf; exact ⟨lt64 rfl, wf_empty⟩)

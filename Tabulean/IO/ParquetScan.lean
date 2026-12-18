@@ -91,6 +91,7 @@ where
   | .w32 => if b.size == 4 then some (rd32 b 0) else none
   | .w64 => if b.size == 8 then some (rd64 b 0) else none
   | .str => String.fromUTF8? b
+  | .w128 => none
 
 /-- A ordem em que o min/max da coluna foi calculado é a de `DType.statLe`? Lista de permissão:
 anotação desconhecida conta como não. -/

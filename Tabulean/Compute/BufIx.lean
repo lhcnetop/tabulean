@@ -66,6 +66,7 @@ namespace Layout
   | .w16, n, f, h => Buf.ofFnIx n f (by show _ * 2 < _; omega)
   | .w32, n, f, h => Buf.ofFnIx n f (by show _ * 4 < _; omega)
   | .w64, n, f, h => Buf.ofFnIx n f (by show _ * 8 < _; omega)
+  | .w128, n, f, h => Buf128.ofFn n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
   | .str, n, f, h => StrBuf.build n (fun i => f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt)) h
 
 theorem buildIx_eq (l : Layout) (n : Nat) (f : (k : USize) → k.toNat < n → l.Raw) (g : Fin n → l.Raw)
@@ -75,6 +76,7 @@ theorem buildIx_eq (l : Layout) (n : Nat) (f : (k : USize) → k.toNat < n → l
   cases l
   case bit => simp only [buildIx, build, e']
   case str => simp only [buildIx, build, e']
+  case w128 => simp only [buildIx, build, e']
   all_goals exact Buf.ofFnIx_eq n f g e (by show _ * _ < _; simp only [Word.width]; omega)
 
 /-- O valor da linha `o + k`, com `o` já convertido. -/
@@ -84,6 +86,7 @@ theorem buildIx_eq (l : Layout) (n : Nat) (f : (k : USize) → k.toNat < n → l
   | .w16, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
   | .w32, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
   | .w64, _, s, o, oU, ho, k, h => Buf.getOff s o oU ho k h
+  | .w128, _, s, o, _, _, k, h => Buf128.get s ⟨o + k.toNat, h⟩
   | .str, _, s, o, _, _, k, h => StrBuf.load s ⟨o + k.toNat, h⟩
 
 theorem loadOff_eq (l : Layout) {N : Nat} (s : l.Store N) (o : Nat) (oU : USize) (ho : oU = USize.ofNat o) (k : USize) (h : o + k.toNat < N) :
@@ -102,6 +105,7 @@ namespace DType
     (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 2 < _; omega))
     (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 4 < _; omega))
     (fun c => Buf.ofFnIx n (fun k hk => c (f k hk)) (by show _ * 8 < _; omega))
+    (fun c => Buf128.ofFn n (fun i => c (f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt))) h)
     (fun c => StrBuf.build n (fun i => c (f (USize.ofNat i.val) (by rw [toNat_ofNat_lt (by omega)]; exact i.isLt))) h)
 
 theorem buildIx_eq (t : DType) (n : Nat) (f : (k : USize) → k.toNat < n → t.Val) (g : Fin n → t.Val)

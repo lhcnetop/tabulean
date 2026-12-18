@@ -116,12 +116,14 @@ def Layout.slice : (l : Layout) → {n : Nat} → l.Store n → (q len : Nat) �
   | .w32, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .w64, _, s, q, len, h => Buf.slice s (8 * q) len h
   | .str, _, s, q, len, h => StrBuf.sub s (8 * q) len h
+  | .w128, _, s, q, len, h => ⟨Buf.slice s.lo (8 * q) len h, Buf.slice s.hi (8 * q) len h⟩
 
 theorem Layout.load_slice (l : Layout) {n : Nat} (s : l.Store n) (q len : Nat) (h : 8 * q + len ≤ n) (i : Fin len) :
     l.load (l.slice s q len h) i = l.load s ⟨8 * q + i.val, by omega⟩ := by
   cases l
   case bit => exact Bitmap.get_slice s q len h i
   case str => exact StrBuf.load_sub s _ len h i
+  case w128 => simp only [Layout.load, Layout.slice, Buf128.get, Buf.get_slice]
   all_goals exact Buf.get_slice s _ len h i
 
 def DType.slice (t : DType) {n : Nat} (s : t.Store n) (q len : Nat) (h : 8 * q + len ≤ n) : t.Store len := t.layout.slice s q len h

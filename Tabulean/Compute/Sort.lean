@@ -57,6 +57,7 @@ def Prim.sortKey : (p : Prim) → Option ({n : Nat} → p.layout.Store n → Fin
   | .float64 => some DType.keyF64
   | .float32 => some DType.keyF32
   | .utf8 => none
+  | .int128 => none
 
 def DType.sortKey (t : DType) : Option ({n : Nat} → t.Store n → Fin n → UInt64) := t.prim.sortKey
 
@@ -75,6 +76,7 @@ def DType.sortKey (t : DType) : Option ({n : Nat} → t.Store n → Fin n → UI
   | .float64, s => some (f fun i => DType.keyF64 s i)
   | .float32, s => some (f fun i => DType.keyF32 s i)
   | .utf8, _ => none
+  | .int128, _ => none
 
 /-- `f` aplicada à chave e à validade de uma coluna. `none` em textos. -/
 @[inline] def Column.withKey {β : Type} {t : DType} {n : Nat} (c : Column t n) (f : (Fin n → UInt64) → (Fin n → Bool) → β) : Option β :=

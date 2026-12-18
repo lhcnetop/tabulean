@@ -540,6 +540,7 @@ where
   | .w32, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 4 < _; omega)
   | .w64, a, b => Buf.ofFn n (fun i => if m.get i then Buf.get a i else Buf.get b i) (by show _ * 8 < _; omega)
   | .str, a, b => StrBuf.build n (fun i => if m.get i then StrBuf.load a i else StrBuf.load b i) h
+  | .w128, a, b => Buf128.ofFn n (fun i => if m.get i then Buf128.get a i else Buf128.get b i) h
 
 theorem load_pickData (t : DType) (h : n * 8 < USize.size) (m : Bitmap n) (a b : t.Store n) (i : Fin n) :
     t.load (pickData t h m a b) i = if m.get i then t.load a i else t.load b i := by
@@ -551,6 +552,7 @@ theorem load_pickData (t : DType) (h : n * 8 < USize.size) (m : Bitmap n) (a b :
     case w32 => exact Buf.get_ofFn _ _ (by show _ * 4 < _; omega) _
     case w64 => exact Buf.get_ofFn _ _ (by show _ * 8 < _; omega) _
     case str => exact StrBuf.load_build _ _ h _
+    case w128 => exact Buf128.get_ofFn _ _ h _
   rw [DType.load_eq, DType.load_eq, DType.load_eq, pickData, go]; split <;> rfl
 
 /-- `a` onde a máscara vale, `b` no resto: um laço por forma. -/

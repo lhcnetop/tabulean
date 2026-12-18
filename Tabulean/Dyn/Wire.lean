@@ -22,7 +22,7 @@ Os números em `valid`, `buffers` e `values` são posições na lista de buffers
 e `bit`, de 0 a 7, é onde está a primeira linha no primeiro byte dele. Os `layout`:
 
 * `fixed`: `values` tem os valores de todas as partes, um atrás do outro;
-* `wide`: como `fixed`, para decimais em 16 bytes (`decimal128`). Os valores têm de caber em 8;
+* `wide`: como `fixed`, para decimais em 16 bytes (`decimal128` do Arrow). Num decimal de até 18 dígitos, os valores têm de caber em 8;
 * `bits`: cada parte tem em `buffers` o bitmap dos valores, que também começa em `bit`;
 * `text` e `large_text`: cada parte tem as posições, de 32 ou 64 bits. `values` tem só os bytes que elas usam, de todas as partes;
 * `view`: cada parte tem as vistas de 16 bytes (`string_view`) e os buffers a que elas se referem.
@@ -219,6 +219,11 @@ def double (src : ByteArray) (i : USize) (out : ByteArray) : Nat → ByteArray
     let lo := rdu64 src (i <<< 3)
     double src (i + 1) (wru64 (wru64 out (i <<< 4) lo) ((i <<< 4) + 8) (sar lo 63)) f
 
+/-- Os valores de 128 bits, `lo` e `hi` de cada um lado a lado, como no Arrow. -/
+def interleave (lo hi : ByteArray) (i : USize) (out : ByteArray) : Nat → ByteArray
+  | 0 => out
+  | f + 1 => interleave lo hi (i + 1) (wru64 (wru64 out (i <<< 4) (rdu64 lo (i <<< 3))) ((i <<< 4) + 8) (rdu64 hi (i <<< 3))) f
+
 /-! ## Da entrada para a tabela -/
 
 structure Col where
@@ -251,13 +256,15 @@ def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
   let empty := ByteArray.empty
   match c.layout with
   | "fixed" =>
-    if isText || c.type == .bool then bad s!"layout fixed does not hold {typeName c.type}"
+    if isText || c.type == .bool || c.type matches .decimal128 .. then bad s!"layout fixed does not hold {typeName c.type}"
     match fixedColumn c.type n c.values valid with
     | .ok col => return col
     | .error _ => bad s!"the values have the wrong size for {n} rows of {typeName c.type}"
   | "wide" =>
-    if !(c.type matches .decimal ..) then bad s!"layout wide does not hold {typeName c.type}"
+    if !(c.type matches .decimal .. | .decimal128 ..) then bad s!"layout wide does not hold {typeName c.type}"
     if c.values.size ≠ 16 * n then bad s!"the values have the wrong size for {n} rows of {typeName c.type}"
+    -- 16 bytes por valor, como na memória
+    if c.type matches .decimal128 .. then return ← fixedColumn c.type n c.values valid
     let (b, ok) := halve c.values valid 0 true (ByteArray.replicate (8 * n) 0) n
     if !ok then bad "a decimal has more than 18 digits"
     fixedColumn c.type n b valid
@@ -322,6 +329,7 @@ def raw {t : DType} {n : Nat} (nm : String) (c : Column t n) : Parquet.RawCol :=
   | .w8, d => fixed 1 d.bytes
   | .w16, d => fixed 2 d.bytes
   | .w64, d => if t matches .decimal .. then fixed 16 (double d.bytes 0 (ByteArray.replicate (16 * n) 0) n) else fixed 8 d.bytes
+  | .w128, d => fixed 16 (interleave d.lo.bytes d.hi.bytes 0 (ByteArray.replicate (16 * n) 0) n)
   | _, _ => Parquet.rawOf nm c
 
 def raws {n : Nat} : {σ : Schema} → Cols σ n → List Parquet.RawCol

@@ -170,7 +170,8 @@ def loadAt (t : DType) (a : ByteArray) (i : Nat) : t.Val :=
     | .w16 => (rd32 a (i * 4)).toUInt16
     | .w32 => rd32 a (i * 4)
     | .w64 => rd64 a (i * 8)
-    | .str => "")
+    | .str => ""
+    | .w128 => default)
 
 theorem loadAt_congr {t : DType} {a b : ByteArray} {i j : Nat} (h : RowEq t a i b j) : loadAt t a i = loadAt t b j := by
   cases t <;> simp only [RowEq, loadAt, ↓reduceIte, reduceCtorEq, width] at h ⊢ <;> first
@@ -185,6 +186,10 @@ theorem mkStore_fixed {t : DType} (ht : t ≠ .utf8) {n : Nat} (hn : n * 8 < USi
   have hU := usize_big
   cases t <;> simp only [↓reduceIte, reduceCtorEq, width] at hz ht ⊢ <;> first
     | (exact absurd rfl ht)
+    | (refine ⟨_, dite_eq_left hn, fun i => ?_⟩
+       have := i.isLt
+       simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, loadAt, Buf128.get_ofFn]
+       rw [if_neg (by simp only [beq_iff_eq]; omega)])
     | (have hs : c.vals.size = (n + 7) / 8 * 1 ∧ c.vals.size < USize.size := ⟨by omega, by omega⟩
        exact ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => bitmap_get _ i⟩)
     | exact ⟨_, dite_eq_left (show c.vals.size = n * 4 ∧ n * 8 < USize.size from ⟨hz, hn⟩), fun i => Buf.get_ofFn (α := UInt8) ..⟩

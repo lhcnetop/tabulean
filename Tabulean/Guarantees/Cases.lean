@@ -114,6 +114,7 @@ def preferred : DType → Int
 theorem preferred_ok (t : DType) : lowest t ≤ preferred t ∧ preferred t ≤ highest t := by
   cases t
   case decimal => show (-2 ^ 63 : Int) ≤ 0 ∧ (0 : Int) ≤ 2 ^ 63 - 1; decide
+  case decimal128 => show (-2 ^ 127 : Int) ≤ 0 ∧ (0 : Int) ≤ 2 ^ 127 - 1; decide
   all_goals decide
 
 def typeAt (u : Table σ) (i : Nat) : DType := (u[i]?.map (·.1)).getD .bool

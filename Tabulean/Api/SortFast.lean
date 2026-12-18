@@ -174,11 +174,11 @@ theorem cmp_eq (k : SortCol n) (i j : Fin n) :
   | some v => cases t <;> exact h2 _ s v
 
 /-- **`ccmp` é a comparação das linhas.** -/
-theorem ccmp_eq (k : SortCol n) (ht : k.t ≠ .utf8) (i j : Fin n) :
+theorem ccmp_eq (k : SortCol n) (ht : k.t ≠ .utf8) (h128 : k.t.prim ≠ .int128) (i j : Fin n) :
     ccmp k.descending k.nullsLast (k.col.validAt i) (k.col.validAt j) (code k.t k.col.data i) (code k.t k.col.data j) = k.cmp i j := by
   rw [cmp_eq, k.col.get_eq_validAt, k.col.get_eq_validAt]
   cases k.col.validAt i <;> cases k.col.validAt j <;>
-    simp only [ccmp, cmpOpt, ite_true, ite_false, Bool.false_eq_true, ordLt_code ht]
+    simp only [ccmp, cmpOpt, ite_true, ite_false, Bool.false_eq_true, ordLt_code ht h128]
   cases k.descending <;> simp
 
 /-- O texto da chave pode ser comparado pelos bytes? (`true` nos outros tipos.) Percorre a coluna toda. -/
@@ -292,6 +292,7 @@ where
   | .float64, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permN perm h0 (lo + q.val)))) hm
   | .float32, s => Buf.ofFn (m + 1) (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permN perm h0 (lo + q.val)))) hm
   | .utf8, _ => Buf.ofFn (m + 1) (fun _ => 0) hm
+  | .int128, _ => Buf.ofFn (m + 1) (fun _ => 0) hm
 
 theorem get_pairCodes (t : DType) (s : t.Store n) (perm : ByteArray) (h0 : 0 < n) (lo m : Nat) (hm) (q : Fin (m + 1)) :
     (pairCodes t s perm h0 lo m hm).get q = code t s (permN perm h0 (lo + q.val)) := by
@@ -313,6 +314,11 @@ comparados nas linhas de origem. -/
   | .utf8, s, some v =>
     if cl then f fun j => cmpText s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
     else f fun j => cmpAt .utf8 s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+  -- 128 bits não têm código de 64: a comparação dos valores
+  | .decimal128 p sc ok, s, none =>
+    f fun j => cmpAt (.decimal128 p sc ok) s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+  | .decimal128 p sc ok, s, some v =>
+    f fun j => cmpAt (.decimal128 p sc ok) s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
   | t, s, none =>
     let K := pairCodes t s perm h0 lo m hm
     f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
@@ -328,11 +334,17 @@ theorem SortCol.withPairs_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = t
     cases ht
     have e := withCmpT_eq ⟨⟨s, v⟩, d, l⟩ cl h fun c => f fun j => c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
     cases v <;> cases cl <;> exact e
-  · have key := k.ccmp_eq ht
+  · by_cases h128 : k.t.prim = .int128
+    · rw [← k.withCmp_eq (fun c => f fun j => c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1)))]
+      obtain ⟨⟨s, v⟩, d, l⟩ := k
+      rename_i t
+      cases t <;> (try cases h128) <;> cases v <;> rfl
+    have key := k.ccmp_eq ht h128
     obtain ⟨⟨s, v⟩, d, l⟩ := k
     rename_i t
     cases t <;> first
       | exact absurd rfl ht
+      | exact absurd rfl h128
       | (cases v <;> (refine congrArg f (funext fun j => ?_); rw [← key]; simp only [get_pairCodes]; rfl))
 
 /-- Última chave: os pares ainda empatados estão em ordem estrita. `c` compara as linhas do par `j`. -/
@@ -496,6 +508,8 @@ end Radix
 
 /-- Ordena por uma chave a partir da ordem `prev`. `none` num texto fora do layout Arrow (`StrBuf.boxed`). -/
 def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) (T : Nat := 1) : Option ByteArray :=
+  -- 16 bytes não cabem na chave de 64 bits: fica com a ordenação geral
+  if k.t.prim = .int128 then none else
   let d := k.descending
   let l := k.nullsLast
   match k with

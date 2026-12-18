@@ -70,6 +70,8 @@ def isInK : (t : DType) → (vs : List t.Val) → Kern1 (t := t) (u := .bool) (f
     else isInHash (t := .time) (vs : List Time)
   | .decimal p s ok, vs => if vs.length ≤ isInShort then .total (t := .decimal p s ok) (u := .bool) (fun x => vs.contains x)
     else isInHash (t := .decimal p s ok) (vs : List (Decimal p s ok))
+  | .decimal128 p s ok, vs => if vs.length ≤ isInShort then .total (t := .decimal128 p s ok) (u := .bool) (fun x => vs.contains x)
+    else isInHash (t := .decimal128 p s ok) (vs : List (Decimal128 p s ok))
   | .utf8, vs => if vs.length ≤ 3 then ⟨fun h c => textIsInCol h c vs, fun h c i => get_textIsInCol h c vs i, none⟩
     else isInHash (t := .utf8) (vs : List String)
 

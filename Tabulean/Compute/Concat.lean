@@ -655,6 +655,16 @@ def storeL? : (l : Layout) → Pieces l.Store → (m : Nat) → Option (l.Store 
   | .w32, ps, m => cat? (α := UInt32) ps m
   | .w64, ps, m => cat? (α := UInt64) ps m
   | .str, ps, m => catStr? ps m
+  | .w128, ps, m =>
+    match cat? (α := UInt64) (ps.map fun p => ⟨p.1, p.2.lo⟩) m, cat? (α := UInt64) (ps.map fun p => ⟨p.1, p.2.hi⟩) m with
+    | some lo, some hi => some ⟨lo, hi⟩
+    | _, _ => none
+
+theorem ofFn_load128 {k : Nat} (b : Buf128 k) :
+    List.ofFn (Layout.load .w128 b) = List.zipWith (fun a c => (⟨a, c.toInt64⟩ : I128)) (bufL b.lo) (bufL b.hi) := by
+  apply List.ext_getElem (by simp [bufL])
+  intro i h1 h2
+  simp [bufL, Layout.load, Buf128.get]
 
 def store? (t : DType) (ps : Pieces t.Store) (m : Nat) : Option (t.Store m) := storeL? t.layout ps m
 
@@ -664,6 +674,15 @@ theorem loadL_storeL? {l : Layout} {ps : Pieces l.Store} {m : Nat} (hm : m * 8 <
   case bit =>
     exact bitL_catBits? (fun p : (n : Nat) × Bitmap n => bitL p.2) (fun p => by simp [bitL]) (fun p => bits_bitL p.2) h
   case str => exact strL_catStr? (by have := USize.le_size; omega) h
+  case w128 =>
+    simp only [storeL?] at h
+    split at h
+    · rename_i lo hi hl hh
+      cases h
+      rw [ofFn_load128, bufL_cat? hl, bufL_cat? hh, List.flatMap_map, List.flatMap_map,
+        zipWith_flatMap _ _ _ _ (fun p => by simp [bufL])]
+      exact congrArg (List.flatMap · ps) (funext fun p => (ofFn_load128 p.2).symm)
+    · cases h
   all_goals exact bufL_cat? h
 
 theorem loadL_store? {t : DType} {ps : Pieces t.Store} {m : Nat} (hm : m * 8 < USize.size) {s : t.Store m}

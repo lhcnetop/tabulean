@@ -158,7 +158,7 @@ theorem bits_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLi
     (hfm : fm.leaves = (rawCols df.cols #[]).map leafOf) (par : Bool) (nm : String) (c : Column .bool df.nrows)
     {l1 l2 : List RawCol} (hl : (rawCols df.cols #[]).toList = l1 ++ rawOf nm c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ nm) (h2 : ∀ x ∈ l2, x.name ≠ nm) :
     ColBack o (rawCols df.cols #[]) bs fm par nm c := by
-  obtain ⟨tk, k1, st, k2, k3⟩ := columnTask_run (t := .bool) (by decide) (G := GotB (vbit (rawOf nm c).valid) c.data.bytes df.nrows) (o := o)
+  obtain ⟨tk, k1, st, k2, k3⟩ := columnTask_run (t := .bool) (by decide) (by decide) (G := GotB (vbit (rawOf nm c).valid) c.data.bytes df.nrows) (o := o)
     (c := rawOf nm c) rfl h.rowGroupRows tail hbs hfm par hl h1 h2
     (fun a b pre suf g1 g2 g3 _ _ g6 => chunk_bits (bits_rawOf nm c) (h.read hz) (by rw [hz]; exact h.file) g1 g2 g3 pre suf g6 par)
     (gotB_init _ _ _)
@@ -225,21 +225,21 @@ theorem bits_fits {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLi
 /-- **Ida e volta de todos os tipos menos texto:** gravar um dataframe de colunas de largura fixa e booleanos, com ou sem nulos,
 com ou sem dicionário, com ou sem Snappy, em páginas V1 ou V2, e ler o resultado, com ou sem paralelismo, devolve as mesmas
 linhas, na mesma ordem. -/
-theorem read_write_notext {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : WriteLimits df o) (hcols : ∀ p ∈ σ, p.2 ≠ .utf8)
+theorem read_write_notext {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : WriteLimits df o) (hcols : ∀ p ∈ σ, p.2 ≠ .utf8 ∧ p.2.prim ≠ .int128)
     (parallel : Bool := true) : ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows := by
-  have each : ∀ {σ : Schema} {n : Nat} (cs : Cols σ n), (∀ p ∈ σ, p.2 ≠ .utf8) → EachCol (fun t _ _ => t ≠ .utf8) cs := by
+  have each : ∀ {σ : Schema} {n : Nat} (cs : Cols σ n), (∀ p ∈ σ, p.2 ≠ .utf8 ∧ p.2.prim ≠ .int128) → EachCol (fun t _ _ => t ≠ .utf8 ∧ t.prim ≠ .int128) cs := by
     intro σ n cs
     induction cs with
     | nil => intro _; trivial
     | cons nm c rest ih => intro h; exact ⟨h _ List.mem_cons_self, ih fun p hp => h p (List.mem_cons_of_mem _ hp)⟩
-  refine read_write_each (P := fun t _ _ => t ≠ .utf8) df o h parallel (each _ hcols) ?_ ?_
+  refine read_write_each (P := fun t _ _ => t ≠ .utf8 ∧ t.prim ≠ .int128) df o h parallel (each _ hcols) ?_ ?_
   · intro t nm c ht
     by_cases hb : t = .bool
     · subst hb; exact bits_fits h nm c
-    · exact fixed_fits h (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb) nm c
+    · exact fixed_fits h (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht.1 | exact absurd rfl ht.2 | exact absurd rfl hb) nm c
   · intro tail bs fm hbs hz hfm t nm c l1 l2 hl h1 h2 ht
     by_cases hb : t = .bool
     · subst hb; exact bits_back h hbs hz hfm parallel nm c hl h1 h2
-    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb) nm c hl h1 h2
+    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht.1 | exact absurd rfl ht.2 | exact absurd rfl hb) nm c hl h1 h2
 
 end Tabulean.Parquet

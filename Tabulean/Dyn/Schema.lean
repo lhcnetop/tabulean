@@ -235,6 +235,7 @@ def typeName : DType → String
   | .float32 => "float32" | .timestamp => "timestamp" | .date => "date"
   | .timestampMs => "timestamp_ms" | .timestampNs => "timestamp_ns" | .time => "time"
   | .decimal p s _ => s!"decimal({p},{s})"
+  | .decimal128 p s _ => s!"decimal({p},{s})"
 
 def keys (σ τ : Schema) (as bs : List String) : Res (Keys σ τ as bs) := do
   if as.length ≠ bs.length then

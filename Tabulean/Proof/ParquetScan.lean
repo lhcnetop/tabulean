@@ -157,8 +157,13 @@ theorem scan_loop {bs : ByteArray} {stop last : Nat} {f : Nat → ScanSt → Exc
     rw [this, hz]
     simp only [recordAll, Nat.add_assoc]
 
-/-- O escritor nunca usa FIXED_LEN_BYTE_ARRAY. -/
-theorem physOf_ne (t : DType) : physOf t ≠ 7 := by unfold physOf; cases t.prim <;> decide
+/-- O escritor só usa FIXED_LEN_BYTE_ARRAY nos decimais de 128 bits. -/
+theorem physOf_ne (t : DType) (h : t.prim ≠ .int128) : physOf t ≠ 7 := by
+  unfold physOf; cases hp : t.prim <;> first | decide | exact absurd hp h
+
+/-- Um tipo de largura fixa na leitura não é de 128 bits. -/
+theorem prim_ne_of_width {t : DType} (h : 0 < width t) : t.prim ≠ .int128 := by
+  intro e; unfold width at h; rw [e] at h; exact absurd h (by decide)
 
 /-- De um chunk que é a sequência `ps` de páginas, em qualquer posição do arquivo, `scanChunk` tira o
 registro de cada uma. -/
@@ -442,7 +447,7 @@ theorem plainPages_rows (o : WriteOpts) (c : RawCol) (a b : Nat) :
 /-- **O leitor percorre o chunk do escritor:** sem dicionário, `scanChunk` devolve as páginas das linhas
 `[a, b)`, cada uma com a posição do corpo, o tamanho, a contagem e a primeira linha certas. O chunk pode
 estar em qualquer posição do arquivo; `chunkMeta` é o que `readFooter_writeRaw` diz que o leitor tem. -/
-theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : RawCol) (a b : Nat)
+theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : RawCol) (ht : c.t.prim ≠ .int128) (a b : Nat)
     (hf : ∀ p ∈ plainPages o c a b, p.Fits) (pre suf : ByteArray) (rowBase : Nat) :
     let ch := encodeChunk o c a b
     scanChunk (pre ++ joined ch.pieces.toList ++ suf) (chunkMeta o.codec c ch pre.size) rowBase (b - a) =
@@ -456,7 +461,7 @@ theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : R
   have hz : (encodeChunk o c a b).size = (pagesBytes (plainPages o c a b)).size := by
     rw [encodeChunk_size, pieces_size, encodeChunk_bytes hd]
   rw [encodeChunk_bytes hd]
-  exact scanChunk_pages pre suf _ _ rowBase (b - a) (physOf_ne c.t) hf (plainPages_rows o c a b).2 (plainPages_rows o c a b).1 hz
+  exact scanChunk_pages pre suf _ _ rowBase (b - a) (physOf_ne c.t ht) hf (plainPages_rows o c a b).2 (plainPages_rows o c a b).1 hz
     (Or.inl (by simp [chunkMeta, hn]))
 
 end Tabulean.Parquet

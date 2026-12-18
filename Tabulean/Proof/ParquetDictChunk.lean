@@ -121,7 +121,7 @@ theorem encodeChunk_none {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArr
         have := Nat.lt_div_mul_add (a := b - a) (b := max 8 (o.pageRows / 8 * 8)) (by omega)
         rw [Nat.succ_mul]; exact this), Nat.zero_add]
     unfold encodeChunk
-    simp only [Id.run, hdi, hF.vals, ht, hd, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, Option.map_none]
+    simp only [Id.run, hdi, hF.vals, ht, hd, if_pos (show w ≤ 8 from hF.width ▸ width_le_eight c.t), Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, Option.map_none]
     rfl
 
 /-- Estado do laço das páginas depois de `i` páginas: o que já foi gravado e a posição do próximo índice. -/
@@ -173,7 +173,7 @@ theorem encodeChunk_dict {K : Nat → Nat → Prop} (hadd : ∀ {a b c d}, K a b
                               stats := statsW (b - a - cnt (vbit c.valid) a (b - a)) (E.statsFixed (statKind c.t) d.vals d.n) } := by
     have hh := headPage_bytes o d
     unfold encodeChunk
-    simp only [Id.run, hdi, hF.vals, ht, hd, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
+    simp only [Id.run, hdi, hF.vals, ht, hd, if_pos (show w ≤ 8 from hF.width ▸ width_le_eight c.t), Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
       Std.Legacy.Range.forIn'_eq_forIn'_range', hz]
     refine ⟨_, ?_, by rw [← hh, ← pieces_size]; rfl⟩
     refine forIn'_index (DictLoop K o c d a b) _ ?_ _ ?_

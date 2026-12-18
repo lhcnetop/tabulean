@@ -304,7 +304,7 @@ theorem str_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {offs data bs : ByteArr
     have hh0 : 0 < (headPage o d).bytes.size := by
       have : 0 < (headPage o d).header.size := encode_pos _
       simp only [WPage.bytes, ByteArray.size_append]; omega
-    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t) hfit hlive (by
+    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t (by rw [hT.type]; decide)) hfit hlive (by
         have : pagesRows (headPage o d :: dictPages o c d a b) = 0 + pagesRows (dictPages o c d a b) := by simp [pagesRows]; rfl
         omega) hz (Or.inr ⟨by simp [chunkMeta, e2], hpre, by simp [chunkMeta, e2]; exact hh0⟩)
     obtain ⟨dp, hdp⟩ : ∃ dp : DictPage, dp = { body := pre.size + (headPage o d).header.size, csize := (headPage o d).body.size
@@ -339,7 +339,7 @@ theorem str_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {offs data bs : ByteArr
         ⟨by omega, hD.pick, by rw [q2, hlen], q3, fun j hj => by rw [q4 j (by omega), hent]⟩ h).2
   · rw [encodeChunk_snone hT ha (Nat.le_of_lt hab) hb hdi] at hbs ⊢
     have hL' : ReadLimits { o with dictionary := false } n bs := ⟨hL.pageRows, hL.dictBytes, hL.rows, hL.file, hL.file60⟩
-    obtain ⟨recs, k1, k2⟩ := plain_chunk (o := { o with dictionary := false }) rfl hT.valid hL' ha (Nat.le_of_lt hab) hb (fun s e h => by
+    obtain ⟨recs, k1, k2⟩ := plain_chunk (o := { o with dictionary := false }) rfl (by rw [hT.type]; decide) hT.valid hL' ha (Nat.le_of_lt hab) hb (fun s e h => by
       obtain ⟨v1, v2⟩ := plainVals_str (o := o) hT hpg hpt h.align h.lt (by have := h.hi; omega) h.len
       rw [v1]; exact v2) pre suf hbs
     exact ⟨_, k1, (frags_pages k2 (fun s e p h => Nat.le_of_lt h.1.lt) fun s e p h => plainStr_page (o := { o with dictionary := false }) hT hL' hpt hb h none).2⟩

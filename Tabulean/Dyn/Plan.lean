@@ -20,8 +20,80 @@ set_option linter.unusedVariables false
 
 namespace Tabulean.Dyn
 
-/-- Um verbo de uma tabela, já com os tipos conferidos. -/
-abbrev Unary (σ : Schema) := (ρ : Schema) × (DataFrame σ → DataFrame ρ)
+/-- Um verbo de uma tabela, já com os tipos conferidos. Ele pode falhar ao rodar: um decimal que passa de 38 dígitos (`overflows`). -/
+abbrev Unary (σ : Schema) := (ρ : Schema) × (DataFrame σ → Res (DataFrame ρ))
+
+/-! ## Estouro dos decimais
+
+Em Lean, uma conta de decimais que passa de 38 dígitos dá nulo (`Api/DecimalOps.lean`). O polars dá erro, e o pacote Python também:
+`overflows` acha, numa expressão, as contas e os `cast` estritos com decimais, e diz em que linhas o resultado é nulo sem que os
+valores de entrada sejam. Antes de devolver o resultado, o verbo confere que não há linha assim. -/
+
+/-- "A linha tem valor": `some none` se sempre tem (um número literal), `none` se nunca tem (o nulo literal). -/
+def present? {σ : Schema} : Term σ → Option (Option (Expr σ .bool))
+  | .typed e => some (some e.isNotNull)
+  | .int _ | .float _ => some none
+  | .null => none
+
+def allOf {σ : Schema} (r : Expr σ .bool) : List (Option (Expr σ .bool)) → Expr σ .bool
+  | [] => r
+  | none :: xs => allOf r xs
+  | some x :: xs => .and x (allOf r xs)
+
+/-- As linhas em que uma conta ou um `cast` estrito com decimais deu nulo sem que a entrada fosse nula. `true` marca os `cast`. -/
+partial def overflows (σ : Schema) (j : Json) : List (Bool × Expr σ .bool) :=
+  match j with
+  | .arr xs =>
+    let head := xs[0]?.getD .null
+    let inner := (if head matches .str _ then xs.toList.drop 1 else xs.toList).flatMap (overflows σ)
+    let arg (i : Nat) : Json := xs[i]?.getD .null
+    let here : List (Bool × Expr σ .bool) := match head with
+      | .str "+" | .str "-" | .str "*" => match compile σ j, compile σ (arg 1), compile σ (arg 2) with
+        | .ok (.typed (t := t) r), .ok a, .ok b =>
+          if isDecType t then match present? a, present? b with
+            | some pa, some pb => [(false, allOf r.isNull [pa, pb])]
+            | _, _ => []
+          else []
+        | _, _, _ => []
+      | .str "cast" => if arg 3 matches .bool true then match compile σ j, compile σ (arg 1) with
+          | .ok (.typed (t := u) r), .ok a =>
+            if isDecType u || (a matches .typed (t := .decimal ..) _) || (a matches .typed (t := .decimal128 ..) _) then
+              match present? a with
+              | some pa => [(true, allOf r.isNull [pa])]
+              | none => []
+            else []
+          | _, _ => []
+        else []
+      | _ => []
+    here ++ inner
+  | _ => []
+
+def anyRow {σ : Schema} (df : DataFrame σ) : List (Expr σ .bool) → Bool
+  | [] => false
+  | g :: rest => (df.filterE (rest.foldl .or g)).nrows ≠ 0
+
+/-- Erro se alguma linha de `df` satisfaz alguma das condições: primeiro as contas, depois os `cast`. -/
+def failIfAny {σ : Schema} (df : DataFrame σ) (gs : List (Bool × Expr σ .bool)) : Res Unit :=
+  if anyRow df (gs.filterMap fun (c, g) => if c then none else some g) then
+    fail "compute_error" "decimal overflow: the result has more than 38 digits; cast to float64 first, or to a decimal with a smaller scale"
+  else if anyRow df (gs.filterMap fun (c, g) => if c then some g else none) then
+    fail "cast_error" "strict cast failed: a value does not fit in the decimal or integer type, or is NaN or infinite; use strict=False to get null"
+  else .ok ()
+
+/-- As expressões de uma lista de pares. -/
+def overflowsIn (σ : Schema) (es : List (String × Json)) : List (Bool × Expr σ .bool) := es.flatMap fun e => overflows σ e.2
+
+/-- As somas de decimais entre as agregações: o resultado nulo é estouro. As colunas são as de `aggName`, em `κ`. -/
+def sumOverflows (σ κ : Schema) (inner : List (String × Json)) : List (Bool × Expr κ .bool) :=
+  inner.filterMap fun (nm, j) => match j with
+    | .arr #[.str "sum", e] => match compile σ e with
+      | .ok (.typed (t := t) _) => if isDecType t then
+          match compile κ (.arr #[.str "is_null", .arr #[.str "col", .str nm]]) with
+          | .ok (.typed (t := .bool) g) => some (false, g)
+          | _ => none
+        else none
+      | _ => none
+    | _ => none
 
 def field (op : String) (j : Json) (k : String) : Res Json :=
   match j.get? k with
@@ -58,7 +130,15 @@ def groupBy (σ : Schema) (ks : List String) (es : List (String × Json)) : Res 
   let ⟨α, as⟩ ← aggs σ inner
   let A := append κ α
   let ⟨ρ, sel⟩ ← exprs (κ ++ α) ((ks.map fun k => (k, .arr #[.str "col", .str k])) ++ outer)
-  .ok ⟨ρ, fun df => ((df.groupBy ks).agg as).select sel⟩
+  let pre := overflowsIn σ inner
+  let post := sumOverflows σ (κ ++ α) inner
+  let after := overflowsIn (κ ++ α) outer
+  .ok ⟨ρ, fun df => do
+    failIfAny df pre
+    let g := (df.groupBy ks).agg as
+    failIfAny g post
+    failIfAny g after
+    .ok (g.select sel)⟩
 
 def selectOp (σ : Schema) (es : List (String × Json)) : Res (Unary σ) := do
   let _ ← distinct (es.map fun e => (e.1, .bool))
@@ -66,12 +146,21 @@ def selectOp (σ : Schema) (es : List (String × Json)) : Res (Unary σ) := do
     let (outer, inner) ← splitAggs "select" [] es
     let ⟨α, as⟩ ← aggs σ inner
     let ⟨ρ, sel⟩ ← exprs α outer
-    .ok ⟨ρ, fun df => (df.agg as).select sel⟩
+    let pre := overflowsIn σ inner
+    let post := sumOverflows σ α inner
+    let after := overflowsIn α outer
+    .ok ⟨ρ, fun df => do
+      failIfAny df pre
+      let g := df.agg as
+      failIfAny g post
+      failIfAny g after
+      .ok (g.select sel)⟩
   else
     if es.all fun e => (cited e.2).isEmpty then
       fail "unsupported" "select needs at least one column or aggregation"
+    let gs := overflowsIn σ es
     let ⟨ρ, sel⟩ ← exprs σ es
-    .ok ⟨ρ, fun df => df.select sel⟩
+    .ok ⟨ρ, fun df => do failIfAny df gs; .ok (df.select sel)⟩
 
 /-- `unique(subset)`: a primeira linha de cada valor das colunas `ks`, na ordem em que aparecem. -/
 def uniqueOn (σ : Schema) (ks : List String) : Res (Unary σ) := do
@@ -82,7 +171,7 @@ def uniqueOn (σ : Schema) (ks : List String) : Res (Unary σ) := do
   let ⟨α, as⟩ ← aggs σ (rest.map fun c => (c, .arr #[.str "first", .arr #[.str "col", .str c]]))
   let A := append κ α
   let ⟨ρ, Q⟩ ← project (κ ++ α) (σ.map Prod.fst)
-  .ok ⟨ρ, fun df => ((df.groupBy ks).agg as).selectCols (σ.map Prod.fst)⟩
+  .ok ⟨ρ, fun df => .ok (((df.groupBy ks).agg as).selectCols (σ.map Prod.fst))⟩
 
 def sortKey (σ : Schema) (j : Json) : Res (DataFrame.SortKey σ) := do
   fields "sort" j ["expr", "descending", "nulls_last"]
@@ -96,46 +185,50 @@ def unary (σ : Schema) (op : String) (j : Json) : Res (Unary σ) := do
   match op with
   | "filter" =>
     fields op j ["input", "predicate"]
+    let gs := overflows σ (← get "predicate")
     let p ← compile σ (← get "predicate")
     if let .typed (t := t) _ := p then
       if t ≠ .bool then mismatch s!"filter needs a boolean expression, got {typeName t}"
     let e ← p.to .bool
-    .ok ⟨σ, fun df => df.filterE e⟩
+    .ok ⟨σ, fun df => do failIfAny df gs; .ok (df.filterE e)⟩
   | "select" => fields op j ["input", "exprs"]; selectOp σ (← named op (← get "exprs"))
   | "with_columns" =>
     fields op j ["input", "exprs"]
     let es ← named op (← get "exprs")
     let _ ← distinct (es.map fun e => (e.1, .bool))
+    let gs := overflowsIn σ es
     let ⟨τ, es⟩ ← exprs σ es
     let ⟨ρ, U⟩ := upsert σ τ
-    .ok ⟨ρ, fun df => df.withColumns es⟩
+    .ok ⟨ρ, fun df => do failIfAny df gs; .ok (df.withColumns es)⟩
   | "sort" =>
     fields op j ["input", "by"]
-    let ks ← (← arrArg op (← get "by")).toList.mapM (sortKey σ)
+    let by_ ← arrArg op (← get "by")
+    let gs := by_.toList.flatMap fun k => overflows σ (fieldOr k "expr" .null)
+    let ks ← by_.toList.mapM (sortKey σ)
     if ks.isEmpty then fail "invalid_argument" "sort needs at least one key"
-    .ok ⟨σ, fun df => df.sort ks⟩
+    .ok ⟨σ, fun df => do failIfAny df gs; .ok (df.sort ks)⟩
   | "slice" =>
     fields op j ["input", "offset", "length"]
     let o ← natArg op (← get "offset")
     let n ← optArg (natArg op) (← get "length")
-    .ok ⟨σ, fun df => df.slice o (n.getD df.nrows)⟩
-  | "tail" => fields op j ["input", "n"]; let n ← natArg op (← get "n"); .ok ⟨σ, fun df => df.tail n⟩
+    .ok ⟨σ, fun df => .ok (df.slice o (n.getD df.nrows))⟩
+  | "tail" => fields op j ["input", "n"]; let n ← natArg op (← get "n"); .ok ⟨σ, fun df => .ok (df.tail n)⟩
   | "group_by" => fields op j ["input", "keys", "aggs"]; groupBy σ (← strings op (← get "keys")) (← named op (← get "aggs"))
   | "unique" =>
     fields op j ["input", "subset"]
     match ← optArg (strings op) (← get "subset") with
-    | none => .ok ⟨σ, fun df => df.unique⟩
+    | none => .ok ⟨σ, fun df => .ok df.unique⟩
     | some ks => uniqueOn σ ks
   | "drop_nulls" =>
     fields op j ["input", "subset"]
     match ← optArg (strings op) (← get "subset") with
-    | none => .ok ⟨σ, fun df => df.dropNulls⟩
-    | some ks => let ⟨κ, P⟩ ← project σ ks; .ok ⟨σ, fun df => df.dropNullsIn ks⟩
+    | none => .ok ⟨σ, fun df => .ok df.dropNulls⟩
+    | some ks => let ⟨κ, P⟩ ← project σ ks; .ok ⟨σ, fun df => .ok (df.dropNullsIn ks)⟩
   | "drop" =>
     fields op j ["input", "columns"]
     let ks ← strings op (← get "columns")
     let ⟨ρ, D⟩ ← dropCols σ ks.eraseDups
-    .ok ⟨ρ, fun df => df.dropMany ks.eraseDups⟩
+    .ok ⟨ρ, fun df => .ok (df.dropMany ks.eraseDups)⟩
   | "rename" =>
     fields op j ["input", "mapping"]
     let m ← (← arrArg op (← get "mapping")).toList.mapM fun p => do
@@ -144,13 +237,13 @@ def unary (σ : Schema) (op : String) (j : Json) : Res (Unary σ) := do
       | _ => fail "invalid_request" "rename: expected pairs of names"
     let f := fun c => (m.lookup c).getD c
     let _ ← distinct (renamed f σ)
-    .ok ⟨_, fun df => rename df f⟩
+    .ok ⟨_, fun df => .ok (rename df f)⟩
   | "with_row_index" =>
     fields op j ["input", "name", "offset"]
     let nm ← strArg op (← get "name")
     let o ← natArg op (← get "offset")
     let ⟨h⟩ ← distinct ((nm, .int64) :: σ)
-    .ok ⟨_, fun df => df.withRowIndex nm o h⟩
+    .ok ⟨_, fun df => .ok (df.withRowIndex nm o h)⟩
   | _ => fail "unknown_operator" s!"unknown operation: {op}"
 
 /-- O passo `join`. -/
@@ -291,7 +384,7 @@ def exec (load : Nat → Need → IO (Res Frame)) (s : Step) (need : Need) (get 
   | .scan k => load k need
   | .unary op i =>
     let ⟨σ, df⟩ := get i
-    return do let ⟨ρ, f⟩ ← unary σ op s.j; .ok ⟨ρ, f df⟩
+    return do let ⟨ρ, f⟩ ← unary σ op s.j; .ok ⟨ρ, ← f df⟩
   | .join l r =>
     let ⟨σ, a⟩ := get l
     let ⟨τ, b⟩ := get r

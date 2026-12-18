@@ -183,6 +183,7 @@ end StrBuf
 structure ShortKey {n : Nat} (c : Column .utf8 n) where
   t : DType
   ne : t ≠ .utf8
+  ne128 : t.prim ≠ .int128 := by decide
   k : Column t n
   eq : ∀ i j, (k.get i == k.get j) = (c.get i == c.get j)
 
@@ -236,7 +237,7 @@ def Column.shortKey32? {n : Nat} (c : Column .utf8 n) (hs : StrBuf.clean (n := n
       | none => Buf.ofFnT n (fun i => (codeOf s (fun _ => true) hd.1 3 h i).toUInt32) (by show _ * 4 < _; omega) T
       | some v => Buf.ofFnT n (fun i => (codeOf s (fun i => v.get i) hd.1 3 h i).toUInt32) (by show _ * 4 < _; omega) T
     if hb : (KeyMax.keyMax (fun k h => b.getOff 0 (USize.ofNat 0) rfl k (by omega)) hd.2 T).1 < 0xFFFFFFFF then
-      some ⟨.int32, by decide, ⟨b, none⟩, fun i j => by
+      some ⟨.int32, by decide, by decide, ⟨b, none⟩, fun i j => by
         have e3 : (3 : USize).toNat = 3 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
         have gb : ∀ i, b.get i = (codeOf s (validOf c.valid) hd.1 3 h i).toUInt32 := by
           intro i
@@ -269,7 +270,7 @@ def Column.shortKey64? {n : Nat} (c : Column .utf8 n) (hs : StrBuf.clean (n := n
       | none => Buf.ofFnT n (fun i => codeOf s (fun _ => true) hd 7 h i) h T
       | some v => Buf.ofFnT n (fun i => codeOf s (fun i => v.get i) hd 7 h i) h T
     if hb : allRows (fun i => b.get i != TextCode.badCode) T = true then
-      some ⟨.int64, by decide, ⟨b, none⟩, fun i j => by
+      some ⟨.int64, by decide, by decide, ⟨b, none⟩, fun i j => by
         have e7 : (7 : USize).toNat = 7 := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by decide) USize.le_size)
         have gb : ∀ i, b.get i = codeOf s (validOf c.valid) hd 7 h i := by
           intro i
@@ -487,9 +488,24 @@ def Column.view {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) 
   | .utf8, c => match c.shortKey? h T false with
     | some r => .code (r.k.codes h) r.k.valid
     | none => .text c.data c.valid
+  | .decimal128 _ _ _, c => .text (c.encStrs h) c.valid
   | _, c => .code (c.codes h) c.valid
 
-theorem Column.code_same {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i j : Fin n)
+/-- Nos valores de 128 bits, a vista de texto (`Column.encStrs`) é a igualdade da coluna. -/
+theorem Column.text128_same {t : DType} (h128 : t.prim = .int128) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i j : Fin n) :
+    (KeyView.text (c.encStrs h) c.valid).Same i j ↔ (c.get i == c.get j) = true := by
+  rw [c.get_eq_validAt, c.get_eq_validAt, ← validOf_eq]
+  show (validOf c.valid i = validOf c.valid j ∧ _) ↔ _
+  have e := Column.encStrs_beq h128 c c h h j i
+  cases hi : validOf c.valid i <;> cases hj : validOf c.valid j
+  · simp
+  · simp
+  · simp
+  · simp only [true_implies, true_and]
+    show _ ↔ (t.load c.data i == t.load c.data j) = true
+    rw [← e, beq_iff_eq]
+
+theorem Column.code_same {t : DType} (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i j : Fin n)
     (hs : (KeyView.code (c.codes h) c.valid).Same i j) : (c.get i == c.get j) = true := by
   rw [c.get_eq_validAt, c.get_eq_validAt, ← validOf_eq]
   obtain ⟨h1, h2⟩ := hs
@@ -500,7 +516,7 @@ theorem Column.code_same {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t 
     have := h2 hv
     rw [c.get_codes, c.get_codes] at this
     show (t.load c.data i == t.load c.data j) = true
-    rw [← t.code_eq ht, this]; simp
+    rw [← t.code_eq ht h128, this]; simp
 
 theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (i j : Fin n)
     (hs : (c.view h T).Same i j) : (c.get i == c.get j) = true := by
@@ -510,7 +526,7 @@ theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
     simp only at hs
     split at hs
     · rename_i r _
-      rw [← r.eq]; exact Column.code_same r.ne r.k h i j hs
+      rw [← r.eq]; exact Column.code_same r.ne r.ne128 r.k h i j hs
     · rw [c.get_eq_validAt, c.get_eq_validAt, ← validOf_eq]
       obtain ⟨h1, h2⟩ := hs
       rw [← h1]
@@ -521,7 +537,10 @@ theorem Column.view_same {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
         simp only [ite_true, this]
         show (_ == _) = true
         exact beq_iff_eq (α := String).mpr rfl
-  · exact Column.code_same ht c h i j (by cases t <;> first | exact absurd rfl ht | exact hs)
+  · by_cases h128 : t.prim = .int128
+    · cases t <;> (try cases h128)
+      exact (Column.text128_same rfl c h i j).mp hs
+    · exact Column.code_same ht h128 c h i j (by cases t <;> first | exact absurd rfl ht | exact absurd rfl h128 | exact hs)
 
 theorem Column.same_code {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i j : Fin n)
     (e : (c.get i == c.get j) = true) : (KeyView.code (c.codes h) c.valid).Same i j := by
@@ -552,8 +571,11 @@ theorem Column.same_view {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
       · cases e
       · cases e
       · exact ⟨rfl, fun _ => beq_iff_eq (α := String).mp e⟩
-  · have := Column.same_code ht c h i j e
-    cases t <;> first | exact absurd rfl ht | exact this
+  · by_cases h128 : t.prim = .int128
+    · cases t <;> (try cases h128)
+      exact (Column.text128_same rfl c h i j).mpr e
+    have := Column.same_code ht c h i j e
+    cases t <;> first | exact absurd rfl ht | exact absurd rfl h128 | exact this
 
 def Cols.views {n : Nat} (h : n * 8 < USize.size) (T : Nat) : {κ : Schema} → Cols κ n → List (KeyView n)
   | [], .nil => []

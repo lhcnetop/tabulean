@@ -46,6 +46,7 @@ def u64 : (t : DType) → t.Val → UInt64
   | .timestampNs, x => x.ticks.toUInt64
   | .time, x => x.nanos.toUInt64
   | .decimal .., x => x.units.toUInt64
+  | .decimal128 .., x => x.units.lo ^^^ x.units.hi.toUInt64
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8 0 s.utf8ByteSize
 

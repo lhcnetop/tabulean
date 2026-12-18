@@ -32,6 +32,7 @@ where
   | .float64, s => Buf.ofFnT n (fun q => Prim.ordCode .float64 (Layout.load .w64 s (permAt perm q))) h T
   | .float32, s => Buf.ofFnT n (fun q => Prim.ordCode .float32 (Layout.load .w32 s (permAt perm q))) h T
   | .utf8, _ => Buf.ofFnT n (fun _ => 0) h T
+  | .int128, _ => Buf.ofFnT n (fun _ => 0) h T
 
 theorem get_codes (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size) (T : Nat) (q : Fin n) :
     (codes t s perm h T).get q = code t s (permAt perm q) := by
@@ -39,9 +40,9 @@ theorem get_codes (s : t.Store n) (perm : ByteArray) (h : n * 8 < USize.size) (T
     cases p <;> exact Buf.get_ofFnT _ _ _ _ _
   exact this _ s
 
-theorem ccmp_eq (ht : t ≠ .utf8) (c : Column t n) (d : Bool) (i j : Fin n) :
+theorem ccmp_eq (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128) (c : Column t n) (d : Bool) (i j : Fin n) :
     ccmp d true (validOf c.valid i) (validOf c.valid j) (code t c.data i) (code t c.data j) = (vkey c d).cmp i j := by
-  rw [validOf_eq]; exact SortCol.ccmp_eq (vkey c d) ht i j
+  rw [validOf_eq]; exact SortCol.ccmp_eq (vkey c d) ht h128 i j
 
 /-- A ligação entre duas linhas seguidas: 0 no mesmo empate, 1 na mesma partição, 2 em outra, e 3 se estão fora de ordem. -/
 @[inline] def mark (g v : Ordering) (i j : Fin n) : UInt8 :=
@@ -76,7 +77,7 @@ def marksText (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T : 
 
 /-- As ligações das linhas em ordem. Com uma partição só, os números delas não são lidos. -/
 def marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (h8 : n * 8 < USize.size) (T : Nat) : ByteArray :=
-  if t = .utf8 then
+  if t = .utf8 ∨ t.prim = .int128 then
     marksText c d p perm T
   else
     let K := codes t c.data perm h8 T
@@ -107,7 +108,7 @@ theorem get_marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (
     · simp only [h1, beq_self_eq_true, ite_true, one h1]
     · simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, ite_false]
   · rename_i ht
-    have key := fun i j => ccmp_eq ht c d i j
+    have key := fun i j => ccmp_eq (fun e => ht (.inl e)) (fun e => ht (.inr e)) c d i j
     simp only [get_codes]
     split
     · rename_i hv

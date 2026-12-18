@@ -117,6 +117,7 @@ def _root_.Tabulean.Layout.repeatEach : (l : Layout) → {n : Nat} → l.Store n
   | .w16, _, s, r, h, _ => Buf.repeatEach s r (by show _ * 2 < _; omega)
   | .w32, _, s, r, h, _ => Buf.repeatEach s r (by show _ * 4 < _; omega)
   | .w64, _, s, r, h, _ => Buf.repeatEach s r h
+  | .w128, _, s, r, h, _ => ⟨Buf.repeatEach s.lo r h, Buf.repeatEach s.hi r h⟩
   | .str, _, s, r, h, T => StrBuf.take s (fun j => ⟨j.val / r, div_lt_of_mul j⟩) (fun _ => true) h T
 
 theorem _root_.Tabulean.Layout.load_repeatEach (l : Layout) {n : Nat} (s : l.Store n) (r : Nat) (h) (T : Nat) (j : Fin (n * r)) :
@@ -124,6 +125,7 @@ theorem _root_.Tabulean.Layout.load_repeatEach (l : Layout) {n : Nat} (s : l.Sto
   cases l with
   | bit => exact Bitmap.get_gather _ _ _ _
   | str => exact StrBuf.load_take s _ _ h T j rfl
+  | w128 => simp only [Layout.load, Layout.repeatEach, Buf128.get, Buf.get_repeatEach]
   | _ => exact Buf.get_repeatEach _ _ _ _
 
 def repeatEach (c : Column t n) (r : Nat) (h : n * r * 8 < USize.size) (T : Nat) : Column t (n * r) :=

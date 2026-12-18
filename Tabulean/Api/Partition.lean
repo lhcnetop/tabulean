@@ -171,7 +171,7 @@ def range {n : Nat} (b : Buf UInt64 n) (v : Option (Bitmap n)) (T : Nat) : UInt6
       junta (0xFFFFFFFFFFFFFFFF, 0) T
 
 /-- A numeração de uma coluna de inteiros, se a faixa dos valores for pequena perto do número de linhas. Os nulos ficam numa posição só. -/
-def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) :
+def ofInts {t : DType} (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) :
     Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
   let b := c.codes h
   let (mn, mx) := range b c.valid T
@@ -181,7 +181,7 @@ def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 
   if hR : n < 2 ^ 32 ∧ 16 * R ≤ n ∧ r.toNat < 2 ^ 32 then
     have hcode : ∀ i j, c.validAt i = true → c.validAt j = true → (b.get i == b.get j) = (c.get i == c.get j) := fun i j hi hj => by
       simp only [b, Column.get_codes]
-      rw [t.code_eq ht, c.get_eq_validAt, c.get_eq_validAt, hi, hj]; rfl
+      rw [t.code_eq ht h128, c.get_eq_validAt, c.get_eq_validAt, hi, hj]; rfl
     match hv : c.valid with
     | none =>
       if hb : allRows (fun i => b.get i - mn < r) T = true then
@@ -223,21 +223,21 @@ def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 
 def ofCol? {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) :
     Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
   match t, c with
-  | .int64, c => ofInts (by decide) c h T cru
-  | .int32, c => ofInts (by decide) c h T cru
-  | .int8, c => ofInts (by decide) c h T cru
-  | .int16, c => ofInts (by decide) c h T cru
-  | .uint8, c => ofInts (by decide) c h T cru
-  | .uint16, c => ofInts (by decide) c h T cru
-  | .uint32, c => ofInts (by decide) c h T cru
-  | .uint64, c => ofInts (by decide) c h T cru
-  | .timestamp, c => ofInts (by decide) c h T cru
-  | .date, c => ofInts (by decide) c h T cru
-  | .timestampMs, c => ofInts (by decide) c h T cru
-  | .timestampNs, c => ofInts (by decide) c h T cru
-  | .time, c => ofInts (by decide) c h T cru
-  | .decimal p s ok, c => ofInts (t := .decimal p s ok) (by intro h; cases h) c h T cru
-  | .bool, c => ofInts (by decide) c h T cru
+  | .int64, c => ofInts (by decide) (by decide) c h T cru
+  | .int32, c => ofInts (by decide) (by decide) c h T cru
+  | .int8, c => ofInts (by decide) (by decide) c h T cru
+  | .int16, c => ofInts (by decide) (by decide) c h T cru
+  | .uint8, c => ofInts (by decide) (by decide) c h T cru
+  | .uint16, c => ofInts (by decide) (by decide) c h T cru
+  | .uint32, c => ofInts (by decide) (by decide) c h T cru
+  | .uint64, c => ofInts (by decide) (by decide) c h T cru
+  | .timestamp, c => ofInts (by decide) (by decide) c h T cru
+  | .date, c => ofInts (by decide) (by decide) c h T cru
+  | .timestampMs, c => ofInts (by decide) (by decide) c h T cru
+  | .timestampNs, c => ofInts (by decide) (by decide) c h T cru
+  | .time, c => ofInts (by decide) (by decide) c h T cru
+  | .decimal p s ok, c => ofInts (t := .decimal p s ok) (by intro h; cases h) (by intro h; cases h) c h T cru
+  | .bool, c => ofInts (by decide) (by decide) c h T cru
   | _, _ => none
 
 /-- Uma partição para cada par de partições: só os pares usados (`dense`), ou todos, se `cru`. `none` se os pares possíveis passarem

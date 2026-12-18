@@ -31,13 +31,15 @@ igualdade (`DType.code_eq`). -/
   | .float64, x => FloatKey.bkey64 x
   | .float32, x => (FloatKey.bkey32 x).toUInt64
   | .utf8, x => x.hash
+  | .int128, x => hash x
 
-theorem Prim.code_eq (p : Prim) (hp : p ≠ .utf8) (a b : p.layout.Raw) : (p.code a == p.code b) = p.beq a b := by
+theorem Prim.code_eq (p : Prim) (hp : p ≠ .utf8) (h128 : p ≠ .int128) (a b : p.layout.Raw) : (p.code a == p.code b) = p.beq a b := by
   have e : ∀ x y : UInt64, ((Sum.inl x : UInt64 ⊕ String) == Sum.inl y) = (x == y) := fun x y => by
     rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq, Sum.inl.injEq]
   rw [p.enc_spec]
   cases p with
   | utf8 => exact absurd rfl hp
+  | int128 => exact absurd rfl h128
   | _ => exact (e _ _).symm
 
 theorem Prim.code_of_beq (p : Prim) {a b : p.layout.Raw} (h : p.beq a b = true) : p.code a = p.code b := by
@@ -45,17 +47,46 @@ theorem Prim.code_of_beq (p : Prim) {a b : p.layout.Raw} (h : p.beq a b = true) 
   · subst hp
     have : a = b := (beq_iff_eq (α := String)).mp h
     rw [this]
-  · exact beq_iff_eq.mp ((p.code_eq hp a b).trans h)
+  · by_cases h128 : p = .int128
+    · subst h128
+      have : a = b := (beq_iff_eq (α := I128)).mp h
+      rw [this]
+    · exact beq_iff_eq.mp ((p.code_eq hp h128 a b).trans h)
 
 @[inline] def DType.code (t : DType) (x : t.Val) : UInt64 := t.prim.code (t.toRaw x)
 
 theorem DType.prim_ne {t : DType} (h : t ≠ .utf8) : t.prim ≠ .utf8 := by cases t <;> simp_all
 
-theorem DType.code_eq (t : DType) (ht : t ≠ .utf8) (a b : t.Val) : (t.code a == t.code b) = (a == b) := by
-  rw [t.beq_eq_prim]; exact t.prim.code_eq (DType.prim_ne ht) _ _
+theorem DType.code_eq (t : DType) (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128) (a b : t.Val) : (t.code a == t.code b) = (a == b) := by
+  rw [t.beq_eq_prim]; exact t.prim.code_eq (DType.prim_ne ht) h128 _ _
 
 theorem DType.code_of_eq (t : DType) (a b : t.Val) (h : (a == b) = true) : t.code a = t.code b :=
   t.prim.code_of_beq ((t.beq_eq_prim a b).symm.trans h)
+
+/-- O texto de `Prim.enc`: nos tipos sem código exato de 64 bits (128 bits), um texto que decide a igualdade (`encStr_beq`). -/
+@[inline] def encStr : UInt64 ⊕ String → String
+  | .inl _ => ""
+  | .inr s => s
+
+/-- Os valores de 128 bits como textos (`I128.encode`, 32 bytes): assim as chaves deles usam o caminho dos textos. -/
+def Column.encStrs {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) : StrBuf n :=
+  StrBuf.build n (fun i => encStr (t.prim.enc (t.layout.load c.data i))) h
+
+theorem Column.load_encStrs {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (i : Fin n) :
+    (c.encStrs h).load i = encStr (t.prim.enc (t.layout.load c.data i)) := StrBuf.load_build _ _ h _
+
+theorem encStr_beq {t : DType} (h128 : t.prim = .int128) {nl nr : Nat} (cl : t.Store nl) (cr : t.Store nr) (i : Fin nl) (r : Fin nr) :
+    (encStr (t.prim.enc (t.layout.load cr r)) == encStr (t.prim.enc (t.layout.load cl i))) = (t.load cr r == t.load cl i) := by
+  rw [t.load_eq, t.load_eq, t.beq_ofRaw, Prim.enc_spec]
+  cases t <;> cases h128
+  show (encStr (.inr _) == encStr (.inr _)) = ((Sum.inr _ : UInt64 ⊕ String) == Sum.inr _)
+  rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq, Sum.inr.injEq]
+  rfl
+
+theorem Column.encStrs_beq {t : DType} (h128 : t.prim = .int128) {nl nr : Nat} (cl : Column t nl) (cr : Column t nr)
+    (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (i : Fin nl) (r : Fin nr) :
+    ((cr.encStrs hr).load r == (cl.encStrs hl).load i) = (t.load cr.data r == t.load cl.data i) := by
+  rw [Column.load_encStrs, Column.load_encStrs]; exact encStr_beq h128 cl.data cr.data i r
 
 /-- `Prim.code` de todos os valores. Um inteiro de 64 bits é o próprio código: devolve o buffer. Um caso por representação: com um só,
 para `p` qualquer, o laço testaria `p` e criaria um objeto em cada linha. -/
@@ -72,6 +103,7 @@ def Prim.codes : (p : Prim) → {n : Nat} → p.layout.Store n → n * 8 < USize
   | .float64, n, d, h => Buf.ofFn n (fun i => Prim.code .float64 (Buf.get d i)) h
   | .float32, n, d, h => Buf.ofFn n (fun i => Prim.code .float32 (Buf.get d i)) h
   | .utf8, n, d, h => Buf.ofFn n (fun i => Prim.code .utf8 (StrBuf.load d i)) h
+  | .int128, n, d, h => Buf.ofFn n (fun i => Prim.code .int128 (Buf128.get d i)) h
 
 theorem Prim.get_codes (p : Prim) {n : Nat} (d : p.layout.Store n) (h : n * 8 < USize.size) (i : Fin n) :
     (p.codes d h).get i = p.code (p.layout.load d i) := by
@@ -134,6 +166,7 @@ uma linha esquerda sem par sai com `miss`, se houver. -/
     (miss : Option E) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (T : Nat) : Array (Fin nl) × Array E :=
   if ht : t = .utf8 then
     pairsStr cl.valid (ht ▸ cl.data : DType.Store .utf8 nl) cr.valid (ht ▸ cr.data : DType.Store .utf8 nr) inj miss (by omega) (by omega) T
+  else if t.prim = .int128 then pairsStr cl.valid (cl.encStrs hl) cr.valid (cr.encStrs hr) inj miss (by omega) (by omega) T
   else pairsU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) inj miss (by omega) (by omega) T
 
 theorem sidesU64 {t : DType} {nr : Nat} (cr : Column t nr) (hr : nr * 8 < USize.size) (hr32 : nr < 2 ^ 32) :
@@ -160,10 +193,18 @@ theorem joinPairsOf_spec {E : Type} {t : DType} {nl nr : Nat} (cl : Column t nl)
       (fun _ _ => rfl)] at this
     exact this
   · rename_i ht
+    split
+    · rename_i h128
+      have := Chain.pairsS_spec (sidesStr cr.valid (cr.encStrs hr) hr hr32) (validOf cl.valid) (fun i => (cl.encStrs hl).load i) inj miss
+        (by omega) (by omega) T
+      simp only [validOf_eq, matchesOf_eq cl cr (fun i => (cl.encStrs hl).load i) (fun k r => (cr.encStrs hr).load r == k)
+        (fun i r => Column.encStrs_beq h128 cl cr hl hr i r)] at this
+      exact this
+    rename_i h128
     have := Chain.pairsS_spec (sidesU64 cr hr hr32) (validOf cl.valid) (fun i => (cl.codes hl).get i) inj miss
       (by omega) (by omega) T
     simp only [validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
-      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
+      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht h128 _ _)] at this
     exact this
 
 @[inline] def lookU64 {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
@@ -179,6 +220,7 @@ def lookOf? {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (hl 
     (T : Nat) : Option (Buf UInt32 nl) :=
   if ht : t = .utf8 then
     lookStr cl.valid (ht ▸ cl.data : DType.Store .utf8 nl) cr.valid (ht ▸ cr.data : DType.Store .utf8 nr) hl (by omega) T
+  else if t.prim = .int128 then lookStr cl.valid (cl.encStrs hl) cr.valid (cr.encStrs hr) hl (by omega) T
   else lookU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) hl (by omega) T
 
 theorem lookOf?_spec {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size)
@@ -193,10 +235,17 @@ theorem lookOf?_spec {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k)
       (fun _ _ => rfl)] at this
   · rename_i ht
+    split at h
+    · rename_i h128
+      have := Chain.lookS?_spec (sidesStr cr.valid (cr.encStrs hr) hr (by omega)) hr32 (validOf cl.valid) (fun i => (cl.encStrs hl).load i)
+        (by omega) hl T h i
+      rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => (cl.encStrs hl).load i) (fun k r => (cr.encStrs hr).load r == k)
+        (fun i r => Column.encStrs_beq h128 cl cr hl hr i r)] at this
+    rename_i h128
     have := Chain.lookS?_spec (sidesU64 cr hr (by omega)) hr32 (validOf cl.valid) (fun i => (cl.codes hl).get i)
       (by omega) hl T h i
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
-      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
+      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht h128 _ _)] at this
 
 /-! ## Semi e anti join
 
@@ -226,6 +275,7 @@ def matchIdxN {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (n
     let b : StrBuf nr := (ht ▸ cr.data : DType.Store .utf8 nr)
     if a.clean && b.clean then matchIdxBytes cl.valid a cr.valid b nul keep (by omega) T
     else matchIdxStr cl.valid a cr.valid b nul keep (by omega) T
+  else if t.prim = .int128 then matchIdxStr cl.valid (cl.encStrs hl) cr.valid (cr.encStrs hr) nul keep (by omega) T
   else matchIdxU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) nul keep (by omega) T
 
 theorem has_matchRows {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (nul : Bool) (i : Fin nl) :
@@ -260,12 +310,21 @@ theorem matchIdxN_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
       simp only [validOf_eq cr, validOf_eq cl]
       rw [matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k) (fun _ _ => rfl)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
   · rename_i ht
+    split
+    · rename_i h128
+      unfold matchIdxStr
+      rw [Chain.selS_eq (sidesStr cr.valid (cr.encStrs hr) hr hr32)]
+      congr 1; funext i
+      simp only [validOf_eq cr, validOf_eq cl]
+      rw [matchesOf_eq cl cr (fun i => (cl.encStrs hl).load i) (fun k r => (cr.encStrs hr).load r == k)
+        (fun i r => Column.encStrs_beq h128 cl cr hl hr i r)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
+    rename_i h128
     unfold matchIdxU64
     rw [Chain.selS_eq (sidesU64 cr hr hr32)]
     congr 1; funext i
     simp only [validOf_eq cr, validOf_eq cl]
     rw [matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
-      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
+      (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht h128 _ _)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
 
 /-- Linhas de `cl` que têm par em `cr` (`keep = true`) ou que não têm (`keep = false`). Nulo não casa. -/
 def matchIdx {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (keep : Bool) (hl : nl * 8 < USize.size)
@@ -287,12 +346,14 @@ theorem matchIdx_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t 
 /-- A igualdade da API, pelos códigos fora de textos. -/
 @[inline] def Prim.same : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
   | .utf8, a, b => a == b
+  | .int128, a, b => a == b
   | p, a, b => p.code a == p.code b
 
 theorem Prim.same_eq (p : Prim) (a b : p.layout.Raw) : p.same a b = p.beq a b := by
   cases p with
   | utf8 => rfl
-  | _ => exact Prim.code_eq _ (by decide) a b
+  | int128 => rfl
+  | _ => exact Prim.code_eq _ (by decide) (by decide) a b
 
 /-- Igualdade das linhas `i` e `j` (nulo = nulo), sem montar valores `Option`. -/
 def Column.eqRow {t : DType} {n : Nat} (c : Column t n) (i j : Fin n) : Bool :=

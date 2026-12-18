@@ -442,7 +442,9 @@ theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {e
     · rename_i c; rw [ite_eq_right c]
       cases h
       exact ⟨_, rfl, PageEq.of_bits hn hm hS hs bS bs h1 h2 (by rw [size_expandBits, Buf.size_replicate]; omega) (by omega)⟩
-  · have hw : width t = 4 ∨ width t = 8 := by cases t <;> simp [width] at ht hb ⊢
+  · have hw : width t = 4 ∨ width t = 8 := by
+      cases t <;> simp [width] at ht hb ⊢
+      all_goals (unfold decodeValsAt at h; simp [width, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h)
     have eS := hS; have es := hs
     unfold VSize at eS es; rw [ite_eq_right hb] at eS es
     have hnw : n * width t ≤ n * 8 := Nat.mul_le_mul_left _ (by omega)

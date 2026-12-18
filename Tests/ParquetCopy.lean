@@ -67,4 +67,5 @@ where
     | .timestampNs, u, v => u == v
     | .time, u, v => u == v
     | .decimal .., u, v => u == v
+    | .decimal128 .., u, v => u == v
     | .date, u, v => u == v

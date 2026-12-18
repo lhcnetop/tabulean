@@ -453,6 +453,7 @@ def DType.ordLt : (t : DType) → t.Val → t.Val → Bool
   | .timestampNs, a, b => decide (a < b)
   | .time, a, b => decide (a < b)
   | .decimal _ _ _, a, b => decide (a < b)
+  | .decimal128 _ _ _, a, b => decide (a < b)
 
 /-- É `NaN`? (só floats) -/
 def DType.ordNaN : (t : DType) → t.Val → Bool
@@ -476,6 +477,7 @@ def _root_.Tabulean.Prim.lt : (p : Prim) → p.layout.Raw → p.layout.Raw → B
   | .float64, a, b => DType.floatLt (Float.ofBits a) (Float.ofBits b)
   | .float32, a, b => DType.float32Lt (Float32.ofBits a) (Float32.ofBits b)
   | .utf8, a, b => decide ((a : String) < b)
+  | .int128, a, b => decide ((a : I128) < b)
 
 theorem ordLt_ofRaw (t : DType) (x y : t.layout.Raw) : t.ordLt (t.ofRaw x) (t.ofRaw y) = t.prim.lt x y := by cases t <;> rfl
 
@@ -496,6 +498,9 @@ theorem _root_.Tabulean.Prim.lt_asymm : (p : Prim) → {a b : p.layout.Raw} → 
   | .float32, _, _, h => float32Lt_asymm h
   | .utf8, _, _, h => by
     simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not] at *; exact Std.not_lt.mpr (Std.le_of_lt h)
+  | .int128, a, b, h => by
+    simp only [Prim.lt, decide_eq_true_eq, decide_eq_false_iff_not] at *
+    exact fun h' => Int.lt_irrefl _ (Int.lt_trans (show a.toInt < b.toInt from h) h')
 
 theorem _root_.Tabulean.Prim.lt_trans_false : (p : Prim) → {a b c : p.layout.Raw} → p.lt a b = false → p.lt b c = false → p.lt a c = false
   | .bool, a, b, c, h1, h2 => by revert a b c; decide
@@ -512,6 +517,12 @@ theorem _root_.Tabulean.Prim.lt_trans_false : (p : Prim) → {a b c : p.layout.R
   | .utf8, _, _, _, h1, h2 => by
     simp only [Prim.lt, decide_eq_false_iff_not] at *
     exact Std.not_lt.mpr (Std.le_trans (Std.not_lt.mp h2) (Std.not_lt.mp h1))
+  | .int128, a, b, c, h1, h2 => by
+    simp only [Prim.lt, decide_eq_false_iff_not] at *
+    have h1' : ¬ a.toInt < b.toInt := h1
+    have h2' : ¬ b.toInt < c.toInt := h2
+    show ¬ a.toInt < c.toInt
+    omega
 
 theorem _root_.Tabulean.Prim.beq_eq_lt : (p : Prim) → (a b : p.layout.Raw) → p.beq a b = (!p.lt a b && !p.lt b a)
   | .bool, a, b => by revert a b; decide
@@ -556,6 +567,12 @@ theorem _root_.Tabulean.Prim.beq_eq_lt : (p : Prim) → (a b : p.layout.Raw) →
     constructor
     · rintro rfl; exact ⟨Std.lt_irrefl, Std.lt_irrefl⟩
     · intro h; exact Std.le_antisymm (Std.not_lt.mp h.2) (Std.not_lt.mp h.1)
+  | .int128, a, b => by
+    show ((a : I128) == b) = _
+    rw [Bool.eq_iff_iff]
+    simp only [Prim.lt, beq_iff_eq, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, I128.toInt_eq_iff]
+    show _ ↔ ¬ a.toInt < b.toInt ∧ ¬ b.toInt < a.toInt
+    omega
 
 theorem ordLt_asymm (t : DType) {a b : t.Val} (h : t.ordLt a b = true) : t.ordLt b a = false := by
   rw [ordLt_eq_prim] at *; exact t.prim.lt_asymm h
@@ -678,6 +695,15 @@ instance {p s ok} : OrdT (.decimal p s ok) where
   lt a b := a < b
   le a b := a ≤ b
   le_eq a b := OrdT.le_eq (t := .int64) a.units b.units
+
+instance {p s ok} : OrdT (.decimal128 p s ok) where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := by
+    simp only [DType.ordLt]
+    rw [← decide_not, decide_eq_decide]
+    show a.units.toInt ≤ b.units.toInt ↔ ¬ b.units.toInt < a.units.toInt
+    omega
 
 /-- `2^63` e `-2^63`. São constantes com nome porque um literal dentro do laço é recalculado a cada linha. -/
 @[noinline] def two63 : Float := 9.2233720368547758e18
@@ -875,6 +901,7 @@ instance : LitT TimestampMs .timestampMs := ⟨id⟩
 instance : LitT TimestampNs .timestampNs := ⟨id⟩
 instance : LitT Time .time := ⟨id⟩
 instance {p s ok} : LitT (Decimal p s ok) (.decimal p s ok) := ⟨id⟩
+instance {p s ok} : LitT (Decimal128 p s ok) (.decimal128 p s ok) := ⟨id⟩
 
 /-- Tipos com valor absoluto. -/
 class AbsT (t : DType) where
@@ -955,6 +982,8 @@ def clipK : (t : DType) → (lo hi : t.Val) → Kern1 (t := t) (u := t) (fun x =
       simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .decimal p s ok, lo, hi => (Kern1.total (t := .decimal p s ok) (u := .decimal p s ok) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .decimal128 p s ok, lo, hi => (Kern1.total (t := .decimal128 p s ok) (u := .decimal128 p s ok) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .bool, lo, hi => .total (DType.clip .bool lo hi)
   | .utf8, lo, hi => .total (DType.clip .utf8 lo hi)
 
@@ -995,6 +1024,7 @@ def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .timestampNs => .test (t := .timestampNs) (u := .timestampNs) fun a b => decide (a < b)
   | .time => .test (t := .time) (u := .time) fun a b => decide (a < b)
   | .decimal p s ok => .test (t := .decimal p s ok) (u := .decimal p s ok) fun a b => decide (a < b)
+  | .decimal128 p s ok => .test (t := .decimal128 p s ok) (u := .decimal128 p s ok) fun a b => decide (a < b)
 
 /-- `==` por coluna, com um laço por tipo. -/
 def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
@@ -1016,6 +1046,7 @@ def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .timestampNs => .test (t := .timestampNs) (u := .timestampNs) fun a b => a == b
   | .time => .test (t := .time) (u := .time) fun a b => a == b
   | .decimal p s ok => .test (t := .decimal p s ok) (u := .decimal p s ok) fun a b => a == b
+  | .decimal128 p s ok => .test (t := .decimal128 p s ok) (u := .decimal128 p s ok) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/
 def CmpOp.kern (op : CmpOp) (t : DType) : Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (op.run t a b)) :=

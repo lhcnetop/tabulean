@@ -184,7 +184,9 @@ theorem encodeChunk_limitsK {K : Nat → Nat → Prop} (h0 : K 0 0) (hadd : ∀ 
       exact this _
     have hs := fun v n => statsFixed_small (statKind c.t) v n
     split
-    · exact hs _ _
+    · split
+      · exact hs _ _
+      · intro x hx; simp at hx
     · exact h2
     · rename_i l1 h1' l2 h2' _ hp
       split

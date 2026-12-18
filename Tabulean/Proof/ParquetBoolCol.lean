@@ -98,7 +98,7 @@ theorem chunk_bits {o : WriteOpts} {c : RawCol} {n : Nat} {src bs : ByteArray} (
   have hrows := hL.rows
   rw [encodeChunk_bits hF.vals] at hbs ⊢
   have hL' : ReadLimits { o with dictionary := false } n bs := ⟨hL.pageRows, hL.dictBytes, hL.rows, hL.file, hL.file60⟩
-  obtain ⟨recs, k1, k2⟩ := plain_chunk (o := { o with dictionary := false }) rfl hF.valid hL' ha (Nat.le_of_lt hab) hb (fun s e h => by
+  obtain ⟨recs, k1, k2⟩ := plain_chunk (o := { o with dictionary := false }) rfl (by rw [hF.type]; decide) hF.valid hL' ha (Nat.le_of_lt hab) hb (fun s e h => by
     have hl := h.len; have hh := h.hi
     have := (bits_small hF hrows (s := s) (e := e) ⟨h.align, by dsimp only at hl; omega⟩ h.lt (by omega)).2
     omega) pre suf hbs
@@ -107,7 +107,7 @@ theorem chunk_bits {o : WriteOpts} {c : RawCol} {n : Nat} {src bs : ByteArray} (
 /-! ## A coluna -/
 
 /-- **A tarefa de uma coluna que não é de texto:** se as páginas de cada chunk levam `G a` a `G b`, o estado final cumpre `G n`. -/
-theorem columnTask_run {t : DType} (ht : t ≠ .utf8) {G : Nat → ColState → Prop} {o : WriteOpts} {cols : Array RawCol} {c : RawCol}
+theorem columnTask_run {t : DType} (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128) {G : Nat → ColState → Prop} {o : WriteOpts} {cols : Array RawCol} {c : RawCol}
     {l1 l2 : List RawCol} {n : Nat} {bs : ByteArray} (hct : c.t = t) (hrg : o.rowGroupRows ≤ 2 ^ 31) (tail : ByteArray)
     (hbs : bs = magic ++ joined (allPieces (chunksOf cols n o)) ++ tail) {fm : FileMeta} (hfm : fm.leaves = cols.map leafOf) (par : Bool)
     (hcols : cols.toList = l1 ++ c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ c.name) (h2 : ∀ x ∈ l2, x.name ≠ c.name)
@@ -122,7 +122,7 @@ theorem columnTask_run {t : DType} (ht : t ≠ .utf8) {G : Nat → ColState → 
   have hlay : layoutOf cols n o = (boundsFrom (max 8 (o.rowGroupRows / 8 * 8)) n
       ((n - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2) := by
     unfold layoutOf groupsOf; rw [pageBounds_eq]
-  have hck := checkColumn_leafOf hfm hcols h1 h2
+  have hck := checkColumn_leafOf hfm hcols h1 h2 (by rw [hct]; exact h128)
   rw [hct] at hck
   unfold columnTask
   rw [hck]

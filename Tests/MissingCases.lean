@@ -29,6 +29,7 @@ instance : (t : DType) → Inhabited t.Val
   | .bool => ⟨false⟩ | .int8 => ⟨(0 : Int8)⟩ | .int16 => ⟨(0 : Int16)⟩ | .uint8 => ⟨(0 : UInt8)⟩ | .uint16 => ⟨(0 : UInt16)⟩ | .uint32 => ⟨(0 : UInt32)⟩ | .uint64 => ⟨(0 : UInt64)⟩ | .int32 => ⟨(0 : Int32)⟩ | .int64 => ⟨(0 : Int64)⟩ | .float64 => ⟨(0.0 : Float)⟩
   | .float32 => ⟨(0.0 : Float32)⟩ | .utf8 => ⟨""⟩ | .timestamp => ⟨(⟨0⟩ : Timestamp)⟩
   | .date => ⟨(⟨0⟩ : Date)⟩ | .timestampMs => ⟨(⟨0⟩ : TimestampMs)⟩ | .timestampNs => ⟨(⟨0⟩ : TimestampNs)⟩ | .time => ⟨(⟨0⟩ : Time)⟩ | .decimal p s ok => ⟨(⟨0⟩ : Decimal p s ok)⟩
+  | .decimal128 p s ok => ⟨(⟨I128.ofInt 0⟩ : Decimal128 p s ok)⟩
 
 def ops : List CmpOp := [.eq, .ne, .lt, .le, .gt, .ge]
 
@@ -107,6 +108,7 @@ def domain : (t : DType) → List (Option t.Val)
   | .timestampNs => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
   | .time => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
   | .decimal .. => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int64).map (some ⟨·⟩)
+  | .decimal128 .. => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int).map (some ⟨I128.ofInt ·⟩)
   | .date => none :: ([-2, -1, 0, 1, 2, 3, 4] : List Int32).map (some ⟨·⟩)
 
 def constants : (t : DType) → List t.Val
@@ -127,6 +129,7 @@ def constants : (t : DType) → List t.Val
   | .timestampNs => ([0, 1, 2] : List Int64).map (⟨·⟩)
   | .time => ([0, 1, 2] : List Int64).map (⟨·⟩)
   | .decimal .. => ([0, 1, 2] : List Int64).map (⟨·⟩)
+  | .decimal128 .. => ([0, 1, 2] : List Int).map (⟨I128.ofInt ·⟩)
   | .date => ([0, 1, 2] : List Int32).map (⟨·⟩)
 
 def columnsOf : (σ : Schema) → List ((t : DType) × Idx σ t)
@@ -557,6 +560,7 @@ def main (args : List String) : IO UInt32 := do
   ok := (← randomTests [("h", .time), ("t", .time)] 1000 10 []) && ok
   ok := (← randomTests [("a", .decimal 1 0), ("b", .decimal 1 0)] 1000 11 []) && ok
   ok := (← randomTests [("a", .decimal 10 2), ("i", .int64)] 1000 12 []) && ok
+  ok := (← randomTests [("a", .decimal128 38 2), ("i", .int64)] 1000 13 []) && ok
   ok := (← randomTests [("a", .int64), ("b", .int64)] 1000 5 [] (diffAtom plusOf minusOf) ends) && ok
   ok := (← randomTests [("a", .int32), ("b", .int32)] 1000 6 [] (diffAtom plusOf minusOf) ends) && ok
   ok := (← randomTests [("a", .int8), ("b", .int8)] 500 20 [] (domain := ends)) && ok

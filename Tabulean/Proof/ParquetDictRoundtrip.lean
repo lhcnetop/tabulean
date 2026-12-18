@@ -46,7 +46,7 @@ theorem plain_steps {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} {n w
   have hu := usize_le
   have hn := hF.small
   obtain ⟨recs, k1, k2⟩ := scanChunk_chainP (P := P) (I := fun s => s % 8 = 0) (fun s (hs : s % 8 = 0) => by show (s + _) % 8 = 0; omega)
-    hC.page hd (chunkJob c.t par bs { codec := o.codec.id, dict := none, pages := #[] }) (fun p => ⟨rfl, rfl, chunkJob_buf ..⟩)
+    hC.page hd (prim_ne_of_width (hF.width ▸ hF.pos)) (chunkJob c.t par bs { codec := o.codec.id, dict := none, pages := #[] }) (fun p => ⟨rfl, rfl, chunkJob_buf ..⟩)
     (fun s e h1 h2 h3 => hC.usize hF s e h1 h2 (by omega)) ha hab hbu (by omega) pre suf hbs
   exact ⟨_, k1, k2.steps hC hF hbu hb⟩
 
@@ -123,7 +123,7 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
     have hh0 : 0 < (headPage o d).bytes.size := by
       have : 0 < (headPage o d).header.size := encode_pos _
       simp only [WPage.bytes, ByteArray.size_append]; omega
-    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t) hfit hlive (by
+    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t (prim_ne_of_width (hF.width ▸ hF.pos))) hfit hlive (by
         have : pagesRows (headPage o d :: dictPages o c d a b) = 0 + pagesRows (dictPages o c d a b) := by simp [pagesRows]; rfl
         omega) hz (Or.inr ⟨by simp [chunkMeta, e2], hpre, by simp [chunkMeta, e2]; exact hh0⟩)
     obtain ⟨dp, hdp⟩ : ∃ dp : DictPage, dp = { body := pre.size + (headPage o d).header.size, csize := (headPage o d).body.size
@@ -254,8 +254,10 @@ theorem columnTask_steps {o : WriteOpts} {cols : Array RawCol} {n : Nat} {bs : B
   have hlay : layoutOf cols n o = (boundsFrom (max 8 (o.rowGroupRows / 8 * 8)) n
       ((n - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2) := by
     unfold layoutOf groupsOf; rw [pageBounds_eq]
+  have h128 : c.t.prim ≠ .int128 := by
+    have := hF.width; have := hF.pos; cases h : c.t <;> simp_all [width, DType.prim]
   unfold columnTask
-  rw [checkColumn_leafOf hfm hcols h1 h2]
+  rw [checkColumn_leafOf hfm hcols h1 h2 h128]
   simp only [List.forIn_toArray]
   have hL := fun F hF' => groups_steps (t := c.t) (G := Got (vbit c.valid) src n w) (o := o) (cols := cols) (c := c) (l1 := l1) (l2 := l2) (bs := bs)
     hcols h1 (chunkJob c.t par bs) (n := n) hpr (by omega) (fun a b pre suf g1 g2 g3 g4 g5 g6 => chunk_steps hF hL g1 g2 g3 (by omega) pre suf g5 g6 par)

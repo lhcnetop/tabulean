@@ -85,6 +85,7 @@ def flags {n : Nat} (v : Option (Bitmap n)) (h : n * 8 < USize.size) : Buf UInt6
 /-- O valor da chave, sem nulos. -/
 def fillOf {t : DType} (cl : Column t nl) (cr : Column t nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) : Pair nl nr :=
   if ht : t = .utf8 then .text (StrBuf.fill (ht ▸ cl.data : DType.Store .utf8 nl) cl.valid hl) (StrBuf.fill (ht ▸ cr.data : DType.Store .utf8 nr) cr.valid hr)
+  else if t.prim = .int128 then .text (StrBuf.fill (cl.encStrs hl) cl.valid hl) (StrBuf.fill (cr.encStrs hr) cr.valid hr)
   else .code (fillCodes (cl.codes hl) cl.valid hl) (fillCodes (cr.codes hr) cr.valid hr)
 
 /-- Se a chave existe. -/
@@ -108,8 +109,14 @@ theorem fill_flag {t : DType} (cl : Column t nl) (cr : Column t nr) (hl hr) (i :
         show (StrBuf.load _ r == StrBuf.load _ i) = _
         rw [StrBuf.load_fill, StrBuf.load_fill, h.1, h.2]; rfl
       · rename_i ht
+        split
+        · rename_i h128
+          show (StrBuf.load _ r == StrBuf.load _ i) = _
+          rw [StrBuf.load_fill, StrBuf.load_fill, h.1, h.2]
+          exact Column.encStrs_beq h128 cl cr hl hr i r
+        rename_i h128
         show (Buf.get _ r == Buf.get _ i) = _
-        rw [get_fillCodes, get_fillCodes, h.1, h.2, ite_eq_left rfl, ite_eq_left rfl, Column.get_codes, Column.get_codes, t.code_eq ht]
+        rw [get_fillCodes, get_fillCodes, h.1, h.2, ite_eq_left rfl, ite_eq_left rfl, Column.get_codes, Column.get_codes, t.code_eq ht h128]
     · rfl
   have hn : validOf cl.valid i = false → validOf cr.valid r = false → (fillOf cl cr hl hr).eq i r = true := by
     intro h1 h2
@@ -118,7 +125,10 @@ theorem fill_flag {t : DType} (cl : Column t nl) (cr : Column t nr) (hl hr) (i :
     · rename_i ht; subst ht
       show (StrBuf.load _ r == StrBuf.load _ i) = _
       rw [StrBuf.load_fill, StrBuf.load_fill, h1, h2]; rfl
-    · show (Buf.get _ r == Buf.get _ i) = _
+    · split
+      · show (StrBuf.load _ r == StrBuf.load _ i) = _
+        rw [StrBuf.load_fill, StrBuf.load_fill, h1, h2]; rfl
+      show (Buf.get _ r == Buf.get _ i) = _
       rw [get_fillCodes, get_fillCodes, h1, h2]; rfl
   rw [hf, Column.get_eq_validAt, Column.get_eq_validAt, ← validOf_eq, ← validOf_eq]
   cases h1 : validOf cl.valid i <;> cases h2 : validOf cr.valid r

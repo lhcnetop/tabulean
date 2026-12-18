@@ -152,6 +152,7 @@ theorem nonNull_eq {n : Nat} (h : n * 8 < USize.size) {κ : Schema} (cs : Cols �
 /-- As colunas-chave aos pares. -/
 def pairOf {t : DType} (cl : Column t nl) (cr : Column t nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) : Pair nl nr :=
   if ht : t = .utf8 then .text (ht ▸ cl.data : DType.Store .utf8 nl) (ht ▸ cr.data : DType.Store .utf8 nr)
+  else if t.prim = .int128 then .text (cl.encStrs hl) (cr.encStrs hr)
   else .code (cl.codes hl) (cr.codes hr)
 
 theorem pairOf_eq {t : DType} (cl : Column t nl) (cr : Column t nr) (hl hr) (i : Fin nl) (r : Fin nr) :
@@ -160,8 +161,11 @@ theorem pairOf_eq {t : DType} (cl : Column t nl) (cr : Column t nr) (hl hr) (i :
   split
   · rename_i ht; subst ht; rfl
   · rename_i ht
+    split
+    · rename_i h128; exact Column.encStrs_beq h128 cl cr hl hr i r
+    rename_i h128
     show ((cr.codes hr).get r == (cl.codes hl).get i) = _
-    rw [Column.get_codes, Column.get_codes, t.code_eq ht]
+    rw [Column.get_codes, Column.get_codes, t.code_eq ht h128]
 
 def pairsOf (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) : {κ : Schema} → Cols κ nl → Cols κ nr → List (Pair nl nr)
   | [], .nil, .nil => []

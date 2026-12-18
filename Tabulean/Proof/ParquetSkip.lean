@@ -49,13 +49,13 @@ theorem statLe_of_beq (t : DType) {a b : t.Val} (h : (a == b) = true) : t.statLe
   rw [beq_eq_ordLt, Bool.and_eq_true] at h; exact ⟨h.2, h.1⟩
 
 theorem isNaNV_of_not_float : (t : DType) → t.isFloat = false → ∀ v : t.Val, t.isNaNV v = false
-  | .bool, _, _ | .int8, _, _ | .int16, _, _ | .uint8, _, _ | .uint16, _, _ | .uint32, _, _ | .uint64, _, _ | .int32, _, _ | .int64, _, _ | .utf8, _, _ | .timestamp, _, _ | .date, _, _ | .timestampMs, _, _ | .timestampNs, _, _ | .time, _, _ | .decimal _ _ _, _, _ => rfl
+  | .bool, _, _ | .int8, _, _ | .int16, _, _ | .uint8, _, _ | .uint16, _, _ | .uint32, _, _ | .uint64, _, _ | .int32, _, _ | .int64, _, _ | .utf8, _, _ | .timestamp, _, _ | .date, _, _ | .timestampMs, _, _ | .timestampNs, _, _ | .time, _, _ | .decimal _ _ _, _, _ | .decimal128 _ _ _, _, _ => rfl
 
 /-- Nada é maior que NaN. -/
 theorem isNaNV_of_lt : (t : DType) → {a b : t.Val} → t.statLt a b = true → t.isNaNV a = false
   | .float64, _, _, h => floatLt_nan h
   | .float32, _, _, h => float32Lt_nan h
-  | .bool, _, _, _ | .int8, _, _, _ | .int16, _, _, _ | .uint8, _, _, _ | .uint16, _, _, _ | .uint32, _, _, _ | .uint64, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ | .date, _, _, _ | .timestampMs, _, _, _ | .timestampNs, _, _, _ | .time, _, _, _ | .decimal _ _ _, _, _, _ => rfl
+  | .bool, _, _, _ | .int8, _, _, _ | .int16, _, _, _ | .uint8, _, _, _ | .uint16, _, _, _ | .uint32, _, _, _ | .uint64, _, _, _ | .int32, _, _, _ | .int64, _, _, _ | .utf8, _, _, _ | .timestamp, _, _, _ | .date, _, _, _ | .timestampMs, _, _, _ | .timestampNs, _, _, _ | .time, _, _, _ | .decimal _ _ _, _, _, _ | .decimal128 _ _ _, _, _, _ => rfl
 
 theorem statLe_nan (t : DType) {a b : t.Val} (h : t.isNaNV b = true) : t.statLe a b = true := by
   cases e : t.statLe a b with

@@ -19,7 +19,7 @@ variable {σ : Schema}
 def showVal : (t : DType) → t.Val → String
   | .utf8, s => String.quote s
   | .timestamp, x | .timestampMs, x | .timestampNs, x => ((toString x).dropSuffix " 00:00:00").toString
-  | .date, x | .time, x | .decimal _ _ _, x => toString x
+  | .date, x | .time, x | .decimal _ _ _, x | .decimal128 _ _ _, x => toString x
   | .float64, x => if x.isNaN then "NaN" else toString x
   | .float32, x => if x.isNaN then "NaN" else toString x
   | .bool, v | .int8, v | .int16, v | .int32, v | .int64, v | .uint8, v | .uint16, v | .uint32, v | .uint64, v => toString v

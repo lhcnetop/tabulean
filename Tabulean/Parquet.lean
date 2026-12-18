@@ -112,12 +112,15 @@ def Leaf.annot (l : Leaf) : Annot :=
 
 /-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
 valor lido é o valor gravado; em TIME de microssegundos, o mesmo valor em nanossegundos (`toNanos`). O resto
-(DECIMAL de mais de 18 dígitos, TIME em milissegundos, …) é `none`, e o leitor recusa a
+(DECIMAL de mais de 38 dígitos, TIME em milissegundos, …) é `none`, e o leitor recusa a
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
   | 1, .decimal p s => if h : Decimal.Ok p s ∧ p ≤ 9 then some (.decimal p s h.1) else none
-  | 2, .decimal p s | 7, .decimal p s => if h : Decimal.Ok p s then some (.decimal p s h) else none
+  | 2, .decimal p s => if h : Decimal.Ok p s then some (.decimal p s h) else none
+  | 7, .decimal p s =>
+    if h : Decimal.Ok p s then some (.decimal p s h)
+    else if h : Decimal128.Ok p s then some (.decimal128 p s h) else none
   | 0, .none | 0, .unknown => some .bool
   | 1, .none | 1, .unknown => some .int32
   | 1, .int b s =>
@@ -135,6 +138,13 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 5, .none | 5, .unknown => some .float64
   | 6, .none | 6, .text | 6, .unknown => some .utf8
   | _, _ => none
+
+/-- O tipo da coluna, se ela pode ser lida. Os decimais de mais de 18 dígitos ainda não são lidos: as páginas de 16 bytes não são
+decodificadas (`decodeValsAt`). -/
+def Leaf.readable? (l : Leaf) : Option DType :=
+  match l.dtype? with
+  | some (.decimal128 ..) => none
+  | t => t
 
 /-- O leitor sabe ler com o tipo `t` uma coluna de tipo `ft`? Inteiros de 8 e 16 bits também se leem como `int32`, sem perda. -/
 def readsAs (ft t : DType) : Bool := ft == t || (t == .int32 && ft matches .int8 | .int16 | .uint8 | .uint16)
@@ -331,6 +341,9 @@ def width (t : DType) : Nat :=
   | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .int32 | .float32 => 4
   | .int64 | .uint64 | .float64 => 8
   | _ => 0
+
+theorem width_le_eight (t : DType) : width t ≤ 8 := by
+  unfold width; split <;> decide
 
 structure Dict where
   vals : ByteArray       -- larguras fixas: n*w bytes; utf8: bytes
@@ -575,6 +588,13 @@ where
   | .w64 =>
     if hv : c.vals.size = n * 8 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer de 64 bits com tamanho errado"
+  | .w128 =>
+    -- 16 bytes por valor, a palavra baixa primeiro. As páginas não chegam aqui: `decodeValsAt` recusa um tipo de largura 0
+    -- (`width`), e um buffer de outro tamanho dá zeros.
+    if h : n * 8 < USize.size then
+      let ok := c.vals.size == n * 16
+      pure (Buf128.ofFn n (fun i => if ok then ⟨rd64 c.vals (i.val * 16), (rd64 c.vals (i.val * 16 + 8)).toInt64⟩ else default) h)
+    else throw "buffer de 128 bits com tamanho errado"
   | .str =>
     if hv : c.offs.size = (n + 1) * 4 ∧ c.offs.size < USize.size then
       pure { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals }
@@ -612,7 +632,7 @@ def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf :
   if fm.leaves.countP (·.name == nm) > 1 then throw s!"coluna '{nm}' aparece mais de uma vez no arquivo"
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
-  let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo do arquivo ainda não suportado: {leaf.typeName}"
+  let some ft := leaf.readable? | throw s!"coluna '{nm}': tipo do arquivo ainda não suportado: {leaf.typeName}"
   if !readsAs ft t then throw (wrongType nm ft t)
   pure leaf
 

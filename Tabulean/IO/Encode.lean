@@ -51,11 +51,20 @@ def compactGo (w : USize) (src valid out : ByteArray) (r b o : USize) : Nat → 
       let v := bitU valid r
       compactGo w src valid (if v then mv w src out r o else out) (r + 1) b (if v then o + w else o) f
 
+/-- `compactGo` para valores de mais de 8 bytes (decimais de 38 dígitos), um a um. -/
+def compactWide (w : Nat) (src bm : ByteArray) (a b cnt : Nat) : ByteArray := Id.run do
+  let mut out := ByteArray.emptyWithCapacity (cnt * w)
+  for r in [a:b] do
+    if bitU bm r.toUSize then out := src.copySlice (r * w) out out.size w
+  return out
+
 /-- Valores não nulos das linhas `[a, b)`, empacotados (`cnt` = quantos). -/
 def compactFixed (w : Nat) (src : ByteArray) (valid : Option ByteArray) (a b cnt : Nat) : ByteArray :=
   match valid with
   | none => src.extract (a * w) (b * w)
-  | some bm => compactGo w.toUSize src bm (ByteArray.replicate (cnt * w) 0) a.toUSize b.toUSize 0 (b - a + 1)
+  | some bm =>
+    if w ≤ 8 then compactGo w.toUSize src bm (ByteArray.replicate (cnt * w) 0) a.toUSize b.toUSize 0 (b - a + 1)
+    else compactWide w src bm a b cnt
 
 /-- Booleanos: bits das linhas válidas de `[a, b)`, empacotados LSB primeiro. -/
 def compactBits (src : ByteArray) (valid : Option ByteArray) (a b cnt : Nat) : ByteArray :=

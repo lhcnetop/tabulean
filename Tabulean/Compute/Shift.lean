@@ -273,6 +273,7 @@ def Layout.shiftWin : (l : Layout) → {N : Nat} → l.Store N → (up down q le
   | .w64, _, s, up, down, q, len, h => Buf.shiftWin s up down (8 * q) len h
   | .str, N, s, up, down, q, len, h =>
     StrBuf.build len (fun i => if hi : 8 * q + i.val + down - up < N then s.load ⟨_, hi⟩ else "") h
+  | .w128, _, s, up, down, q, len, h => ⟨Buf.shiftWin s.lo up down (8 * q) len h, Buf.shiftWin s.hi up down (8 * q) len h⟩
 
 theorem Layout.load_shiftWin (l : Layout) {N : Nat} (s : l.Store N) (up down q len : Nat) (h) (i : Fin len)
     (hi : up ≤ 8 * q + i.val + down ∧ 8 * q + i.val + down - up < N) :
@@ -284,6 +285,9 @@ theorem Layout.load_shiftWin (l : Layout) {N : Nat} (s : l.Store N) (up down q l
   case w16 => exact Buf.get_shiftWin s up down _ len (by show _ * 2 < _; omega) i hi
   case w32 => exact Buf.get_shiftWin s up down _ len (by show _ * 4 < _; omega) i hi
   case w64 => exact Buf.get_shiftWin s up down _ len h i hi
+  case w128 =>
+    simp only [load, shiftWin, Buf128.get]
+    rw [Buf.get_shiftWin s.lo up down _ len h i hi, Buf.get_shiftWin s.hi up down _ len h i hi]
 
 def DType.shiftWin (t : DType) {N : Nat} (s : t.Store N) (up down q len : Nat) (h : len * 8 < USize.size) : t.Store len :=
   t.layout.shiftWin s up down q len h

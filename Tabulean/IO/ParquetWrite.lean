@@ -52,7 +52,7 @@ structure WriteOpts where
 
 /-- Visão física de uma coluna, independente do tipo. -/
 inductive RawVals where
-  | fixed (w : Nat) (bytes : ByteArray)       -- w ∈ {4, 8}
+  | fixed (w : Nat) (bytes : ByteArray)       -- w ∈ {4, 8, 16}; 16: decimal128, já em big-endian
   | bits (bytes : ByteArray)
   | str (offs data : ByteArray)
 
@@ -71,6 +71,16 @@ def boxedToArrow (a : Array String) : ByteArray × ByteArray := Id.run do
     offs := wr32 offs (4 * (i + 1)) data.size.toUInt32
   return (offs, data)
 
+/-- Os valores de 128 bits como `FIXED_LEN_BYTE_ARRAY(16)`: complemento de dois, big-endian, como o Parquet pede para decimais. -/
+def bigEndian128 {n : Nat} (d : Buf128 n) : ByteArray := Id.run do
+  let mut out := ByteArray.emptyWithCapacity (16 * n)
+  for h : i in [0:n] do
+    let x := d.get ⟨i, h.upper⟩
+    let hi := x.hi.toUInt64
+    for k in [0:8] do out := out.push (hi >>> (8 * (7 - k)).toUInt64).toUInt8
+    for k in [0:8] do out := out.push (x.lo >>> (8 * (7 - k)).toUInt64).toUInt8
+  return out
+
 /-- Os valores de uma coluna estreita em palavras de 32 bits. O teste de tamanho nunca falha numa coluna de dataframe. -/
 @[inline] def widen {α : Type} [Word α] {n : Nat} (f : α → UInt32) (d : Buf α n) : ByteArray :=
   if h : n * 4 < USize.size then (Buf.ofFn (α := UInt32) n (fun i => f (d.get i)) h).bytes else .empty
@@ -82,6 +92,7 @@ def rawOf {t : DType} {n : Nat} (name : String) (c : Column t n) : RawCol :=
     | .w16, d => .fixed 4 (if t.prim.signed then widen (wide16 true) d else widen (wide16 false) d)
     | .w32, d => .fixed 4 d.bytes
     | .w64, d => .fixed 8 d.bytes
+    | .w128, d => .fixed 16 (bigEndian128 d)
     | .str, d => match d.boxed with
       | some a => let (o, x) := boxedToArrow a; .str o x
       | none => .str d.offsets.bytes d.data
@@ -96,6 +107,7 @@ def rawCols : {σ : Schema} → {n : Nat} → Cols σ n → Array RawCol → Arr
 def physOf (t : DType) : Nat :=
   match t.prim with
   | .bool => 0 | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .int32 => 1 | .int64 | .uint64 => 2 | .float32 => 4 | .float64 => 5 | .utf8 => 6
+  | .int128 => 7
 
 def schemaElem (c : RawCol) : W :=
   let base : Array (Nat × W) := #[(1, .i32 (physOf c.t)), (3, .i32 1), (4, .str c.name)]
@@ -112,6 +124,8 @@ def schemaElem (c : RawCol) : W :=
     | .timestampNs => base ++ #[(10, .struct #[(8, .struct #[(1, .bool false), (2, .struct #[(3, .empty)])])])]
     | .time => base ++ #[(10, .struct #[(7, .struct #[(1, .bool false), (2, .struct #[(3, .empty)])])])]
     | .decimal p s _ => base ++ #[(6, .i32 5), (7, .i32 s), (8, .i32 p), (10, .struct #[(5, .struct #[(1, .i32 s), (2, .i32 p)])])]
+    | .decimal128 p s _ => #[(1, .i32 7), (2, .i32 16), (3, .i32 1), (4, .str c.name), (6, .i32 5), (7, .i32 s), (8, .i32 p),
+        (10, .struct #[(5, .struct #[(1, .i32 s), (2, .i32 p)])])]
     | .date => base ++ #[(6, .i32 6), (10, .struct #[(6, .empty)])]
     | _ => base
 
@@ -197,8 +211,11 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
     if !o.dictionary then none else
     match c.vals with
     | .fixed w src =>
-      (E.dictFixed w src c.valid a b total (o.maxDictBytes / w)).map fun d =>
-        (d.vals, d.n, d.idx, E.statsFixed (statKind c.t) d.vals d.n)
+      -- 16 bytes (decimal de 38 dígitos): sem dicionário
+      if w ≤ 8 then
+        (E.dictFixed w src c.valid a b total (o.maxDictBytes / w)).map fun d =>
+          (d.vals, d.n, d.idx, E.statsFixed (statKind c.t) d.vals d.n)
+      else none
     | .str offs data =>
       (E.dictStr offs data c.valid a b total (o.maxDictBytes / 8) o.maxDictBytes).map fun d =>
         (E.plainDictStr d.offs d.data d.n, d.n, d.idx, E.statsStr d.offs d.data d.n)
@@ -235,7 +252,7 @@ def encodeChunk (o : WriteOpts) (c : RawCol) (a b : Nat) : ChunkOut := Id.run do
         | .str offs data => E.plainStr offs data c.valid s e cnt
       -- estatísticas da página, combinadas no chunk
       let pm : Option (ByteArray × ByteArray) := match c.vals with
-        | .fixed _ _ => E.statsFixed (statKind c.t) vals cnt
+        | .fixed w _ => if w ≤ 8 then E.statsFixed (statKind c.t) vals cnt else none
         | .str _ _ => let (po, pd) := E.plainOffsets vals cnt; E.statsStr po pd cnt
         | .bits _ => none
       ones := ones + (match c.vals with | .bits _ => K.popcount vals cnt | _ => 0)

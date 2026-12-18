@@ -314,6 +314,9 @@ theorem compactFixed_some {bm src : ByteArray} {w a b : Nat} (hw : w = 4 ∨ w =
     let V := E.compactFixed w src (some bm) a b (cnt (bitAt bm) a (b - a))
     V.size = cnt (bitAt bm) a (b - a) * w ∧ Packed (bitAt bm) w src V a b := by
   intro V
+  have hV : V = E.compactGo w.toUSize src bm (ByteArray.replicate (cnt (bitAt bm) a (b - a) * w) 0) a.toUSize b.toUSize 0 (b - a + 1) :=
+    ite_eq_left (by omega)
+  rw [hV]
   have hz : (ByteArray.replicate (cnt (bitAt bm) a (b - a) * w) 0).size = cnt (bitAt bm) a (b - a) * w := Buf.size_replicate _ _
   have h1 : cnt (bitAt bm) a (b - a) * w ≤ b * w := Nat.mul_le_mul_right _ (Nat.le_trans (cnt_le _ _ _) (by omega))
   have := compactGo_spec hw hbm hsrc hb hb8 (b - a + 1) a 0 (ByteArray.replicate (cnt (bitAt bm) a (b - a) * w) 0) (Nat.le_refl a) hab

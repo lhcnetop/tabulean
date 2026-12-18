@@ -37,3 +37,4 @@ import Tabulean.Api.Scan
 import Tabulean.Api.Contract
 import Tabulean.Api.ScanCols
 import Tabulean.Api.ScanSkip
+import Tabulean.Api.DecimalOps

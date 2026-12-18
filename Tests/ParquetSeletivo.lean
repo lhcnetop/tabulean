@@ -49,6 +49,7 @@ def u64 : (t : DType) → t.Val → UInt64
   | .timestampNs, x => x.ticks.toUInt64
   | .time, x => x.nanos.toUInt64
   | .decimal .., x => x.units.toUInt64
+  | .decimal128 .., x => x.units.lo ^^^ x.units.hi.toUInt64
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8
 
@@ -70,6 +71,7 @@ def parseVal : (t : DType) → String → Option t.Val
   | .timestampNs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .time, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .decimal .., s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
+  | .decimal128 .., s => s.toInt?.map fun n => ⟨I128.ofInt n⟩
   | .date, s => s.toInt?.map fun n => ⟨Int32.ofInt n⟩
   | .utf8, s => some s
 
@@ -278,7 +280,8 @@ def tipos : List (String × Bool) :=
     ("decimal antigo em INT64", dec 2 18 18 (some 5) == some (.decimal 18 18)),
     ("decimal novo em INT64", dec 2 0 0 none (un 5 #[(1, .int 4), (2, .int 15)]) == some (.decimal 15 4)),
     ("decimal em bytes", dec 7 10 2 (some 5) == some (.decimal 10 2)),
-    ("decimal de 19 dígitos", dec 7 19 2 (some 5) == none),
+    -- 19 dígitos ou mais: o tipo existe, mas o leitor ainda recusa a coluna (`Leaf.readable?`)
+    ("decimal de 19 dígitos", dec 7 19 2 (some 5) == some (.decimal128 19 2)),
     ("decimal de 10 dígitos em INT32", dec 1 10 2 (some 5) == none),
     ("decimal sem dígitos", dec 2 0 0 (some 5) == none),
     ("decimal com escala maior", dec 2 4 5 (some 5) == none),
@@ -292,7 +295,7 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
   let (sch, _) := schemaOfMeta fm
   fm.leaves.toList.mapM fun l => do
     let avisada := (skippedColumns fm).any (·.startsWith s!"{l.name} (")
-    match l.dtype? with
+    match l.readable? with
     | some t =>
       if avisada || !sch.contains (l.name, t) then throw s!"{l.name}: parquet_schema% não confere"
       let df ← readBytes [(l.name, t)] bs
@@ -374,7 +377,7 @@ def main (args : List String) : IO UInt32 := do
       let bs ← IO.FS.readBinFile path
       let r := do
         let fm ← readFooter bs
-        let σ : Schema := fm.leaves.toList.filterMap fun (l : Leaf) => l.dtype?.map (l.name, ·)
+        let σ : Schema := fm.leaves.toList.filterMap fun (l : Leaf) => l.readable?.map (l.name, ·)
         let df ← readBytes σ bs
         let a ← selfCheck σ bs
         -- regravado com uns 25 row groups, para haver o que pular

@@ -276,13 +276,13 @@ variable {k t : DType} {n : Nat}
 /-- O código da linha, com um valor fixo para nulo. -/
 @[inline] def codeOr (b : Buf UInt64 n) (v : Option (Bitmap n)) (i : Fin n) : UInt64 := if validOf v i then b.get i else KeyView.nullCode
 
-theorem eqCode_eq (hk : k ≠ .utf8) (c : Column k n) (h : n * 8 < USize.size) (i j : Fin n) :
+theorem eqCode_eq (hk : k ≠ .utf8) (hk128 : k.prim ≠ .int128) (c : Column k n) (h : n * 8 < USize.size) (i j : Fin n) :
     eqCode (c.codes h) c.valid i j = (c.get i == c.get j) := by
   rw [Bool.eq_iff_iff]
   constructor
   · intro e
     simp only [eqCode, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true'] at e
-    exact c.code_same hk h i j ⟨e.1, fun hv => e.2.resolve_left (by rw [hv]; simp)⟩
+    exact c.code_same hk hk128 h i j ⟨e.1, fun hv => e.2.resolve_left (by rw [hv]; simp)⟩
   · intro e
     obtain ⟨h1, h2⟩ := c.same_code hk h i j e
     simp only [eqCode, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true']
@@ -299,10 +299,10 @@ def uniqCol (c : Column k n) (v : Column t n) (h : n * 8 < USize.size) (T : Nat)
   let vv := v.valid
   ⟨(Chain.uniq (codeOr kb kv) (eqCode kb kv) (eqCode vb vv) (fun i => if validOf vv i then some (vb.get i) else none) h T : Buf UInt64 n), none⟩
 
-theorem get_uniqCol (hk : k ≠ .utf8) (ht : t ≠ .utf8) (c : Column k n) (v : Column t n) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) (T : Nat) (i : Fin n)
+theorem get_uniqCol (hk : k ≠ .utf8) (ht : t ≠ .utf8) (hk128 : k.prim ≠ .int128) (ht128 : t.prim ≠ .int128) (c : Column k n) (v : Column t n) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) (T : Nat) (i : Fin n)
     (hi : ∀ r : Fin n, r.val < i.val → (c.get r == c.get i) = false) :
     (uniqCol c v h T).get i = some (Int64.ofNat (distinct (((List.finRange n).filter fun r => c.get r == c.get i).map v.get)).length) := by
-  have ek := eqCode_eq hk c h
+  have ek := eqCode_eq hk hk128 c h
   have SK : Chain.Equiv (codeOr (c.codes h) c.valid) (eqCode (c.codes h) c.valid) := by
     refine ⟨fun a => ?_, fun a b => ?_, fun a b d => ?_, fun a b e => ?_⟩
     · simp [eqCode]
@@ -322,7 +322,7 @@ theorem get_uniqCol (hk : k ≠ .utf8) (ht : t ≠ .utf8) (c : Column k n) (v : 
       cases hv : validOf c.valid a with
       | false => rfl
       | true => rw [hv] at e; simpa using e.2
-  have := Chain.get_uniq (code := fun i => if validOf v.valid i then some ((v.codes h).get i) else none) v.get SK (eqCode_eq ht v h)
+  have := Chain.get_uniq (code := fun i => if validOf v.valid i then some ((v.codes h).get i) else none) v.get SK (eqCode_eq ht ht128 v h)
     (fun a b => by
       unfold eqCode
       cases validOf v.valid a <;> cases validOf v.valid b <;> simp) h h32 T i

@@ -469,11 +469,11 @@ def PerGroup.run (c : Column k n) (hn : KernelFits n) (h : n * 8 < USize.size) (
               rw [List.map_map]; rfl, none, fun _ _ _ e => by cases e⟩
     match presenca with
     | some r => some r
-    | none => if hg : (k ≠ .utf8 ∧ t ≠ .utf8) ∧ gruposPequenos c h = true then
+    | none => if hg : (k ≠ .utf8 ∧ t ≠ .utf8 ∧ k.prim ≠ .int128 ∧ t.prim ≠ .int128) ∧ gruposPequenos c h = true then
       let x := uniqCol c v h T
       some ⟨fun b j => match firstOf b j with | some i => x.get i | none => none, fun b ⟨_, _, G⟩ j hj => by
         simp only [firstOf_eq G hn.2 j hj, x]
-        rw [get_uniqCol hg.1.1 hg.1.2 c v h (by have := hn.2; omega) T _ (grp_first c j hj), ← grp_rows c j hj]
+        rw [get_uniqCol hg.1.1 hg.1.2.1 hg.1.2.2.1 hg.1.2.2.2 c v h (by have := hn.2; omega) T _ (grp_first c j hj), ← grp_rows c j hj]
         unfold grpVals
         rw [List.map_map]; rfl, some ⟨n, x, none⟩, fun b j _ e => by cases e; exact FirstPick.at_rows hn.2 x _⟩
     else match uniqueTab c hn h v T with

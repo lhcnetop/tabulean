@@ -381,7 +381,7 @@ namespace Tabulean.DType
 
 /-- Ida e volta pelo armazenamento é a identidade em todos os tipos. -/
 theorem canon_id : (t : DType) → ∀ x : t.Val, t.canon x = x
-  | .bool, _ | .int8, _ | .int16, _ | .int32, _ | .int64, _ | .uint8, _ | .uint16, _ | .uint32, _ | .uint64, _ | .utf8, _ | .timestamp, _ | .date, _ | .timestampMs, _ | .timestampNs, _ | .time, _ | .decimal _ _ _, _ => rfl
+  | .bool, _ | .int8, _ | .int16, _ | .int32, _ | .int64, _ | .uint8, _ | .uint16, _ | .uint32, _ | .uint64, _ | .utf8, _ | .timestamp, _ | .date, _ | .timestampMs, _ | .timestampNs, _ | .time, _ | .decimal _ _ _, _ | .decimal128 _ _ _, _ => rfl
   | .float64, x => Float.ofBits_toBits x
   | .float32, x => FloatKey.ofBits_toBits32 x
 
@@ -407,6 +407,7 @@ def Prim.beq : (p : Prim) → p.layout.Raw → p.layout.Raw → Bool
   | .float32, a, b => DType.float32Eq (Float32.ofBits a) (Float32.ofBits b)
   | .float64, a, b => DType.floatEq (Float.ofBits a) (Float.ofBits b)
   | .utf8, a, b => a == b
+  | .int128, a, b => a == b
 
 theorem DType.ofRaw_toRaw' (t : DType) (x : t.Val) : t.ofRaw (t.toRaw x) = x := (t.ofRaw_toRaw x).trans (t.canon_id x)
 
@@ -429,6 +430,7 @@ theorem DType.beq_ofRaw (t : DType) (x y : t.layout.Raw) : (t.ofRaw x == t.ofRaw
   | timestampNs => exact beq_map (α := TimestampNs) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.ticks.toUInt64) (fun _ => rfl) x y
   | time => exact beq_map (α := Time) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.nanos.toUInt64) (fun _ => rfl) x y
   | decimal p s ok => exact beq_map (α := Decimal p s ok) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.units.toUInt64) (fun _ => rfl) x y
+  | decimal128 p s ok => rfl
 
 theorem DType.beq_eq_prim (t : DType) (a b : t.Val) : (a == b) = t.prim.beq (t.toRaw a) (t.toRaw b) := by
   rw [← t.beq_ofRaw, t.ofRaw_toRaw', t.ofRaw_toRaw']
@@ -454,7 +456,7 @@ theorem Prim.sortKey_spec (p : Prim) (k : {n : Nat} → p.layout.Store n → Fin
     {n : Nat} (s : p.layout.Store n) (i j : Fin n) : (k s i == k s j) = p.beq (p.layout.load s i) (p.layout.load s j) := by
   rw [Bool.eq_iff_iff, beq_iff_eq]
   cases p with
-  | utf8 => cases hk
+  | utf8 | int128 => cases hk
   | bool =>
     cases hk
     show DType.keyBool s i = DType.keyBool s j ↔ ((Bitmap.get s i == Bitmap.get s j) = true)
@@ -531,7 +533,7 @@ theorem Column.withKey_spec {t : DType} {n : Nat} (c : Column t n) :
         ∃ key, (∀ i j, (key i == key j) = p.beq (p.layout.load d i) (p.layout.load d j)) ∧
           ∀ {β : Type} (f : (Fin n → UInt64) → β), p.withKey d f = some (f key) := fun p d => by
       cases p with
-      | utf8 => exact .inl fun _ => rfl
+      | utf8 | int128 => exact .inl fun _ => rfl
       | _ => exact .inr ⟨_, Prim.sortKey_spec _ _ rfl d, fun _ => rfl⟩
     exact this _ d
   rcases go with h | ⟨key, h1, h2⟩
@@ -564,6 +566,7 @@ def _root_.Tabulean.Prim.enc : (p : Prim) → p.layout.Raw → UInt64 ⊕ String
   | .float64, x => .inl (FloatKey.bkey64 x)
   | .float32, x => .inl (FloatKey.bkey32 x).toUInt64
   | .utf8, x => .inr x
+  | .int128, x => .inr x.encode
 
 /-- O hash das chaves de `enc`. Quem agrupa por hash o liga com `attribute [local instance]`. -/
 @[instance_reducible] def encHash : Hashable (UInt64 ⊕ String) where
@@ -600,6 +603,9 @@ theorem _root_.Tabulean.Prim.enc_spec (p : Prim) (a b : p.layout.Raw) : p.beq a 
   | utf8 =>
     show ((a : String) == b) = true ↔ Sum.inr _ = Sum.inr _
     rw [beq_iff_eq, Sum.inr.injEq]
+  | int128 =>
+    show ((a : I128) == b) = true ↔ Sum.inr _ = Sum.inr _
+    rw [beq_iff_eq, Sum.inr.injEq, I128.encode_eq_iff]
   | float64 =>
     show _ ↔ Sum.inl _ = Sum.inl _
     rw [Sum.inl.injEq]; exact (FloatKey.bkey_eq_iff64 a b).symm

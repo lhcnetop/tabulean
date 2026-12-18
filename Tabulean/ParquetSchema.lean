@@ -42,6 +42,9 @@ instance : ToExpr DType where
     | .decimal p s _ => mkApp3 (mkConst ``DType.decimal) (toExpr p) (toExpr s)
       (mkApp3 (mkConst ``of_decide_eq_true) (mkApp2 (mkConst ``Decimal.Ok) (toExpr p) (toExpr s))
         (mkApp2 (mkConst ``Decimal.okDecidable) (toExpr p) (toExpr s)) (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)))
+    | .decimal128 p s _ => mkApp3 (mkConst ``DType.decimal128) (toExpr p) (toExpr s)
+      (mkApp3 (mkConst ``of_decide_eq_true) (mkApp2 (mkConst ``Decimal128.Ok) (toExpr p) (toExpr s))
+        (mkApp2 (mkConst ``Decimal128.okDecidable) (toExpr p) (toExpr s)) (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)))
   toTypeExpr := mkConst ``DType
 
 /-- `parquet_schema% "caminho"`: schema do arquivo, lido em tempo de compilação. -/

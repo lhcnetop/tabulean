@@ -343,12 +343,12 @@ example := Decimal.of 10 2 0.005
 #check_failure (DType.decimal 4 5)
 example : (Decimal.of 10 2 (-12.5)).units = -1250 := by decide
 
--- decimais só se comparam na mesma escala, e ainda não têm contas
+-- `==.` só na mesma escala; entre escalas, `eqD`. As contas dão 38 dígitos, na maior escala
 abbrev Precos : Schema := [("p", .decimal 10 2), ("q", .decimal 10 3), ("i", .int64)]
 #guard_msgs (drop error) in
 #check_failure ((col "p" : Expr Precos (.decimal 10 2)) ==. (col "q" : Expr Precos (.decimal 10 3)))
-#guard_msgs (drop error) in
-#check_failure ((col "p" : Expr Precos (.decimal 10 2)) + (col "p" : Expr Precos (.decimal 10 2)))
+example : Expr Precos (Dec38 3 (by decide)) := (col "p" : Expr Precos (.decimal 10 2)) + (col "q" : Expr Precos (.decimal 10 3))
+example : Expr Precos (Dec38 2 (by decide)) := (col "p" : Expr Precos (.decimal 10 2)) * (col "p" : Expr Precos (.decimal 10 2))
 
 def precos : IO Bool := do
   let df : DataFrame Precos :=
@@ -362,6 +362,17 @@ def precos : IO Bool := do
   ok := (← checkCol "decimal de escala 3" (df.select sel![x := (col "q" : Expr Precos (.decimal 10 3))]) ["1.000", "0.001", "-9999999.999", "null"]) && ok
   ok := (← checkCol "filtro por decimal" ((df.filterE (p >=. lit (Decimal.of 10 2 12.34))).select sel![x := (col "i" : Expr Precos .int64)]) ["1", "4"]) && ok
   ok := (← check "menor e maior decimal" ((df.agg aggs![a := (col "p").min, b := (col "p").max]).toRows.map Row.toStrings == [["-0.50", "12.34"]])) && ok
+  -- contas (valores do polars 2.2.0)
+  let q : Expr Precos (.decimal 10 3) := col "q"
+  ok := (← checkCol "p + q" (df.select sel![x := p + q]) ["13.340", "null", "-10000000.499", "null"]) && ok
+  ok := (← checkCol "q - p" (df.select sel![x := q - p]) ["-11.340", "null", "-9999999.499", "null"]) && ok
+  ok := (← checkCol "p * q (escala 3, metade para o par)" (df.select sel![x := p * q]) ["12.340", "null", "5000000.000", "null"]) && ok
+  ok := (← checkCol "-p" (df.select sel![x := -p]) ["-12.34", "null", "0.50", "-12.34"]) && ok
+  ok := (← checkCol "abs p" (df.select sel![x := p.absD]) ["12.34", "null", "0.50", "12.34"]) && ok
+  ok := (← checkCol "p < q" (df.select sel![x := p.ltD q]) ["false", "null", "false", "null"]) && ok
+  ok := (← check "soma de p" ((df.agg aggs![s := (col "p" : Expr Precos (.decimal 10 2)).sum]).toRows.map Row.toStrings == [["24.18"]])) && ok
+  ok := (← checkCol "q como decimal 10 1" (df.select sel![x := q.cast (.decimal 10 1)]) ["1.0", "0.0", "-10000000.0", "null"]) && ok
+  ok := (← checkCol "p como int64" (df.select sel![x := p.cast .int64]) ["12", "null", "0", "12"]) && ok
   return ok
 
 abbrev Units : Schema := [("ms", .timestampMs), ("us", .timestamp), ("ns", .timestampNs)]

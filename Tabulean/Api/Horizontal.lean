@@ -85,6 +85,7 @@ def minOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.minOf
   | .decimal p s ok => (KernOpt.pick (t := .decimal p s ok) fun a b => ⟨selI64 (decide (a.units < b.units)) a.units b.units⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI64_eq]; exact apply_ite Decimal.mk _ a b)) x) y
+  | .decimal128 p s ok => .pick (DType.minOf (.decimal128 p s ok))
 
 /-- `maxOf` por coluna, com um laço por tipo. -/
 def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf)
@@ -120,6 +121,7 @@ def maxOfK : (t : DType) → KernOpt (t := t) (u := t) (v := t) (pickOpt t.maxOf
   | .decimal p s ok => (KernOpt.pick (t := .decimal p s ok) fun a b => ⟨selI64 (decide (b.units < a.units)) a.units b.units⟩).congr fun x y =>
       congrFun (congrFun (congrArg pickOpt (funext fun ⟨a⟩ => funext fun ⟨b⟩ => by
         rw [selI64_eq]; exact apply_ite Decimal.mk _ a b)) x) y
+  | .decimal128 p s ok => .pick (DType.maxOf (.decimal128 p s ok))
 
 end DType
 

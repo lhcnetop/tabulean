@@ -105,12 +105,16 @@ def gatherBlock : Nat := 8192
   | .w32, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 4 < _; omega) T
   | .w64, _, m, s, idx, h, T => Buf.ofFnBy gatherBlock m (fun i => Buf.get s (idx i)) (by show _ * 8 < _; omega) T
   | .str, _, _, s, idx, h, _ => Layout.gather .str s idx h
+  | .w128, _, m, s, idx, h, T =>
+    ⟨Buf.ofFnBy gatherBlock m (fun i => Buf.get s.lo (idx i)) (by show _ * 8 < _; omega) T,
+      Buf.ofFnBy gatherBlock m (fun i => Buf.get s.hi (idx i)) (by show _ * 8 < _; omega) T⟩
 
 theorem Layout.load_gatherT (l : Layout) {n m : Nat} (s : l.Store n) (idx : Fin m → Fin n) (h) (T : Nat) (i : Fin m) :
     l.load (l.gatherT s idx h T) i = l.load s (idx i) := by
   cases l
   case str => exact Layout.load_gather .str s idx h i
   case bit => exact Bitmap.get_ofFnT _ _ h _ _
+  case w128 => simp only [Layout.load, Layout.gatherT, Buf128.get, Buf.get_ofFnBy]
   all_goals exact Buf.get_ofFnBy ..
 
 @[inline] def DType.gatherT (t : DType) {n m : Nat} (s : t.Store n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : t.Store m :=
