@@ -182,14 +182,16 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.combine(t, "us")` | `d.dt.combine t .timestamp` | a unidade é explícita: arredonda para baixo (`Stamp.combine_floor`), e em `timestampNs` é exata (`Stamp.combine_exact`). Desfaz `.dt.date` e `.dt.time` (`Stamp.combine_split`) | valor a valor |
 | `.cast(pl.Int64)` e de volta | `e.cast .int64`, `e.cast .time` | um número fora do dia dá nulo (`Time.ofInt?_eq_some`) | rápida |
 
-**Colunas `decimal p s`**, em `Tabulean/Decimal.lean`: números exatos com `p` dígitos, até 18, `s` deles depois do ponto, o `Decimal(p, s)` do polars e o `DECIMAL` do Parquet. Ocupam 8 bytes por valor. O leitor aceita as três formas do Parquet, em `INT32`, `INT64` e `FIXED_LEN_BYTE_ARRAY` (a do pyarrow), e o escritor usa `INT64`. Têm filtros, ordenação, chaves de grupo e de `join`, `min` e `max`. Ainda não têm contas, `sum` nem `cast`, e um arquivo com mais de 18 dígitos é recusado.
+**Colunas `decimal p s`**, em `Tabulean/Decimal.lean`: números exatos com `p` dígitos, até 18, `s` deles depois do ponto, o `Decimal(p, s)` do polars e o `DECIMAL` do Parquet. Ocupam 8 bytes por valor. O leitor aceita as três formas do Parquet, em `INT32`, `INT64` e `FIXED_LEN_BYTE_ARRAY` (a do pyarrow), e o escritor usa `INT64`. Têm filtros, ordenação, chaves de grupo e de `join`, `min` e `max`.
+
+**Colunas `decimal128 p s`**, com `p` de 19 a 38: o `Decimal(38, s)` do polars, 16 bytes por valor (`Int128.lean`, `Buf128.lean`). São o resultado das contas: `+`, `-` e `*` entre decimais de qualquer tamanho dão `Dec38 s` (`decimal128 38 s`), com `s` a maior das escalas, e `sum` dá `Dec38 s` com a escala da coluna. O `*` também fica com a maior escala, não com a soma delas: o produto exato é arredondado, com o meio indo para o par (`mul_round`, `DecArith.roundDiv_spec`). Quando uma das escalas é 0 o produto é exato (`mul_exact`). `+`, `-` e `sum` são exatos (`add_exact`, `sub_exact`, `sum_exact`). Um resultado com mais de 38 dígitos dá nulo; no pacote Python, erro (`ComputeError`), como no polars. `cast` vai entre decimais (`cast_up` é exato, `cast_down` arredonda para o par), de inteiros e floats para decimais e de decimais para inteiros (truncando) e floats; o que não cabe dá nulo. Comparações entre escalas diferentes: `ltD`, `eqD` e os demais. Chaves de 38 dígitos funcionam em grupos, `join`, `unique` e ordenação pelo caminho geral, mais lento. O leitor de Parquet ainda recusa colunas de mais de 18 dígitos; o escritor as grava em `FIXED_LEN_BYTE_ARRAY` de 16 bytes.
 
 | polars | Lean | Significado | Estado |
 |---|---|---|---|
 | `pl.lit(Decimal("12.34"))` | `lit (Decimal.of 10 2 12.34)` | `Decimal.of_spec`: o valor é o número escrito. Um que não cabe exatamente, como `Decimal.of 10 2 0.005`, não compila | |
 | não há | `Decimal.ofUnits? 10 2 n` | para valores de execução, em unidades de 10⁻ˢ: `none` se `n` tem mais de `p` dígitos (`Decimal.ofUnits?_eq_some`) | |
 
-Comparações entre decimais de precisão ou escala diferentes não compilam.
+`==.` e `<.` entre decimais de precisão ou escala diferentes não compilam: use `eqD`, `ltD` e os demais, de `Api/DecimalOps.lean`.
 
 Contas, comparações e `join` entre unidades diferentes não compilam: converta um dos lados. No polars, a comparação converte os dois lados para a unidade menos precisa sem avisar. Literais: `TimestampMs.datetime 2023 1 31` e `TimestampNs.datetime 2023 1 31`.
 
