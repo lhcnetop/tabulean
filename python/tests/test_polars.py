@@ -3,6 +3,8 @@
 Run from anywhere: python -I python/tests/test_polars.py"""
 
 import datetime as dt
+import tempfile
+import os
 import math
 import pathlib
 import sys
@@ -65,7 +67,7 @@ class Case(unittest.TestCase):
                 want = narrow(f(pl, make(pl, DATA, rows), make(pl, OTHER, rows2)))
                 got = f(tb, make(tb, DATA, rows), make(tb, OTHER, rows2))
                 self.assertEqual(got.columns, want.columns)
-                back = pl.DataFrame(got.to_dict(), schema={n: getattr(pl, t.name) if t.name != "Datetime" else pl.Datetime("us")
+                back = pl.DataFrame(got.to_dict(), schema={n: getattr(pl, t.name) if t.unit is None else pl.Datetime(t.unit)
                                                            for n, t in got.schema.items()})
                 # literals and int32 sums may have another integer width; every other type has to be the same
                 ints = (pl.Int32, pl.Int64)
@@ -139,12 +141,117 @@ class Expressions(Case):
 
     def test_dt(self):
         parts = ("year", "quarter", "month", "day", "ordinal_day", "weekday")
-        self.check(lambda m, a, b: a.select([getattr(m.col("t").dt, p)().alias(p) for p in (*parts, "hour", "minute", "second", "millisecond", "microsecond")]))
+        self.check(lambda m, a, b: a.select([getattr(m.col("t").dt, p)().alias(p) for p in (*parts, "hour", "minute", "second", "millisecond", "microsecond", "nanosecond")]))
         self.check(lambda m, a, b: a.select([m.col("t").dt.truncate(e).alias(e) for e in ("15m", "1h", "1d", "1w", "1mo", "1y")]))
         self.check(lambda m, a, b: a.select([getattr(m.col("d").dt, p)().alias(p) for p in parts]))
         self.check(lambda m, a, b: a.select(m.col("t").dt.date(), x=m.col("d").cast(m.Datetime("us")), y=m.col("t").cast(m.Date)))
         self.check(lambda m, a, b: a.filter(m.col("d") > dt.date(1000, 1, 1), m.col("d") < dt.date(9000, 1, 1)).select(
             [m.col("d").dt.truncate(e).alias(e) for e in ("1d", "1w", "1mo", "1q", "1y")]))
+
+
+class Units(unittest.TestCase):
+    """`Datetime("ms")` and `Datetime("ns")`, with the values in memory: a Python `datetime` has no nanoseconds."""
+    SEC = {"ms": 10 ** 3, "us": 10 ** 6, "ns": 10 ** 9}
+
+    def frame(self, rows=None):
+        sec = [0, -1, 1, 951782400, 1709251199, -62135596800 // 8, 4102444800, 1672531200, None, 1672531200]
+        sub = [0, 999_999_999, 1, 123_456_789, 999_999_999, 5, 0, 1000, 0, 1_000_000]
+        cols = {"k": list("abcabcabca"), "i": list(range(10))}
+        for u, p in self.SEC.items():
+            x = [None if s is None else s * p + n * p // 10 ** 9 for s, n in zip(sec, sub)]
+            cols[u] = pl.Series(x, dtype=pl.Int64).cast(pl.Datetime(u))
+            cols[u + "2"] = cols[u].reverse()
+        return pl.DataFrame(cols)[:rows]
+
+    def check(self, f, two=False):
+        for rows in (None, 0):
+            with self.subTest(rows=rows):
+                a = self.frame(rows)
+                want = narrow(f(pl, a, *[a[2:7]] * two))
+                got = f(tb, tb.from_polars(a), *[tb.from_polars(a[2:7])] * two).to_polars()
+                assert_frame_equal(got, want)
+
+    def test_parts(self):
+        parts = ("year", "quarter", "month", "day", "ordinal_day", "weekday", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond", "date")
+        every = ("1us", "1500us", "1ms", "7s", "15m", "1h", "1d", "1w", "1mo", "1q", "1y")
+        for u in self.SEC:
+            self.check(lambda m, a: a.select([getattr(m.col(u).dt, p)().alias(p) for p in parts]))
+            self.check(lambda m, a: a.select([m.col(u).dt.truncate(e).alias(e) for e in every]))
+
+    def test_cast(self):
+        for u in self.SEC:
+            for v in self.SEC:
+                self.check(lambda m, a: a.select(m.col(u).cast(m.Datetime(v), strict=False)))
+            self.check(lambda m, a: a.select(m.col(u).cast(m.Date), x=m.col(u).cast(m.Date).cast(m.Datetime(u), strict=False)))
+        self.check(lambda m, a: a.select(m.col("ns").cast(m.Datetime("us")), x=m.col("us").cast(m.Datetime("ms")), y=m.col("ms").cast(m.Datetime("us"))))
+        # out of range: null, as in polars with strict=False; a strict cast is refused before it runs
+        far = pl.DataFrame({"t": [D(1, 1, 1), D(2020, 1, 1), D(9999, 1, 1)]})
+        for u in ("us", "ms"):
+            a = far.cast(pl.Datetime(u))
+            f = lambda m, a: a.select(m.col("t").cast(m.Datetime("ns"), strict=False))
+            assert_frame_equal(f(tb, tb.from_polars(a)).to_polars(), f(pl, a))
+            self.assertRaises(tb.UnsupportedError, lambda: tb.from_polars(a).select(tb.col("t").cast(tb.Datetime("ns"))))
+
+    def test_mixed(self):
+        day, at = dt.date(2023, 1, 1), D(2023, 1, 1, 0, 0, 0, 1)
+        for u in self.SEC:
+            for v in self.SEC:
+                x, y = u, v + "2"
+                self.check(lambda m, a: a.select(
+                    (m.col(x) == m.col(y)).alias("eq"), (m.col(x) != m.col(y)).alias("ne"), (m.col(x) < m.col(y)).alias("lt"),
+                    (m.col(x) >= m.col(y)).alias("ge"), m.col(x).fill_null(m.col(y)).alias("f"), m.coalesce(x, y).alias("c"),
+                    m.when(m.col("i") > 4).then(m.col(x)).otherwise(m.col(y)).alias("w")))
+            self.check(lambda m, a: a.select(
+                (m.col(u) == at).alias("a"), (m.col(u) > at).alias("b"), (m.col(u) <= day).alias("c"), m.col(u).fill_null(at).alias("d"),
+                m.col(u).fill_null(day).alias("e"), m.col(u).clip(day, at).alias("f"), m.col(u).is_between(day, at).alias("g")))
+            self.check(lambda m, a: a.select(m.col(u).is_in([at, D(1970, 1, 1), D(2000, 2, 29, 0, 0, 0, 123456), D(1, 1, 1)])))
+
+    def test_verbs(self):
+        for u in self.SEC:
+            for desc in (False, True):
+                self.check(lambda m, a: a.sort(u, descending=desc, maintain_order=True))
+            self.check(lambda m, a: a.group_by(u, maintain_order=True).agg(m.col("i").sum()))
+            self.check(lambda m, a: a.group_by("k", maintain_order=True).agg(
+                m.col(u).min(), m.col(u).max().alias("x"), m.col(u).first().alias("f"), m.col(u).last().alias("l"), m.col(u).n_unique().alias("n"),
+                m.col(u).count().alias("c")))
+            self.check(lambda m, a: a.select(m.col(u).min(), x=m.col(u).max(), n=m.col(u).null_count()))
+            self.check(lambda m, a: a.unique(u, maintain_order=True, keep="first"))
+            for how in ("inner", "left", "semi", "anti"):
+                self.check(lambda m, a, b: a.join(b, on=u, how=how, maintain_order="left") if m is pl else a.join(b, on=u, how=how), two=True)
+            self.check(lambda m, a, b: m.concat([a, b]), two=True)
+        a = tb.from_polars(self.frame())
+        self.assertRaises(tb.TabuleanError, lambda: a.join(a, left_on="ms", right_on="us"))
+        self.assertRaises(tb.TabuleanError, lambda: tb.concat([a.select("ms"), a.select(ms="us")]))
+
+    def test_python_values(self):
+        at = [D(1969, 12, 31, 23, 59, 59, 999999), None, D(2020, 1, 1, 1, 1, 1, 123456)]
+        for u in self.SEC:
+            want = pl.DataFrame({"t": at}, schema={"t": pl.Datetime(u)})
+            got = tb.DataFrame({"t": at}, schema={"t": tb.Datetime(u)})
+            self.assertEqual(got.schema, {"t": tb.Datetime(u)})
+            assert_frame_equal(got.to_polars(), want)
+            self.assertEqual(got.to_dict(), want.to_dict(as_series=False))
+            self.assertEqual(self.frame()[u].to_list(), tb.from_polars(self.frame()).to_dict()[u])
+        for x in (D(1600, 1, 1), D(2300, 1, 1)):
+            with self.assertRaisesRegex(ValueError, "does not fit in Datetime"):
+                tb.DataFrame({"t": [x]}, schema={"t": tb.Datetime("ns")})
+
+    def test_files(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        a = self.frame()
+        with tempfile.TemporaryDirectory() as d:
+            for k, write in enumerate((a.write_parquet, lambda p: pq.write_table(a.to_arrow(), p), tb.from_polars(a).write_parquet)):
+                p = os.path.join(d, f"{k}.parquet")
+                write(p)
+                self.assertEqual([tb.read_parquet(p).schema[u] for u in self.SEC], [tb.Datetime(u) for u in self.SEC])
+                assert_frame_equal(tb.read_parquet(p).to_polars(), a)
+                assert_frame_equal(pl.read_parquet(p), a)
+                t = pq.read_table(p)
+                for u in self.SEC:
+                    # the type says the unit and that there is no time zone
+                    self.assertEqual(t[u].type, pa.timestamp(u))
+                    self.assertEqual(t[u].cast(pa.int64()).to_pylist(), a[u].to_physical().to_list())
 
 
 class Verbs(Case):

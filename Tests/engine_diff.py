@@ -15,7 +15,8 @@ import polars as pl
 from polars.testing import assert_frame_equal
 
 TYPES = {"bool": pl.Boolean, "int32": pl.Int32, "int64": pl.Int64, "float32": pl.Float32, "float64": pl.Float64,
-         "utf8": pl.String, "timestamp": pl.Datetime("us"), "date": pl.Date}
+         "utf8": pl.String, "timestamp": pl.Datetime("us"), "date": pl.Date,
+         "timestamp_ms": pl.Datetime("ms"), "timestamp_ns": pl.Datetime("ns")}
 
 
 class Engine:

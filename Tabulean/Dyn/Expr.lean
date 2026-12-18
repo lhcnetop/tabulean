@@ -11,7 +11,10 @@ nomes e tipos contra um schema e devolve uma `Expr` da API. O que roda, e o que 
 tomam o tipo do outro lado, como no polars. Números vão como texto, e `float` pelos bits, para não perder nada.
 
 **Conversões.** Só as que não perdem valores são feitas sem pedir: de um inteiro para outro onde ele cabe, e de inteiros e `float32`
-para `float64`. Um literal `date` vira `timestamp` (a meia-noite) ao lado de um `timestamp`. O resto pede `cast`. Um operador desconhecido é erro. -/
+para `float64`. Um literal `date` vira `timestamp` (a meia-noite) ao lado de um `timestamp`. O resto pede `cast`. Um operador desconhecido é erro.
+
+**Unidades de tempo.** A exceção é a mistura de `timestamp_ms`, `timestamp` e `timestamp_ns`: como no polars, os dois lados vão para a unidade menos
+precisa, com arredondamento para baixo. `is_in` compara os instantes exatos, também como no polars. `join` e `concat` pedem `cast`. -/
 
 set_option linter.unusedVariables false
 
@@ -40,7 +43,7 @@ def num? : (t : DType) → Option (NumT t)
   | .uint32 => inferInstance | .uint64 => inferInstance
   | .int32 => inferInstance | .int64 => inferInstance | .float64 => inferInstance
   | .float32 => inferInstance | .utf8 => inferInstance | .timestamp => inferInstance
-  | .date => inferInstance
+  | .date => inferInstance | .timestampMs => inferInstance | .timestampNs => inferInstance
 
 def abs? : (t : DType) → Option (AbsT t)
   | .int32 => some inferInstance | .int64 => some inferInstance | .float64 => some inferInstance
@@ -54,7 +57,7 @@ def sign? : (t : DType) → Option (SignT t)
   | .uint32 => some inferInstance | .uint64 => some inferInstance
   | _ => none
 
-def allTypes : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date]
+def allTypes : List DType := [.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float32, .float64, .utf8, .timestamp, .date, .timestampMs, .timestampNs]
 
 def typeOf? (s : String) : Option DType := allTypes.find? fun t => typeName t == s
 
@@ -74,7 +77,8 @@ def mismatch {α : Type} (what : String) : Res α := fail "type_mismatch" what
 def toF32 {σ : Schema} {t : DType} (f : t.Val → Float32) (e : Expr σ t) : Expr σ .float32 :=
   .mapK (t := t) (u := .float32) "cast[float32]" (fun x => some (f x)) (.total (t := t) (u := .float32) f) e
 
-/-- A conversão sem perda de `t` para `u`, se houver. -/
+/-- A conversão que se faz sem pedir, de `t` para `u`, se houver: sem perda, ou para uma unidade de tempo menos precisa. Literais vão para qualquer
+unidade. -/
 def widen {σ : Schema} : (t u : DType) → Expr σ t → Option (Expr σ u)
   | .int32, .int64, e => some (e.cast .int64)
   | .int32, .float64, e => some (e.cast .float64)
@@ -92,6 +96,13 @@ def widen {σ : Schema} : (t u : DType) → Expr σ t → Option (Expr σ u)
   | .float32, .float64, e => some (.mapK (t := .float32) (u := .float64) "cast[float64]" (fun x => some (Float32.toFloat x))
       (.total (t := .float32) (u := .float64) Float32.toFloat) e)
   | .date, .timestamp, .lit (some d) => d.toTimestamp.map fun t => .lit (t := .timestamp) (some t)
+  | .date, .timestampMs, .lit (some d) => (Instant.ofDate d).map fun t => .lit (t := .timestampMs) (some t)
+  | .date, .timestampNs, .lit (some d) => (Instant.ofDate d).map fun t => .lit (t := .timestampNs) (some t)
+  | .timestamp, .timestampMs, .lit (some x) => (Stamp.conv .timestamp .timestampMs x).map fun t => .lit (some t)
+  | .timestamp, .timestampNs, .lit (some x) => (Stamp.conv .timestamp .timestampNs x).map fun t => .lit (some t)
+  | .timestamp, .timestampMs, e => some (e.cast .timestampMs)
+  | .timestampNs, .timestamp, e => some (e.cast .timestamp)
+  | .timestampNs, .timestampMs, e => some (e.cast .timestampMs)
   | t, u, e => if h : t = u then some (h ▸ e) else none
 
 def fits (lo hi n : Int) : Bool := lo ≤ n && n ≤ hi
@@ -108,6 +119,13 @@ def fitsI64 : Int → Bool := fitsIn .int64
 
 /-- O tipo de um literal inteiro sozinho: `int32`, ou `int64` se não couber. -/
 def intType (n : Int) : DType := if fitsI32 n then .int32 else .int64
+
+/-- **A regra para unidades de tempo misturadas, só aqui.** Como no polars: a menos precisa das duas, com arredondamento para baixo. Para recusar a
+mistura e pedir `cast`, basta devolver `none`; um literal do Python, que vem em microssegundos, também passaria a pedir `cast`. -/
+def mixedUnits : (t u : DType) → Option DType
+  | .timestamp, .timestampMs | .timestampMs, .timestamp | .timestampNs, .timestampMs | .timestampMs, .timestampNs => some .timestampMs
+  | .timestamp, .timestampNs | .timestampNs, .timestamp => some .timestamp
+  | _, _ => none
 
 /-- O tipo de uma coluna inteira `t` ao lado do literal `n`: `t`, ou o menor onde os dois cabem, como no polars. Um
 número negativo ao lado de `uint64` não tem onde caber: fica `uint64`, e `Term.to` o recusa. -/
@@ -140,7 +158,9 @@ where
   | .int8, .float64 | .int16, .float64 | .uint8, .float64 | .uint16, .float64 | .uint32, .float64 | .uint64, .float64 | .uint32, .float32 | .uint64, .float32 => some .float64
   | .int32, .float64 | .int64, .float64 | .float32, .float64 | .int32, .float32 | .int64, .float32 => some .float64
   | .date, .timestamp => some .timestamp
-  | _, _ => none
+  | .date, .timestampMs => some .timestampMs
+  | .date, .timestampNs => some .timestampNs
+  | t, u => mixedUnits t u
 
 namespace Term
 variable {σ : Schema}
@@ -301,6 +321,14 @@ def conv : (t u : DType) → Expr σ t → (Expr σ u → Res (Term σ)) → Res
   | .timestamp, .date, e, _ => .ok (.typed (e.cast .date))
   -- só as datas além do ano ±290 000, que não cabem em `timestamp`, dão nulo
   | .date, .timestamp, e, _ => .ok (.typed (e.cast .timestamp))
+  | .timestampMs, .timestamp, e, _ => .ok (.typed (e.cast .timestamp))
+  | .timestampMs, .date, e, _ => .ok (.typed (e.cast .date))
+  | .timestampNs, .date, e, _ => .ok (.typed (e.cast .date))
+  | .date, .timestampMs, e, _ => .ok (.typed (e.cast .timestampMs))
+  -- em nanossegundos só cabem os anos 1677 a 2262
+  | .date, .timestampNs, e, lossy => lossy (e.cast .timestampNs)
+  | .timestamp, .timestampNs, e, lossy => lossy (e.cast .timestampNs)
+  | .timestampMs, .timestampNs, e, lossy => lossy (e.cast .timestampNs)
   | t, u, _, _ => fail "unsupported" s!"cast from {typeName t} to {typeName u} is not available"
 
 /-- `cast`. `strict`: um valor que não cabe deveria ser erro; aqui ele vira nulo, então a conversão é recusada. -/
@@ -420,9 +448,22 @@ def call? (sub : Json → Res (Term σ)) (op : String) (js : List Json) : Option
     -- o primeiro já está em `a`: traduzi-lo de novo dobraria o trabalho a cada nível de `f(f(f(x)))`
     .ok (.typed (g.run (← parseArgs (fun _ => .ok a) sub op g.args js)))
 
-/-- `is_in`: todos os valores no tipo comum. Um nulo na lista não casa com nada. -/
+/-- Os literais de data e hora que `t` guarda sem arredondar. `none` se algum valor não é um literal desses. -/
+def stampsIn (t : DType) [Stamp t] (vs : List (Term σ)) : Option (List t.Val) :=
+  let exact (x : Timestamp) : List t.Val := ((Stamp.conv .timestamp t x).filter fun y => Stamp.conv t .timestamp y == some x).toList
+  (vs.mapM fun (v : Term σ) => match v with
+    | .typed (t := .timestamp) (.lit (some x)) => some (exact x)
+    | .typed (t := .date) (.lit (some d)) => some ((d.toTimestamp.map exact).getD [])
+    | _ => none).map List.flatten
+
+/-- `is_in`: todos os valores no tipo comum. Um nulo na lista não casa com nada. Nas outras unidades de tempo, um valor que a coluna não
+representa também não. -/
 def isIn (a : Term σ) (vs : List (Term σ)) : Res (Term σ) := do
   let vs := vs.filter fun v => !(v matches Term.null)
+  if let .typed (t := .timestampMs) e := a then
+    if let some xs := stampsIn .timestampMs vs then return .typed (e.isIn xs)
+  if let .typed (t := .timestampNs) e := a then
+    if let some xs := stampsIn .timestampNs vs then return .typed (e.isIn xs)
   let t ← vs.foldlM (fun t v => do (Term.typed (Expr.lit (t := t) none) : Term σ).common "is_in" v) (← a.type)
   let a ← a.to t
   let vs ← vs.mapM fun v => do

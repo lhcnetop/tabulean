@@ -45,6 +45,8 @@ def u64 : (t : DType) → t.Val → UInt64
   | .float64, x => x.toBits
   | .float32, x => x.toBits.toUInt64
   | .timestamp, x => x.micros.toUInt64
+  | .timestampMs, x => x.ticks.toUInt64
+  | .timestampNs, x => x.ticks.toUInt64
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8
 
@@ -62,6 +64,8 @@ def parseVal : (t : DType) → String → Option t.Val
   | .float64, s => s.toNat?.map fun n => Float.ofBits n.toUInt64
   | .float32, s => s.toNat?.map fun n => Float32.ofBits n.toUInt32
   | .timestamp, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
+  | .timestampMs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
+  | .timestampNs, s => s.toInt?.map fun n => ⟨Int64.ofInt n⟩
   | .date, s => s.toInt?.map fun n => ⟨Int32.ofInt n⟩
   | .utf8, s => some s
 
@@ -238,7 +242,7 @@ def tipos : List (String × Bool) :=
        | 6 => some .date | 11 => some .uint8 | 12 => some .uint16 | 13 => some .uint32 | 15 => some .int8 | 16 => some .int16
        | c => r ([17, 18].contains c) .int32),
      (s!"INT64 convertido {c}", ty 2 (some c) ==
-       if c == 10 then some .timestamp else if c == 14 then some .uint64 else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
+       if c == 9 then some .timestampMs else if c == 10 then some .timestamp else if c == 14 then some .uint64 else r ([11, 12, 13, 15, 16, 17, 18].contains c) .int64),
      (s!"BYTE_ARRAY convertido {c}", ty 6 (some c) == r ([0, 4, 19].contains c) .utf8),
      (s!"DOUBLE convertido {c}", ty 5 (some c) == none)]) ++
   -- novas
@@ -246,11 +250,11 @@ def tipos : List (String × Bool) :=
     [(s!"INT32 lógico {k}", ty 1 none (un k) == if k == 6 then some .date else r (k == 11) .int32),
      (s!"INT64 lógico {k}", ty 2 none (un k) == r (k == 11) .int64),
      (s!"BYTE_ARRAY lógico {k}", ty 6 none (un k) == r ([1, 4, 11, 12].contains k) .utf8)]) ++
-  [ ("timestamp ms", ty 2 none (un 8 (unit 1)) == none),
+  [ ("timestamp ms", ty 2 none (un 8 (unit 1)) == some .timestampMs),
     ("timestamp us", ty 2 none (un 8 (unit 2)) == some .timestamp),
-    ("timestamp ns", ty 2 none (un 8 (unit 3)) == none),
+    ("timestamp ns", ty 2 none (un 8 (unit 3)) == some .timestampNs),
     ("timestamp sem unidade", ty 2 none (un 8) == none),
-    ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == none),
+    ("a anotação nova vale mais que a antiga", ty 2 (some 10) (un 8 (unit 3)) == some .timestampNs),
     ("lógico vazio", ty 2 none (some (st #[])) == none),
     ("uint32 em INT32", ty 1 none (un 10 (int 32 false)) == some .uint32),
     ("uint16 em INT32", ty 1 none (un 10 (int 16 false)) == some .uint16),
@@ -275,7 +279,7 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
       pure s!"{l.name}\t{((reprStr t).splitOn ".").getLast!}\t{" ".intercalate (colSums _ df.toRows)}"
     | none =>
       if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"
-      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date].flatMap fun t =>
+      let errs := [DType.bool, .int8, .int16, .uint8, .uint16, .uint32, .uint64, .int32, .int64, .float64, .utf8, .float32, .timestamp, .date, .timestampMs, .timestampNs].flatMap fun t =>
         let σ : Schema := [(l.name, t)]
         let e {α : Type} (r : Except String α) : String := match r with | .ok _ => "LEU" | .error e => e
         [e (readBytes σ bs), e (readChunksBytes σ bs), e (readWhereBytes σ bs fun _ => true),

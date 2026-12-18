@@ -150,7 +150,7 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.truncate("1h")` | `e.dt.truncate (.h 1) : Expr σ .timestamp` | `Timestamp.truncate_fixed`: o múltiplo da duração com `t' ≤ t < t' + len`. Vale de `us` a `w`; em `mo`, `q` e `y`, só **testado** | rápida (`eval_truncate`) |
 | `.dt.month()`, `.dt.day()` | `e.dt.month`, `e.dt.day : Expr σ .int32` | `(civil t.days).2.1`, `(civil t.days).2.2`; a data existe (`month_day_spec`) | rápida (`eval_month`, `eval_day`) |
 | `.dt.weekday()` | `e.dt.weekday : Expr σ .int32` | 1 = segunda … 7 = domingo: `(t.days + 3) % 7 + 1`; veja `weekday_spec` | rápida (`eval_weekday`) |
-| `.dt.minute()`, `.dt.second()`, `.dt.millisecond()`, `.dt.microsecond()` | `e.dt.minute`, `e.dt.second`, `e.dt.millisecond`, `e.dt.microsecond : Expr σ .int32` | `Timestamp.time_spec`: dia, hora, minuto, segundo e microssegundo somam o instante. Os dois últimos contam desde o começo do segundo | rápida (`eval_minute`, …) |
+| `.dt.minute()`, `.dt.second()`, `.dt.millisecond()`, `.dt.microsecond()`, `.dt.nanosecond()` | `e.dt.minute`, `e.dt.second`, `e.dt.millisecond`, `e.dt.microsecond`, `e.dt.nanosecond : Expr σ .int32` | `Timestamp.time_spec`: dia, hora, minuto, segundo e microssegundo somam o instante. Os três últimos contam desde o começo do segundo | rápida (`eval_minute`, …) |
 | `.dt.quarter()`, `.dt.ordinal_day()` | `e.dt.quarter`, `e.dt.ordinalDay : Expr σ .int32` | definidos pelo calendário provado (`civil`, `daysOf`) | rápida (`eval_quarter`, `eval_ordinalDay`) |
 
 **Colunas `date`**, em `Api/DtDate.lean`: dias desde 1970-01-01, o `Date` do polars e o `DATE` do Parquet. `.dt` tem `year`, `month`, `day`, `weekday`, `quarter`, `ordinalDay` e `truncate`, que devolve `date`; pedir `.dt.hour` de uma `date` não compila.
@@ -160,6 +160,19 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.date()`, `.cast(pl.Date)` | `e.dt.date`, `e.cast .date : Expr σ .date` | `Timestamp.date`: o dia do instante. As partes do dia são as do instante (`Timestamp.date_parts`) | rápida (`eval_date`) |
 | `.cast(pl.Datetime("us"))` | `e.cast .timestamp` | a meia-noite (`Date.date_toTimestamp`); nulo além do ano ±290 000, que não cabe em `timestamp` | valor a valor |
 | `pl.date(2023, 1, 31)` | `lit (Date.ymd 2023 1 31)` | `Date.toInt_ymd`: exata. Uma data que não existe não compila | |
+
+**Colunas `timestampMs` e `timestampNs`**, em `Api/DtUnits.lean`: milissegundos e nanossegundos, o `Datetime("ms")` e o `Datetime("ns")` do polars. `timestamp` conta microssegundos e continua sendo o tipo de sempre; os outros dois são para dados que já vêm nessas unidades. `.dt` tem as mesmas funções. A leitura não converte: o schema diz a unidade do arquivo, e a mensagem de erro diz qual é.
+
+| polars | Lean | Significado | Estado |
+|---|---|---|---|
+| `.cast(pl.Datetime("ms"))` de `us` ou `ns`, `.cast(pl.Datetime("us"))` de `ns` | `e.cast .timestampMs`, `e.cast .timestamp` | arredonda para baixo, também antes de 1970: `Stamp.conv_floor`, `y * k ≤ x < (y + 1) * k` | rápida |
+| `.cast(…)` para uma unidade mais precisa | `e.cast .timestampNs` | exata (`Stamp.conv_exact`); nulo só se não couber (`Stamp.conv_none`). `timestampNs` vai de 1677 a 2262 | rápida |
+| não há | `df.castExact "t" .timestamp : Except String …` | converte só se nenhum valor muda (`DataFrame.castExact_ok`); senão, o erro conta os que mudam e mostra o primeiro. Serve para todo par de tipos com `cast` nos dois sentidos | rápida |
+| as partes de `.dt` | `e.dt.year`, …, `e.dt.nanosecond` | `Instant.time_spec` e `Instant.subsecond_spec` | rápida |
+| `.dt.truncate("1h")` | `e.dt.truncate (.h 1)` | `Instant.truncate_fixed`. A duração se conta na unidade da coluna: `"1500us"` em `ms` vale 1 ms, como no polars | rápida |
+| `(a - b).dt.total_days()` | `(a - b).dt.totalDays` | `Instant.toInt_totalDays` | rápida |
+
+Contas, comparações e `join` entre unidades diferentes não compilam: converta um dos lados. No polars, a comparação converte os dois lados para a unidade menos precisa sem avisar. Literais: `TimestampMs.datetime 2023 1 31` e `TimestampNs.datetime 2023 1 31`.
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.
 

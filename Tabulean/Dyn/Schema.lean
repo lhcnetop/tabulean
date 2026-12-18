@@ -233,6 +233,7 @@ structure Keys (σ τ : Schema) (as bs : List String) where
 def typeName : DType → String
   | .bool => "bool" | .int8 => "int8" | .int16 => "int16" | .uint8 => "uint8" | .uint16 => "uint16" | .uint32 => "uint32" | .uint64 => "uint64" | .int32 => "int32" | .int64 => "int64" | .float64 => "float64" | .utf8 => "utf8"
   | .float32 => "float32" | .timestamp => "timestamp" | .date => "date"
+  | .timestampMs => "timestamp_ms" | .timestampNs => "timestamp_ns"
 
 def keys (σ τ : Schema) (as bs : List String) : Res (Keys σ τ as bs) := do
   if as.length ≠ bs.length then

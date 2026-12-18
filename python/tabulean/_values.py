@@ -13,7 +13,13 @@ _US = dt.timedelta(microseconds=1)
 
 # the code in `array` of the types with a fixed width
 _CODE = {"int8": "b", "int16": "h", "uint8": "B", "uint16": "H", "uint32": "I", "uint64": "Q", "int32": "i", "int64": "q", "float32": "f", "float64": "d",
-         "date": "i", "timestamp": "q"}
+         "date": "i", "timestamp": "q", "timestamp_ms": "q", "timestamp_ns": "q"}
+
+# a datetime in the unit of the column, rounded down, and back; Python has microseconds
+_TICKS = {"timestamp": lambda v: (v - EPOCH) // _US, "timestamp_ms": lambda v: (v - EPOCH) // (1000 * _US),
+          "timestamp_ns": lambda v: (v - EPOCH) // _US * 1000}
+_SHOW = {"timestamp": lambda v: EPOCH + dt.timedelta(microseconds=v), "timestamp_ms": lambda v: EPOCH + dt.timedelta(milliseconds=v),
+         "timestamp_ns": lambda v: EPOCH + dt.timedelta(microseconds=v // 1000), "date": lambda v: dt.date.fromordinal(v + EPOCH_DAY)}
 
 
 def _bits(flags):
@@ -63,8 +69,9 @@ def request(columns):
             data = buffer(b"".join(texts))
         else:
             layout = "fixed"
-            if kind == "timestamp":
-                values = [0 if v is None else (v - EPOCH) // _US for v in values]
+            if kind in _TICKS:
+                ticks = _TICKS[kind]
+                values = [0 if v is None else ticks(v) for v in values]
             elif kind == "date":
                 values = [0 if v is None else v.toordinal() - EPOCH_DAY for v in values]
             elif valid is not None:
@@ -93,7 +100,7 @@ def read(schema, result, buffers):
         valid = None if valid is None else _unbits(next(buffers), n)
         offsets = None if offsets is None else next(buffers)
         values = _values(t, n, offsets, next(buffers))
-        show = {"timestamp": lambda v: EPOCH + dt.timedelta(microseconds=v), "date": lambda v: dt.date.fromordinal(v + EPOCH_DAY)}.get(t.engine)
+        show = _SHOW.get(t.engine)
         try:
             if show is not None:
                 values = [show(v) if ok else None for v, ok in zip(values, itertools.repeat(True) if valid is None else valid)]
@@ -178,8 +185,15 @@ def _instant(v):
     return v
 
 
+def _instant_ns(v):
+    v = _instant(v)
+    if not -1 << 63 <= _TICKS["timestamp_ns"](v) < 1 << 63:
+        raise ValueError(f"{v} does not fit in Datetime('ns'), which goes from 1677-09-21 to 2262-04-11")
+    return v
+
+
 _CHECK = {"bool": _flag, "int8": _whole, "int16": _whole, "uint8": _whole, "uint16": _whole, "uint32": _whole, "uint64": _whole, "int32": _whole, "int64": _whole, "float32": _number, "float64": _number, "utf8": _text,
-          "date": _day, "timestamp": _instant}
+          "date": _day, "timestamp": _instant, "timestamp_ms": _instant, "timestamp_ns": _instant_ns}
 # the values that fit: from the first to the one before the second
 _LIMIT = {"int8": (-1 << 7, 1 << 7), "int16": (-1 << 15, 1 << 15), "uint8": (0, 1 << 8), "uint16": (0, 1 << 16), "uint32": (0, 1 << 32), "uint64": (0, 1 << 64),
           "int32": (-1 << 31, 1 << 31), "int64": (-1 << 63, 1 << 63)}

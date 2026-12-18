@@ -108,6 +108,8 @@ def schemaElem (c : RawCol) : W :=
     | .uint16 => base ++ #[(6, .i32 12)]
     | .uint32 => base ++ #[(6, .i32 13)]
     | .uint64 => base ++ #[(6, .i32 14)]
+    | .timestampMs => base ++ #[(10, .struct #[(8, .struct #[(1, .bool false), (2, .struct #[(1, .empty)])])])]
+    | .timestampNs => base ++ #[(10, .struct #[(8, .struct #[(1, .bool false), (2, .struct #[(3, .empty)])])])]
     | .date => base ++ #[(6, .i32 6), (10, .struct #[(6, .empty)])]
     | _ => base
 

@@ -307,6 +307,7 @@ class _Dt:
     def second(self): return self._e._op("dt.second")
     def millisecond(self): return self._e._op("dt.millisecond")
     def microsecond(self): return self._e._op("dt.microsecond")
+    def nanosecond(self): return self._e._op("dt.nanosecond")
 
 
 # ---- functions. From here on `len`, `all`, `min`, `max` and `sum` are ours; the ones of Python are in `_py`

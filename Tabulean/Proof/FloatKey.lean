@@ -381,7 +381,7 @@ namespace Tabulean.DType
 
 /-- Ida e volta pelo armazenamento é a identidade em todos os tipos. -/
 theorem canon_id : (t : DType) → ∀ x : t.Val, t.canon x = x
-  | .bool, _ | .int8, _ | .int16, _ | .int32, _ | .int64, _ | .uint8, _ | .uint16, _ | .uint32, _ | .uint64, _ | .utf8, _ | .timestamp, _ | .date, _ => rfl
+  | .bool, _ | .int8, _ | .int16, _ | .int32, _ | .int64, _ | .uint8, _ | .uint16, _ | .uint32, _ | .uint64, _ | .utf8, _ | .timestamp, _ | .date, _ | .timestampMs, _ | .timestampNs, _ => rfl
   | .float64, x => Float.ofBits_toBits x
   | .float32, x => FloatKey.ofBits_toBits32 x
 
@@ -425,6 +425,8 @@ theorem DType.beq_ofRaw (t : DType) (x y : t.layout.Raw) : (t.ofRaw x == t.ofRaw
   | int64 => exact beq_map (α := Int64) (β := UInt64) UInt64.toInt64 Int64.toUInt64 (fun _ => rfl) x y
   | date => exact beq_map (α := Date) (β := UInt32) (fun x => ⟨x.toInt32⟩) (fun d => d.days.toUInt32) (fun _ => rfl) x y
   | timestamp => exact beq_map (α := Timestamp) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.micros.toUInt64) (fun _ => rfl) x y
+  | timestampMs => exact beq_map (α := TimestampMs) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.ticks.toUInt64) (fun _ => rfl) x y
+  | timestampNs => exact beq_map (α := TimestampNs) (β := UInt64) (fun x => ⟨x.toInt64⟩) (fun d => d.ticks.toUInt64) (fun _ => rfl) x y
 
 theorem DType.beq_eq_prim (t : DType) (a b : t.Val) : (a == b) = t.prim.beq (t.toRaw a) (t.toRaw b) := by
   rw [← t.beq_ofRaw, t.ofRaw_toRaw', t.ofRaw_toRaw']

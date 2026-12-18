@@ -11,7 +11,7 @@ import Tabulean.IO.Split
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
 codecs UNCOMPRESSED, SNAPPY, GZIP e ZSTD (Lean puro).
 
-Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP(MICROS) → `timestamp`, FLOAT, DOUBLE,
+Tipos: BOOLEAN, INT32, INT64, INT64 TIMESTAMP → `timestampMs`, `timestamp` (µs) ou `timestampNs`, FLOAT, DOUBLE,
 BYTE_ARRAY → `utf8` (UTF-8 validado: erro se inválido).
 
 Paralelismo: cada página de dados é uma `Task` (descompressão + decodificação para um
@@ -46,7 +46,7 @@ inductive Annot where
   /-- Texto: STRING, ENUM ou JSON. -/
   | text
   | int (bits : Nat) (signed : Bool)
-  | tsMicros
+  | tsMillis | tsMicros | tsNanos
   /-- Dias desde 1970-01-01. -/
   | date
   /-- Coluna só de nulos, sem tipo. -/
@@ -58,16 +58,15 @@ inductive Annot where
 /-- Anotação antiga (`ConvertedType`). -/
 def convAnnot : Nat → Annot
   | 0 | 4 | 19 => .text
-  | 10 => .tsMicros
+  | 9 => .tsMillis | 10 => .tsMicros
   | 11 => .int 8 false | 12 => .int 16 false | 13 => .int 32 false | 14 => .int 64 false
   | 15 => .int 8 true | 16 => .int 16 true | 17 => .int 32 true | 18 => .int 64 true
   | 1 | 2 => .other "MAP" | 3 => .other "LIST" | 5 => .other "DECIMAL" | 6 => .date
   | 7 => .other "TIME em milissegundos" | 8 => .other "TIME em microssegundos"
-  | 9 => .other "TIMESTAMP em milissegundos"
   | 20 => .other "BSON" | 21 => .other "INTERVAL"
   | k => .other s!"anotação desconhecida ({k})"
 
-/-- Unidade de TIME e TIMESTAMP, como aparece na mensagem. -/
+/-- Unidade de TIME, como aparece na mensagem. -/
 def unitName (v : Val) : String :=
   match v.field 2 with
   | some u => if (u.field 1).isSome then "milissegundos" else if (u.field 2).isSome then "microssegundos"
@@ -79,7 +78,8 @@ def logicalAnnot (v : Val) : Annot :=
   let has (k : Nat) : Bool := (v.field k).isSome
   if has 1 || has 4 || has 12 then .text
   else if let some t := v.field 8 then
-    if ((t.field 2).bind (·.field 2)).isSome then .tsMicros else .other s!"TIMESTAMP em {unitName t}"
+    let unit (k : Nat) : Bool := ((t.field 2).bind (·.field k)).isSome
+    if unit 2 then .tsMicros else if unit 1 then .tsMillis else if unit 3 then .tsNanos else .other "TIMESTAMP em unidade desconhecida"
   else if let some i := v.field 10 then
     match i.getNat 1, (i.field 2).bind Val.bool? with
     | some b, some s => .int b s
@@ -102,7 +102,7 @@ def Leaf.annot (l : Leaf) : Annot :=
 
 /-- Tipo com que a coluna é lida. Lista de permissão: só os pares (tipo físico, anotação) em que o
 valor lido é o valor gravado. O resto
-(DECIMAL, TIME, TIMESTAMP em outra unidade, …) é `none`, e o leitor recusa a
+(DECIMAL, TIME, …) é `none`, e o leitor recusa a
 coluna em vez de devolver o número cru. -/
 def Leaf.dtype? (l : Leaf) : Option DType :=
   match l.phys, l.annot with
@@ -116,6 +116,8 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 2, .none | 2, .unknown => some .int64
   | 2, .int b s => if s || b < 64 then some .int64 else if b == 64 then some .uint64 else none
   | 2, .tsMicros => some .timestamp
+  | 2, .tsMillis => some .timestampMs
+  | 2, .tsNanos => some .timestampNs
   | 4, .none | 4, .unknown => some .float32
   | 5, .none | 5, .unknown => some .float64
   | 6, .none | 6, .text | 6, .unknown => some .utf8
@@ -130,7 +132,9 @@ def Leaf.typeName (l : Leaf) : String :=
     | .none => ""
     | .text => " com texto"
     | .int b s => s!" com inteiro {if s then "com" else "sem"} sinal de {b} bits"
+    | .tsMillis => " com TIMESTAMP em milissegundos"
     | .tsMicros => " com TIMESTAMP em microssegundos"
+    | .tsNanos => " com TIMESTAMP em nanossegundos"
     | .date => " com DATE"
     | .unknown => " com tipo nulo"
     | .other n => s!" com {n}"
@@ -541,6 +545,19 @@ def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) :=
 @[inline] def spawnIf {α : Type} (par : Bool) (f : Unit → α) : Task α :=
   if par then Task.spawn f else Task.pure (f ())
 
+/-- Como um tipo de data e hora se escreve num schema. -/
+def stampName? : DType → Option String
+  | .timestamp => some ".timestamp"
+  | .timestampMs => some ".timestampMs"
+  | .timestampNs => some ".timestampNs"
+  | _ => none
+
+/-- O arquivo tem o tipo `ft` e o schema pede `t`. A leitura não converte: entre unidades de tempo, a mensagem diz que tipo usar. -/
+def wrongType (nm : String) (ft t : DType) : String :=
+  match stampName? ft, stampName? t with
+  | some f, some s => s!"column '{nm}': the file has {f} and the schema asks for {s}; use {f} in the schema, and cast after reading to change the unit"
+  | _, _ => s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
+
 /-- A coluna `nm : t` existe no arquivo, uma só vez, e o leitor sabe lê-la com o tipo `t`. -/
 def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf := do
   let some leaf := fm.leaves.find? (·.name == nm) | throw s!"coluna '{nm}' não existe no arquivo"
@@ -548,7 +565,7 @@ def checkColumn (fm : FileMeta) (nm : String) (t : DType) : Except String Leaf :
   if leaf.nested then throw s!"coluna '{nm}': colunas aninhadas não suportadas"
   if leaf.rep == 2 then throw s!"coluna '{nm}': REPEATED não suportado"
   let some ft := leaf.dtype? | throw s!"coluna '{nm}': tipo do arquivo ainda não suportado: {leaf.typeName}"
-  if !readsAs ft t then throw s!"coluna '{nm}': arquivo tem {repr ft}, schema pede {repr t}"
+  if !readsAs ft t then throw (wrongType nm ft t)
   pure leaf
 
 /-- O fragmento de uma página de texto, numa `Task` que começa quando o dicionário e a página descomprimida ficam prontos. -/

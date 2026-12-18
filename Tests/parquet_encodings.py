@@ -36,6 +36,8 @@ def case_delta(n, p):
         for k, xs in ints(bits, n).items():
             cols[f"{k}_{bits}"] = pa.array(with_nulls(xs, p), t)
     cols["ts"] = pa.array(with_nulls([1_700_000_000_000_000 + 1_000_003 * i for i in range(n)], p), pa.timestamp("us"))
+    cols["ts_ms"] = pa.array(with_nulls([1_700_000_000_000 + 1_003 * i for i in range(n)], p), pa.timestamp("ms"))
+    cols["ts_ns"] = pa.array(with_nulls([1_700_000_000_000_000_000 + 1_000_000_007 * i for i in range(n)], p), pa.timestamp("ns"))
     cols["d"] = pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())
     return pa.table(cols), "DELTA_BINARY_PACKED"
 
@@ -47,6 +49,8 @@ def case_split(n, p):
             "i8": pa.array(with_nulls(ints(8, n)["full"], p), pa.int8()), "u16": pa.array(with_nulls([x + 2**15 for x in ints(16, n)["full"]], p), pa.uint16()),
             "u32": pa.array(with_nulls([x + 2**31 for x in ints(32, n)["full"]], p), pa.uint32()), "u64": pa.array(with_nulls([x + 2**63 for x in ints(64, n)["full"]], p), pa.uint64()),
             "ts": pa.array(with_nulls([rng.randrange(0, 2 ** 51) for _ in range(n)], p), pa.timestamp("us")),
+            "ts_ms": pa.array(with_nulls([rng.randrange(0, 2 ** 41) for _ in range(n)], p), pa.timestamp("ms")),
+            "ts_ns": pa.array(with_nulls([rng.randrange(0, 2 ** 61) for _ in range(n)], p), pa.timestamp("ns")),
             "d": pa.array(with_nulls(ints(32, n)["full"], p), pa.date32())}
     return pa.table(cols), "BYTE_STREAM_SPLIT"
 
@@ -73,7 +77,9 @@ def copy(src, out, *opts):
 
 def values(col):
     # o `date` do Python só vai do ano 1 ao 9999
-    return (col.cast(pa.int32()) if pa.types.is_date32(col.type) else col).to_pylist()
+    # e o `datetime` não tem nanossegundos
+    to = pa.int32() if pa.types.is_date32(col.type) else pa.int64() if pa.types.is_timestamp(col.type) else col.type
+    return col.cast(to).to_pylist()
 
 
 def main():

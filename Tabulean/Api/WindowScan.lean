@@ -640,6 +640,8 @@ instance : CumPickT .float32 where
 instance : CumPickT .utf8 := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .timestamp := ⟨.pickK _ _, .pickK _ _⟩
 instance : CumPickT .date := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .timestampMs := ⟨.pickK _ _, .pickK _ _⟩
+instance : CumPickT .timestampNs := ⟨.pickK _ _, .pickK _ _⟩
 
 /-! ## Em `Expr` -/
 

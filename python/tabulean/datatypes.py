@@ -21,12 +21,19 @@ class DataType:
         # `Datetime("us")`, as in polars
         if self.engine != "timestamp":
             raise TypeError(f"{self.name} takes no arguments")
-        if time_unit != "us" or time_zone is not None:
-            raise UnsupportedError("only Datetime in microseconds and without time zone is supported")
-        return self
+        if time_zone is not None:
+            raise UnsupportedError("Datetime with a time zone is not supported")
+        if time_unit not in _UNITS:
+            raise ValueError(f"unknown time unit: {time_unit!r}; units: {', '.join(map(repr, _UNITS))}")
+        return _UNITS[time_unit]
 
     def __reduce__(self):
-        return self.name
+        return (Datetime, (self.unit,)) if self.unit in ("ms", "ns") else self.name
+
+    @property
+    def unit(self):
+        """The time unit of a `Datetime`; None for the other types."""
+        return next((u for u, t in _UNITS.items() if t is self), None)
 
 
 Boolean = DataType("Boolean", "bool")
@@ -44,9 +51,10 @@ String = DataType("String", "utf8")
 Utf8 = String
 Date = DataType("Date", "date")
 Datetime = DataType("Datetime", "timestamp")
+_UNITS = {"ms": DataType("Datetime('ms')", "timestamp_ms"), "us": Datetime, "ns": DataType("Datetime('ns')", "timestamp_ns")}
 
 BY_ENGINE = {t.engine: t for t in (
-    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, String, Date, Datetime)}
+    Boolean, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float32, Float64, String, Date, *_UNITS.values())}
 _PYTHON = {bool: Boolean, int: Int64, float: Float64, str: String, _dt.date: Date, _dt.datetime: Datetime}
 
 

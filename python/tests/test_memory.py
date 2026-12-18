@@ -164,7 +164,8 @@ class Exchange(unittest.TestCase):
             "l": (pa.int64(), lambda: rnd.randrange(-1 << 62, 1 << 62)), "f": (pa.float32(), lambda: rnd.randrange(99) / 4),
             "g": (pa.float64(), rnd.random), "s": (pa.string(), lambda: rnd.choice(words)), "u": (pa.large_string(), lambda: rnd.choice(words)),
             "v": (pa.string_view(), lambda: rnd.choice(words)), "d": (pa.date32(), lambda: dt.date(1960, 1, 1) + dt.timedelta(rnd.randrange(40000))),
-            "t": (pa.timestamp("us"), lambda: day + dt.timedelta(microseconds=rnd.randrange(1 << 50)))}
+            "t": (pa.timestamp("us"), lambda: day + dt.timedelta(microseconds=rnd.randrange(1 << 50))),
+            "tm": (pa.timestamp("ms"), lambda: rnd.randrange(1 << 45)), "tn": (pa.timestamp("ns"), lambda: rnd.randrange(1 << 62))}
         cols = {}
         for k, (t, f) in data.items():
             cols[k] = pa.array([f() for _ in range(n)], t)
@@ -172,13 +173,25 @@ class Exchange(unittest.TestCase):
         cols["none"] = pa.array([None] * n, pa.string())
         cls.table = pa.table(cols)
 
+    @staticmethod
+    def nanos(table):
+        """The columns in nanoseconds as integers: pyarrow without pandas refuses to make a `datetime` that loses some."""
+        return {f.name: table[f.name].cast(pa.int64()).to_pylist() for f in table.schema if getattr(f.type, "unit", None) == "ns"}
+
+    @staticmethod
+    def python(table):
+        """The columns as Python values, with the nanoseconds cut to microseconds as `to_dict` does."""
+        cols = [c.cast(pa.timestamp("us"), safe=False) if getattr(c.type, "unit", None) == "ns" else c for c in table.columns]
+        return dict(zip(table.column_names, (c.to_pylist() for c in cols)))
+
     def same(self, df, table):
-        want = table.to_pydict()
+        want, exact = self.python(table), self.nanos(table)
         self.assertEqual(df.to_dict(), want)
         got = df.to_arrow()
         got.validate(full=True)
-        self.assertEqual(got.to_pydict(), want)
+        self.assertEqual((self.python(got), self.nanos(got)), (want, exact))
         self.assertEqual(df.to_polars().to_dict(as_series=False), want)
+        self.assertEqual(self.nanos(df.to_polars().to_arrow()), exact)
         self.assertEqual(len(df), table.num_rows)
 
     def test_slices(self):
@@ -233,16 +246,19 @@ class Exchange(unittest.TestCase):
             self.assertEqual((df.dtypes, values(df)), ([want], s.to_list()))
         one = dt.datetime(2020, 1, 2, 3, 4, 5)
         for a, want in ((pa.array(["x", None, "x"]).dictionary_encode(), tb.String), (pa.array([5, None, 5]).dictionary_encode(), tb.Int64),
-                        (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime),
+                        (pa.array([one], pa.timestamp("s")), tb.Datetime), (pa.array([one, None], pa.timestamp("ns")), tb.Datetime("ns")),
                         (pa.array([one.date()], pa.date64()), tb.Date), (pa.array([1], pa.uint16()), tb.UInt16),
                         (pa.array([1, 2**32 - 1], pa.uint32()), tb.UInt32), (pa.array([2**64 - 1, None], pa.uint64()), tb.UInt64)):
             df = tb.from_arrow(pa.table({"a": a}))
             self.assertEqual((df.dtypes, values(df)), ([want], a.to_pylist()))
+        # with a time zone, the value is the instant in UTC
+        df = tb.from_arrow(pa.table({"a": pa.array([one, None], pa.timestamp("ms")).cast(pa.int64()).cast(pa.timestamp("ms", "UTC"))}))
+        self.assertEqual((df.dtypes, values(df)), ([tb.Datetime("ms")], [one, None]))
         self.assertEqual(tb.from_arrow(pa.record_batch({"a": [1]})).rows(), [(1,)])
         self.assertEqual(tb.from_arrow(pl.DataFrame({"a": [1]})).rows(), [(1,)])
 
     def test_refused(self):
-        for t in (pl.Time, pl.Decimal(10, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64}), pl.Datetime("ns")):
+        for t in (pl.Time, pl.Decimal(10, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64})):
             with self.assertRaises(tb.UnsupportedError) as e:
                 tb.from_polars(pl.DataFrame({"ok": [1], "wrong": pl.Series([None], dtype=t)}))
             self.assertIn("wrong (", str(e.exception))

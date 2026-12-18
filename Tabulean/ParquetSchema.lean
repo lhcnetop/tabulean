@@ -12,8 +12,7 @@ def main : IO Unit := do
 ```
 
 * O caminho é relativo ao diretório onde o Lean roda (a raiz do pacote, com `lake build`).
-* Colunas de tipo ainda não suportado (DECIMAL, TIME, `uint32`, TIMESTAMP que não seja em
-  microssegundos, INT96, aninhadas…) ficam de fora, com um aviso de compilação que diz o nome e o
+* Colunas de tipo ainda não suportado (DECIMAL, TIME, `uint32`, INT96, aninhadas…) ficam de fora, com um aviso de compilação que diz o nome e o
   tipo de cada uma. Usá-las depois não compila, porque não estão no schema.
 * O arquivo é lido de novo a cada elaboração; se ele mudar, recompile o módulo.
 * Em runtime, `Parquet.read` confere nomes e tipos contra o schema, como sempre. -/
@@ -37,6 +36,8 @@ instance : ToExpr DType where
     | .float32 => mkConst ``DType.float32
     | .timestamp => mkConst ``DType.timestamp
     | .date => mkConst ``DType.date
+    | .timestampMs => mkConst ``DType.timestampMs
+    | .timestampNs => mkConst ``DType.timestampNs
   toTypeExpr := mkConst ``DType
 
 /-- `parquet_schema% "caminho"`: schema do arquivo, lido em tempo de compilação. -/
