@@ -30,6 +30,12 @@ instance : SignT .uint8 where
 instance : SignT .uint16 where
   sign (x : UInt16) := if x == 0 then 0 else 1
   signK := .total (t := .uint16) (u := .uint16) (fun x => if x == 0 then 0 else 1)
+instance : SignT .uint32 where
+  sign (x : UInt32) := if x == 0 then 0 else 1
+  signK := .total (t := .uint32) (u := .uint32) (fun x => if x == 0 then 0 else 1)
+instance : SignT .uint64 where
+  sign (x : UInt64) := if x == 0 then 0 else 1
+  signK := .total (t := .uint64) (u := .uint64) (fun x => if x == 0 then 0 else 1)
 /-- `NaN`, `0.0` e `-0.0` ficam como estão. -/
 instance : SignT .float64 where
   sign (x : Float) := if x < 0 then -1 else if 0 < x then 1 else x

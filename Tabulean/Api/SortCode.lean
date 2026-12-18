@@ -42,6 +42,12 @@ theorem offU16_lt (a b : UInt16) : a.toUInt64 + 0x8000000000000000 < b.toUInt64 
     show (0x8000000000000000 : UInt64).toNat = 2 ^ 63 from rfl]
   omega
 
+theorem offU32_lt (a b : UInt32) : a.toUInt64 + 0x8000000000000000 < b.toUInt64 + 0x8000000000000000 ↔ a < b := by
+  have := a.toNat_lt; have := b.toNat_lt
+  rw [UInt64.lt_iff_toNat_lt, UInt32.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_add, UInt32.toNat_toUInt64, UInt32.toNat_toUInt64,
+    show (0x8000000000000000 : UInt64).toNat = 2 ^ 63 from rfl]
+  omega
+
 variable {n : Nat} {t : DType}
 
 /-- Um inteiro que cresce com o valor (0 em textos). `NaN` fica no topo, e `-0.0` e `0.0` são iguais. -/
@@ -52,6 +58,8 @@ variable {n : Nat} {t : DType}
   | .int16, x => x.toInt16.toInt64.toUInt64 + 0x8000000000000000
   | .uint8, x => x.toUInt64 + 0x8000000000000000
   | .uint16, x => x.toUInt64 + 0x8000000000000000
+  | .uint32, x => x.toUInt64 + 0x8000000000000000
+  | .uint64, x => x
   | .int64, x => x + 0x8000000000000000
   | .float64, x => Float64Key.okey 0xFFFFFFFFFFFFFFFF x
   | .float32, x => (Float32Key.okey 0xFFFFFFFF x).toUInt64
@@ -67,6 +75,8 @@ theorem _root_.Tabulean.Prim.lt_ordCode : (p : Prim) → p ≠ .utf8 → (a b : 
   | .int16, _, _, _ => decide_eq_decide.mpr (off16_lt _ _).symm
   | .uint8, _, _, _ => decide_eq_decide.mpr (offU8_lt _ _).symm
   | .uint16, _, _, _ => decide_eq_decide.mpr (offU16_lt _ _).symm
+  | .uint32, _, _, _ => decide_eq_decide.mpr (offU32_lt _ _).symm
+  | .uint64, _, _, _ => rfl
   | .int64, _, a, b => by
     have := off64_lt a.toInt64 b.toInt64
     rw [UInt64.toUInt64_toInt64, UInt64.toUInt64_toInt64] at this
@@ -94,6 +104,8 @@ theorem ordLt_code (ht : t ≠ .utf8) (s : t.Store n) (i j : Fin n) :
   | .int16, w => (w - 0x8000000000000000).toInt64.toInt16.toUInt16
   | .uint8, w => (w - 0x8000000000000000).toUInt8
   | .uint16, w => (w - 0x8000000000000000).toUInt16
+  | .uint32, w => (w - 0x8000000000000000).toUInt32
+  | .uint64, w => w
   | .int64, w => w - 0x8000000000000000
   | .float32, _ => (0 : UInt32)
   | .float64, _ => (0 : UInt64)
@@ -116,6 +128,10 @@ theorem _root_.Tabulean.Prim.ofOrd_ordCode : (p : Prim) → p.exact = true → (
   | .uint16, _, x => by
     show (x.toUInt64 + 0x8000000000000000 - 0x8000000000000000).toUInt16 = x
     rw [UInt64.add_sub_cancel]; exact Prim.zext16 x
+  | .uint32, _, x => by
+    show (x.toUInt64 + 0x8000000000000000 - 0x8000000000000000).toUInt32 = x
+    rw [UInt64.add_sub_cancel]; exact Prim.zext32 x
+  | .uint64, _, _ => rfl
   | .int64, _, x => UInt64.add_sub_cancel x _
 
 theorem ordLt_ordCode (h : t.prim.exact = true) (a b : t.Val) :

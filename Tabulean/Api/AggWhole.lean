@@ -145,6 +145,12 @@ where
   | .uint16, d =>
     if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint16 (Layout.load .w16 d i)) T
     else v.wholeWith .minU (fun i => Prim.ordCode .uint16 (Layout.load .w16 d i)) T
+  | .uint32, d =>
+    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint32 (Layout.load .w32 d i)) T
+    else v.wholeWith .minU (fun i => Prim.ordCode .uint32 (Layout.load .w32 d i)) T
+  | .uint64, d =>
+    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint64 (Layout.load .w64 d i)) T
+    else v.wholeWith .minU (fun i => Prim.ordCode .uint64 (Layout.load .w64 d i)) T
   | .int64, d =>
     if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i)) T
     else v.wholeWith .minU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i)) T
@@ -157,11 +163,31 @@ theorem Column.wholeExt_eq (v : Column t n) (ht : t.prim.exact = true) (mx : Boo
     cases p <;> first | (cases mx <;> rfl) | cases hp
   exact this _ ht _
 
+/-- 1ª palavra do par da soma em 64 bits dos inteiros de `Prim.sums64`: um laço por representação. -/
+def Column.wholeN (v : Column t n) (T : Nat) : UInt64 := go t.prim v.data
+where
+  go : (p : Prim) → p.layout.Store n → UInt64
+  | .int8, d => v.wholeWith .sumI (fun i => Prim.wide .int8 (Layout.load .w8 d i)) T
+  | .int16, d => v.wholeWith .sumI (fun i => Prim.wide .int16 (Layout.load .w16 d i)) T
+  | .uint8, d => v.wholeWith .sumI (fun i => Prim.wide .uint8 (Layout.load .w8 d i)) T
+  | .uint16, d => v.wholeWith .sumI (fun i => Prim.wide .uint16 (Layout.load .w16 d i)) T
+  | .uint32, d => v.wholeWith .sumI (fun i => Prim.wide .uint32 (Layout.load .w32 d i)) T
+  | .uint64, d => v.wholeWith .sumI (fun i => Prim.wide .uint64 (Layout.load .w64 d i)) T
+  | _, _ => 0
+
+theorem Column.wholeN_eq (v : Column t n) (ht : t.prim.sums64 = true) (T : Nat) :
+    v.wholeN T = v.wholeWith .sumI (fun i => t.prim.wide (t.layout.load v.data i)) T := by
+  have : ∀ (p : Prim) (_ : p.sums64 = true) (d : p.layout.Store n),
+      Column.wholeN.go v T p d = v.wholeWith .sumI (fun i => p.wide (p.layout.load d i)) T := fun p hp d => by
+    cases p <;> first | rfl | cases hp
+  exact this _ ht _
+
 /-- 1ª palavra do par de uma coluna. -/
 def KernIn.wholeS : {t : DType} → KernIn t → Column t n → Nat → UInt64
   | _, .sumF, v, T => v.wholeWith .sumF (fun i => Buf.get v.data i) T
   | _, .sum64, v, T => v.wholeWith .sumI (fun i => (DType.load .int64 v.data i).toUInt64) T
   | _, .sum32, v, T => v.wholeWith .sumI (fun i => (DType.load .int32 v.data i).toInt64.toUInt64) T
+  | _, .sumN _, v, T => v.wholeN T
   | _, .ext mx _, v, T => v.wholeExt mx T
   | _, .extF true, v, T => v.wholeWith .maxF (fun i => Buf.get v.data i) T
   | _, .extF false, v, T => v.wholeWith .minF (fun i => Buf.get v.data i) T
@@ -186,6 +212,10 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
     simp [Op.add, Op.addS, Op.addC, Float.ofBits_toBits]
   | sum64 => exact go .sumI _ _ fun _ _ => rfl
   | sum32 => exact go .sumI _ _ fun _ _ => rfl
+  | @sumN t ht =>
+    refine (v.wholeN_eq ht T).trans (go _ _ _ fun i _ => ?_)
+    show _ = Op.add _ _ (t.prim.wide (t.toRaw (t.load v.data i)))
+    rw [t.load_eq, t.toRaw_ofRaw (Prim.exact_of_sums64 ht)]
   | @ext t mx ht =>
     refine (v.wholeExt_eq ht mx T).trans (go _ _ _ fun i _ => ?_)
     show _ = Op.add _ _ (t.prim.ordCode (t.toRaw (t.load v.data i)))

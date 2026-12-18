@@ -233,6 +233,8 @@ def meanKind (p : Parts n) {t : DType} {tf : t.Val → Float} (k : IntKind t tf)
   match k, v with
   | .i32, ⟨d, none⟩ => p.meanInt (fun _ => true) (fun i => (Buf.get d i : UInt32).toInt32.toInt64) h T
   | .i32, ⟨d, some b⟩ => p.meanInt b.get (fun i => (Buf.get d i : UInt32).toInt32.toInt64) h T
+  | .u32, ⟨d, none⟩ => p.meanInt (fun _ => true) (fun i => (Buf.get d i : UInt32).toUInt64.toInt64) h T
+  | .u32, ⟨d, some b⟩ => p.meanInt b.get (fun i => (Buf.get d i : UInt32).toUInt64.toInt64) h T
   | .i64, ⟨d, none⟩ => p.meanInt (fun _ => true) (fun i => (Buf.get d i : UInt64).toInt64) h T
   | .i64, ⟨d, some b⟩ => p.meanInt b.get (fun i => (Buf.get d i : UInt64).toInt64) h T
 
@@ -245,6 +247,7 @@ theorem meanKind_eq (p : Parts n) {t : DType} {tf : t.Val → Float} (k : IntKin
     rw [p.get_meanInt ok y h hn T e]
     simp only [List.map_filterMap, hy]
   have i32 : ∀ z : Int32, NumT.toFloat (t := .int32) z = Float.ofInt z.toInt64.toInt := fun z => by rw [Int32.toInt_toInt64]; rfl
+  have u32 : ∀ z : UInt32, NumT.toFloat (t := .uint32) z = Float.ofInt z.toUInt64.toInt64.toInt := fun z => by rw [toInt_ofU32]; rfl
   cases k with
   | i32 =>
     obtain ⟨d, b⟩ := v
@@ -257,6 +260,17 @@ theorem meanKind_eq (p : Parts n) {t : DType} {tf : t.Val → Float} (k : IntKin
       cases b.get i with
       | false => rfl
       | true => exact congrArg some (i32 _)
+  | u32 =>
+    obtain ⟨d, b⟩ := v
+    cases b with
+    | none => exact key _ _ e fun i => congrArg some (u32 _)
+    | some b =>
+      refine key _ _ e fun i => ?_
+      rw [Column.get_eq_validAt]
+      show Option.map _ (if b.get i then _ else _) = _
+      cases b.get i with
+      | false => rfl
+      | true => exact congrArg some (u32 _)
   | i64 =>
     obtain ⟨d, b⟩ := v
     cases b with

@@ -13,6 +13,8 @@ def le : (t : DType) → t.Val → t.Val → Bool
   | .int16, a, b => a ≤ b
   | .uint8, a, b => a ≤ b
   | .uint16, a, b => a ≤ b
+  | .uint32, a, b => a ≤ b
+  | .uint64, a, b => a ≤ b
   | .int64, a, b => a ≤ b
   | .float64, a, b => a ≤ b
   | .utf8, a, b => !(b < a)

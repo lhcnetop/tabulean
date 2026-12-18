@@ -423,6 +423,10 @@ def groupAggI64 (c : Column t n) (op : Op) (m : UInt64) (v : Column .int64 n) (T
 def groupAggI32 (c : Column t n) (op : Op) (m : UInt64) (v : Column .int32 n) (T : Nat) : Option (GroupAgg n) :=
   c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .int32 v.data i).toInt64.toUInt64 + m) T
 
+/-- Idem para `uint32`, estendida com zeros. -/
+def groupAggU32 (c : Column t n) (op : Op) (m : UInt64) (v : Column .uint32 n) (T : Nat) : Option (GroupAgg n) :=
+  c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .uint32 v.data i).toUInt64 + m) T
+
 /-- Idem para `bool` (0 ou 1). -/
 def groupAggBool (c : Column t n) (op : Op) (v : Column .bool n) (T : Nat) : Option (GroupAgg n) :=
   c.groupAggWith op (fun i => v.validAt i) (fun i => (DType.load .bool v.data i).toUInt64) T

@@ -96,13 +96,12 @@ where
 anotação desconhecida conta como não. -/
 def Leaf.signedOrder (l : Leaf) : Bool :=
   l.typeOrder && match l.phys with
-  | 1 | 2 =>  -- INT32/INT64: DECIMAL, DATE, TIME_*, TIMESTAMP_*, INT_* (com sinal), e UINT_8 e UINT_16, em que as duas ordens são a mesma
-    (match l.conv with | none => true | some c => (5 ≤ c && c ≤ 12) || (15 ≤ c && c ≤ 18)) &&
+  | 1 | 2 =>  -- INT32/INT64: DECIMAL, DATE, TIME_*, TIMESTAMP_*, INT_* e UINT_*: `dtype?` dá a cada um o tipo com a sua ordem
+    (match l.conv with | none => true | some c => 5 ≤ c && c ≤ 18) &&
     (match l.logical with
       | none => true
       | some v => (v.field 5).isSome || (v.field 6).isSome || (v.field 7).isSome || (v.field 8).isSome ||
-          (((v.field 10).bind (·.field 2)).bind Thrift.Val.bool?) == some true ||
-          ((v.field 10).bind (·.getNat 1)).any (· < 32))
+          (v.field 10).isSome)
   | 6 =>      -- BYTE_ARRAY: UTF8/STRING, ENUM, JSON, BSON
     (match l.conv with | none => true | some c => c == 0 || c == 4 || c == 19 || c == 20) &&
     (match l.logical with
