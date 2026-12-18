@@ -38,9 +38,10 @@ def _literal(v):
         return ["lit", "time", str(nanos(v))]
     if isinstance(v, _decimal.Decimal):
         precision, scale = digits(v)
-        if precision > 18:
-            raise UnsupportedError(f"{v}: decimals with more than 18 digits are not supported yet")
-        return ["lit", f"decimal({precision},{scale})", str(units(v, scale))]
+        if precision > 38:
+            raise UnsupportedError(f"{v}: decimals with more than 38 digits are not supported")
+        # `Decimal(38, scale)`, as in polars
+        return ["lit", f"decimal(38,{scale})", str(units(v, scale))]
     if hasattr(v, "__index__"):
         return ["lit", "int", str(v.__index__())]
     raise TypeError(f"cannot use a value of type {type(v).__name__} in an expression")

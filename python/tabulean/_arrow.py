@@ -190,7 +190,7 @@ class Stream:
 
 def _decimal(precision, scale):
     """Is it a decimal that the engine has?"""
-    return precision is not None and 0 < precision <= 18 and 0 <= scale <= precision
+    return precision is not None and 0 < precision <= 38 and 0 <= scale <= precision
 
 
 def _known(fmt):

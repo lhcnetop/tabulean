@@ -23,6 +23,10 @@ class InvalidOperationError(TabuleanError):
     """The operation does not make sense, such as a column outside an aggregation in `agg`."""
 
 
+class ComputeError(TabuleanError):
+    """The computation failed on the data, such as a decimal with more than 38 digits."""
+
+
 class InvalidArgumentError(TabuleanError, ValueError):
     """An argument has an invalid value."""
 
@@ -57,6 +61,8 @@ _CODES = {
     "schema_mismatch": SchemaError,
     "duplicate_column": DuplicateError,
     "not_aggregated": InvalidOperationError,
+    "compute_error": ComputeError,
+    "cast_error": InvalidOperationError,
     "invalid_argument": InvalidArgumentError,
     "unsupported": UnsupportedError,
     "unsupported_type": UnsupportedError,

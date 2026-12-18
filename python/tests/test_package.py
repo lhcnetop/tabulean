@@ -162,8 +162,8 @@ class Decimals(unittest.TestCase):
         self.assertNotEqual(tb.Decimal(10, 2), tb.Decimal(10, 3))
         self.assertIs(pickle.loads(pickle.dumps(tb.Decimal(10, 2))), tb.Decimal(10, 2))
         self.assertEqual((repr(tb.Decimal(10, 2)), tb.Decimal(10, 2).precision, tb.Decimal(10, 2).scale), ("Decimal(10, 2)", 10, 2))
-        self.assertRaises(tb.UnsupportedError, tb.Decimal, 19, 2)
-        for p, s in ((0, 0), (4, 5), (4, -1)):
+        self.assertEqual((tb.Decimal(38, 2).precision, tb.Decimal(38, 2).scale), (38, 2))
+        for p, s in ((0, 0), (4, 5), (4, -1), (39, 2)):
             self.assertRaises(ValueError, tb.Decimal, p, s)
         self.assertRaises(TypeError, tb.Decimal, "10", 2)
 
@@ -172,7 +172,11 @@ class Decimals(unittest.TestCase):
         self.assertEqual((df.schema, df.to_dict()), ({"a": tb.Decimal(10, 2)}, {"a": self.XS}))
         self.assertEqual([str(x) for x in df.to_dict()["a"]], ["12.34", "None", "-0.50", "0.00", "99999999.99"])
         # the scale is the largest one of the values
-        self.assertEqual(tb.DataFrame({"a": [D("1.5"), D("2.125"), D("1E+2")]}).schema, {"a": tb.Decimal(18, 3)})
+        self.assertEqual(tb.DataFrame({"a": [D("1.5"), D("2.125"), D("1E+2")]}).schema, {"a": tb.Decimal(38, 3)})
+        # more than 18 digits: 16 bytes for each value, both ways
+        for t, xs in ((tb.Decimal(38, 8), [D("9" * 30 + ".12345678"), None, D("-1.00000000"), D("0E-8")]),
+                      (tb.Decimal(38, 0), [D("9" * 38), None, D("-" + "9" * 38), D(0)]), (tb.Decimal(19, 19), [D("-0." + "9" * 19), D("1E-19")])):
+            self.assertEqual(tb.DataFrame({"a": xs}, schema={"a": t}).to_dict(), {"a": xs})
         self.assertEqual(tb.DataFrame({"a": [1, D("2.5")]}, schema={"a": tb.Decimal(3, 1)}).to_dict(), {"a": [D("1.0"), D("2.5")]})
         with decimal.localcontext() as c:
             c.prec = 3
@@ -191,13 +195,30 @@ class Decimals(unittest.TestCase):
         self.assertEqual(got.to_dict(), {
             "x": [True, None, False, False, True], "y": [True, None, False, False, False], "z": [False, None, True, False, False],
             "w": [True, None, False, None, False], "f": [D("12.34"), D(1), D("-0.50"), D(0), D("99999999.99")], "i": [True, None, False, False, False]})
-        # a value that the type of the column does not hold is an error, not a rounding
-        for v in (D("0.001"), D("1e8"), 10 ** 8):
-            self.assertRaises(tb.InvalidArgumentError, df.filter, a > v)
-        for e in (a + a, a * 2, a.sum(), a.mean(), a.cast(tb.Float64)):
-            self.assertRaises(tb.UnsupportedError, df.select, e)
-        self.assertRaises(tb.SchemaError, df.filter, a > 1.5)
-        self.assertRaises(tb.UnsupportedError, lambda: a > D("1234567890.1234567890"))
+        # a value that the type of the column does not hold is compared exactly
+        for v, n in ((D("0.001"), 2), (D("1e8"), 0), (10 ** 8, 0), (D("12.339"), 2), (1.5, 2), (D("1234567890.1234567890"), 0)):
+            self.assertEqual(df.filter(a > v).height, n)
+        # `+`, `-`, `*` and `sum` give `Decimal(38, s)`, with the largest scale; the product is rounded to it, half to even
+        twice = [D("24.68"), None, D("-1.00"), D("0.00"), D("199999999.98")]
+        got = df.select(x=a + a, y=a * 2, z=a - b, w=a * D("0.5"), v=a + 1.5, f=a.cast(tb.Float64))
+        self.assertEqual(got.schema, {"x": tb.Decimal(38, 2), "y": tb.Decimal(38, 2), "z": tb.Decimal(38, 2), "w": tb.Decimal(38, 2),
+                                      "v": tb.Float64, "f": tb.Float64})
+        self.assertEqual(df.select(s=a.sum(), m=a.mean()).to_dict(), {"s": [D("100000011.83")], "m": [25000002.9575]})
+        self.assertEqual(got.to_dict()["x"], twice)
+        self.assertEqual(got.to_dict()["y"], twice)
+        self.assertEqual(got.to_dict()["z"], [D("-99999987.65"), None, D("0.00"), None, D("99999987.65")])
+        self.assertEqual(got.to_dict()["w"], [D("6.17"), None, D("-0.25"), D("0.00"), D("50000000.00")])
+        self.assertEqual(df.select(x=tb.col("a") * D("0.05"), y=tb.col("a") * D("0.15")).to_dict(),
+                         {"x": [D("0.62"), None, D("-0.02"), D("0.00"), D("5000000.00")], "y": [D("1.85"), None, D("-0.08"), D("0.00"), D("15000000.00")]})
+        # more than 38 digits is an error, as in polars; in Lean it is null
+        big = tb.DataFrame({"a": [D("9" * 37), None]}, schema={"a": tb.Decimal(38, 0)})
+        for e in (tb.col("a") * 100, tb.col("a") + tb.col("a") * 10, (tb.col("a") * 11).sum()):
+            self.assertRaises(tb.ComputeError, lambda: big.select(e).to_dict())
+        many = tb.DataFrame({"a": [D("9" * 37)] * 11}, schema={"a": tb.Decimal(38, 0)})
+        self.assertRaises(tb.ComputeError, lambda: many.select(tb.col("a").sum()).to_dict())
+        self.assertRaises(tb.InvalidOperationError, lambda: big.select(tb.col("a").cast(tb.Decimal(10, 0))).to_dict())
+        self.assertEqual(big.select(tb.col("a").cast(tb.Decimal(10, 0), strict=False)).to_dict(), {"a": [None, None]})
+        self.assertRaises(tb.UnsupportedError, df.select, a / b)
         self.assertRaises(ValueError, lambda: a > D("NaN"))
 
 

@@ -113,6 +113,9 @@ def request(columns):
             layout = "fixed"
             if t.precision is not None:
                 values = [0 if v is None else units(v, t.scale) for v in values]
+            if t.precision is not None and t.precision > 18:
+                # 16 bytes for each value, as in Arrow
+                layout, data = "wide", buffer(b"".join(v.to_bytes(16, "little", signed=True) for v in values))
             elif kind in _TICKS:
                 ticks = _TICKS[kind]
                 values = [0 if v is None else ticks(v) for v in values]
@@ -120,7 +123,8 @@ def request(columns):
                 values = [0 if v is None else v.toordinal() - EPOCH_DAY for v in values]
             elif valid is not None:
                 values = [0 if v is None else v for v in values]
-            data = buffer(_pack(_CODE.get(kind, "q"), values))
+            if layout == "fixed":
+                data = buffer(_pack(_CODE.get(kind, "q"), values))
         out.append({"name": name, "type": kind, "layout": layout, "values": data,
                     "parts": [{"rows": rows, "bit": 0, "valid": valid, "buffers": own}]})
     return {"rows": rows, "columns": out, "buffers": [len(b) for b in pieces]}, pieces
@@ -134,6 +138,9 @@ def _values(t, n, offsets, data):
         at = _unpack("i", offsets)
         data = bytes(data)
         return [str(data[a:b], "utf-8") for a, b in zip(at, at[1:])]
+    if t.precision is not None and t.precision > 18:
+        data = bytes(data)
+        return [int.from_bytes(data[i:i + 16], "little", signed=True) for i in range(0, 16 * n, 16)]
     if t.precision is not None:
         # 16 bytes for each value, and it fits in the first 8
         return _unpack("q", data)[::2]
@@ -199,9 +206,10 @@ def infer(name, values):
             scale = max(digits(v)[1] for v in values if v is not None)
         except ValueError as e:
             raise ValueError(f"column {name!r}: {e}") from None
-        if scale > 18:
-            raise T.UnsupportedError(f"column {name!r} has {scale} digits after the point; decimals are limited to 18 digits")
-        return T.Decimal(18, scale)
+        if scale > 38:
+            raise T.UnsupportedError(f"column {name!r} has {scale} digits after the point; decimals are limited to 38 digits")
+        # as in polars
+        return T.Decimal(38, scale)
     if found == {T.Int64, T.Float64}:
         return T.Float64
     if len(found) > 1:

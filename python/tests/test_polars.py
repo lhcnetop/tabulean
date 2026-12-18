@@ -3,7 +3,7 @@
 Run from anywhere: python -I python/tests/test_polars.py"""
 
 import datetime as dt
-from decimal import Decimal as Dec
+from decimal import Decimal as Dec, Context
 import tempfile
 import os
 import math
@@ -50,6 +50,10 @@ def types(m, names):
 def make(m, data, rows=None):
     data = {k: v[:rows] for k, v in data.items()}
     return m.DataFrame(data, schema=types(m, data))
+
+
+# enough digits for 38 (the default context has 28)
+WIDE = Context(prec=60)
 
 
 def narrow(df):
@@ -331,14 +335,16 @@ class Times(unittest.TestCase):
 
 
 class Decimals(unittest.TestCase):
-    """Decimals with up to 18 digits: no arithmetic yet."""
+    """Decimals with up to 38 digits: 8 bytes for each value up to 18, 16 above that."""
 
-    TYPES = [(1, 0), (4, 4), (9, 2), (10, 2), (18, 0), (18, 6), (18, 18)]
+    # the files are read with up to 18 digits
+    FILES = [(1, 0), (4, 4), (9, 2), (10, 2), (18, 0), (18, 6), (18, 18)]
+    TYPES = FILES + [(19, 0), (20, 5), (38, 0), (38, 10), (38, 38)]
 
     def frame(self, p, s, rows=None):
         top = 10 ** p - 1
         units = [top, -top, None, 0, 1, -1, 1, None, top // 3, 0]
-        a = pl.Series([None if x is None else Dec(x).scaleb(-s) for x in units], dtype=pl.Decimal(p, s))
+        a = pl.Series([None if x is None else Dec(x).scaleb(-s, WIDE) for x in units], dtype=pl.Decimal(p, s))
         return pl.DataFrame({"k": list("abcabcabca"), "i": list(range(10)), "a": a, "b": a.reverse()})[:rows]
 
     def check(self, f, two=False):
@@ -375,7 +381,14 @@ class Decimals(unittest.TestCase):
     def test_files(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "t.parquet")
-            for p, s in self.TYPES:
+            for p, s in self.TYPES[len(self.FILES):]:
+                # written, but not read yet
+                a, one = self.frame(p, s), Dec(1).scaleb(-s)
+                tb.from_polars(a).write_parquet(f)
+                assert_frame_equal(pl.read_parquet(f), a)
+                self.assertRaises(tb.UnsupportedError, tb.read_parquet, f)
+                assert_frame_equal(tb.read_parquet(f, columns=["k", "i"]).to_polars(), a.select("k", "i"))
+            for p, s in self.FILES:
                 a, one = self.frame(p, s), Dec(1).scaleb(-s)
                 for kw in ({}, {"compression": "uncompressed"}, {"row_group_size": 2}, {"data_page_size": 8}):
                     a.write_parquet(f, **kw)
@@ -391,7 +404,7 @@ class Decimals(unittest.TestCase):
         import pyarrow.parquet as pq
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "t.parquet")
-            for p, s in self.TYPES:
+            for p, s in self.FILES:
                 a, one = self.frame(p, s), Dec(1).scaleb(-s)
                 t = pa.table({"a": pa.array(a["a"].to_list(), pa.decimal128(p, s))})
                 for kw in ({}, {"use_dictionary": False}, {"data_page_version": "2.0"}, {"row_group_size": 2}, {"store_decimal_as_integer": True},
@@ -401,6 +414,77 @@ class Decimals(unittest.TestCase):
                     assert_frame_equal(tb.scan_parquet(f).filter(tb.col("a") > one).collect().to_polars(), a.select("a").filter(pl.col("a") > one))
                 tb.from_polars(a).write_parquet(f)
                 self.assertEqual(pq.read_table(f)["a"].to_pylist(), a["a"].to_list())
+
+
+class DecimalArithmetic(unittest.TestCase):
+    """`+`, `-`, `*`, `sum` and `cast` of decimals give what polars gives, errors included."""
+
+    PAIRS = [((10, 2), (10, 2)), ((10, 2), (18, 5)), ((4, 4), (9, 0)), ((18, 6), (20, 5)), ((19, 0), (38, 10)), ((38, 0), (38, 0)),
+             ((38, 38), (1, 0)), ((30, 4), (12, 3))]
+
+    def column(self, p, s, units):
+        return pl.Series([None if x is None else Dec(x).scaleb(-s, WIDE) for x in units], dtype=pl.Decimal(p, s))
+
+    def frame(self, x, y):
+        (p, s), (q, r) = x, y
+        top, low = 10 ** p - 1, 10 ** q - 1
+        a = [top, -top, None, 0, 1, -1, 5, 15, -25, top // 3, 10 ** (p // 2)]
+        b = [0, low, 1, None, -low, 3, 5, -5, 5, -1, low // 7]
+        return pl.DataFrame({"a": self.column(p, s, a), "b": self.column(q, r, b), "i": [None, 7, -3, 2, 0, 1, 10 ** 12, -1, 4, 9, 2],
+                             "f": [1.5, None, -0.25, 2.0, float("nan"), 1e10, 0.125, -7.0, 3.0, 0.0, 1e-3], "k": list("abcabcabcab")})
+
+    def same(self, f, x, y):
+        a = self.frame(x, y)
+        try:
+            want = narrow(f(pl, a))
+        except (pl.exceptions.ComputeError, pl.exceptions.InvalidOperationError) as e:
+            error = tb.ComputeError if isinstance(e, pl.exceptions.ComputeError) else tb.InvalidOperationError
+            self.assertRaises(error, lambda: f(tb, tb.from_polars(a)).to_polars())
+            return
+        assert_frame_equal(f(tb, tb.from_polars(a)).to_polars(), want)
+
+    def check(self, f, below=39):
+        for x, y in self.PAIRS:
+            if max(x[0], y[0]) >= below:
+                continue
+            with self.subTest(a=x, b=y):
+                self.same(f, x, y)
+
+    def test_arithmetic(self):
+        for e in (lambda m: m.col("a") + m.col("b"), lambda m: m.col("a") - m.col("b"), lambda m: m.col("b") - m.col("a"),
+                  lambda m: m.col("a") * m.col("b"), lambda m: m.col("b") * m.col("b"), lambda m: m.col("a") * 2, lambda m: 3 - m.col("b"),
+                  lambda m: m.col("a") + m.col("i"), lambda m: m.col("i") * m.col("b"), lambda m: m.col("a") * Dec("0.5"),
+                  lambda m: m.col("b") + Dec("1.25"), lambda m: -m.col("a"), lambda m: m.col("b").abs(), lambda m: m.col("a") + 1.5,
+                  lambda m: m.col("f") * m.col("b"), lambda m: (m.col("a") - m.col("b")) * m.col("b") + m.col("a")):
+            self.check(lambda m, t: t.select(x=e(m)))
+
+    def test_comparisons(self):
+        for op in ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"):
+            self.check(lambda m, t: t.select(x=getattr(m.col("a"), op)(m.col("b")), y=getattr(m.col("b"), op)(m.col("i")),
+                                             z=getattr(m.col("a"), op)(Dec("0.05")), w=getattr(m.col("b"), op)(m.col("f"))))
+        self.check(lambda m, t: t.filter(m.col("a") > m.col("b")))
+        self.check(lambda m, t: t.select(x=m.col("b").is_in([Dec(5), -5])) if m is tb else
+                   t.select(x=m.col("b").is_in(pl.Series([Dec(5), Dec(-5)], dtype=t.schema["b"]).implode())))
+
+    def test_aggregations(self):
+        self.check(lambda m, t: t.select(s=m.col("a").sum(), u=m.col("b").sum(), n=m.col("b").mean(), d=m.col("b").median(),
+                                         x=m.col("b").max(), y=m.col("a").min(), c=m.col("b").n_unique()))
+        self.check(lambda m, t: t.select(s=(m.col("a") * 2).sum()))
+        # polars 2.2.0 does not check the sums of group_by: with 38 digits they can overflow and give a value that does not fit
+        self.check(lambda m, t: t.group_by("k", maintain_order=True).agg(s=m.col("b").sum(), m=m.col("a").mean(), t=(m.col("a") + m.col("b")).sum()), below=38)
+        self.check(lambda m, t: t.with_columns(c=m.col("b").cast(m.Decimal(38, 2), strict=False)).group_by("c", maintain_order=True).agg(m.col("i").sum()))
+        # a key of 38 digits: group_by, join, unique and sort
+        self.check(lambda m, t: t.with_columns(c=m.col("a").cast(m.Decimal(38, 4), strict=False)).group_by("c", maintain_order=True).agg(m.col("i").sum()))
+
+    def test_casts(self):
+        targets = [(10, 0), (18, 2), (19, 3), (38, 0), (38, 20)]
+        for strict in (True, False):
+            for p, s in targets:
+                self.check(lambda m, t: t.select(x=m.col("a").cast(m.Decimal(p, s), strict=strict), y=m.col("b").cast(m.Decimal(p, s), strict=strict)))
+                self.check(lambda m, t: t.select(x=m.col("i").cast(m.Decimal(p, s), strict=strict)))
+                self.check(lambda m, t: t.select(x=m.col("f").cast(m.Decimal(p, s), strict=strict)))
+            for to in ("Int32", "Int64", "UInt16", "UInt64", "Float64", "Float32"):
+                self.check(lambda m, t: t.select(x=m.col("a").cast(getattr(m, to), strict=strict), y=m.col("b").cast(getattr(m, to), strict=strict)))
 
 
 class Verbs(Case):

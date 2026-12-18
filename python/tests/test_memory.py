@@ -262,21 +262,22 @@ class Exchange(unittest.TestCase):
 
     def test_decimals(self):
         D = decimal.Decimal
-        for p, s in ((1, 0), (9, 2), (10, 2), (18, 0), (18, 18)):
-            top = D(10 ** p - 1).scaleb(-s)
-            xs = [top, None, -top, D(0).scaleb(-s), D(1).scaleb(-s), D(-1).scaleb(-s)] * 3
+        for p, s in ((1, 0), (9, 2), (10, 2), (18, 0), (18, 18), (19, 2), (38, 0), (38, 10)):
+            wide = decimal.Context(prec=60)  # 38 dígitos não cabem nos 28 do contexto padrão
+            top = D(10 ** p - 1).scaleb(-s, wide)
+            xs = [top, None, top.copy_negate(), D(0).scaleb(-s, wide), D(1).scaleb(-s, wide), D(-1).scaleb(-s, wide)] * 3
             for a in (pa.array(xs, pa.decimal128(p, s)), pa.chunked_array([xs[:5], xs[5:]], pa.decimal128(p, s)), pa.array([None, *xs], pa.decimal128(p, s))[1:]):
                 df = tb.from_arrow(pa.table({"a": a}))
                 self.assertEqual((df.dtypes, values(df)), ([tb.Decimal(p, s)], xs))
                 self.assertEqual((df.to_arrow().schema.field("a").type, df.to_arrow()["a"].to_pylist()), (pa.decimal128(p, s), xs))
 
     def test_refused(self):
-        for t in (pl.Decimal(19, 2), pl.List(pl.Int64), pl.Struct({"x": pl.Int64})):
+        for t in (pl.List(pl.Int64), pl.Struct({"x": pl.Int64})):
             with self.assertRaises(tb.UnsupportedError) as e:
                 tb.from_polars(pl.DataFrame({"ok": [1], "wrong": pl.Series([None], dtype=t)}))
             self.assertIn("wrong (", str(e.exception))
             self.assertNotIn("ok", str(e.exception))
-        for t in (pa.float16(), pa.decimal128(19, 2), pa.decimal256(5, 2), pa.list_(pa.int64()), pa.binary(4)):
+        for t in (pa.float16(), pa.decimal256(5, 2), pa.list_(pa.int64()), pa.binary(4)):
             with self.assertRaises(tb.UnsupportedError) as e:
                 tb.from_arrow(pa.table({"ok": [1], "wrong": pa.array([None], t)}))
             self.assertIn("wrong (", str(e.exception))

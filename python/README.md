@@ -54,7 +54,7 @@ The package looks for the executable in `$TABULEAN_ENGINE`, inside the package (
 | Aggregations | `sum`, `mean`, `min`, `max`, `count`, `null_count`, `n_unique`, `first`, `last`, `std`, `median`, `quantile`, `len` |
 | `.str` | `len_chars`, `len_bytes`, `to_lowercase`, `to_uppercase`, `contains`, `starts_with`, `ends_with`, `slice`, `head`, `tail`, `replace`, `replace_all`, `strip_chars`, `strip_prefix`, `strip_suffix` |
 | `.dt` | `year`, `quarter`, `month`, `day`, `ordinal_day`, `weekday`, `hour`, `minute`, `second`, `millisecond`, `microsecond`, `nanosecond`, `truncate`, `date` |
-| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Time`, `Datetime` (microseconds), `Datetime("ms")`, `Datetime("ns")`, `Decimal(precision, scale)` up to 18 digits |
+| Types | `Boolean`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `String`, `Date`, `Time`, `Datetime` (microseconds), `Datetime("ms")`, `Datetime("ns")`, `Decimal(precision, scale)` up to 38 digits |
 
 The tests run the same code on polars and on tabulean and compare the results, with nulls, accents and empty dataframes.
 
@@ -69,7 +69,7 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 - Strict casts that may fail, such as `Float64` to `Int64`: pass `strict=False` to get null where the value does not fit. There are no casts from text, or from dates to text.
 - Arithmetic on `Float32` (cast to `Float64` first), and `//` and `%` on floats.
 - `unique(keep="last")` and `keep="none"`, `join(validate=...)`, `fill_null(strategy=...)`, `log(base)`, negative numbers in `head`, `tail` and `slice`.
-- Arithmetic, `sum`, `mean` and casts of `Decimal`, comparing two `Decimal` columns of different types, and more than 18 digits.
+- `/`, `//` and `%` of `Decimal` (cast to `Float64` first), and reading Parquet decimals of more than 18 digits.
 - Time zones, times in milliseconds in a Parquet file, categories, lists and structs. `read_parquet`, `from_polars` and `from_arrow` refuse such columns and name them. Categories become text in `from_polars`, `from_arrow` and `from_pandas`.
 - `Series`, CSV and SQL.
 
@@ -77,6 +77,7 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 
 - `group_by`, `unique` and `join` always give the rows in a fixed order: groups and distinct rows by first appearance, and joins in the order of the left side (of the right side in a right join).
 - Counts are `Int64`, and the parts of a date are `Int32`.
+- `Decimal` arithmetic follows polars: `+`, `-`, `*` and `sum` give `Decimal(38, s)` with the larger scale, and `*` rounds half to even to that scale. A result with more than 38 digits raises `ComputeError`, also in `group_by` sums, which polars 2.2.0 does not check. A float too large for the decimal gives null with `strict=False`; polars raises `ComputeError`.
 - `UInt64` does not mix with signed integers, columns or negative literals: cast one of them. polars gives `Int128`, or wraps the values into `Int64`.
 - A `Date` column is not compared with a `Datetime` column: cast one of them. A Python `date` can be compared with both.
 - `Datetime` columns keep the unit that they have in the file or in memory. Mixed units follow polars: a comparison, a subtraction or a `fill_null` rounds both sides down to the less precise unit, `is_in` compares the exact instants, and `join` and `concat` need a `cast`.

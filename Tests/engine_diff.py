@@ -159,6 +159,12 @@ def cases():
                           ([">", c("m"), ["lit", "decimal(2,1)", "5"]], p("m") > Dec("0.5")), (["==", c("m"), i(0)], p("m") == 0),
                           (["is_in", c("m"), [V, ["lit", "decimal(3,3)", "1"]]], p("m").is_in([m])), (["clip", c("m"), i(0), V], p("m").clip(Dec("0.00"), m)),
                           (["cond", c("b"), c("m"), NULL], pl.when(p("b")).then(p("m"))), (["is_null", c("m")], p("m").is_null()))
+    # contas: 38 dígitos, na maior escala; com float, float
+    yield "decimal arithmetic", *sel((["+", c("m"), c("m")], p("m") + p("m")), (["*", c("m"), c("m")], p("m") * p("m")),
+                                     (["-", c("m"), ["lit", "decimal(5,3)", "1"]], p("m") - Dec("0.001")), (["*", c("m"), c("i")], p("m") * p("i")),
+                                     (["==", c("m"), c("f")], p("m") == p("f")), (["==", c("m"), ["lit", "decimal(5,3)", "1"]], p("m") == Dec("0.001")),
+                                     (["cast", c("i"), "decimal(19,0)", True], p("i").cast(pl.Decimal(19, 0))), (["neg", c("m")], -p("m")))
+    yield "decimal sum", *sel((["sum", c("m")], p("m").sum()), (["sum", ["*", c("m"), c("m")]], (p("m") * p("m")).sum()))
     yield "filter", un("filter", predicate=["and", c("b"), [">", c("i"), i(-5)]]), lambda a, b: a.filter(p("b") & (p("i") > -5))
     yield "filter none", un("filter", predicate=["is_in", c("k"), []]), lambda a, b: a.filter(pl.lit(False))
     yield "with_columns", un("with_columns", exprs=[["i", ["*", c("i"), i(2)]], ["n", c("k")], ["x", i(1)]]), \
@@ -234,11 +240,8 @@ ERRORS = [
     ("type_mismatch", un("select", exprs=[["x", ["sum", c("s")]]])),
     ("type_mismatch", un("select", exprs=[["x", ["dt.hour", c("d")]]])),
     ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), i(1)]]])),
-    ("type_mismatch", un("select", exprs=[["x", ["==", c("m"), c("f")]]])),
-    ("unsupported", un("select", exprs=[["x", ["+", c("m"), c("m")]]])),
-    ("unsupported", un("select", exprs=[["x", ["sum", c("m")]]])),
-    ("invalid_argument", un("select", exprs=[["x", ["==", c("m"), ["lit", "decimal(5,3)", "1"]]]])),
-    ("unsupported_type", un("select", exprs=[["x", ["cast", c("i"), "decimal(19,0)", True]]])),
+    ("unsupported", un("select", exprs=[["x", ["/", c("m"), c("m")]]])),
+    ("unsupported_type", un("select", exprs=[["x", ["cast", c("i"), "decimal(39,0)", True]]])),
     ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), c("t")]]])),
     ("type_mismatch", [{"op": "join", "left": 0, "right": 1, "how": "left", "left_on": ["k"], "right_on": ["i"]}]),
     ("duplicate_column", un("select", exprs=[["x", c("i")], ["x", c("j")]])),

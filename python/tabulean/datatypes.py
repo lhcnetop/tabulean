@@ -65,14 +65,13 @@ _DECIMALS = {}
 
 
 def Decimal(precision=18, scale=0):
-    """Exact decimals with `precision` digits, up to 18, `scale` of them after the point."""
+    """Exact decimals with `precision` digits, up to 38, `scale` of them after the point. Up to 18 digits a value takes 8 bytes,
+    and 16 above that. `+`, `-`, `*` and `sum` give `Decimal(38, s)`, as in polars."""
     p, s = precision, scale
     if not all(isinstance(x, int) and not isinstance(x, bool) for x in (p, s)):
         raise TypeError(f"Decimal takes two integers, got {p!r} and {s!r}")
-    if p > 18:
-        raise UnsupportedError(f"Decimal({p}, {s}): decimals with more than 18 digits are not supported yet")
-    if not (0 < p and 0 <= s <= p):
-        raise ValueError(f"Decimal({p}, {s}): the precision goes from 1 to 18, and the scale from 0 to the precision")
+    if not (0 < p <= 38 and 0 <= s <= p):
+        raise ValueError(f"Decimal({p}, {s}): the precision goes from 1 to 38, and the scale from 0 to the precision")
     # one object for each type, so that equal types are the same object
     return _DECIMALS.setdefault((p, s), DataType(f"Decimal({p}, {s})", f"decimal({p},{s})", p, s))
 
