@@ -1,6 +1,7 @@
 import Tabulean.Bitmap
 import Tabulean.Utf8
 import Tabulean.Timestamp
+import Tabulean.Decimal
 
 /-! Colunas Arrow tipadas: buffer de valores + bitmap de validade opcional.
 
@@ -117,6 +118,8 @@ inductive DType where
   | utf8 | float32 | timestamp | date   -- io: strings (offsets int32), FLOAT, TIMESTAMP(MICROS), DATE
   | timestampMs | timestampNs   -- TIMESTAMP(MILLIS) e TIMESTAMP(NANOS)
   | time   -- TIME(NANOS)
+  /-- `p` dígitos, `s` deles depois da vírgula, num `int64`. Um par que não existe não compila. -/
+  | decimal (p s : Nat) (ok : Decimal.Ok p s := by decide)
   deriving DecidableEq, Repr, Inhabited
 
 namespace DType
@@ -140,6 +143,7 @@ abbrev Val : DType → Type
   | .timestampMs => TimestampMs
   | .timestampNs => TimestampNs
   | .time => Time
+  | .decimal p s ok => Decimal p s ok
 
 /-- O que o valor é por dentro. -/
 abbrev prim : DType → Prim
@@ -151,7 +155,7 @@ abbrev prim : DType → Prim
   | .uint16 => .uint16
   | .uint32 => .uint32
   | .uint64 => .uint64
-  | .int64 | .timestamp | .timestampMs | .timestampNs | .time => .int64
+  | .int64 | .timestamp | .timestampMs | .timestampNs | .time | .decimal _ _ _ => .int64
   | .float32 => .float32
   | .float64 => .float64
   | .utf8 => .utf8
@@ -183,6 +187,7 @@ abbrev Store (t : DType) (n : Nat) : Type := t.layout.Store n
   | .timestampMs => f .timestampMs
   | .timestampNs => f .timestampNs
   | .time => f .time
+  | .decimal p s ok => f (.decimal p s ok)
 
 theorem split_eq {C : DType → Sort u} (t : DType) (f : (t : DType) → C t) : t.split f = f t := by cases t <;> rfl
 
@@ -207,6 +212,7 @@ a função escolhida e não faria o laço de cada tipo. -/
   | .timestampMs, x => f .timestampMs x
   | .timestampNs, x => f .timestampNs x
   | .time, x => f .time x
+  | .decimal p s ok, x => f (.decimal p s ok) x
 
 theorem splitMap_eq {F : DType → Type u} {G : DType → Type v} (t : DType) (x : F t) (f : (t : DType) → F t → G t) :
     t.splitMap x f = f t x := by cases t <;> rfl
@@ -236,6 +242,7 @@ instance : (t : DType) → Inhabited t.Val
   | .timestampMs => inferInstanceAs (Inhabited TimestampMs)
   | .timestampNs => inferInstanceAs (Inhabited TimestampNs)
   | .time => inferInstanceAs (Inhabited Time)
+  | .decimal p s ok => inferInstanceAs (Inhabited (Decimal p s ok))
 
 instance : (t : DType) → ToString t.Val
   | .bool => inferInstanceAs (ToString Bool)
@@ -255,6 +262,7 @@ instance : (t : DType) → ToString t.Val
   | .timestampMs => inferInstanceAs (ToString TimestampMs)
   | .timestampNs => inferInstanceAs (ToString TimestampNs)
   | .time => inferInstanceAs (ToString Time)
+  | .decimal p s ok => inferInstanceAs (ToString (Decimal p s ok))
 
 /-- Igualdade de valores como no polars: para floats, `NaN == NaN` e `-0.0 == 0.0` (o `==` de
 IEEE não serve para agrupar, deduplicar ou juntar). Vale em `group_by`, `unique`, `join`,
@@ -280,6 +288,7 @@ instance : (t : DType) → BEq t.Val
   | .timestampMs => inferInstanceAs (BEq TimestampMs)
   | .timestampNs => inferInstanceAs (BEq TimestampNs)
   | .time => inferInstanceAs (BEq Time)
+  | .decimal p s ok => inferInstanceAs (BEq (Decimal p s ok))
 
 /-- O valor a partir do que está no buffer. -/
 @[inline] def ofRaw : (t : DType) → t.layout.Raw → t.Val
@@ -300,6 +309,7 @@ instance : (t : DType) → BEq t.Val
   | .timestampMs, x => ⟨x.toInt64⟩
   | .timestampNs, x => ⟨x.toInt64⟩
   | .time, x => ⟨x.toInt64⟩
+  | .decimal _ _ _, x => ⟨x.toInt64⟩
 
 /-- O que vai para o buffer. `t.store` recebe um laço por forma e lhe dá a conversão do tipo. Dentro do laço a palavra é um `UInt8`, …, `UInt64`, e não um `t.layout.Raw`: o compilador não sabe o que este é e faria um objeto por valor. -/
 @[inline] def store {C : Layout → Type} (t : DType) (bit : (t.Val → Bool) → C .bit) (w8 : (t.Val → UInt8) → C .w8)
@@ -323,6 +333,7 @@ instance : (t : DType) → BEq t.Val
   | .timestampMs => w64 fun x => (Instant.ticks x).toUInt64
   | .timestampNs => w64 fun x => (Instant.ticks x).toUInt64
   | .time => w64 fun x => (Time.nanos x).toUInt64
+  | .decimal _ _ _ => w64 fun x => (Decimal.units x).toUInt64
 
 /-- Um valor como fica no buffer. -/
 @[inline] def toRaw (t : DType) (x : t.Val) : t.layout.Raw :=
@@ -347,6 +358,7 @@ instance : (t : DType) → BEq t.Val
   | .timestampMs, _, s, i => ⟨(Buf.get s i).toInt64⟩
   | .timestampNs, _, s, i => ⟨(Buf.get s i).toInt64⟩
   | .time, _, s, i => ⟨(Buf.get s i).toInt64⟩
+  | .decimal _ _ _, _, s, i => ⟨(Buf.get s i).toInt64⟩
 
 theorem load_eq (t : DType) {n : Nat} (s : t.Store n) (i : Fin n) : t.load s i = t.ofRaw (t.layout.load s i) := by
   cases t <;> rfl
@@ -388,6 +400,7 @@ dividem um laço, com a conversão numa chamada indireta por linha. -/
   | .timestampMs, n, f, h => Buf.ofFn n (fun i => (Instant.ticks (f i)).toUInt64) h
   | .timestampNs, n, f, h => Buf.ofFn n (fun i => (Instant.ticks (f i)).toUInt64) h
   | .time, n, f, h => Buf.ofFn n (fun i => (Time.nanos (f i)).toUInt64) h
+  | .decimal p s ok, n, f, h => Buf.ofFn n (fun i => (Decimal.units (f i)).toUInt64) h
 
 theorem build_eq (t : DType) (n : Nat) (f : Fin n → t.Val) (h) : t.build n f h = t.layout.build n (fun i => t.toRaw (f i)) h := by
   cases t <;> rfl

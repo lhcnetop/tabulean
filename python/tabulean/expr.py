@@ -2,10 +2,11 @@
 
 import builtins as _py
 import datetime as _dt
+import decimal as _decimal
 import struct as _struct
 
 from . import datatypes as T
-from ._values import EPOCH, EPOCH_DAY, nanos
+from ._values import EPOCH, EPOCH_DAY, digits, nanos, units
 from .exceptions import InvalidArgumentError, UnsupportedError
 
 _US = _dt.timedelta(microseconds=1)
@@ -35,6 +36,11 @@ def _literal(v):
         if v.tzinfo is not None:
             raise UnsupportedError("times with a time zone are not supported")
         return ["lit", "time", str(nanos(v))]
+    if isinstance(v, _decimal.Decimal):
+        precision, scale = digits(v)
+        if precision > 18:
+            raise UnsupportedError(f"{v}: decimals with more than 18 digits are not supported yet")
+        return ["lit", f"decimal({precision},{scale})", str(units(v, scale))]
     if hasattr(v, "__index__"):
         return ["lit", "int", str(v.__index__())]
     raise TypeError(f"cannot use a value of type {type(v).__name__} in an expression")

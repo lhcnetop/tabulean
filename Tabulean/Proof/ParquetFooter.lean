@@ -76,7 +76,8 @@ theorem forIn_range'_states' {σ : Type} {m : Type → Type} [Monad m] [LawfulMo
 /-- A folha que `schemaLeaves` deve ver para cada coluna gravada. -/
 def leafRaw (c : RawCol) : Leaf :=
   { name := c.name, phys := physOf c.t, rep := 1, conv := (schemaElem c).toVal.getNat 6,
-    logical := (schemaElem c).toVal.field 10, nested := false }
+    logical := (schemaElem c).toVal.field 10, nested := false,
+    prec := ((schemaElem c).toVal.getNat 8).getD 0, scale := ((schemaElem c).toVal.getNat 7).getD 0 }
 
 theorem schemaElem_getNat5 (c : RawCol) : (schemaElem c).toVal.getNat 5 = none := by
   unfold schemaElem; cases c.t <;> simp [toVal, toFields, Val.getNat, Val.getInt, Val.field]

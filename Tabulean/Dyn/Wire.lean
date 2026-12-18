@@ -22,11 +22,14 @@ Os números em `valid`, `buffers` e `values` são posições na lista de buffers
 e `bit`, de 0 a 7, é onde está a primeira linha no primeiro byte dele. Os `layout`:
 
 * `fixed`: `values` tem os valores de todas as partes, um atrás do outro;
+* `wide`: como `fixed`, para decimais em 16 bytes (`decimal128`). Os valores têm de caber em 8;
 * `bits`: cada parte tem em `buffers` o bitmap dos valores, que também começa em `bit`;
 * `text` e `large_text`: cada parte tem as posições, de 32 ou 64 bits. `values` tem só os bytes que elas usam, de todas as partes;
 * `view`: cada parte tem as vistas de 16 bytes (`string_view`) e os buffers a que elas se referem.
 
-**Para acrescentar um tipo de largura fixa** nada muda aqui: basta ele estar em `typeName` e em `DType.prim`. -/
+**Para acrescentar um tipo de largura fixa** nada muda aqui: basta ele estar em `typeName` e em `DType.prim`.
+
+Decimais saem sempre em 16 bytes, a forma que todos os leitores de Arrow têm. -/
 
 namespace Tabulean.Dyn.Wire
 
@@ -199,6 +202,23 @@ def views (n : Nat) (parts : List Part) (valid : Option ByteArray) : Except Stri
     (ByteArray.replicate tot 0, 0)
   text false n done data
 
+/-! ## Decimais -/
+
+/-- Os valores de 16 bytes em 8. O `Bool` diz se todos os não nulos cabem. -/
+def halve (src : ByteArray) (valid : Option ByteArray) (i : USize) (ok : Bool) (out : ByteArray) : Nat → ByteArray × Bool
+  | 0 => (out, ok)
+  | f + 1 =>
+    let lo := rdu64 src (i <<< 4)
+    let hi := rdu64 src ((i <<< 4) + 8)
+    halve src valid (i + 1) (ok && (hi == sar lo 63 || !isValid valid i)) (wru64 out (i <<< 3) lo) f
+
+/-- Os valores de 8 bytes em 16. -/
+def double (src : ByteArray) (i : USize) (out : ByteArray) : Nat → ByteArray
+  | 0 => out
+  | f + 1 =>
+    let lo := rdu64 src (i <<< 3)
+    double src (i + 1) (wru64 (wru64 out (i <<< 4) lo) ((i <<< 4) + 8) (sar lo 63)) f
+
 /-! ## Da entrada para a tabela -/
 
 structure Col where
@@ -235,6 +255,12 @@ def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
     match fixedColumn c.type n c.values valid with
     | .ok col => return col
     | .error _ => bad s!"the values have the wrong size for {n} rows of {typeName c.type}"
+  | "wide" =>
+    if !(c.type matches .decimal ..) then bad s!"layout wide does not hold {typeName c.type}"
+    if c.values.size ≠ 16 * n then bad s!"the values have the wrong size for {n} rows of {typeName c.type}"
+    let (b, ok) := halve c.values valid 0 true (ByteArray.replicate (8 * n) 0) n
+    if !ok then bad "a decimal has more than 18 digits"
+    fixedColumn c.type n b valid
   | "bits" =>
     if c.type ≠ .bool then bad s!"layout bits does not hold {typeName c.type}"
     Parquet.mkColumn c.type n ⟨← joinBits n (parts.map fun p => (p.rows, p.bit, some (p.bufs.getD 0 empty))), empty, valid⟩
@@ -289,12 +315,13 @@ def table (j : Json) (bufs : Array ByteArray) : Res Frame := do
 
 /-! ## Da tabela para a saída -/
 
-/-- `Parquet.rawOf`, com os inteiros de 8 e 16 bits na largura deles. -/
+/-- `Parquet.rawOf`, com os inteiros de 8 e 16 bits na largura deles, e os decimais em 16 bytes. -/
 def raw {t : DType} {n : Nat} (nm : String) (c : Column t n) : Parquet.RawCol :=
   let fixed (w : Nat) (b : ByteArray) : Parquet.RawCol := { name := nm, t, valid := c.valid.map (·.bytes), vals := .fixed w b }
   match (motive := (l : Layout) → l.Store n → Parquet.RawCol) t.layout, c.data with
   | .w8, d => fixed 1 d.bytes
   | .w16, d => fixed 2 d.bytes
+  | .w64, d => if t matches .decimal .. then fixed 16 (double d.bytes 0 (ByteArray.replicate (16 * n) 0) n) else fixed 8 d.bytes
   | _, _ => Parquet.rawOf nm c
 
 def raws {n : Nat} : {σ : Schema} → Cols σ n → List Parquet.RawCol

@@ -182,6 +182,15 @@ Colunas `timestamp` (microssegundos, sem fuso). Também elemento a elemento, com
 | `.dt.combine(t, "us")` | `d.dt.combine t .timestamp` | a unidade é explícita: arredonda para baixo (`Stamp.combine_floor`), e em `timestampNs` é exata (`Stamp.combine_exact`). Desfaz `.dt.date` e `.dt.time` (`Stamp.combine_split`) | valor a valor |
 | `.cast(pl.Int64)` e de volta | `e.cast .int64`, `e.cast .time` | um número fora do dia dá nulo (`Time.ofInt?_eq_some`) | rápida |
 
+**Colunas `decimal p s`**, em `Tabulean/Decimal.lean`: números exatos com `p` dígitos, até 18, `s` deles depois do ponto, o `Decimal(p, s)` do polars e o `DECIMAL` do Parquet. Ocupam 8 bytes por valor. O leitor aceita as três formas do Parquet, em `INT32`, `INT64` e `FIXED_LEN_BYTE_ARRAY` (a do pyarrow), e o escritor usa `INT64`. Têm filtros, ordenação, chaves de grupo e de `join`, `min` e `max`. Ainda não têm contas, `sum` nem `cast`, e um arquivo com mais de 18 dígitos é recusado.
+
+| polars | Lean | Significado | Estado |
+|---|---|---|---|
+| `pl.lit(Decimal("12.34"))` | `lit (Decimal.of 10 2 12.34)` | `Decimal.of_spec`: o valor é o número escrito. Um que não cabe exatamente, como `Decimal.of 10 2 0.005`, não compila | |
+| não há | `Decimal.ofUnits? 10 2 n` | para valores de execução, em unidades de 10⁻ˢ: `none` se `n` tem mais de `p` dígitos (`Decimal.ofUnits?_eq_some`) | |
+
+Comparações entre decimais de precisão ou escala diferentes não compilam.
+
 Contas, comparações e `join` entre unidades diferentes não compilam: converta um dos lados. No polars, a comparação converte os dois lados para a unidade menos precisa sem avisar. Literais: `TimestampMs.datetime 2023 1 31` e `TimestampNs.datetime 2023 1 31`.
 
 `Timestamp.datetime 2023 1 31` faz o papel de `pl.datetime` em literais: `col "t" >=. lit (Timestamp.datetime 2023 1 31)`. Uma data ou hora que não existe (`datetime 2023 13 1`) não compila. Para valores de execução, `if h : Timestamp.ValidDatetime y m d 0 0 0 0 then … else …` dá a prova que `datetime` pede. O resultado é um `Timestamp`, sem `Option`.

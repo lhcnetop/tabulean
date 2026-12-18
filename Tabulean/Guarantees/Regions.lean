@@ -19,7 +19,7 @@ variable {σ : Schema}
 def showVal : (t : DType) → t.Val → String
   | .utf8, s => String.quote s
   | .timestamp, x | .timestampMs, x | .timestampNs, x => ((toString x).dropSuffix " 00:00:00").toString
-  | .date, x | .time, x => toString x
+  | .date, x | .time, x | .decimal _ _ _, x => toString x
   | .float64, x => if x.isNaN then "NaN" else toString x
   | .float32, x => if x.isNaN then "NaN" else toString x
   | .bool, v | .int8, v | .int16, v | .int32, v | .int64, v | .uint8, v | .uint16, v | .uint32, v | .uint64, v => toString v
@@ -504,6 +504,7 @@ def common (u : Table σ) : Form2 :=
     | .timestampMs => near i (preferred .timestampMs) (100 * 365 * 86400000)
     | .timestampNs => near i (preferred .timestampNs) (100 * 365 * 86400000000000)
     | .time => between i 0 86399999999999
+    | .decimal p _ _ => between i (1 - 10 ^ p) (10 ^ p - 1)
     | .date => near i (preferred .date) (100 * 365)
     | _ => .tt)
 where

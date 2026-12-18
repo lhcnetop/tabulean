@@ -559,11 +559,12 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
       · unfold decodeInto
         have hlt : ¬ pb.ve - pb.vs < (e - s) * w := by omega
         have hse' : s + (e - s) = e := by omega
+        have hpl := asPlain_0 ht pb.vb hlt
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc, hc, asPlain_0]
-             simp only [bind, Except.bind, pure, Except.pure, hlt, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
+             simp only [↓reduceIte, hnv, hl, henc, hc]
+             simp only [bind, Except.bind, pure, Except.pure, hpl, hlt, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
                Bool.false_eq_true, hse']
              rfl)
       · rw [size_copySlice _ _ _ _ _ _ (by omega) (by omega)]; exact z1
@@ -596,11 +597,12 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
       · unfold decodeInto
         have hlt : ¬ pb.ve - pb.vs < cnt p s (e - s) * w := by omega
         have hcb : (cnt p s (e - s) == e - s) = false := by simpa using hc
+        have hpl := asPlain_0 ht pb.vb hlt
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc, asPlain_0]
-             simp only [bind, Except.bind, pure, Except.pure, hlt, ↓reduceIte, width, hcb, Bool.not_true, Bool.false_eq_true]
+             simp only [↓reduceIte, hnv, hl, henc]
+             simp only [bind, Except.bind, pure, Except.pure, hpl, hlt, ↓reduceIte, width, hcb, Bool.not_true, Bool.false_eq_true]
              rfl)
       · intro i; rw [o2, z3, b2]
         by_cases c1 : i < s

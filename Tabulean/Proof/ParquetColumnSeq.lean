@@ -120,7 +120,7 @@ theorem scanChunk_shift (bs : ByteArray) (cm : ColMeta) (B rows : Nat) :
         | some dh =>
           have := push
             { v2 := false, body := body, csize := (ph.getNat 3).getD 0, usize := (ph.getNat 2).getD 0, nv := (dh.getNat 1).getD 0
-              enc := (dh.getNat 2).getD 0, dl := 0, rl := 0, compressed := true, row := row } rfl
+              enc := pageEnc cm.physType ((dh.getNat 2).getD 0), dl := 0, rl := 0, compressed := true, row := row } rfl
           refine ⟨?_, this.1⟩
           dsimp only [pure, Except.pure, mapStep, Scan.shift]; rw [this.2, Nat.add_assoc]
       · cases ph.field 8 with
@@ -131,7 +131,7 @@ theorem scanChunk_shift (bs : ByteArray) (cm : ColMeta) (B rows : Nat) :
           · rfl
           · have := push
               { v2 := true, body := body, csize := (ph.getNat 3).getD 0, usize := (ph.getNat 2).getD 0, nv := (dh.getNat 1).getD 0
-                enc := (dh.getNat 4).getD 0, dl := (dh.getNat 5).getD 0, rl := (dh.getNat 6).getD 0
+                enc := pageEnc cm.physType ((dh.getNat 4).getD 0), dl := (dh.getNat 5).getD 0, rl := (dh.getNat 6).getD 0
                 compressed := ((dh.field 7).bind Val.bool?).getD true, row := row } rfl
             refine ⟨?_, this.1⟩
             dsimp only [pure, Except.pure, mapStep, Scan.shift]; rw [this.2, Nat.add_assoc]

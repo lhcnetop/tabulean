@@ -236,6 +236,7 @@ def ofCol? {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : 
   | .timestampMs, c => ofInts (by decide) c h T cru
   | .timestampNs, c => ofInts (by decide) c h T cru
   | .time, c => ofInts (by decide) c h T cru
+  | .decimal p s ok, c => ofInts (t := .decimal p s ok) (by intro h; cases h) c h T cru
   | .bool, c => ofInts (by decide) c h T cru
   | _, _ => none
 
@@ -289,7 +290,7 @@ def ofCols (cru : Bool) : {κ : Schema} → {n : Nat} → (cs : Cols κ n) → n
 
 /-- A numeração das linhas de `cs` por tabelas, sem hash, se todas as colunas são de inteiros. -/
 def ofCols? {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) : Option { p : Parts n // p.For cs } :=
-  if κ.all (fun s => s.2 matches .int64 | .int32 | .int16 | .int8 | .uint16 | .uint32 | .uint64 | .uint8 | .timestamp | .timestampMs | .timestampNs | .time | .date | .bool) then ofCols cru cs h T else none
+  if κ.all (fun s => s.2 matches .int64 | .int32 | .int16 | .int8 | .uint16 | .uint32 | .uint64 | .uint8 | .timestamp | .timestampMs | .timestampNs | .time | .decimal _ _ _ | .date | .bool) then ofCols cru cs h T else none
 
 end Parts
 

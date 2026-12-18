@@ -198,12 +198,12 @@ theorem read_write_all {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : Wr
     · subst hb; exact bits_fits h nm c
     by_cases ht : t = .utf8
     · subst ht; exact text_fits h nm c hc
-    · exact fixed_fits h (by cases t <;> first | decide | exact absurd rfl ht | exact absurd rfl hb) nm c
+    · exact fixed_fits h (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb) nm c
   · intro tail bs fm hbs hz hfm t nm c l1 l2 hl h1 h2 hc
     by_cases hb : t = .bool
     · subst hb; exact bits_back h hbs hz hfm parallel nm c hl h1 h2
     by_cases ht : t = .utf8
     · subst ht; exact text_back h hbs hz hfm parallel nm c hc hl h1 h2
-    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact absurd rfl ht | exact absurd rfl hb) nm c hl h1 h2
+    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb) nm c hl h1 h2
 
 end Tabulean.Parquet

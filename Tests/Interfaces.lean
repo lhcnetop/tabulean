@@ -334,6 +334,36 @@ def horas : IO Bool := do
   ok := (← check "menor e maior hora" ((df.agg aggs![a := (col "t").min, b := (col "t").max]).toRows.map Row.toStrings == [["00:00:00", "23:59:59.999999999"]])) && ok
   return ok
 
+/-- error: could not synthesize default value for parameter 'fits' -/
+#guard_msgs (error, substring := true) in
+example := Decimal.of 10 2 0.005
+#guard_msgs (drop error) in
+#check_failure (DType.decimal 19 2)
+#guard_msgs (drop error) in
+#check_failure (DType.decimal 4 5)
+example : (Decimal.of 10 2 (-12.5)).units = -1250 := by decide
+
+-- decimais só se comparam na mesma escala, e ainda não têm contas
+abbrev Precos : Schema := [("p", .decimal 10 2), ("q", .decimal 10 3), ("i", .int64)]
+#guard_msgs (drop error) in
+#check_failure ((col "p" : Expr Precos (.decimal 10 2)) ==. (col "q" : Expr Precos (.decimal 10 3)))
+#guard_msgs (drop error) in
+#check_failure ((col "p" : Expr Precos (.decimal 10 2)) + (col "p" : Expr Precos (.decimal 10 2)))
+
+def precos : IO Bool := do
+  let df : DataFrame Precos :=
+    { nrows := 4, small := by frame_small,
+      cols := .cons "p" (colOf (.decimal 10 2) [some (Decimal.of 10 2 12.34), none, some (Decimal.of 10 2 (-0.5)), some (Decimal.of 10 2 12.34)])
+        (.cons "q" (colOf (.decimal 10 3) [some (Decimal.of 10 3 1), some (Decimal.of 10 3 0.001), some (Decimal.of 10 3 (-9999999.999)), none])
+        (.cons "i" (colOf .int64 [some 1, some 2, some 3, some 4]) .nil)) }
+  let p : Expr Precos (.decimal 10 2) := col "p"
+  let mut ok := true
+  ok := (← checkCol "decimal em texto" (df.select sel![x := p]) ["12.34", "null", "-0.50", "12.34"]) && ok
+  ok := (← checkCol "decimal de escala 3" (df.select sel![x := (col "q" : Expr Precos (.decimal 10 3))]) ["1.000", "0.001", "-9999999.999", "null"]) && ok
+  ok := (← checkCol "filtro por decimal" ((df.filterE (p >=. lit (Decimal.of 10 2 12.34))).select sel![x := (col "i" : Expr Precos .int64)]) ["1", "4"]) && ok
+  ok := (← check "menor e maior decimal" ((df.agg aggs![a := (col "p").min, b := (col "p").max]).toRows.map Row.toStrings == [["-0.50", "12.34"]])) && ok
+  return ok
+
 abbrev Units : Schema := [("ms", .timestampMs), ("us", .timestamp), ("ns", .timestampNs)]
 
 -- unidades diferentes não se misturam sem `cast`
@@ -1792,6 +1822,9 @@ def blocos : IO Bool := do
 #print axioms Stamp.combine_split
 #print axioms DateExpr.eval_combine
 #print axioms Parquet.microsToNanos_exact
+#print axioms Decimal.ofUnits?_eq_some
+#print axioms Decimal.Exact.units?_spec
+#print axioms Decimal.of_spec
 #print axioms Parquet.nanosCols_row
 #print axioms join_seguro
 #print axioms ScanPlan.exec_spec
@@ -2014,6 +2047,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← datas) && ok
   ok := (← unidades) && ok
   ok := (← horas) && ok
+  ok := (← precos) && ok
   ok := (← variasChaves) && ok
   ok := (← janelasRoll) && ok
   ok := (← janelas) && ok

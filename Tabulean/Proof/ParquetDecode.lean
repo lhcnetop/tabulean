@@ -36,7 +36,25 @@ theorem holds_mid (A B : ByteArray) (l : List UInt8) : Holds (A ++ ByteArray.mk 
   simp [ByteArray.getElem_eq_getElem_data]
 
 /-- PLAIN e dicionário passam por `asPlain` como vieram. -/
-theorem asPlain_0 (t : DType) (pres : Nat) (b : ByteArray) (s e : Nat) : asPlain t 0 pres b s e = .ok (0, b, s, e) := by cases t <;> rfl
+theorem fullWidth_0 {t : DType} {w : Nat} (ht : width t = w) (b : ByteArray) {n s e : Nat} (h : ¬ e - s < n * w) :
+    fullWidth t 0 n b s e = .ok (0, b, s, e) := by
+  subst ht
+  unfold fullWidth
+  rw [ite_eq_left (show 0 < encBig by decide)]
+  cases t
+  case decimal p q ok =>
+    simp only [↓reduceIte]
+    exact ite_eq_right fun h' => h h'.1
+  all_goals rfl
+
+theorem asPlain_0 {t : DType} {w : Nat} (ht : width t = w) (b : ByteArray) {pres s e : Nat} (h : ¬ e - s < pres * w) :
+    asPlain t 0 pres b s e = .ok (0, b, s, e) := by
+  subst ht
+  cases t
+  case decimal p q ok =>
+    unfold asPlain
+    exact fullWidth_0 rfl b h
+  all_goals rfl
 theorem asPlain_8 (t : DType) (pres : Nat) (b : ByteArray) (s e : Nat) : asPlain t 8 pres b s e = .ok (8, b, s, e) := by cases t <;> rfl
 theorem asPlain_bool (enc pres : Nat) (b : ByteArray) (s e : Nat) : asPlain .bool enc pres b s e = .ok (enc, b, s, e) := by
   unfold asPlain; split <;> first | rfl | simp_all
@@ -61,12 +79,13 @@ theorem decodeInto_dense {t : DType} {w : Nat} (ht : width t = w) (hw : 0 < w) (
   refine ⟨K.setRange st.valid row (row + pg.nv), ?_⟩
   unfold decodeInto
   have hve : ¬ A.size + lv.size + V.size - (A.size + lv.size) < pg.nv * w := by omega
+  have hP := asPlain_0 ht (A ++ lv ++ V ++ B) hve
   cases t <;> simp [width] at ht <;> first
     | (exfalso; omega)
     | (subst ht
        rw [← hls] at hd
-       simp only [↓reduceIte, hd, he, asPlain_0]
-       simp only [bind, Except.bind, pure, Except.pure, hve, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
+       simp only [↓reduceIte, hd, he]
+       simp only [bind, Except.bind, pure, Except.pure, hP, hve, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
          Bool.false_eq_true, hc, Nat.sub_self, Nat.add_zero]
        rfl)
 

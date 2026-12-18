@@ -452,6 +452,7 @@ def DType.ordLt : (t : DType) → t.Val → t.Val → Bool
   | .timestampMs, a, b => decide (a < b)
   | .timestampNs, a, b => decide (a < b)
   | .time, a, b => decide (a < b)
+  | .decimal _ _ _, a, b => decide (a < b)
 
 /-- É `NaN`? (só floats) -/
 def DType.ordNaN : (t : DType) → t.Val → Bool
@@ -673,6 +674,11 @@ instance : OrdT .time where
   le a b := a ≤ b
   le_eq a b := OrdT.le_eq (t := .int64) a.nanos b.nanos
 
+instance {p s ok} : OrdT (.decimal p s ok) where
+  lt a b := a < b
+  le a b := a ≤ b
+  le_eq a b := OrdT.le_eq (t := .int64) a.units b.units
+
 /-- `2^63` e `-2^63`. São constantes com nome porque um literal dentro do laço é recalculado a cada linha. -/
 @[noinline] def two63 : Float := 9.2233720368547758e18
 @[noinline] def negTwo63 : Float := -9.2233720368547758e18
@@ -868,6 +874,7 @@ instance : LitT Date .date := ⟨id⟩
 instance : LitT TimestampMs .timestampMs := ⟨id⟩
 instance : LitT TimestampNs .timestampNs := ⟨id⟩
 instance : LitT Time .time := ⟨id⟩
+instance {p s ok} : LitT (Decimal p s ok) (.decimal p s ok) := ⟨id⟩
 
 /-- Tipos com valor absoluto. -/
 class AbsT (t : DType) where
@@ -946,6 +953,8 @@ def clipK : (t : DType) → (lo hi : t.Val) → Kern1 (t := t) (u := t) (fun x =
       simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .time, lo, hi => (Kern1.total (t := .time) (u := .time) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
       simp [DType.clip, DType.ordLt, DType.ordNaN]
+  | .decimal p s ok, lo, hi => (Kern1.total (t := .decimal p s ok) (u := .decimal p s ok) fun x => if x < lo then lo else if hi < x then hi else x).congr fun x => by
+      simp [DType.clip, DType.ordLt, DType.ordNaN]
   | .bool, lo, hi => .total (DType.clip .bool lo hi)
   | .utf8, lo, hi => .total (DType.clip .utf8 lo hi)
 
@@ -985,6 +994,7 @@ def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .timestampMs => .test (t := .timestampMs) (u := .timestampMs) fun a b => decide (a < b)
   | .timestampNs => .test (t := .timestampNs) (u := .timestampNs) fun a b => decide (a < b)
   | .time => .test (t := .time) (u := .time) fun a b => decide (a < b)
+  | .decimal p s ok => .test (t := .decimal p s ok) (u := .decimal p s ok) fun a b => decide (a < b)
 
 /-- `==` por coluna, com um laço por tipo. -/
 def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
@@ -1005,6 +1015,7 @@ def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b =>
   | .timestampMs => .test (t := .timestampMs) (u := .timestampMs) fun a b => a == b
   | .timestampNs => .test (t := .timestampNs) (u := .timestampNs) fun a b => a == b
   | .time => .test (t := .time) (u := .time) fun a b => a == b
+  | .decimal p s ok => .test (t := .decimal p s ok) (u := .decimal p s ok) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/
 def CmpOp.kern (op : CmpOp) (t : DType) : Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (op.run t a b)) :=

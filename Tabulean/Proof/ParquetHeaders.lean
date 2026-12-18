@@ -129,7 +129,7 @@ theorem pageHeader_roundtrip (pre suf : ByteArray) {typ usize csize : Nat} {crc 
 
 theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaElem c).WF := by
   have hn : (W.str c.name).WF := wf_bin h
-  have hp : (W.i32 (physOf c.t)).WF := wf_nat32 (by cases c.t <;> decide)
+  have hp : (W.i32 (physOf c.t)).WF := wf_nat32 (by rw [physOf]; cases c.t.prim <;> decide)
   have h1 : (W.i32 1).WF := wf_nat32 (n := 1) (by decide)
   have h0 : (W.i32 0).WF := wf_nat32 (n := 0) (by decide)
   have hs : (W.struct #[(1, .empty)]).WF := wf_struct _ (by intro f hf; simp at hf; subst hf; exact ⟨lt64 rfl, wf_empty⟩)
@@ -158,6 +158,24 @@ theorem wf_schemaElem (c : RawCol) (h : c.name.toUTF8.size < 2 ^ 64) : (schemaEl
     · exact ⟨lt64 rfl, h1⟩
     · exact ⟨lt64 rfl, hn⟩
     · exact ⟨lt64 rfl, ht _ _ (by decide) (by decide)⟩
+  case decimal p s ok =>
+    have h5 : (W.i32 5).WF := wf_nat32 (n := 5) (by decide)
+    have hP : (W.i32 p).WF := wf_nat32 (n := p) (by have := ok.2.1; omega)
+    have hS : (W.i32 s).WF := wf_nat32 (n := s) (by have := ok.2.1; have := ok.2.2; omega)
+    rcases hf with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact ⟨lt64 rfl, hp⟩
+    · exact ⟨lt64 rfl, h1⟩
+    · exact ⟨lt64 rfl, hn⟩
+    · exact ⟨lt64 rfl, h5⟩
+    · exact ⟨lt64 rfl, hS⟩
+    · exact ⟨lt64 rfl, hP⟩
+    · exact ⟨lt64 rfl, wf_struct _ (by
+        intro f hf; simp at hf; subst hf
+        exact ⟨lt64 rfl, wf_struct _ (by
+          intro f hf; simp at hf
+          rcases hf with rfl | rfl
+          · exact ⟨lt64 rfl, hS⟩
+          · exact ⟨lt64 rfl, hP⟩)⟩)⟩
   case date =>
     have h6 : (W.i32 6).WF := wf_nat32 (n := 6) (by decide)
     have hd : (W.struct #[(6, .empty)]).WF := wf_struct _ (by intro f hf; simp at hf; subst hf; exact ⟨lt64 rfl, wf_empty⟩)
@@ -205,7 +223,7 @@ structure ChunkFits (ch : ChunkOut) (off : Nat) : Prop where
 theorem wf_columnChunk {c : RawCol} {codec : Codec} {ch : ChunkOut} {off : Nat} (hn : c.name.toUTF8.size < 2 ^ 64)
     (h : ChunkFits ch off) : (columnChunk c codec ch off).WF := by
   have hoff : off < 2 ^ 64 := by have := h.dataOff; omega
-  have hp : (W.i32 (physOf c.t)).WF := wf_nat32 (by cases c.t <;> decide)
+  have hp : (W.i32 (physOf c.t)).WF := wf_nat32 (by rw [physOf]; cases c.t.prim <;> decide)
   have he : (W.list 5 (ch.encodings.map fun (e : Nat) => W.i32 (e : Int))).WF := by
     refine wf_list _ _ (by decide) (by simpa using h.encs.1) ?_
     intro x hx

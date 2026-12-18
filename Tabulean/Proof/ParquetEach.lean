@@ -236,10 +236,10 @@ theorem read_write_notext {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h :
   · intro t nm c ht
     by_cases hb : t = .bool
     · subst hb; exact bits_fits h nm c
-    · exact fixed_fits h (by cases t <;> first | decide | exact absurd rfl ht | exact absurd rfl hb) nm c
+    · exact fixed_fits h (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb) nm c
   · intro tail bs fm hbs hz hfm t nm c l1 l2 hl h1 h2 ht
     by_cases hb : t = .bool
     · subst hb; exact bits_back h hbs hz hfm parallel nm c hl h1 h2
-    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact absurd rfl ht | exact absurd rfl hb) nm c hl h1 h2
+    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb) nm c hl h1 h2
 
 end Tabulean.Parquet

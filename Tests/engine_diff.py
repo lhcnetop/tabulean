@@ -10,13 +10,14 @@ import os
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal as Dec
 
 import polars as pl
 from polars.testing import assert_frame_equal
 
 TYPES = {"bool": pl.Boolean, "int32": pl.Int32, "int64": pl.Int64, "float32": pl.Float32, "float64": pl.Float64,
          "utf8": pl.String, "timestamp": pl.Datetime("us"), "date": pl.Date,
-         "timestamp_ms": pl.Datetime("ms"), "timestamp_ns": pl.Datetime("ns"), "time": pl.Time}
+         "timestamp_ms": pl.Datetime("ms"), "timestamp_ns": pl.Datetime("ns"), "time": pl.Time, "decimal(10,2)": pl.Decimal(10, 2)}
 
 
 class Engine:
@@ -68,6 +69,7 @@ A = pl.DataFrame({
     "t": [D(2024, 2, 29, 23, 59, 59, 123456), D(1969, 12, 31, 1, 2, 3), None, D(2023, 1, 1), D(2000, 12, 31, 12),
           D(2024, 2, 1), D(1900, 3, 1), D(2023, 1, 2, 5)],
     "d": [dt.date(2024, 2, 29), dt.date(1969, 12, 31), None, dt.date(1, 1, 1), dt.date(9999, 12, 31), dt.date(2023, 1, 2), dt.date(2023, 1, 1), dt.date(1900, 3, 1)],
+    "m": pl.Series([Dec("12.34"), None, Dec("-0.50"), Dec("99999999.99"), Dec("0.00"), Dec("12.34"), None, Dec("-99999999.99")], dtype=pl.Decimal(10, 2)),
 }, schema_overrides={"t": pl.Datetime("us")})
 B = pl.DataFrame({
     "k": ["a", "b", None, "zzz", "a"],
@@ -151,13 +153,19 @@ def cases():
                        (["dt.combine_us", ["dt.date", c("t")], H], p("t").dt.date().dt.combine(h)),
                        (["dt.combine_ms", ["dt.date", c("t")], H], p("t").dt.date().dt.combine(h, "ms")),
                        (["<", H, NOON], h < at), (["fill_null", H, NOON], h.fill_null(at)), (["is_in", H, [NOON]], h.is_in([at])), (["clip", H, NOON, None], h.clip(at)))
+    m, V = Dec("12.34"), ["lit", "decimal(10,2)", "1234"]
+    yield "decimal", *sel(*[([op, c("m"), V], f(p("m"), m)) for op, f in
+                            {"==": lambda x, y: x == y, "!=": lambda x, y: x != y, "<": lambda x, y: x < y, ">=": lambda x, y: x >= y}.items()],
+                          ([">", c("m"), ["lit", "decimal(2,1)", "5"]], p("m") > Dec("0.5")), (["==", c("m"), i(0)], p("m") == 0),
+                          (["is_in", c("m"), [V, ["lit", "decimal(3,3)", "1"]]], p("m").is_in([m])), (["clip", c("m"), i(0), V], p("m").clip(Dec("0.00"), m)),
+                          (["cond", c("b"), c("m"), NULL], pl.when(p("b")).then(p("m"))), (["is_null", c("m")], p("m").is_null()))
     yield "filter", un("filter", predicate=["and", c("b"), [">", c("i"), i(-5)]]), lambda a, b: a.filter(p("b") & (p("i") > -5))
     yield "filter none", un("filter", predicate=["is_in", c("k"), []]), lambda a, b: a.filter(pl.lit(False))
     yield "with_columns", un("with_columns", exprs=[["i", ["*", c("i"), i(2)]], ["n", c("k")], ["x", i(1)]]), \
         lambda a, b: a.with_columns(i=p("i") * 2, n=p("k"), x=pl.lit(1, pl.Int64))
     for desc in (False, True):
         for last in (False, True):
-            for key in ("k", "i", "f", "g", "b", "t", "s", "d"):
+            for key in ("k", "i", "f", "g", "b", "t", "s", "d", "m"):
                 yield f"sort {key} {desc} {last}", un("sort", by=[{"expr": c(key), "descending": desc, "nulls_last": last}, {"expr": c("j")}]), \
                     lambda a, b, key=key, desc=desc, last=last: a.sort(key, "j", descending=[desc, False], nulls_last=[last, False])
     yield "slice", un("slice", offset=2, length=3), lambda a, b: a.slice(2, 3)
@@ -175,6 +183,9 @@ def cases():
     yield "group_by 2", un("group_by", keys=["b", "k"], aggs=aggs), lambda a, b: a.group_by("b", "k", maintain_order=True).agg(pa)
     yield "select agg", un("select", exprs=aggs + more), lambda a, b: a.select(pa + pm)
     yield "group_by date", un("group_by", keys=["d"], aggs=aggs), lambda a, b: a.group_by("d", maintain_order=True).agg(pa)
+    yield "group_by decimal", un("group_by", keys=["m"], aggs=aggs), lambda a, b: a.group_by("m", maintain_order=True).agg(pa)
+    yield "decimal aggregations", un("group_by", keys=["b"], aggs=[["m_" + o, [o, c("m")]] for o in ("min", "max", "first", "last", "count", "n_unique")]), \
+        lambda a, b: a.group_by("b", maintain_order=True).agg([getattr(p("m"), o)().alias("m_" + o) for o in ("min", "max", "first", "last", "count", "n_unique")])
     yield "unique", un("select", exprs=[["k", c("k")], ["b", c("b")]]) + [{"op": "unique", "input": 2, "subset": None}], \
         lambda a, b: a.select("k", "b").unique(maintain_order=True)
     yield "unique subset", un("unique", subset=["k"]), lambda a, b: a.unique("k", keep="first", maintain_order=True)
@@ -223,6 +234,11 @@ ERRORS = [
     ("type_mismatch", un("select", exprs=[["x", ["sum", c("s")]]])),
     ("type_mismatch", un("select", exprs=[["x", ["dt.hour", c("d")]]])),
     ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), i(1)]]])),
+    ("type_mismatch", un("select", exprs=[["x", ["==", c("m"), c("f")]]])),
+    ("unsupported", un("select", exprs=[["x", ["+", c("m"), c("m")]]])),
+    ("unsupported", un("select", exprs=[["x", ["sum", c("m")]]])),
+    ("invalid_argument", un("select", exprs=[["x", ["==", c("m"), ["lit", "decimal(5,3)", "1"]]]])),
+    ("unsupported_type", un("select", exprs=[["x", ["cast", c("i"), "decimal(19,0)", True]]])),
     ("type_mismatch", un("select", exprs=[["x", ["==", c("d"), c("t")]]])),
     ("type_mismatch", [{"op": "join", "left": 0, "right": 1, "how": "left", "left_on": ["k"], "right_on": ["i"]}]),
     ("duplicate_column", un("select", exprs=[["x", c("i")], ["x", c("j")]])),

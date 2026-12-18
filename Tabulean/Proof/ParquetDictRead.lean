@@ -143,9 +143,10 @@ theorem decodeDict_head {o : WriteOpts} {t : DType} {d : E.DictOut} {w : Nat} (h
   have hun : (t == .utf8) = false := by cases h : t <;> simp_all [width]
   have g : ¬ p + d.vals.size - p < d.n * w := by omega
   have hw0 : (w == 0) = false := by simp; omega
+  have hf := fullWidth_0 ht b g
   unfold decodeDict
   simp only [hb, d1, hun, ht, hw0]
-  simp only [bind, Except.bind, pure, Except.pure, g, hx, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_and]
+  simp only [bind, Except.bind, pure, Except.pure, hf, g, hx, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_and]
 
 /-! ## Passos -/
 

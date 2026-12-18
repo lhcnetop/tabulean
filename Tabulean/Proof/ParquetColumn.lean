@@ -341,7 +341,9 @@ theorem groups_loopP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : WriteOpt
 
 theorem leafOf_dtype (c : RawCol) : (leafOf c).dtype? = some c.t := by
   unfold leafOf leafRaw Leaf.dtype? Leaf.annot schemaElem
-  cases c.t <;> simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot, convAnnot, Val.int?]
+  cases c.t
+  case decimal p s ok => simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot, Val.int?]; exact ok
+  all_goals simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot, convAnnot, Val.int?]
 
 theorem readsAs_self (t : DType) : readsAs t t = true := by unfold readsAs; simp
 
