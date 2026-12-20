@@ -21,6 +21,7 @@ structure Fixed (c : RawCol) (n w : Nat) (src : ByteArray) : Prop where
   vals : c.vals = .fixed w src
   size : src.size = n * w
   small : n * 8 < USize.size
+  wide : n * w < USize.size
 
 /-- O que vale em toda página gravada: começa num múltiplo de 8 e tem menos de 2³² linhas. -/
 def PageOK (s e : Nat) : Prop := s % 8 = 0 ∧ e - s < 2 ^ 32
@@ -63,7 +64,7 @@ structure CodecOK (o : WriteOpts) (n : Nat) (P : Nat → Nat → Prop) : Prop wh
     (plainPage o c s e).body.size < 2 ^ 64 → (plainPage o c s e).usize < 2 ^ 64
   read : ∀ {c : RawCol} {w : Nat} {src : ByteArray}, Fixed c n w src → ∀ s e (pre suf : ByteArray) (row : Nat), P s e → s < e → e ≤ n →
     (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size →
-    ∃ pb, pageBuf true (pre ++ (plainPage o c s e).bytes ++ suf) o.codec.id (plainRec o c s e pre.size row) = .ok pb ∧
+    ∃ pb, pageBuf true (pre ++ (plainPage o c s e).bytes ++ suf) o.codec.id (plainRec o c s e pre.size row (physOf c.t)) = .ok pb ∧
       Located pb (E.defLevels c.valid s e (E.countValid c.valid s e)) (E.compactFixed w src c.valid s e (E.countValid c.valid s e))
 
 /-- Gravação sem compressão. -/
@@ -73,7 +74,7 @@ theorem codecOK_plain {o : WriteOpts} (n : Nat) (hc : o.codec = .uncompressed) (
   usize _ s e h1 h2 h3 := usizeOK_plain hc s e h1 h2 h3
   read := by
     intro c w src hF s e pre suf row hP hse hen hbu
-    obtain ⟨A, B, e1, e2⟩ := pageBuf_plain hc hF.vals s e pre suf hbu row (size_defLevels_lt hF.valid hse hen hP _)
+    obtain ⟨A, B, e1, e2⟩ := pageBuf_plain hc hF.vals s e pre suf hbu row (physOf c.t) (size_defLevels_lt hF.valid hse hen hP _)
     refine ⟨_, e2, ?_⟩
     generalize pre ++ (plainPage o c s e).bytes ++ suf = bs at *
     generalize E.defLevels c.valid s e (E.countValid c.valid s e) = L at *
@@ -91,23 +92,23 @@ theorem codecOK_plain {o : WriteOpts} (n : Nat) (hc : o.codec = .uncompressed) (
 theorem decodeStep_page {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hC : CodecOK o n P)
     (hF : Fixed c n w src) {s e : Nat} {j : Job} (pre suf : ByteArray) (hse : s < e) (hen : e ≤ n) (hPs : P s e)
     (hbu : (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size) (hd : j.1.get = .ok none)
-    (hp : j.2.1 = plainRec o c s e pre.size s)
+    (hp : j.2.1 = plainRec o c s e pre.size s (physOf c.t))
     (ht : j.2.2.get = pageBuf true (pre ++ (plainPage o c s e).bytes ++ suf) o.codec.id j.2.1) {st : ColState}
     (hG : Got (vbit c.valid) src n w s st) : ∃ st', decodeStep c.t j st = .ok (.yield st') ∧ Got (vbit c.valid) src n w e st' := by
   have hU := usize_big
   have hn := hF.small
   have hP := hC.aligned s e hPs
-  have hw48 : w = 4 ∨ w = 8 := by
+  have hw48 : w = 4 ∨ w = 8 ∨ w = 16 := by
     have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 ⊢
   have hcv := countValid_eq hF.valid (Nat.le_of_lt hse) hen hP.1 (by omega)
   obtain ⟨pb, e2, hloc⟩ := hC.read hF s e pre suf s hPs hse hen hbu
-  obtain ⟨v1, v2⟩ := compactFixed_page hw48 hF.valid hF.size (Nat.le_of_lt hse) hen hP.1 hn
+  obtain ⟨v1, v2⟩ := compactFixed_page hw48 hF.valid hF.size (Nat.le_of_lt hse) hen hP.1 hn hF.wide
   have hlv := defLevels_page (b := pb.lb) (p := pb.ls) hF.valid hse hen hP.1 hn hloc.lsmall
   rw [← hcv] at v1 v2 hlv
   rw [← hp, ← ht] at e2
   dsimp only at hlv
   have hrow : j.2.1.row = s := by rw [hp]; rfl
-  have henc : j.2.1.enc = 0 := by rw [hp]; rfl
+  have henc : j.2.1.enc = pageEnc (physOf c.t) 0 := by rw [hp]; rfl
   have hnv : j.2.1.nv = e - s := by rw [hp]; rfl
   generalize pre ++ (plainPage o c s e).bytes ++ suf = bs at *
   generalize E.defLevels c.valid s e (E.countValid c.valid s e) = L at *
@@ -115,7 +116,7 @@ theorem decodeStep_page {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} 
   obtain ⟨x1, x2, x3, x4, x5, x6, x7, x8⟩ := hloc
   obtain ⟨pv, k1, k2⟩ := hlv (by omega) x7
   rw [← x3] at k1
-  have hb := decodeInto_page (t := c.t) (p := vbit c.valid) (src := src) (pv := pv) (n := n) hF.width hF.pos hse hen hP.1 hn j.2.1
+  have hb := decodeInto_page (t := c.t) (p := vbit c.valid) (src := src) (pv := pv) (n := n) hF.width hF.pos hse hen hP.1 hn hF.wide j.2.1
     pb st none henc hnv x2 (by rw [← hcv]; exact k1) (by rw [← hcv]; exact k2) (by rw [← hcv]; omega) x6 (by
       intro i h1 h2 h3 k hk
       have hlt : cnt (vbit c.valid) s (i - s) * w + w ≤ V.size := by
@@ -163,7 +164,7 @@ theorem columnTask_fixed {P : Nat → Nat → Prop} {o : WriteOpts} {cols : Arra
       ∃ st, Got (vbit c.valid) src n w n st ∧
         tk.get = .ok { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid } :=
   columnTask_loop (P := P) (I := fun s => s % 8 = 0) (R := Got (vbit c.valid) src n w n) hd hcols h1 h2
-    (by rw [hF.width]; exact hF.pos) hF.small tail hbs hus hfm par rfl
+    (by rw [hF.width]; exact hF.pos) hF.small (by rw [hF.width]; exact hF.wide) tail hbs hus hfm par rfl
     (fun s (hs : s % 8 = 0) => by show (s + _) % 8 = 0; omega) (fun s (hs : s % 8 = 0) => by show (s + _) % 8 = 0; omega)
     hC.page (hC.usize hF)
     (fun _ hch => finish_fixed hC hF hus hch (Nat.le_refl n) _ (got_init hF.width _))
@@ -209,16 +210,17 @@ theorem bitmap_get {n : Nat} (b : Bitmap n) (i : Fin n) : b.get i = bitAt b.byte
   congr 3
 
 /-- O bitmap e os bytes de uma coluna do dataframe, vistos pelo escritor. -/
-theorem fixed_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hn : n * 8 < USize.size) :
+theorem fixed_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hn : n * 16 < USize.size) :
     Fixed (rawOf nm c) n (width t) (srcOf (rawOf nm c)) := by
-  refine ⟨rfl, hw, ?_, ?_, ?_, hn⟩
+  have := Nat.mul_le_mul_left n (width_le_16 t)
+  refine ⟨rfl, hw, ?_, ?_, ?_, by omega, by omega⟩
   · intro bm hbm
     simp only [rawOf, Option.mem_def, Option.map_eq_some_iff] at hbm
     obtain ⟨v, _, rfl⟩ := hbm
     have : v.bytes.size = (n + 7) / 8 := v.size_eq.trans (Nat.mul_one _)
     exact ⟨by omega, v.lt_usize⟩
   · cases t <;> first | rfl | (simp [width] at hw)
-  · cases t <;> first | exact c.data.size_eq | exact size_widen (by omega) _ _ | (simp [width] at hw)
+  · cases t <;> first | exact c.data.size_eq | exact size_widen (by omega) _ _ | exact size_bigEndian128 c.data | (simp [width] at hw)
 
 theorem vbit_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (i : Fin n) : vbit (rawOf nm c).valid i.val = c.validAt i := by
   obtain ⟨d, v⟩ := c
@@ -227,13 +229,14 @@ theorem vbit_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (i : Fin
   | some v => exact (bitmap_get v i).symm
 
 /-- Um buffer com os mesmos bytes nas linhas válidas dá uma coluna com as mesmas linhas. -/
-theorem mkColumn_got {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hn : n * 8 < USize.size) {st : ColState}
+theorem mkColumn_got {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hn16 : n * 16 < USize.size) {st : ColState}
     (h : Got (vbit (rawOf nm c).valid) (srcOf (rawOf nm c)) n (width t) n st) :
     ∃ c', mkColumn t n { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid } = .ok c' ∧
       ∀ i, c'.get i = c.get i := by
   have hU := usize_big
   obtain ⟨z1, z2, z3, z4, z5⟩ := h
-  have hwn : n * width t ≤ n * 8 := Nat.mul_le_mul_left _ (by cases t <;> simp [width])
+  have hn : n * 8 < USize.size := by omega
+  have hwn : n * width t ≤ n * 16 := Nat.mul_le_mul_left _ (width_le_16 t)
   obtain ⟨vd, hv1, hv2⟩ : ∃ vd : Option (Bitmap n), (∀ (d : t.Store n) i, Column.validAt ⟨d, vd⟩ i = c.validAt i) ∧
       ∀ d : t.Store n, mkStore t n { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid } = .ok d →
         mkColumn t n { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid } = .ok ⟨d, vd⟩ := by
@@ -286,6 +289,13 @@ theorem mkColumn_got {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 
          · exact dite_eq_left (show st.vals.size = n * _ ∧ _ from ⟨z1, hl2⟩)
          · simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load]
            rw [buf64_get (⟨st.vals, z1, hl2⟩ : Buf UInt64 n) c.data i (key i hi)])
+      | (refine ⟨_, dite_eq_left (show st.vals.size = n * 16 ∧ n * 8 < USize.size from ⟨z1, hn⟩), fun i hi => ?_⟩
+         have k' : ∀ k < 16, gb st.vals (i.val * 16 + k) = gb (bigEndian128 c.data) (i.val * 16 + k) := fun k hk => key i hi k hk
+         have e1 := half128_get (bigEndian128 c.data) 15 hn i
+         have e2 := half128_get (bigEndian128 c.data) 7 hn i
+         rw [half128_lo] at e1; rw [half128_hi] at e2
+         simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, Buf128.get, half128_get]
+         rw [be8_congr k' (by omega) (by omega), be8_congr k' (o := 7) (by omega) (by omega), ← e1, ← e2])
   refine ⟨⟨d, vd⟩, hv2 d hd1, fun i => ?_⟩
   rw [Column.get_eq_validAt, Column.get_eq_validAt, hv1]
   split
@@ -305,7 +315,7 @@ def ColsRead (o : WriteOpts) (cols : Array RawCol) (n : Nat) (bs : ByteArray) (f
 
 /-- As colunas do arquivo, lidas na ordem do schema, têm as mesmas linhas. `l1` são as já vistas. -/
 theorem buildCols_of {o : WriteOpts} {cols : Array RawCol} {n : Nat} {bs : ByteArray} {fm : FileMeta} {par : Bool}
-    (hR : ColsRead o cols n bs fm par) (hnd : (cols.toList.map (·.name)).Nodup) (hn : n * 8 < USize.size) {σ : Schema} (cs : Cols σ n) :
+    (hR : ColsRead o cols n bs fm par) (hnd : (cols.toList.map (·.name)).Nodup) (hn : n * 16 < USize.size) {σ : Schema} (cs : Cols σ n) :
     ∀ l1, cols.toList = l1 ++ rawList cs → (∀ p ∈ σ, 0 < width p.2) →
       ∃ tks, (σ.mapM fun (nm, t) => columnTask bs fm (groupSpec cols o.codec (layoutOf cols n o) 4).toArray n par nm t) =
           .ok tks ∧ ∃ cs', buildCols.go n σ tks = .ok cs' ∧ ∀ i, cs'.row i = cs.row i := by
@@ -354,12 +364,14 @@ structure WritableFixed {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop
   nameSize : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64
   footer : footerSize df o < 2 ^ 32
   file : fileSize df o < USize.size
+  rows : df.nrows * 16 < USize.size
 
 /-- A ida e volta, se a tarefa de cada coluna devolve a coluna gravada. -/
 theorem read_write_cols {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (parallel : Bool)
     (hR : ∀ (tail bs : ByteArray) (fm : FileMeta), bs = magic ++ joined (allPieces (chunksOf (rawCols df.cols #[]) df.nrows o)) ++ tail →
       bs.size = fileSize df o → fm.leaves = (rawCols df.cols #[]).map leafOf → ColsRead o (rawCols df.cols #[]) df.nrows bs fm parallel)
-    (hF : FooterFits (rawCols df.cols #[]) df.nrows o) (hnm : σ.Distinct) (hcols : ∀ p ∈ σ, 0 < width p.2) :
+    (hF : FooterFits (rawCols df.cols #[]) df.nrows o) (hnm : σ.Distinct) (hcols : ∀ p ∈ σ, 0 < width p.2)
+    (hrows : df.nrows * 16 < USize.size) :
     ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows := by
   have hl : (rawCols df.cols #[]).toList = [] ++ rawList df.cols := by rw [rawCols_eq]
   have hw := writeRaw_eq _ _ _ hF.file
@@ -370,7 +382,7 @@ theorem read_write_cols {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (paral
       { numRows := df.nrows, leaves := (rawCols df.cols #[]).map leafOf
         rowGroups := (groupSpec (rawCols df.cols #[]) o.codec (layoutOf (rawCols df.cols #[]) df.nrows o) 4).toArray }
       (by dsimp only at hw; rw [hw, ByteArray.append_assoc, ByteArray.append_assoc]) hz rfl)
-    (by rw [hl, List.nil_append, rawList_names]; exact hnm) df.small df.cols [] hl hcols
+    (by rw [hl, List.nil_append, rawList_names]; exact hnm) hrows df.cols [] hl hcols
   refine ⟨writeRaw (rawCols df.cols #[]) df.nrows o, ⟨df.nrows, cs', df.small⟩, ?_, ?_, ?_⟩
   · unfold writeBytes; simp [hnm]
   · unfold readBytes
@@ -385,16 +397,16 @@ theorem read_write_cols {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (paral
 /-- A ida e volta para qualquer codec que cumpra `CodecOK`, sem dicionário. -/
 theorem read_write_of {P : Nat → Nat → Prop} {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (hd : o.dictionary = false)
     (hC : CodecOK o df.nrows P) (hF : FooterFits (rawCols df.cols #[]) df.nrows o) (hnm : σ.Distinct)
-    (hcols : ∀ p ∈ σ, 0 < width p.2) (parallel : Bool := true) :
+    (hcols : ∀ p ∈ σ, 0 < width p.2) (hrows : df.nrows * 16 < USize.size) (parallel : Bool := true) :
     ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows :=
   read_write_cols df o parallel (fun tail _ _ hbs hz hfm _ _ _ _ _ hl h1 h2 hx =>
-    columnTask_fixed hC hd hl h1 h2 hx tail hbs (by rw [hz]; exact hF.file) hfm parallel) hF hnm hcols
+    columnTask_fixed hC hd hl h1 h2 hx tail hbs (by rw [hz]; exact hF.file) hfm parallel) hF hnm hcols hrows
 
 /-- **Ida e volta com nulos:** gravar um dataframe de colunas de largura fixa, com ou sem nulos, e ler o resultado, com
 ou sem paralelismo, devolve as mesmas linhas, na mesma ordem. -/
 theorem read_write_fixed {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : WritableFixed df o) (parallel : Bool := true) :
     ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows := by
   exact read_write_of df o h.dictionary (codecOK_plain _ h.codec h.pageRows)
-    (footerFits_of_fixed h.dictionary h.codec (fixed_vals _ h.cols) h.ncols h.nameSize h.footer h.file) h.names h.cols parallel
+    (footerFits_of_fixed h.dictionary h.codec (fixed_vals _ h.cols) h.ncols h.nameSize h.footer h.file) h.names h.cols h.rows parallel
 
 end Tabulean.Parquet

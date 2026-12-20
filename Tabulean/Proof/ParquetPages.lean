@@ -104,7 +104,7 @@ def plainAt (o : WriteOpts) (c : RawCol) (s e pos : Nat) : Page :=
 theorem levels_small {valid : Option ByteArray} {n s e : Nat} (hv : ValidOK valid n) (hn : n * 8 < USize.size) (hP : PageSmall s e)
     (hse : s < e) (hen : e ≤ n) : (E.defLevels valid s e (E.countValid valid s e)).size ≤ 2 ^ 24 + 16 :=
   (sizes_small (c := { name := "", t := .int32, valid, vals := .fixed 4 (ByteArray.replicate (n * 4) 0) }) (n := n) (w := 4)
-    ⟨rfl, by omega, hv, rfl, Buf.size_replicate .., hn⟩ hP hse hen).1
+    ⟨rfl, by omega, hv, rfl, Buf.size_replicate .., hn, by omega⟩ hP hse hen).1
 
 /-- As páginas de um chunk gravado sem dicionário. -/
 theorem plain_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {bs : ByteArray} (hd : o.dictionary = false) (ht : c.t.prim ≠ .int128) (hv : ValidOK c.valid n)
@@ -137,8 +137,9 @@ theorem plain_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {bs : ByteArray} (hd 
     have h2 := levels_small hv (by omega) (s := x.1) (e := x.2) ⟨x1, by omega⟩ x2 (by omega)
     exact dataPageOf_fits (by omega) (by omega) (by omega) (by change 4 + _ + (plainVals c x.1 x.2 _).size < _; omega) (by
       change (plainPage o c x.1 x.2).body.size < _; omega)
-  have hscan := scanChunk_encodeChunk hd c ht a b hfit pre suf a
+  have hscan := scanChunk_encodeChunk hd c a b hfit pre suf a
   dsimp only at hscan
+  simp only [recordAll_ne (physOf_ne c.t ht)] at hscan
   rw [← hbs] at hscan
   obtain ⟨recs, k1, k2⟩ := recordAll_pages (bs := bs) hpr (by omega) (plainPage o c) (plainAt o c) none
     (fun s e pos ps => record_dataPage ..) (fun s e => plainPage_rows ..) (a := a) (b := b)

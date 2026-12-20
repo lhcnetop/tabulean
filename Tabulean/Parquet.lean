@@ -139,12 +139,8 @@ def Leaf.dtype? (l : Leaf) : Option DType :=
   | 6, .none | 6, .text | 6, .unknown => some .utf8
   | _, _ => none
 
-/-- O tipo da coluna, se ela pode ser lida. Os decimais de mais de 18 dígitos ainda não são lidos: as páginas de 16 bytes não são
-decodificadas (`decodeValsAt`). -/
-def Leaf.readable? (l : Leaf) : Option DType :=
-  match l.dtype? with
-  | some (.decimal128 ..) => none
-  | t => t
+/-- O tipo da coluna, se ela pode ser lida: todo tipo que `dtype?` reconhece. -/
+def Leaf.readable? (l : Leaf) : Option DType := l.dtype?
 
 /-- O leitor sabe ler com o tipo `t` uma coluna de tipo `ft`? Inteiros de 8 e 16 bits também se leem como `int32`, sem perda. -/
 def readsAs (ft t : DType) : Bool := ft == t || (t == .int32 && ft matches .int8 | .int16 | .uint8 | .uint16)
@@ -340,9 +336,10 @@ def width (t : DType) : Nat :=
   match t.prim with
   | .int8 | .int16 | .uint8 | .uint16 | .uint32 | .int32 | .float32 => 4
   | .int64 | .uint64 | .float64 => 8
+  | .int128 => 16
   | _ => 0
 
-theorem width_le_eight (t : DType) : width t ≤ 8 := by
+theorem width_le_16 (t : DType) : width t ≤ 16 := by
   unfold width; split <;> decide
 
 structure Dict where
@@ -378,10 +375,14 @@ def fullWidth (t : DType) (enc n : Nat) (b : ByteArray) (s e : Nat) : Except Str
     if t matches .decimal .. then
       if e - s < n * 8 ∧ e - s = n * 4 ∧ e ≤ b.size ∧ b.size < USize.size then .ok (0, IO.K.widen4 b s n, 0, n * 8) else .ok (enc, b, s, e)
     else .ok (enc, b, s, e)
+  -- decimal de 128 bits em 16 bytes *big-endian*: é o formato da coluna na memória do leitor, e a página passa como veio
+  else if t matches .decimal128 .. ∧ enc = encBig ∧ e - s = n * 16 ∧ e ≤ b.size ∧ b.size < USize.size then .ok (0, b, s, e)
   else if n = 0 then .ok (0, .empty, 0, 0)
   else
     let k := (e - s) / n
-    if !(t matches .decimal ..) ∨ e - s ≠ n * k ∨ e > b.size ∨ b.size ≥ USize.size then .error "página DECIMAL com tamanho errado"
+    if !(t matches .decimal .. | .decimal128 ..) ∨ e - s ≠ n * k ∨ e > b.size ∨ b.size ≥ USize.size then .error "página DECIMAL com tamanho errado"
+    else if t matches .decimal128 .. then
+      (if enc = encBig then IO.K.bigEndian16 b s n k else IO.K.bigEndian16 (IO.K.unsplitAny b s n k) 0 n k).map fun v => (0, v, 0, v.size)
     else (if enc = encBig then IO.K.bigEndian b s n k else IO.K.bigEndian (IO.K.unsplitAny b s n k) 0 n k).map fun v => (0, v, 0, v.size)
 
 def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Except String Dict := do
@@ -446,7 +447,7 @@ def asPlain (t : DType) (enc pres : Nat) (b : ByteArray) (s e : Nat) : Except St
   | 9, .float32 | 9, .float64 | 9, .int8 | 9, .int16 | 9, .uint8 | 9, .uint16 | 9, .uint32 | 9, .uint64 | 9, .int32 =>
     (IO.K.unsplit b s e pres (width t)).map fun v => (0, v, 0, v.size)
   | 2, _ | 8, _ => .ok (enc, b, s, e)
-  | _, .int64 => fullWidth t enc pres b s e
+  | _, .int64 | _, .int128 => fullWidth t enc pres b s e
   | _, _ => .ok (enc, b, s, e)
 
 /-- Estado da coluna sendo montada (larguras fixas e bool escrevem direto no buffer final). -/
@@ -493,7 +494,13 @@ def decodeInto (t : DType) (optional : Bool) (dict : Option Dict) (pg : Page) (p
     | 2 | 8 =>
       let some d := dict | throw "página de dicionário ausente"
       let bw := (gb vb vs).toNat
-      if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w stVals row nv
+      if w == 16 then
+        -- 16 bytes: os valores presentes em sequência, e daí como numa página PLAIN
+        let idx ← IO.K.indices vb (vs + 1) ve bw pres
+        let c ← IO.K.dictCompact w d.vals d.n idx pres
+        if dense then pure (c.copySlice 0 stVals (row * w) (nv * w) false)
+        else pure (IO.K.expand w.toUSize c 0 pv stVals (row * w).toUSize 0 0 nv.toUSize nv)
+      else if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w stVals row nv
       else
         let idx ← IO.K.indices vb (vs + 1) ve bw pres
         IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv stVals (row * w).toUSize 0 0 nv.toUSize nv
@@ -569,6 +576,11 @@ def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
     row := row + f.nv
   pure { vals := data, offs, valid := if anyNull then some valid else none }
 
+/-- Uma das palavras de 64 bits de cada valor de 16 bytes *big-endian* de `b`: o byte `j` da linha `i` é o byte `16 i + o - j` (`o` = 15 para
+a palavra baixa, 7 para a alta). -/
+def half128 (b : ByteArray) (n o : Nat) (h : n * 8 < USize.size) : Buf UInt64 n :=
+  ⟨⟨Array.ofFn (n := n * 8) fun k => gb b (16 * (k.val / 8) + o - k.val % 8)⟩, by simp [ByteArray.size, Word.width], by simpa [ByteArray.size] using h⟩
+
 /-- O Parquet guarda inteiros de 8 e 16 bits em palavras de 32 bits: a página é lida assim, e a coluna fica com a largura do tipo. -/
 def mkStore (t : DType) (n : Nat) (c : ColBufs) : Except String (t.Store n) := go t.layout
 where
@@ -589,11 +601,10 @@ where
     if hv : c.vals.size = n * 8 ∧ c.vals.size < USize.size then pure ⟨c.vals, hv.1, hv.2⟩
     else throw "buffer de 64 bits com tamanho errado"
   | .w128 =>
-    -- 16 bytes por valor, a palavra baixa primeiro. As páginas não chegam aqui: `decodeValsAt` recusa um tipo de largura 0
-    -- (`width`), e um buffer de outro tamanho dá zeros.
-    if h : n * 8 < USize.size then
-      let ok := c.vals.size == n * 16
-      pure (Buf128.ofFn n (fun i => if ok then ⟨rd64 c.vals (i.val * 16), (rd64 c.vals (i.val * 16 + 8)).toInt64⟩ else default) h)
+    -- 16 bytes *big-endian* por valor, a palavra alta primeiro (`bigEndian128`): cada palavra vai para o seu buffer, com os bytes na ordem
+    -- contrária
+    if h : c.vals.size = n * 16 ∧ n * 8 < USize.size then
+      pure ⟨half128 c.vals n 15 (by omega), half128 c.vals n 7 (by omega)⟩
     else throw "buffer de 128 bits com tamanho errado"
   | .str =>
     if hv : c.offs.size = (n + 1) * 4 ∧ c.offs.size < USize.size then
@@ -669,6 +680,8 @@ def columnTask (bs : ByteArray) (fm : FileMeta) (rgs : Array (Nat × Array ColMe
       assembleStr n frags.toList
     else
       let w := width t
+      -- o buffer da coluna tem `n * w` bytes (16 por linha nos decimais de 38 dígitos)
+      if n * w ≥ USize.size then throw "coluna grande demais para esta plataforma"
       let mut st : ColState := {
         vals := ByteArray.replicate (if t == .bool then (n + 7) / 8 else n * w) 0,
         valid := if optional then ByteArray.replicate ((n + 7) / 8) 0 else .empty, nulls := 0 }

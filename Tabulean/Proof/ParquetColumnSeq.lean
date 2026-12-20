@@ -203,6 +203,7 @@ def emptyState (t : DType) (opt : Bool) (n : Nat) : ColState :=
 def finishCol (t : DType) (opt : Bool) (bs : ByteArray) (n : Nat) (cs : List (Nat × Chunk)) : Except String ColBufs :=
   if t == .utf8 then do assembleStr n (← fragChunks t opt bs cs)
   else do
+    if n * width t ≥ USize.size then throw "coluna grande demais para esta plataforma"
     let st ← runChunks t opt bs cs (emptyState t opt n)
     pure { vals := st.vals, offs := .empty, valid := if st.nulls == 0 then none else some st.valid }
 

@@ -115,5 +115,94 @@ theorem rd32_rowEq {a b : ByteArray} {i j : Nat} (h : ∀ k < 4, gb a (i * 4 + k
   simp only [Nat.add_zero] at h0
   rw [rd32_bytes, rd32_bytes, h0, h 1 (by omega), h 2 (by omega), h 3 (by omega)]
 
+/-! ## Decimais de 128 bits
+
+O arquivo os guarda em 16 bytes *big-endian* (`bigEndian128`); o leitor separa as duas palavras (`half128`). -/
+
+theorem size_bigEndian128 {n : Nat} (d : Buf128 n) : (bigEndian128 d).size = n * 16 := by
+  simp [bigEndian128, ByteArray.size]
+
+theorem half128_lo {n : Nat} (d : Buf128 n) (h : n * 8 < USize.size) : half128 (bigEndian128 d) n 15 h = d.lo := by
+  obtain ⟨⟨a, ha, ha'⟩, hi⟩ := d
+  have hz : a.size = n * 8 := ha
+  simp only [half128, Buf.mk.injEq]
+  apply ByteArray.ext_getElem (by rw [hz]; exact Array.size_ofFn ..)
+  intro k h1 h2
+  have hk : k < n * 8 := by rw [hz] at h2; exact h2
+  have hj : 16 * (k / 8) + 15 - k % 8 < (bigEndian128 (⟨⟨a, ha, ha'⟩, hi⟩ : Buf128 n)).size := by
+    rw [size_bigEndian128]; omega
+  simp only [ByteArray.getElem_eq_getElem_data, Array.getElem_ofFn]
+  rw [gb, dif_pos hj]
+  simp only [bigEndian128, ByteArray.getElem_eq_getElem_data, Array.getElem_ofFn]
+  rw [if_neg (by omega), gb, dif_pos (by omega)]
+  congr 1; omega
+
+theorem half128_hi {n : Nat} (d : Buf128 n) (h : n * 8 < USize.size) : half128 (bigEndian128 d) n 7 h = d.hi := by
+  obtain ⟨lo, ⟨a, ha, ha'⟩⟩ := d
+  have hz : a.size = n * 8 := ha
+  simp only [half128, Buf.mk.injEq]
+  apply ByteArray.ext_getElem (by rw [hz]; exact Array.size_ofFn ..)
+  intro k h1 h2
+  have hk : k < n * 8 := by rw [hz] at h2; exact h2
+  have hj : 16 * (k / 8) + 7 - k % 8 < (bigEndian128 (⟨lo, ⟨a, ha, ha'⟩⟩ : Buf128 n)).size := by
+    rw [size_bigEndian128]; omega
+  simp only [ByteArray.getElem_eq_getElem_data, Array.getElem_ofFn]
+  rw [gb, dif_pos hj]
+  simp only [bigEndian128, ByteArray.getElem_eq_getElem_data, Array.getElem_ofFn]
+  rw [if_pos (by omega), gb, dif_pos (by omega)]
+  congr 1; omega
+
+theorem mkStore_w128 {n : Nat} (hn : n * 8 < USize.size) (c : ColBufs) (d : Buf128 n) (h : c.vals = bigEndian128 d) :
+    mkStore.go n c .w128 = .ok d := by
+  have hs : c.vals.size = n * 16 ∧ n * 8 < USize.size := ⟨by rw [h, size_bigEndian128], hn⟩
+  unfold mkStore.go
+  rw [dif_pos hs]
+  simp only [h, half128_lo, half128_hi]
+  rfl
+
+theorem buf64_rd {n : Nat} (b : Buf UInt64 n) (i : Fin n) : b.get i = rd64 b.bytes (i.val * 8) := by
+  have hb : b.bytes.size = n * 8 := b.size_eq
+  have hu := b.lt_usize
+  have hi := i.isLt
+  show W64.read b.bytes i.val = _
+  unfold W64.read rd64
+  rw [dite_eq_left ⟨by omega, by omega⟩]
+  dsimp only
+  rw [dite_eq_left (by rw [toNat_ofNat_lt (by omega)]; omega)]
+
+/-- Os 8 bytes `a[p], a[p-1], …, a[p-7]` como palavra (o primeiro é o menos significativo): uma palavra de um valor *big-endian*. -/
+def be8 (a : ByteArray) (p : Nat) : UInt64 := rd64 ⟨Array.ofFn (n := 8) fun k => gb a (p - k.val)⟩ 0
+
+theorem gb_ofFn {N : Nat} (f : Fin N → UInt8) (j : Nat) : gb ⟨Array.ofFn f⟩ j = if h : j < N then f ⟨j, h⟩ else 0 := by
+  unfold gb
+  by_cases h : j < N
+  · rw [dif_pos (by simpa [ByteArray.size] using h), dif_pos h]; simp [ByteArray.getElem_eq_getElem_data]
+  · rw [dif_neg (by simpa [ByteArray.size] using h), dif_neg h]
+
+theorem half128_get {n : Nat} (b : ByteArray) (o : Nat) (h : n * 8 < USize.size) (i : Fin n) :
+    (half128 b n o h).get i = be8 b (i.val * 16 + o) := by
+  have hi := i.isLt
+  have e : ∀ m < 8, gb (half128 b n o h).bytes (i.val * 8 + m) = gb ⟨Array.ofFn (n := 8) fun k => gb b (i.val * 16 + o - k.val)⟩ (0 + m) := by
+    intro m hm
+    rw [gb_ofFn, dif_pos (by omega)]
+    simp only [half128]
+    rw [gb_ofFn, dif_pos (by omega)]
+    congr 1
+    rw [show (i.val * 8 + m) / 8 = i.val by omega, show (i.val * 8 + m) % 8 = m by omega]
+    omega
+  have e0 := e 0 (by omega)
+  simp only [Nat.add_zero] at e0
+  rw [buf64_rd, be8, rd64_bytes, rd64_bytes, e0, e 1 (by omega), e 2 (by omega), e 3 (by omega), e 4 (by omega), e 5 (by omega),
+    e 6 (by omega), e 7 (by omega)]
+
+theorem be8_congr {a b : ByteArray} {i j : Nat} (h : ∀ k < 16, gb a (i * 16 + k) = gb b (j * 16 + k)) {o : Nat} (ho : o < 16)
+    (h7 : 7 ≤ o) : be8 a (i * 16 + o) = be8 b (j * 16 + o) := by
+  unfold be8
+  congr 3
+  funext k
+  have := k.isLt
+  rw [show i * 16 + o - k.val = i * 16 + (o - k.val) by omega, show j * 16 + o - k.val = j * 16 + (o - k.val) by omega]
+  exact h _ (by omega)
+
 end Parquet
 end Tabulean

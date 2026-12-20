@@ -36,10 +36,11 @@ def DenseCols : {σ : Schema} → {n : Nat} → Cols σ n → Prop
 def srcOf (c : RawCol) : ByteArray := match c.vals with | .fixed _ b => b | _ => .empty
 
 theorem dense_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw : 0 < width t) (hv : c.valid = none)
-    (hn : n * 8 < USize.size) : Dense (rawOf nm c) n (width t) (srcOf (rawOf nm c)) := by
-  refine ⟨rfl, hw, by simp [rawOf, hv], ?_, ?_, hn⟩
+    (hn : n * 16 < USize.size) : Dense (rawOf nm c) n (width t) (srcOf (rawOf nm c)) := by
+  have := Nat.mul_le_mul_left n (width_le_16 t)
+  refine ⟨rfl, hw, by simp [rawOf, hv], ?_, ?_, by omega, by omega⟩
   · cases t <;> first | rfl | (simp [width] at hw)
-  · cases t <;> first | exact c.data.size_eq | exact size_widen (by omega) _ _ | (simp [width] at hw)
+  · cases t <;> first | exact c.data.size_eq | exact size_widen (by omega) _ _ | exact size_bigEndian128 c.data | (simp [width] at hw)
 
 theorem dite_ok {P : Prop} [Decidable P] {α : Type} {x : P → Except String α} {y : ¬ P → Except String α} {r : Except String α}
     (h : P) (e : x h = r) : dite P x y = r := by
@@ -62,10 +63,12 @@ theorem mkColumn_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw 
         (mkStore_wide8 hn ⟨widen (wide8 false) d, .empty, none⟩ false d rfl)
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .uint16 n))
         (mkStore_wide16 hn ⟨widen (wide16 false) d, .empty, none⟩ false d rfl)
+    | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column (.decimal128 _ _ _) n))
+        (mkStore_w128 hn ⟨bigEndian128 d, .empty, none⟩ d rfl)
 
 /-- As colunas do arquivo, lidas na ordem do schema. `l1` são as já vistas. -/
 theorem buildCols_dense {o : WriteOpts} {cols : Array RawCol} {n : Nat} (hc : o.codec = .uncompressed)
-    (hd : o.dictionary = false) (hnd : (cols.toList.map (·.name)).Nodup) (hn : n * 8 < USize.size) (tail : ByteArray)
+    (hd : o.dictionary = false) (hnd : (cols.toList.map (·.name)).Nodup) (hn : n * 16 < USize.size) (tail : ByteArray)
     {bs : ByteArray} (hbs : bs = magic ++ joined (allPieces (chunksOf cols n o)) ++ tail) (hus : bs.size < USize.size)
     {fm : FileMeta} (hfm : fm.leaves = cols.map leafOf) (par : Bool) {σ : Schema} (cs : Cols σ n) :
     ∀ l1, cols.toList = l1 ++ rawList cs → DenseCols cs →
@@ -87,7 +90,7 @@ theorem buildCols_dense {o : WriteOpts} {cols : Array RawCol} {n : Nat} (hc : o.
     · rw [List.mapM_cons]
       have k1' : columnTask bs fm (groupSpec cols o.codec (layoutOf cols n o) 4).toArray n par nm t = .ok tk := k1
       simp only [k1', t1]; rfl
-    · simp only [buildCols.go, k2, bind, Except.bind, mkColumn_rawOf nm c d1 d2 hn, t2]; rfl
+    · simp only [buildCols.go, k2, bind, Except.bind, mkColumn_rawOf nm c d1 d2 (by omega), t2]; rfl
 
 /-! ## Os limites de tamanho -/
 
@@ -255,6 +258,7 @@ structure Writable {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop wher
   nameSize : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64
   footer : footerSize df o < 2 ^ 32
   file : fileSize df o < USize.size
+  rows : df.nrows * 16 < USize.size
 
 theorem chunksUsize_eq {o : WriteOpts} {cols : Array RawCol} (hd : o.dictionary = false) (hc : o.codec = .uncompressed)
     (hv : ∀ c ∈ cols.toList, ∃ w src, c.vals = .fixed w src) (a b : Nat) :
@@ -390,7 +394,7 @@ theorem readBytes_writeBytes {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (
     rw [hw]
     simp only [ByteArray.size_append, size_magic, size_le32, size_body]; omega
   obtain ⟨tks, t1, t2⟩ := buildCols_dense (cols := rawCols df.cols #[]) h.codec h.dictionary
-    (by rw [hl, List.nil_append, rawList_names]; exact h.names) df.small _
+    (by rw [hl, List.nil_append, rawList_names]; exact h.names) h.rows _
     (by dsimp only at hw; rw [hw, ByteArray.append_assoc, ByteArray.append_assoc]) hz
     (fm := { numRows := df.nrows, leaves := (rawCols df.cols #[]).map leafOf
              rowGroups := (groupSpec (rawCols df.cols #[]) o.codec (layoutOf (rawCols df.cols #[]) df.nrows o) 4).toArray })

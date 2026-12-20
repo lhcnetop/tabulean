@@ -46,6 +46,15 @@ def bigEndian (b : ByteArray) (s n k : Nat) : Except String ByteArray :=
     let (bad, out) := big16Loop b k.toUSize (128 - 8 * k.toUInt64) s.toUSize 0 0 out n
     if bad == 0 then .ok out else .error "DECIMAL com mais de 18 dígitos"
 
+/-- `n` inteiros *big-endian* de `k` bytes de `b` (`1 ≤ k ≤ 16`), a partir de `s`, em 16 bytes *big-endian* cada: o byte de sinal se repete na
+frente. -/
+def bigEndian16 (b : ByteArray) (s n k : Nat) : Except String ByteArray :=
+  if k = 0 ∨ 16 < k then .error s!"DECIMAL em {k} bytes não suportado"
+  else .ok ⟨Array.ofFn (n := n * 16) fun j =>
+    let i := j.val / 16
+    let m := j.val % 16
+    if m + k < 16 then (if gb b (s + i * k) < 128 then 0 else 255) else gb b (s + i * k + (m + k - 16))⟩
+
 /-- `unsplit` para valores de `k` bytes, qualquer `k`. -/
 def unsplitAny (b : ByteArray) (s n k : Nat) : ByteArray :=
   Nat.fold k (fun j _ out => col (s + j * n).toUSize j.toUSize out n) (ByteArray.replicate (n * k) 0)

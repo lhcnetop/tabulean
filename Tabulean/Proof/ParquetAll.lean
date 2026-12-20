@@ -133,14 +133,14 @@ theorem texts_rawOf {o : WriteOpts} {n : Nat} (nm : String) (c : Column .utf8 n)
 
 theorem text_fits {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLimits df o) (nm : String) (c : Column .utf8 df.nrows) (hc : TextOK o c) :
     MetaFits o (rawOf nm c) df.nrows :=
-  str_limits (texts_rawOf nm c h.rows hc).1 hc.page h.pageRows h.dictBytes
+  str_limits (texts_rawOf nm c (by have := h.rows; omega) hc).1 hc.page h.pageRows h.dictBytes
 
 theorem text_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLimits df o) {tail bs : ByteArray} {fm : FileMeta}
     (hbs : bs = magic ++ joined (allPieces (chunksOf (rawCols df.cols #[]) df.nrows o)) ++ tail) (hz : bs.size = fileSize df o)
     (hfm : fm.leaves = (rawCols df.cols #[]).map leafOf) (par : Bool) (nm : String) (c : Column .utf8 df.nrows) (hc : TextOK o c)
     {l1 l2 : List RawCol} (hl : (rawCols df.cols #[]).toList = l1 ++ rawOf nm c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ nm) (h2 : ∀ x ∈ l2, x.name ≠ nm) :
     ColBack o (rawCols df.cols #[]) bs fm par nm c := by
-  obtain ⟨hT, hval⟩ := texts_rawOf nm c h.rows hc
+  obtain ⟨hT, hval⟩ := texts_rawOf nm c (by have := h.rows; omega) hc
   have hrg := h.rowGroupRows
   have hsm := h.rows
   have hpr : 0 < max 8 (o.rowGroupRows / 8 * 8) := by omega
@@ -148,7 +148,7 @@ theorem text_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLi
   have hlay : layoutOf cols df.nrows o = (boundsFrom (max 8 (o.rowGroupRows / 8 * 8)) df.nrows
       ((df.nrows - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2) := by
     unfold layoutOf groupsOf; rw [pageBounds_eq]
-  have hck := checkColumn_leafOf hfm hl h1 h2 (by simp [rawOf, DType.prim])
+  have hck := checkColumn_leafOf hfm hl h1 h2
   have hG := str_groups (o := o) (cols := cols) (c := rawOf nm c) (l1 := l1) (l2 := l2) (bs := bs) (n := df.nrows) hl h1 hpr (by omega)
     (fun a b pre suf g1 g2 g3 g4 g5 g6 => str_chunk hT (h.read hz) hc.page g1 g2 g3 (by omega) pre suf g5 g6)
     ((df.nrows - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0 magic tail (by rw [size_magic]; omega) rfl (by omega) (by
@@ -183,11 +183,9 @@ theorem text_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLi
   | error e => rw [hg] at t2; cases t2
   | ok b => rw [hg] at t2; exact ⟨tk, t1, b, col, hg, t2, hrows⟩
 
-/-- O que se supõe de cada coluna: nada, exceto nas de texto. Os decimais de 128 bits ainda não são lidos (`Leaf.dtype?` os
-reconhece, mas as páginas de 16 bytes não são decodificadas), e ficam de fora. -/
+/-- O que se supõe de cada coluna: nada, exceto nas de texto. -/
 def ColOK (o : WriteOpts) : (t : DType) → (n : Nat) → Column t n → Prop
   | .utf8, _, c => TextOK o c
-  | .decimal128 _ _ _, _, _ => False
   | _, _, _ => True
 
 /-- **Ida e volta de todos os tipos:** gravar um dataframe, com ou sem nulos, com ou sem dicionário, com ou sem Snappy, em
@@ -200,12 +198,12 @@ theorem read_write_all {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : Wr
     · subst hb; exact bits_fits h nm c
     by_cases ht : t = .utf8
     · subst ht; exact text_fits h nm c hc
-    · exact fixed_fits h (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb | exact hc.elim) nm c
+    · exact fixed_fits h (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact (by decide : 0 < 16) | exact absurd rfl ht | exact absurd rfl hb) nm c
   · intro tail bs fm hbs hz hfm t nm c l1 l2 hl h1 h2 hc
     by_cases hb : t = .bool
     · subst hb; exact bits_back h hbs hz hfm parallel nm c hl h1 h2
     by_cases ht : t = .utf8
     · subst ht; exact text_back h hbs hz hfm parallel nm c hc hl h1 h2
-    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact absurd rfl ht | exact absurd rfl hb | exact hc.elim) nm c hl h1 h2
+    · exact fixed_back h hbs hz hfm parallel (by cases t <;> first | decide | exact (by decide : 0 < 8) | exact (by decide : 0 < 16) | exact absurd rfl ht | exact absurd rfl hb) nm c hl h1 h2
 
 end Tabulean.Parquet

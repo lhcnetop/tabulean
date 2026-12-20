@@ -300,6 +300,18 @@ def gatherSparse (w : USize) (d : ByteArray) (dn : UInt64) (idx valid out : Byte
       else gatherSparse w d dn idx valid out ob (r + 1) k n f
     else .ok out
 
+/-- Os valores de um dicionário de largura `w`, um por índice, em sequência. -/
+def dictCompact (w : Nat) (d : ByteArray) (dn : Nat) (idx : ByteArray) (n : Nat) : Except String ByteArray :=
+  let ix (k : Nat) : Nat := (rd32 idx (4 * k)).toNat
+  if (List.range n).all (fun k => ix k < dn) then
+    .ok ⟨Array.ofFn (n := n * w) fun j => gb d (ix (j.val / w) * w + j.val % w)⟩
+  else .error "índice de dicionário fora do intervalo"
+
+/-- Copia o valor de `w` bytes (4, 8 ou 16) de `src[p..]` para `out[o..]`. -/
+@[inline] def putW (out : ByteArray) (w o : USize) (src : ByteArray) (p : USize) : ByteArray :=
+  if w == 16 then wru64 (wru64 out o (rdu64 src p)) (o + 8) (rdu64 src (p + 8))
+  else putVal out w o (if w == 8 then rdu64 src p else (rdu32 src p).toUInt64)
+
 /-- PLAIN com nulos: valores presentes contíguos a partir do byte `s` de `src`, espalhados
 nas linhas válidas. -/
 def expand (w : USize) (src : ByteArray) (s : USize) (valid out : ByteArray) (ob r k n : USize) : Nat → ByteArray
@@ -308,8 +320,7 @@ def expand (w : USize) (src : ByteArray) (s : USize) (valid out : ByteArray) (ob
     if r < n then
       if r &&& 7 == 0 && gbu valid (r >>> 3) == 0 then expand w src s valid out ob (r + 8) k n f
       else if bitAtU valid r then
-        expand w src s valid (putVal out w (ob + r * w) (if w == 8 then rdu64 src (s + k * w) else (rdu32 src (s + k * w)).toUInt64))
-          ob (r + 1) (k + 1) n f
+        expand w src s valid (putW out w (ob + r * w) src (s + k * w)) ob (r + 1) (k + 1) n f
       else expand w src s valid out ob (r + 1) k n f
     else out
 

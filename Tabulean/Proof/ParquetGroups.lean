@@ -78,7 +78,7 @@ theorem PageEq.of_range {n m R r nv : Nat} {S s : ByteArray} (hn : n * 8 < USize
   · intro i hi; rw [b2, bs _ (by omega)]; simp; omega
 
 theorem decodeInto_pair {t : DType} (ht : t ≠ .utf8) {opt : Bool} {d : Option Dict} {pg pg' : Page} {pb : PageBuf} {n m B b r k : Nat}
-    {S0 S S' s0 s : ColState} (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (h1 : B + r + pg.nv ≤ n) (h2 : b + r + pg.nv ≤ m)
+    {S0 S S' s0 s : ColState} (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hnw : n * width t < USize.size) (hmw : m * width t < USize.size) (h1 : B + r + pg.nv ≤ n) (h2 : b + r + pg.nv ≤ m)
     (hpg : pg'.nv = pg.nv ∧ pg'.enc = pg.enc) (h : Pair t opt n m B b r k S0 S s0 s)
     (hd : decodeInto t opt d pg pb (B + r) S = .ok S') :
     ∃ s' k', decodeInto t opt d pg' pb (b + r) s = .ok s' ∧ Pair t opt n m B b (r + pg.nv) k' S0 S' s0 s' := by
@@ -97,7 +97,7 @@ theorem decodeInto_pair {t : DType} (ht : t ≠ .utf8) {opt : Bool} {d : Option 
   | ok V =>
   rw [hv] at hd
   cases hd
-  obtain ⟨v, v1, v2⟩ := decodeVals_pair ht hn hm p1 h1 h2 h.vals.zS h.vals.zs h.vals.blankS h.vals.blanks hv
+  obtain ⟨v, v1, v2⟩ := decodeVals_pair ht hn hm hnw hmw p1 h1 h2 h.vals.zS h.vals.zs h.vals.blankS h.vals.blanks hv
   rw [v1]
   -- os bits de validade
   have hval : opt = true → PageEq .bool n m (B + r) (b + r) pg.nv S.valid (stepValid opt pv pres pg.nv (B + r) S.valid)
@@ -111,10 +111,10 @@ theorem decodeInto_pair {t : DType} (ht : t ≠ .utf8) {opt : Bool} {d : Option 
     by_cases c : pres = pg.nv
     · subst c
       simp only [beq_self_eq_true, ↓reduceIte]
-      have := PageEq.of_range hn hm hs.zS hs.zs hs.blankS hs.blanks h1 h2
+      have := PageEq.of_range (by omega) (by omega) hs.zS hs.zs hs.blankS hs.blanks h1 h2
       exact ⟨this.1, fun _ => this.2⟩
     · rw [ite_eq_right (by simpa using c), ite_eq_right (by simpa using c)]
-      exact ⟨PageEq.of_bits hn hm hs.zS hs.zs hs.blankS hs.blanks h1 h2 (by omega) (by omega), fun e => absurd e c⟩
+      exact ⟨PageEq.of_bits (by omega) (by omega) hs.zS hs.zs hs.blankS hs.blanks h1 h2 (by omega) (by omega), fun e => absurd e c⟩
   refine ⟨_, k + (pg.nv - pres), rfl, h.vals.step v2, fun o => (h.valid o).step (hval o).1, ?_, ?_, fun o hk i hi => ?_, fun o => ?_⟩
   · dsimp only; rw [h.nS]; omega
   · dsimp only; rw [h.ns]; omega
@@ -157,7 +157,7 @@ def runPages (t : DType) (opt : Bool) (d : Except String (Option Dict)) (buf : P
     runPages t opt d buf B ps (← decodeInto t opt d' p pb (B + p.row) st)
 
 theorem runPages_pair {t : DType} (ht : t ≠ .utf8) {opt : Bool} {d : Except String (Option Dict)} {buf : Page → Except String PageBuf}
-    {n m B b e : Nat} (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (h1 : B + e ≤ n) (h2 : b + e ≤ m) {ps : List Page} {r : Nat}
+    {n m B b e : Nat} (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hnw : n * width t < USize.size) (hmw : m * width t < USize.size) (h1 : B + e ≤ n) (h2 : b + e ≤ m) {ps : List Page} {r : Nat}
     (hr : RowsFrom r ps e) : ∀ {k : Nat} {S0 S S' s0 s : ColState}, Pair t opt n m B b r k S0 S s0 s → runPages t opt d buf B ps S = .ok S' →
       ∃ s' k', runPages t opt d buf b ps s = .ok s' ∧ Pair t opt n m B b e k' S0 S' s0 s' := by
   induction hr with
@@ -179,7 +179,7 @@ theorem runPages_pair {t : DType} (ht : t ≠ .utf8) {opt : Bool} {d : Except St
     | error x => rw [hi] at hS; cases hS
     | ok S1 =>
     rw [hi] at hS
-    obtain ⟨s1, k1, j1, j2⟩ := decodeInto_pair ht (pg := p) (pg' := p) hn hm (by omega) (by omega) ⟨rfl, rfl⟩ h hi
+    obtain ⟨s1, k1, j1, j2⟩ := decodeInto_pair ht (pg := p) (pg' := p) hn hm hnw hmw (by omega) (by omega) ⟨rfl, rfl⟩ h hi
     rw [j1]
     rw [← hd] at hS ⊢
     exact ih (by omega) (by omega) j2 hS

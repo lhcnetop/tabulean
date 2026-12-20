@@ -224,8 +224,6 @@ theorem TextWF.ok {n : Nat} {c : Column .utf8 n} (h : TextWF c) (hn : n * 8 + 64
 /-- Até 512 MiB de texto em cada coluna de texto. -/
 def TextFits : (t : DType) → (n : Nat) → Column t n → Prop
   | .utf8, _, c => textSize c ≤ 2 ^ 29
-  -- os decimais de 128 bits ainda não voltam do Parquet (`ColOK`)
-  | .decimal128 _ _ _, _, _ => False
   | _, _, _ => True
 
 theorem EachCol.imp {P Q : (t : DType) → (n : Nat) → Column t n → Prop} {n : Nat} (f : ∀ t c, P t n c → Q t n c) : ∀ {σ : Schema} {cs : Cols σ n},
@@ -243,7 +241,7 @@ texto só se pede o limite de tamanho. -/
 theorem read_write_wf {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : WriteLimits df o) (hw : EachCol ColWF df.cols) (ht : EachCol TextFits df.cols)
     (parallel : Bool := true) : ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows :=
   read_write_all df o h ((hw.and ht).imp fun t _ hc => by
-    cases t <;> first | exact trivial | exact hc.2.elim | exact hc.1.ok h.rows hc.2 o) parallel
+    cases t <;> first | exact trivial | exact hc.1.ok (by have := h.rows; omega) hc.2 o) parallel
 
 /-- Escolher linhas (`filter`, `sort`, `head`) dá colunas bem formadas, seja qual for a entrada. -/
 theorem colsWF_gather {n m : Nat} (idx : Fin m → Fin n) (h : m * 8 < USize.size) : ∀ {σ : Schema} (cs : Cols σ n), EachCol ColWF (cs.gather idx h)

@@ -49,7 +49,7 @@ def u64 : (t : DType) → t.Val → UInt64
   | .timestampNs, x => x.ticks.toUInt64
   | .time, x => x.nanos.toUInt64
   | .decimal .., x => x.units.toUInt64
-  | .decimal128 .., x => x.units.lo ^^^ x.units.hi.toUInt64
+  | .decimal128 .., x => x.units.lo
   | .date, x => x.days.toInt64.toUInt64
   | .utf8, s => fnv s.toUTF8
 
@@ -280,7 +280,7 @@ def tipos : List (String × Bool) :=
     ("decimal antigo em INT64", dec 2 18 18 (some 5) == some (.decimal 18 18)),
     ("decimal novo em INT64", dec 2 0 0 none (un 5 #[(1, .int 4), (2, .int 15)]) == some (.decimal 15 4)),
     ("decimal em bytes", dec 7 10 2 (some 5) == some (.decimal 10 2)),
-    -- 19 dígitos ou mais: o tipo existe, mas o leitor ainda recusa a coluna (`Leaf.readable?`)
+    -- 19 dígitos ou mais: FIXED_LEN_BYTE_ARRAY de 16 bytes
     ("decimal de 19 dígitos", dec 7 19 2 (some 5) == some (.decimal128 19 2)),
     ("decimal de 10 dígitos em INT32", dec 1 10 2 (some 5) == none),
     ("decimal sem dígitos", dec 2 0 0 (some 5) == none),
@@ -299,7 +299,7 @@ def runTipos (bs : ByteArray) : Except String (List String) := do
     | some t =>
       if avisada || !sch.contains (l.name, t) then throw s!"{l.name}: parquet_schema% não confere"
       let df ← readBytes [(l.name, t)] bs
-      let nome := match t with | .decimal p s _ => s!"decimal({p},{s})" | t => ((reprStr t).splitOn ".").getLast!
+      let nome := match t with | .decimal p s _ | .decimal128 p s _ => s!"decimal({p},{s})" | t => ((reprStr t).splitOn ".").getLast!
       pure s!"{l.name}\t{nome}\t{" ".intercalate (colSums _ df.toRows)}"
     | none =>
       if !avisada || sch.any (·.1 == l.name) then throw s!"{l.name}: parquet_schema% não confere"

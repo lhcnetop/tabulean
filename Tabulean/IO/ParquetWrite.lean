@@ -72,14 +72,10 @@ def boxedToArrow (a : Array String) : ByteArray × ByteArray := Id.run do
   return (offs, data)
 
 /-- Os valores de 128 bits como `FIXED_LEN_BYTE_ARRAY(16)`: complemento de dois, big-endian, como o Parquet pede para decimais. -/
-def bigEndian128 {n : Nat} (d : Buf128 n) : ByteArray := Id.run do
-  let mut out := ByteArray.emptyWithCapacity (16 * n)
-  for h : i in [0:n] do
-    let x := d.get ⟨i, h.upper⟩
-    let hi := x.hi.toUInt64
-    for k in [0:8] do out := out.push (hi >>> (8 * (7 - k)).toUInt64).toUInt8
-    for k in [0:8] do out := out.push (x.lo >>> (8 * (7 - k)).toUInt64).toUInt8
-  return out
+def bigEndian128 {n : Nat} (d : Buf128 n) : ByteArray :=
+  -- os buffers guardam cada palavra com o byte menos significativo na frente: basta inverter a ordem, palavra alta primeiro
+  ⟨Array.ofFn (n := n * 16) fun k =>
+    if k.val % 16 < 8 then gb d.hi.bytes (8 * (k.val / 16) + 7 - k.val % 16) else gb d.lo.bytes (8 * (k.val / 16) + 15 - k.val % 16)⟩
 
 /-- Os valores de uma coluna estreita em palavras de 32 bits. O teste de tamanho nunca falha numa coluna de dataframe. -/
 @[inline] def widen {α : Type} [Word α] {n : Nat} (f : α → UInt32) (d : Buf α n) : ByteArray :=

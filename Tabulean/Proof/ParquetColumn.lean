@@ -20,7 +20,7 @@ inductive Chain (o : WriteOpts) (c : RawCol) (bs : ByteArray) : Nat → List Job
   | nil (s : Nat) : Chain o c bs s [] s
   | cons {s e r : Nat} {j : Job} {js : List Job} (pre suf : ByteArray) (hse : s < e)
       (hb : bs = pre ++ (plainPage o c s e).bytes ++ suf) (hd : j.1.get = .ok none)
-      (hp : j.2.1 = plainRec o c s e pre.size s) (ht : j.2.2.get = pageBuf true bs o.codec.id j.2.1)
+      (hp : j.2.1 = plainRec o c s e pre.size s (physOf c.t)) (ht : j.2.2.get = pageBuf true bs o.codec.id j.2.1)
       (h : Chain o c bs e js r) : Chain o c bs s (j :: js) r
 
 theorem Chain.le {o : WriteOpts} {c : RawCol} {bs : ByteArray} {s r : Nat} {js : List Job} (h : Chain o c bs s js r) :
@@ -40,7 +40,7 @@ inductive ChainP (P : Nat → Nat → Prop) (o : WriteOpts) (c : RawCol) (bs : B
   | nil (s : Nat) : ChainP P o c bs s [] s
   | cons {s e r : Nat} {j : Job} {js : List Job} (pre suf : ByteArray) (hse : s < e) (hP : P s e)
       (hb : bs = pre ++ (plainPage o c s e).bytes ++ suf) (hd : j.1.get = .ok none)
-      (hp : j.2.1 = plainRec o c s e pre.size s) (ht : j.2.2.get = pageBuf true bs o.codec.id j.2.1)
+      (hp : j.2.1 = plainRec o c s e pre.size s (physOf c.t)) (ht : j.2.2.get = pageBuf true bs o.codec.id j.2.1)
       (h : ChainP P o c bs e js r) : ChainP P o c bs s (j :: js) r
 
 theorem ChainP.chain {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} {bs : ByteArray} {s r : Nat} {js : List Job}
@@ -65,6 +65,7 @@ structure Dense (c : RawCol) (n w : Nat) (src : ByteArray) : Prop where
   vals : c.vals = .fixed w src
   size : src.size = n * w
   small : n * 8 < USize.size
+  wide : n * w < USize.size
 
 theorem extract_append_rows (src : ByteArray) {a b : Nat} (h : a ≤ b) :
     src.extract 0 a ++ src.extract a b = src.extract 0 b := by
@@ -122,7 +123,7 @@ theorem recordAll_chainP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : Writ
     ∀ (f s : Nat) (pre suf : ByteArray) (acc : Array Page), I s → s ≤ b → b - s < f * pr →
       let ps := (boundsFrom pr b f s).map fun x => plainPage o c x.1 x.2
       bs = pre ++ pagesBytes ps ++ suf →
-      ∃ recs, recordAll ps pre.size s none acc = (none, acc ++ recs) ∧ ChainP P o c bs s (recs.toList.map mk) b := by
+      ∃ recs, recordAll ps pre.size s none acc (physOf c.t) = (none, acc ++ recs) ∧ ChainP P o c bs s (recs.toList.map mk) b := by
   intro f
   induction f with
   | zero => intro s pre suf acc _ _ h; omega
@@ -133,19 +134,19 @@ theorem recordAll_chainP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : Writ
     · have hps : ps = plainPage o c s (min b (s + pr)) :: (boundsFrom pr b f (s + pr)).map fun x => plainPage o c x.1 x.2 := by
         simp [ps, boundsFrom, hs]
       have key : ∀ (rest : List WPage) (e : Nat), e = min b (s + pr) → ps = plainPage o c s e :: rest →
-          (∀ pre' acc', bs = pre' ++ pagesBytes rest ++ suf → ∃ recs, recordAll rest pre'.size e none acc' = (none, acc' ++ recs) ∧
+          (∀ pre' acc', bs = pre' ++ pagesBytes rest ++ suf → ∃ recs, recordAll rest pre'.size e none acc' (physOf c.t) = (none, acc' ++ recs) ∧
             ChainP P o c bs e (recs.toList.map mk) b) →
-          ∃ recs, recordAll ps pre.size s none acc = (none, acc ++ recs) ∧ ChainP P o c bs s (recs.toList.map mk) b := by
+          ∃ recs, recordAll ps pre.size s none acc (physOf c.t) = (none, acc ++ recs) ∧ ChainP P o c bs s (recs.toList.map mk) b := by
         intro rest e he hr hk
-        obtain ⟨recs, k1, k2⟩ := hk (pre ++ (plainPage o c s e).bytes) (acc.push (plainRec o c s e pre.size s)) (by
+        obtain ⟨recs, k1, k2⟩ := hk (pre ++ (plainPage o c s e).bytes) (acc.push (plainRec o c s e pre.size s (physOf c.t))) (by
           rw [hbs, hr]; simp [pagesBytes, joined, ByteArray.append_assoc])
-        refine ⟨#[plainRec o c s e pre.size s] ++ recs, ?_, ?_⟩
+        refine ⟨#[plainRec o c s e pre.size s (physOf c.t)] ++ recs, ?_, ?_⟩
         · rw [hr]
           simp only [recordAll, record_plainPage, plainPage_rows]
           rw [ByteArray.size_append] at k1
           rw [show s + (e - s) = e by omega, k1]
           simp
-        · obtain ⟨m1, m2, m3⟩ := hmk (plainRec o c s e pre.size s)
+        · obtain ⟨m1, m2, m3⟩ := hmk (plainRec o c s e pre.size s (physOf c.t))
           simp only [Array.toList_append, List.cons_append, List.nil_append, List.map_cons]
           refine .cons pre (pagesBytes rest ++ suf) (by omega) (hP s e hs0 (by omega)) ?_ m1 m2 (by rw [m2]; exact m3) k2
           rw [hbs, hr]; simp [pagesBytes, joined, ByteArray.append_assoc]
@@ -203,7 +204,7 @@ theorem boundsFrom_P {P : Nat → Nat → Prop} {I : Nat → Prop} {pr b : Nat} 
 codec, se o tamanho descomprimido declarado em cada página cabe em 64 bits (`hU`). -/
 theorem scanChunk_chainP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : WriteOpts} {c : RawCol} {bs : ByteArray}
     (hI : ∀ s, I s → I (s + max 8 (o.pageRows / 8 * 8))) (hP : ∀ s e, I s → e ≤ s + max 8 (o.pageRows / 8 * 8) → P s e)
-    (hd : o.dictionary = false) (ht : c.t.prim ≠ .int128)
+    (hd : o.dictionary = false)
     (mk : Page → Job)
     (hmk : ∀ p, (mk p).1.get = .ok none ∧ (mk p).2.1 = p ∧ (mk p).2.2.get = pageBuf true bs o.codec.id p) {a b : Nat}
     
@@ -229,7 +230,7 @@ theorem scanChunk_chainP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : Writ
     have h4 : (plainPage o c x.1 x.2).body.size < 2 ^ 64 := by
       simp only [WPage.bytes, ByteArray.size_append] at h1; omega
     exact plainPage_fits (by omega) (hU _ _ x1 x2 x3 h4) h4
-  have h1 := scanChunk_encodeChunk hd c ht a b hfit pre suf a
+  have h1 := scanChunk_encodeChunk hd c a b hfit pre suf a
   obtain ⟨recs, k1, k2⟩ := recordAll_chainP (o := o) (c := c) (bs := bs) hpr hI hP mk hmk _ a pre suf #[] ha hab (by
       have := Nat.lt_div_mul_add (a := b - a) hpr
       rw [Nat.succ_mul]; exact this) (by rw [← hps, ← e]; exact hbs)
@@ -263,7 +264,7 @@ theorem chunkSpec_find (o : WriteOpts) (a b : Nat) (c : RawCol) (l2 : List RawCo
 /-- O laço de `columnTask` sobre os row groups: junta os chunks da coluna numa cadeia só. -/
 theorem groups_loopP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : WriteOpts} {cols : Array RawCol} {c : RawCol} {l1 l2 : List RawCol} {bs : ByteArray}
     (hI : ∀ s, I s → I (s + max 8 (o.pageRows / 8 * 8))) (hP : ∀ s e, I s → e ≤ s + max 8 (o.pageRows / 8 * 8) → P s e)
-    (hd : o.dictionary = false) (ht : c.t.prim ≠ .int128) (hcols : cols.toList = l1 ++ c :: l2)
+    (hd : o.dictionary = false) (hcols : cols.toList = l1 ++ c :: l2)
     (hne : ∀ x ∈ l1, x.name ≠ c.name) (hus : bs.size < USize.size) (mk : Page → Job)
     (hmk : ∀ p, (mk p).1.get = .ok none ∧ (mk p).2.1 = p ∧ (mk p).2.2.get = pageBuf true bs o.codec.id p)
     {F : Nat × Array ColMeta → Array Job × Nat → Except String (ForInStep (Array Job × Nat))}
@@ -302,7 +303,7 @@ theorem groups_loopP {P : Nat → Nat → Prop} {I : Nat → Prop} {o : WriteOpt
       have hbs' : bs = pre ++ joined (groupPieces o s e cols.toList) ++
           (joined (rest.flatMap fun x => groupPieces o x.1.1 x.1.2 cols.toList) ++ suf) := by
         rw [hbs, hl]; simp [joined_append, ByteArray.append_assoc]
-      obtain ⟨recs, k1, k2⟩ := scanChunk_chainP (c := c) hI hP hd ht mk hmk (a := s) (b := e) (fun s' e' h1 h2 h3 => hU s' e' h1 h2 (by omega)) hs0 (by omega) hus (by omega)
+      obtain ⟨recs, k1, k2⟩ := scanChunk_chainP (c := c) hI hP hd mk hmk (a := s) (b := e) (fun s' e' h1 h2 h3 => hU s' e' h1 h2 (by omega)) hs0 (by omega) hus (by omega)
         (pre ++ joined (groupPieces o s e l1)) (joined (groupPieces o s e l2) ++
           (joined (rest.flatMap fun x => groupPieces o x.1.1 x.1.2 cols.toList) ++ suf)) (by
           rw [hbs', hsplit]; simp [ByteArray.append_assoc])
@@ -348,16 +349,14 @@ theorem leafOf_dtype (c : RawCol) : (leafOf c).dtype? = some c.t := by
     rw [dif_neg (by have := ok.1; omega), dif_pos ok]
   all_goals simp [physOf, toVal, toFields, Val.getNat, Val.getInt, Val.field, logicalAnnot, convAnnot, Val.int?]
 
-theorem leafOf_readable {c : RawCol} (h128 : c.t.prim ≠ .int128) : (leafOf c).readable? = some c.t := by
-  unfold Leaf.readable?; rw [leafOf_dtype]
-  cases h : c.t <;> simp_all [DType.prim]
+theorem leafOf_readable (c : RawCol) : (leafOf c).readable? = some c.t := leafOf_dtype c
 
 theorem readsAs_self (t : DType) : readsAs t t = true := by unfold readsAs; simp
 
 /-- A conferência de nome e tipo passa para as colunas gravadas. -/
 theorem checkColumn_leafOf {fm : FileMeta} {cols : Array RawCol} {c : RawCol} {l1 l2 : List RawCol}
     (hfm : fm.leaves = cols.map leafOf) (hcols : cols.toList = l1 ++ c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ c.name)
-    (h2 : ∀ x ∈ l2, x.name ≠ c.name) (h128 : c.t.prim ≠ .int128) : checkColumn fm c.name c.t = .ok (leafOf c) := by
+    (h2 : ∀ x ∈ l2, x.name ≠ c.name) : checkColumn fm c.name c.t = .ok (leafOf c) := by
   have hl : fm.leaves = ((l1 ++ c :: l2).map leafOf).toArray := by
     rw [hfm, ← hcols, ← Array.toList_map]
   have hf : fm.leaves.find? (·.name == c.name) = some (leafOf c) := by
@@ -375,7 +374,7 @@ theorem checkColumn_leafOf {fm : FileMeta} {cols : Array RawCol} {c : RawCol} {l
     rw [hl, List.countP_toArray, List.map_append, List.map_cons, List.countP_append, List.countP_cons, hz l1 h1, hz l2 h2]
     simp [leafOf, leafRaw]
   unfold checkColumn
-  simp only [hf, hk, leafOf_readable h128, readsAs_self]
+  simp only [hf, hk, leafOf_readable, readsAs_self]
   simp [leafOf, leafRaw]
   rfl
 
@@ -424,8 +423,8 @@ com `R`, a tarefa devolve os buffers de um estado com `R`. `bs` é o arquivo, co
 theorem columnTask_loop {P : Nat → Nat → Prop} {I : Nat → Prop} {R : ColState → Prop} {o : WriteOpts} {cols : Array RawCol}
     {c : RawCol} {l1 l2 : List RawCol} {n : Nat}
     (hd : o.dictionary = false) (hcols : cols.toList = l1 ++ c :: l2)
-    (h1 : ∀ x ∈ l1, x.name ≠ c.name) (h2 : ∀ x ∈ l2, x.name ≠ c.name) (hpos : 0 < width c.t) (hn : n * 8 < USize.size) (tail : ByteArray)
-    {bs : ByteArray} (hbs : bs = magic ++ joined (allPieces (chunksOf cols n o)) ++ tail) (hus : bs.size < USize.size)
+    (h1 : ∀ x ∈ l1, x.name ≠ c.name) (h2 : ∀ x ∈ l2, x.name ≠ c.name) (hpos : 0 < width c.t) (hn : n * 8 < USize.size) (hnw : n * width c.t < USize.size)
+    (tail : ByteArray) {bs : ByteArray} (hbs : bs = magic ++ joined (allPieces (chunksOf cols n o)) ++ tail) (hus : bs.size < USize.size)
     {fm : FileMeta} (hfm : fm.leaves = cols.map leafOf) (par : Bool)
     (hI0 : I 0) (hI : ∀ s, I s → I (s + max 8 (o.pageRows / 8 * 8))) (hIg : ∀ s, I s → I (s + max 8 (o.rowGroupRows / 8 * 8)))
     (hP : ∀ s e, I s → e ≤ s + max 8 (o.pageRows / 8 * 8) → P s e)
@@ -443,16 +442,14 @@ theorem columnTask_loop {P : Nat → Nat → Prop} {I : Nat → Prop} {R : ColSt
       ((n - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2) := by
     unfold layoutOf groupsOf; rw [pageBounds_eq]
   have hpr : 0 < max 8 (o.rowGroupRows / 8 * 8) := by omega
-  have h128 : c.t.prim ≠ .int128 := by
-    cases h : c.t <;> simp_all [width, DType.prim]
   unfold columnTask
-  rw [checkColumn_leafOf hfm hcols h1 h2 h128]
+  rw [checkColumn_leafOf hfm hcols h1 h2]
   simp only [List.forIn_toArray]
   let mk : Page → Job := fun pg => (Task.pure (.ok none), pg, spawnIf (par && o.codec.id != 0) fun _ =>
     pageBuf true bs o.codec.id pg)
   have hmk : ∀ p, (mk p).1.get = .ok none ∧ (mk p).2.1 = p ∧ (mk p).2.2.get = pageBuf true bs o.codec.id p :=
     fun p => ⟨rfl, rfl, spawnIf_get _ _⟩
-  have hL := fun F hF => groups_loopP (P := P) (I := I) (o := o) (cols := cols) (c := c) (l1 := l1) (l2 := l2) (bs := bs) hI hP hd (prim_ne_of_width hpos) hcols h1 hus mk hmk
+  have hL := fun F hF => groups_loopP (P := P) (I := I) (o := o) (cols := cols) (c := c) (l1 := l1) (l2 := l2) (bs := bs) hI hP hd hcols h1 hus mk hmk
     (F := F) hF hpr hIg (n := n) (by omega) hU ((n - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0 magic tail #[] hI0 (by omega) (by
       have := Nat.lt_div_mul_add (a := n - 0) hpr
       rw [Nat.succ_mul]; exact this) (by
@@ -485,7 +482,8 @@ theorem columnTask_loop {P : Nat → Nat → Prop} {I : Nat → Prop} {R : ColSt
           let st ← decodeInto c.t true d j.2.1 pb j.2.1.row st
           pure (ForInStep.yield st) : Except String (ForInStep ColState))) = .ok st := f1
     rw [Array.forIn_toList] at f1'
-    simp only [hun, hbo, hr, Bool.false_eq_true, ↓reduceIte, f1']
+    have hge : ¬ (n * width c.t ≥ USize.size) := by omega
+    simp only [hun, hbo, hr, Bool.false_eq_true, ↓reduceIte, f1', hge]
     split
     · apply mapList_get
       intro _
@@ -502,7 +500,7 @@ theorem columnTask_dense {o : WriteOpts} {cols : Array RawCol} {c : RawCol} {l1 
     ∃ tk, columnTask bs fm (groupSpec cols o.codec (layoutOf cols n o) 4).toArray n par c.name c.t = .ok tk ∧
       tk.get = .ok { vals := src, offs := .empty, valid := none } := by
   obtain ⟨tk, k1, st, ⟨f2, f3⟩, k2⟩ := columnTask_loop (P := fun _ _ => True) (I := fun _ => True)
-    (R := fun st => st.vals = src ∧ st.nulls = 0) hd hcols h1 h2 (by rw [hD.width]; exact hD.pos) hD.small tail hbs hus hfm par
+    (R := fun st => st.vals = src ∧ st.nulls = 0) hd hcols h1 h2 (by rw [hD.width]; exact hD.pos) hD.small (by rw [hD.width]; exact hD.wide) tail hbs hus hfm par
     trivial (fun _ _ => trivial) (fun _ _ => trivial) (fun _ _ _ _ => trivial) (usizeOK_plain hc) (by
       intro js hch
       obtain ⟨st, f1, f2, f3⟩ := finish_loop hc hD hus (f := decodeStep c.t) (fun _ _ => rfl) hch.chain (Nat.le_refl n)

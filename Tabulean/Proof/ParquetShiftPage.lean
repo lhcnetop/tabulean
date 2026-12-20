@@ -331,7 +331,12 @@ def decodeValsAt (t : DType) (dict : Option Dict) (enc nv : Nat) (pv : ByteArray
     | 2 | 8 =>
       let some d := dict | throw "página de dicionário ausente"
       let bw := (gb vb vs).toNat
-      if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w stVals row nv
+      if w == 16 then
+        let idx ← IO.K.indices vb (vs + 1) ve bw pres
+        let c ← IO.K.dictCompact w d.vals d.n idx pres
+        if dense then pure (c.copySlice 0 stVals (row * w) (nv * w) false)
+        else pure (IO.K.expand w.toUSize c 0 pv stVals (row * w).toUSize 0 0 nv.toUSize nv)
+      else if dense then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w stVals row nv
       else
         let idx ← IO.K.indices vb (vs + 1) ve bw pres
         IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv stVals (row * w).toUSize 0 0 nv.toUSize nv
@@ -420,7 +425,7 @@ theorem size_expandBits (src : ByteArray) (s : USize) (pv : ByteArray) (n : USiz
     · rfl
 
 theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc nv pres vs ve n m R r : Nat} {pv vb S S' s : ByteArray}
-    (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hp : pres ≤ nv) (h1 : R + nv ≤ n) (h2 : r + nv ≤ m)
+    (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hnw : n * width t < USize.size) (hmw : m * width t < USize.size) (hp : pres ≤ nv) (h1 : R + nv ≤ n) (h2 : r + nv ≤ m)
     (hS : VSize t S n) (hs : VSize t s m) (bS : Blank t S R) (bs : Blank t s r)
     (h : decodeValsAt t dict enc nv pv pres vb vs ve R S = .ok S') :
     ∃ s', decodeValsAt t dict enc nv pv pres vb vs ve r s = .ok s' ∧ PageEq t n m R r nv S S' s s' := by
@@ -438,24 +443,26 @@ theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {e
     split at h
     · rename_i c; rw [ite_eq_left c]
       cases h
-      exact ⟨_, rfl, PageEq.of_bits hn hm hS hs bS bs h1 h2 e1.1 (by have := beq_iff_eq.1 c; subst this; exact e1.2)⟩
+      exact ⟨_, rfl, PageEq.of_bits (by omega) (by omega) hS hs bS bs h1 h2 e1.1 (by have := beq_iff_eq.1 c; subst this; exact e1.2)⟩
     · rename_i c; rw [ite_eq_right c]
       cases h
-      exact ⟨_, rfl, PageEq.of_bits hn hm hS hs bS bs h1 h2 (by rw [size_expandBits, Buf.size_replicate]; omega) (by omega)⟩
-  · have hw : width t = 4 ∨ width t = 8 := by
+      exact ⟨_, rfl, PageEq.of_bits (by omega) (by omega) hS hs bS bs h1 h2 (by rw [size_expandBits, Buf.size_replicate]; omega) (by omega)⟩
+  · have hw : width t = 4 ∨ width t = 8 ∨ width t = 16 := by
       cases t <;> simp [width] at ht hb ⊢
       all_goals (unfold decodeValsAt at h; simp [width, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h)
     have eS := hS; have es := hs
     unfold VSize at eS es; rw [ite_eq_right hb] at eS es
-    have hnw : n * width t ≤ n * 8 := Nat.mul_le_mul_left _ (by omega)
-    have hmw : m * width t ≤ m * 8 := Nat.mul_le_mul_left _ (by omega)
     have f1 := Nat.mul_le_mul_right (width t) h1
     have f2 := Nat.mul_le_mul_right (width t) h2
     rw [Nat.add_mul] at f1 f2
     have hU8 : USize.size % 8 = 0 := by
       unfold USize.size; rcases System.Platform.numBits_eq with e | e <;> rw [e]
-    have rS : Room (width t) S := ⟨by omega, fun h4 => by rw [eS, h4]; omega⟩
-    have rs : Room (width t) s := ⟨by omega, fun h4 => by rw [es, h4]; omega⟩
+    have hnw8 : n * width t + 8 ≤ USize.size ∧ (width t = 4 → n * width t + 8 < USize.size) := by
+      rcases hw with h4 | h4 | h4 <;> rw [h4] at hnw ⊢ <;> refine ⟨by omega, fun _ => by omega⟩
+    have hmw8 : m * width t + 8 ≤ USize.size ∧ (width t = 4 → m * width t + 8 < USize.size) := by
+      rcases hw with h4 | h4 | h4 <;> rw [h4] at hmw ⊢ <;> refine ⟨by omega, fun _ => by omega⟩
+    have rS : Room (width t) S := by unfold Room; rw [eS]; exact hnw8
+    have rs : Room (width t) s := by unfold Room; rw [es]; exact hmw8
     have nvU : nv.toUSize.toNat = nv := toUSize_toNat (by omega)
     have eqn : ∀ (row : Nat) (st : ByteArray), decodeValsAt t dict enc nv pv pres vb vs ve row st = (do
         let w := width t
@@ -468,7 +475,12 @@ theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {e
         | 2 | 8 =>
           let some d := dict | throw "página de dicionário ausente"
           let bw := (gb vb vs).toNat
-          if pres == nv then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w st row nv
+          if w == 16 then do
+            let idx ← IO.K.indices vb (vs + 1) ve bw pres
+            let c ← IO.K.dictCompact w d.vals d.n idx pres
+            if pres == nv then pure (c.copySlice 0 st (row * w) (nv * w) false)
+            else pure (IO.K.expand w.toUSize c 0 pv st (row * w).toUSize 0 0 nv.toUSize nv)
+          else if pres == nv then IO.K.gatherDict vb (vs + 1) ve bw d.vals d.n w st row nv
           else
             let idx ← IO.K.indices vb (vs + 1) ve bw pres
             IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv st (row * w).toUSize 0 0 nv.toUSize nv
@@ -478,18 +490,48 @@ theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {e
       fun T => PageEq.of_twin hb rfl hS hs bS bs T
     rw [eqn] at h ⊢
     generalize width t = w at *
-    have w0 : (w == 0) = false := by rcases hw with rfl | rfl <;> rfl
+    have w0 : (w == 0) = false := by rcases hw with rfl | rfl | rfl <;> rfl
     simp only [w0, Bool.false_eq_true, ↓reduceIte] at h ⊢
-    have dic : ∀ d : Dict, (if pres == nv then IO.K.gatherDict vb (vs + 1) ve (gb vb vs).toNat d.vals d.n w S R nv
+    have dic : ∀ d : Dict, (if w == 16 then do
+            let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
+            let c ← IO.K.dictCompact w d.vals d.n idx pres
+            if pres == nv then pure (c.copySlice 0 S (R * w) (nv * w) false)
+            else pure (IO.K.expand w.toUSize c 0 pv S (R * w).toUSize 0 0 nv.toUSize nv)
+          else if pres == nv then IO.K.gatherDict vb (vs + 1) ve (gb vb vs).toNat d.vals d.n w S R nv
           else do
             let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
             IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv S (R * w).toUSize 0 0 nv.toUSize nv) = .ok S' →
-        ∃ s', (if pres == nv then IO.K.gatherDict vb (vs + 1) ve (gb vb vs).toNat d.vals d.n w s r nv
+        ∃ s', (if w == 16 then do
+            let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
+            let c ← IO.K.dictCompact w d.vals d.n idx pres
+            if pres == nv then pure (c.copySlice 0 s (r * w) (nv * w) false)
+            else pure (IO.K.expand w.toUSize c 0 pv s (r * w).toUSize 0 0 nv.toUSize nv)
+          else if pres == nv then IO.K.gatherDict vb (vs + 1) ve (gb vb vs).toNat d.vals d.n w s r nv
           else do
             let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
             IO.K.gatherSparse w.toUSize d.vals d.n.toUInt64 idx pv s (r * w).toUSize 0 0 nv.toUSize nv) = .ok s' ∧
           PageEq t n m R r nv S S' s s' := by
       intro d h
+      by_cases c16 : (w == 16) = true
+      · rw [if_pos c16] at h; rw [if_pos c16]
+        cases hi : indices vb (vs + 1) ve (gb vb vs).toNat pres with
+        | error e => rw [hi] at h; cases h
+        | ok idx =>
+        cases hc : dictCompact w d.vals d.n idx pres with
+        | error e => rw [hi] at h; simp only [bind, Except.bind] at h; rw [hc] at h; cases h
+        | ok cv =>
+        rw [hi] at h; simp only [bind, Except.bind] at h ⊢; rw [hc] at h; simp only [hc]
+        simp only at h
+        split at h
+        · rename_i c1; rw [if_pos c1]; cases h
+          exact ⟨_, rfl, mk (twin_copy (o := R * w) (o' := r * w) (len := nv * w) _ _ _ (by omega) (by omega))⟩
+        · rename_i c1; rw [if_neg c1]; cases h
+          have := twin_expand hw cv 0 pv nv.toUSize (ob := R * w) (ob' := r * w) nv 0 0 S s (by omega) (by omega)
+            (by rw [nvU]; omega) (by rw [nvU]; omega)
+          rw [nvU] at this
+          exact ⟨_, rfl, mk this⟩
+      rw [if_neg c16] at h; rw [if_neg c16]
+      have hw : w = 4 ∨ w = 8 := by simp at c16; omega
       split at h
       · rename_i c; rw [ite_eq_left c]
         obtain ⟨y, y1, y2⟩ := twin_gatherDict (row := R) (row' := r) (nv := nv) hw vb _ _ _ _ _ rS rs (by rw [Nat.add_mul]; omega) (by rw [Nat.add_mul]; omega) h
@@ -534,7 +576,7 @@ theorem decodeValsAt_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {e
     · cases h
 
 theorem decodeVals_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc nv pres vs ve n m R r : Nat} {pv vb S S' s : ByteArray}
-    (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hp : pres ≤ nv) (h1 : R + nv ≤ n) (h2 : r + nv ≤ m)
+    (hn : n * 8 < USize.size) (hm : m * 8 < USize.size) (hnw : n * width t < USize.size) (hmw : m * width t < USize.size) (hp : pres ≤ nv) (h1 : R + nv ≤ n) (h2 : r + nv ≤ m)
     (hS : VSize t S n) (hs : VSize t s m) (bS : Blank t S R) (bs : Blank t s r)
     (h : decodeVals t dict enc nv pv pres vb vs ve R S = .ok S') :
     ∃ s', decodeVals t dict enc nv pv pres vb vs ve r s = .ok s' ∧ PageEq t n m R r nv S S' s s' := by
@@ -543,6 +585,6 @@ theorem decodeVals_pair {t : DType} (ht : t ≠ .utf8) {dict : Option Dict} {enc
   | error e => rw [ha] at h; cases h
   | ok v =>
     rw [ha] at h
-    exact decodeValsAt_pair ht hn hm hp h1 h2 hS hs bS bs h
+    exact decodeValsAt_pair ht hn hm hnw hmw hp h1 h2 hS hs bS bs h
 
 end Tabulean.Parquet

@@ -340,7 +340,7 @@ theorem str_chunk {o : WriteOpts} {c : RawCol} {n : Nat} {offs data bs : ByteArr
   · rw [encodeChunk_snone hT ha (Nat.le_of_lt hab) hb hdi] at hbs ⊢
     have hL' : ReadLimits { o with dictionary := false } n bs := ⟨hL.pageRows, hL.dictBytes, hL.rows, hL.file, hL.file60⟩
     obtain ⟨recs, k1, k2⟩ := plain_chunk (o := { o with dictionary := false }) rfl (by rw [hT.type]; decide) hT.valid hL' ha (Nat.le_of_lt hab) hb (fun s e h => by
-      obtain ⟨v1, v2⟩ := plainVals_str (o := o) hT hpg hpt h.align h.lt (by have := h.hi; omega) h.len
+      obtain ⟨v1, v2⟩ := plainVals_str (o := o) hT (by omega) hpt h.align h.lt (by have := h.hi; omega) h.len
       rw [v1]; exact v2) pre suf hbs
     exact ⟨_, k1, (frags_pages k2 (fun s e p h => Nat.le_of_lt h.1.lt) fun s e p h => plainStr_page (o := { o with dictionary := false }) hT hL' hpt hb h none).2⟩
 

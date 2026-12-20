@@ -12,8 +12,8 @@ namespace Tabulean.Parquet
 open Tabulean.IO Tabulean.Thrift
 open IO.K
 
-/-- Com compressão, a página descomprimida precisa caber em 2 GiB; 2²⁷ linhas bastam. -/
-def PageSmall (s e : Nat) : Prop := s % 8 = 0 ∧ e - s ≤ 2 ^ 27
+/-- Com compressão, a página descomprimida precisa caber em 2 GiB; 2²⁶ linhas bastam, mesmo com valores de 16 bytes. -/
+def PageSmall (s e : Nat) : Prop := s % 8 = 0 ∧ e - s ≤ 2 ^ 26
 
 theorem PageSmall.ok {s e : Nat} (h : PageSmall s e) : PageOK s e := ⟨h.1, by have := h.2; omega⟩
 
@@ -24,7 +24,7 @@ theorem sizes_small {c : RawCol} {n w s e : Nat} {src : ByteArray} (hF : Fixed c
   have hU := usize_big
   obtain ⟨h1, h2⟩ := hP
   have hn := hF.small
-  have hw : w = 4 ∨ w = 8 := by
+  have hw : w = 4 ∨ w = 8 ∨ w = 16 := by
     have h3 := hF.width; have h4 := hF.pos
     cases h : c.t <;> simp [h, width] at h3 <;> omega
   constructor
@@ -45,9 +45,9 @@ theorem sizes_small {c : RawCol} {n w s e : Nat} {src : ByteArray} (hF : Fixed c
         have := length_venc 10 ((e - s + 7) / 8 * 2 + 1)
         omega
   · rw [countValid_eq hF.valid (by omega) hen h1 (by omega)]
-    rw [(compactFixed_page hw hF.valid hF.size (by omega) hen h1 hn).1]
+    rw [(compactFixed_page hw hF.valid hF.size (by omega) hen h1 hn hF.wide).1]
     have hle : cnt (vbit c.valid) s (e - s) ≤ e - s := cnt_le ..
-    have : cnt (vbit c.valid) s (e - s) * w ≤ (e - s) * 8 := Nat.mul_le_mul hle (by omega)
+    have : cnt (vbit c.valid) s (e - s) * w ≤ (e - s) * 16 := Nat.mul_le_mul hle (by omega)
     omega
 
 /-- O descompressor desfaz o corpo comprimido `compress t`, gravado entre `A` e `B`. -/
@@ -164,7 +164,7 @@ theorem pageBuf_packed {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} 
       · dsimp only; rw [Nat.zero_add]
 
 /-- Gravação com compressão. -/
-theorem codecOK_packed {o : WriteOpts} (n : Nat) (hc : o.codec ≠ .uncompressed) (hpg : o.pageRows ≤ 2 ^ 27) : CodecOK o n PageSmall where
+theorem codecOK_packed {o : WriteOpts} (n : Nat) (hc : o.codec ≠ .uncompressed) (hpg : o.pageRows ≤ 2 ^ 26) : CodecOK o n PageSmall where
   page s e h1 h2 := ⟨h1, by omega⟩
   aligned _ _ h := h.ok
   usize := by
@@ -215,7 +215,7 @@ theorem dataPage_usize_packed {o : WriteOpts} (hc : o.codec ≠ .uncompressed) (
       ByteArray.size_append, size_wr32, Buf.size_replicate]; omega
 
 theorem encodeChunk_usize_packed {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hd : o.dictionary = false)
-    (hc : o.codec ≠ .uncompressed) (hpg : o.pageRows ≤ 2 ^ 27) (hF : Fixed c n w src) {a b : Nat} (ha : a % 8 = 0) (hb : b ≤ n) :
+    (hc : o.codec ≠ .uncompressed) (hpg : o.pageRows ≤ 2 ^ 26) (hF : Fixed c n w src) {a b : Nat} (ha : a % 8 = 0) (hb : b ≤ n) :
     (encodeChunk o c a b).usize ≤ 64 * (encodeChunk o c a b).size := by
   refine (encodeChunk_limitsK (K := fun u z => u ≤ 64 * z) (Nat.le_refl _) (fun h1 h2 => by omega) hd hF.vals a b ?_).1
   intro x hx nn
@@ -235,7 +235,7 @@ theorem sum_le_mul {α : Type} (k : Nat) (f g : α → Nat) : ∀ (l : List α),
     have h2 := ih fun y hy => h y (List.mem_cons_of_mem _ hy)
     simp only [List.map_cons, List.sum_cons, Nat.mul_add]; omega
 
-theorem fixed_list {σ : Schema} {n : Nat} (cs : Cols σ n) (h : ∀ p ∈ σ, 0 < width p.2) (hn : n * 8 < USize.size) :
+theorem fixed_list {σ : Schema} {n : Nat} (cs : Cols σ n) (h : ∀ p ∈ σ, 0 < width p.2) (hn : n * 16 < USize.size) :
     ∀ c ∈ rawList cs, ∃ w src, Fixed c n w src := by
   induction cs with
   | nil => intro c hc; simp [rawList] at hc
@@ -248,13 +248,13 @@ theorem fixed_list {σ : Schema} {n : Nat} (cs : Cols σ n) (h : ∀ p ∈ σ, 0
 
 /-! ## Ida e volta -/
 
-/-- O que a ida e volta supõe, com ou sem compressão: opções sem dicionário, páginas de até 2²⁷ linhas (o padrão é 2¹⁷), schema
+/-- O que a ida e volta supõe, com ou sem compressão: opções sem dicionário, páginas de até 2²⁶ linhas (o padrão é 2¹⁷), schema
 só com colunas de largura fixa (int32, int64, float32, float64 e timestamp), com ou sem nulos, nomes diferentes e
 tamanhos que cabem no formato e na memória. O limite de 2⁵⁸ bytes garante que o tamanho descomprimido, até 64 vezes
 maior, cabe nos 64 bits do rodapé. -/
 structure WritableCodec {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop where
   dictionary : o.dictionary = false
-  pageRows : o.pageRows ≤ 2 ^ 27
+  pageRows : o.pageRows ≤ 2 ^ 26
   names : σ.Distinct
   cols : ∀ p ∈ σ, 0 < width p.2
   ncols : σ.length + 1 < 2 ^ 64
@@ -262,6 +262,7 @@ structure WritableCodec {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop
   footer : footerSize df o < 2 ^ 32
   file : fileSize df o < USize.size
   total : fileSize df o < 2 ^ 58
+  rows : df.nrows * 16 < USize.size
 
 theorem footerFits_of_packed {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (hc : o.codec ≠ .uncompressed) (h : WritableCodec df o) :
     FooterFits (rawCols df.cols #[]) df.nrows o := by
@@ -280,7 +281,7 @@ theorem footerFits_of_packed {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (
     refine sum_le_mul _ _ _ _ fun z hz => ?_
     obtain ⟨c, hcm, rfl⟩ := List.mem_map.1 hz
     rw [rawCols_eq, List.nil_append] at hcm
-    obtain ⟨w, src, hF⟩ := fixed_list _ h.cols df.small c hcm
+    obtain ⟨w, src, hF⟩ := fixed_list _ h.cols h.rows c hcm
     exact encodeChunk_usize_packed h.dictionary hc h.pageRows hF y1 y3
   dsimp only at hle ⊢; omega
 
@@ -290,7 +291,7 @@ theorem read_write_codec {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : 
     ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows := by
   by_cases hc : o.codec = .uncompressed
   · have := h.pageRows
-    exact read_write_fixed df o ⟨h.dictionary, hc, by omega, h.names, h.cols, h.ncols, h.nameSize, h.footer, h.file⟩ parallel
-  · exact read_write_of df o h.dictionary (codecOK_packed _ hc h.pageRows) (footerFits_of_packed hc h) h.names h.cols parallel
+    exact read_write_fixed df o ⟨h.dictionary, hc, by omega, h.names, h.cols, h.ncols, h.nameSize, h.footer, h.file, h.rows⟩ parallel
+  · exact read_write_of df o h.dictionary (codecOK_packed _ hc h.pageRows) (footerFits_of_packed hc h) h.names h.cols h.rows parallel
 
 end Tabulean.Parquet

@@ -345,11 +345,58 @@ theorem size_put (w : USize) (out : ByteArray) (o : USize) (v : UInt64) : (putVa
     · exact W32.size_uset ..
     · rfl
 
+theorem lit16_toNat : (16 : USize).toNat = 16 := by
+  have h2 : 16 < 2 ^ System.Platform.numBits := by rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
+  rw [USize.toNat_ofNat]; exact Nat.mod_eq_of_lt h2
+
+theorem w16_beq {w : Nat} (hw : w = 4 ∨ w = 8 ∨ w = 16) : (w.toUSize == 16) = (w == 16) := by
+  have := usize_big
+  have e : ∀ m, m < USize.size → (m.toUSize == 16) = (m == 16) := by
+    intro m hm
+    rw [Bool.eq_iff_iff]; simp only [beq_iff_eq]
+    constructor
+    · intro h; have := congrArg USize.toNat h; rwa [toUSize_toNat hm, lit16_toNat] at this
+    · intro h; subst h; exact USize.toNat_inj.1 (by rw [toUSize_toNat hm, lit16_toNat])
+  exact e w (by omega)
+
+theorem size_wru64 (a : ByteArray) (i : USize) (v : UInt64) : (wru64 a i v).size = a.size := by
+  unfold wru64; split
+  · exact W64.size_uset ..
+  · rfl
+
+theorem size_putW (out : ByteArray) (w o : USize) (src : ByteArray) (p : USize) : (IO.K.putW out w o src p).size = out.size := by
+  unfold IO.K.putW; split
+  · rw [size_wru64, size_wru64]
+  · exact size_put ..
+
+theorem gb_putW {w : Nat} (hw : w = 4 ∨ w = 8 ∨ w = 16) (src out : ByteArray) (p o : USize) (j : Nat) (hs : out.size < USize.size)
+    (h1 : o.toNat + w ≤ out.size) (hp : p.toNat + w < USize.size) :
+    gb (IO.K.putW out w.toUSize o src p) j = if o.toNat ≤ j ∧ j < o.toNat + w then gb src (p.toNat + (j - o.toNat)) else gb out j := by
+  unfold IO.K.putW
+  rw [w16_beq hw]
+  rcases hw with hw | hw | rfl
+  · subst hw; exact gb_put (.inl rfl) src out p o j hs h1
+  · subst hw; exact gb_put (.inr rfl) src out p o j hs h1
+  · simp only [beq_self_eq_true, ↓reduceIte]
+    have e8 : (8 : USize).toNat = 8 := lit_toNat 8 (by omega)
+    have ho : (o + 8).toNat = o.toNat + 8 := by rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+    have hp8 : (p + 8).toNat = p.toNat + 8 := by rw [usize_toNat_add_lt _ _ (by rw [e8]; omega), e8]
+    have hz : (wru64 out o (rdu64 src p)).size = out.size := size_wru64 ..
+    rw [wru64_eq _ _ (by rw [hz]; exact hs) (by rw [hz, ho]; omega), ho, wru64_eq _ _ hs (by omega), rdu64_eq, rdu64_eq, hp8]
+    have hz' : (wr64 out o.toNat (rd64 src p.toNat)).size = out.size := size_wr64 ..
+    rw [gb_mv64 _ _ _ _ _ (by rw [hz']; omega) (by rw [hz']; exact hs), gb_mv64 _ _ _ _ _ (by omega) hs]
+    by_cases c1 : o.toNat ≤ j ∧ j < o.toNat + 16
+    · rw [ite_eq_left c1]
+      by_cases c2 : o.toNat + 8 ≤ j ∧ j < o.toNat + 8 + 8
+      · rw [ite_eq_left c2]; congr 1; omega
+      · rw [ite_eq_right c2, ite_eq_left (by omega)]
+    · rw [ite_eq_right c1, ite_eq_right (by omega), ite_eq_right (by omega)]
+
 /-- As linhas válidas de `[0, r)` da página já estão em `d`, a partir do byte `ob`. -/
 def Spread (p : Nat → Bool) (w : Nat) (src : ByteArray) (s : Nat) (d : ByteArray) (ob r : Nat) : Prop :=
   ∀ i < r, p i = true → ∀ k < w, gb d (ob + i * w + k) = gb src (s + cnt p 0 i * w + k)
 
-theorem expand_spec {pv src : ByteArray} {w s ob n : Nat} (hw : w = 4 ∨ w = 8) (hpv : pv.size < USize.size)
+theorem expand_spec {pv src : ByteArray} {w s ob n : Nat} (hw : w = 4 ∨ w = 8 ∨ w = 16) (hpv : pv.size < USize.size)
     (hsrc : src.size < USize.size) (hs : s + cnt (bitAt pv) 0 n * w ≤ src.size) (hn : n + 8 < USize.size) :
     ∀ (f r : Nat) (k : USize) (d : ByteArray), n - r ≤ f → r ≤ n + 8 → d.size < USize.size → ob + n * w ≤ d.size →
       (r ≤ n → k.toNat = cnt (bitAt pv) 0 r) → Spread (bitAt pv) w src s d ob (min r n) →
@@ -410,13 +457,12 @@ theorem expand_spec {pv src : ByteArray} {w s ob n : Nat} (hw : w = 4 ∨ w = 8)
           have to : (ob.toUSize + r.toUSize * w.toUSize).toNat = ob + r * w := by
             rw [usize_toNat_add_lt _ _ (by rw [usize_toNat_mul_lt _ _ (by rw [tr, tw]; omega), tob, tr, tw]; omega),
               usize_toNat_mul_lt _ _ (by rw [tr, tw]; omega), tob, tr, tw]
-          have g := fun j => gb_put hw src d (s.toUSize + k * w.toUSize) (ob.toUSize + r.toUSize * w.toUSize) j hdu (by rw [to]; omega)
+          have g := fun j => gb_putW hw src d (s.toUSize + k * w.toUSize) (ob.toUSize + r.toUSize * w.toUSize) j hdu (by rw [to]; omega)
+            (by rw [tp]; omega)
           rw [to, tp] at g
           rw [r1]
-          have z := size_put w.toUSize d (ob.toUSize + r.toUSize * w.toUSize)
-            (if w.toUSize == 8 then rdu64 src (s.toUSize + k * w.toUSize) else (rdu32 src (s.toUSize + k * w.toUSize)).toUInt64)
-          generalize putVal d w.toUSize (ob.toUSize + r.toUSize * w.toUSize)
-            (if w.toUSize == 8 then rdu64 src (s.toUSize + k * w.toUSize) else (rdu32 src (s.toUSize + k * w.toUSize)).toUInt64) = d1 at g z ⊢
+          have z := size_putW d w.toUSize (ob.toUSize + r.toUSize * w.toUSize) src (s.toUSize + k * w.toUSize)
+          generalize IO.K.putW d w.toUSize (ob.toUSize + r.toUSize * w.toUSize) src (s.toUSize + k * w.toUSize) = d1 at g z ⊢
           have := ih (r + 1) (k + 1) d1 (by omega) (by omega) (by omega) (by omega)
             (fun _ => by rw [usize_toNat_add_lt _ _ (by
               have := cnt_le (bitAt pv) 0 r
@@ -491,15 +537,63 @@ theorem defLevels_page {valid : Option ByteArray} {b : ByteArray} {n s e p : Nat
       obtain ⟨pv, h1, h2, h3⟩ := defLevels_sparse (bm := bm) (b := b) (p := p) (c := c) hs hse (by omega) hc hbu (by omega) (by omega) hp hL
       exact ⟨pv, h1, fun _ => ⟨h2, h3⟩⟩
 
+theorem copySlice_end (src out : ByteArray) (s w : Nat) (h : s + w ≤ src.size) :
+    src.copySlice s out out.size w = out ++ src.extract s (s + w) := by
+  rw [ByteArray.copySlice_eq_append]
+  have e1 : min w (src.data.size - s) = w := by simp only [ByteArray.size_data]; omega
+  rw [e1]
+  have e2 : out.extract 0 out.size = out := by simp
+  have e3 : out.extract (out.size + w) out.data.size = .empty := by
+    apply ByteArray.ext; simp
+  rw [e2, e3, ByteArray.append_empty]
+
+theorem compactWide_spec {bm src : ByteArray} {w a : Nat} (hbm : bm.size < USize.size) :
+    ∀ k r (out : ByteArray), a ≤ r → (r + k) * w ≤ src.size → r + k < USize.size → out.size = cnt (bitAt bm) a (r - a) * w →
+      Packed (bitAt bm) w src out a r →
+      (E.compactWide w src bm r out k).size = cnt (bitAt bm) a (r + k - a) * w ∧ Packed (bitAt bm) w src (E.compactWide w src bm r out k) a (r + k) := by
+  intro k
+  induction k with
+  | zero => intro r out _ _ _ h1 h2; exact ⟨h1, h2⟩
+  | succ k ih =>
+    intro r out har hs hu h1 h2
+    unfold E.compactWide
+    rw [bitU_eq _ hbm, toUSize_toNat (by omega)]
+    have hc := cnt_succ (bitAt bm) har
+    have hrw : r * w + w ≤ src.size := by
+      have : (r + 1) * w ≤ (r + (k + 1)) * w := Nat.mul_le_mul_right _ (by omega)
+      rw [Nat.succ_mul] at this; omega
+    rw [show r + (k + 1) = r + 1 + k by omega]
+    by_cases hv : bitAt bm r = true
+    · rw [if_pos hv, copySlice_end _ _ _ _ hrw]
+      rw [if_pos hv] at hc
+      apply ih (r + 1) _ (by omega) (by rw [show r + 1 + k = r + (k + 1) by omega]; exact hs) (by omega)
+      · rw [ByteArray.size_append, h1, hc, Nat.succ_mul]; simp; omega
+      · intro i i1 i2 hp j hj
+        rw [gb_append]
+        by_cases c : i < r
+        · have hm := Nat.mul_le_mul_right w (cnt_mono (bitAt bm) a (show i + 1 - a ≤ r - a by omega))
+          rw [cnt_succ _ i1, if_pos hp, Nat.succ_mul] at hm
+          rw [if_pos (by omega)]; exact h2 i i1 c hp j hj
+        · obtain rfl : i = r := by omega
+          rw [if_neg (by omega), h1, gb_extract', Nat.add_sub_cancel_left, if_pos (by omega)]
+    · rw [if_neg hv]
+      rw [if_neg hv] at hc
+      apply ih (r + 1) _ (by omega) (by rw [show r + 1 + k = r + (k + 1) by omega]; exact hs) (by omega) (by rw [h1, hc, Nat.add_zero])
+      intro i i1 i2 hp j hj
+      by_cases c : i < r
+      · exact h2 i i1 c hp j hj
+      · obtain rfl : i = r := by omega
+        exact absurd hp hv
+
 /-- Os valores gravados de uma página, com ou sem bitmap. -/
-theorem compactFixed_page {valid : Option ByteArray} {src : ByteArray} {w n s e : Nat} (hw : w = 4 ∨ w = 8)
-    (hv : ValidOK valid n) (hsrc : src.size = n * w) (hse : s ≤ e) (hen : e ≤ n) (hs : s % 8 = 0) (hn : n * 8 < USize.size) :
+theorem compactFixed_page {valid : Option ByteArray} {src : ByteArray} {w n s e : Nat} (hw : w = 4 ∨ w = 8 ∨ w = 16)
+    (hv : ValidOK valid n) (hsrc : src.size = n * w) (hse : s ≤ e) (hen : e ≤ n) (hs : s % 8 = 0) (hn : n * 8 < USize.size)
+    (hnw : n * w < USize.size) :
     let c := cnt (vbit valid) s (e - s)
     (E.compactFixed w src valid s e c).size = c * w ∧ Packed (vbit valid) w src (E.compactFixed w src valid s e c) s e := by
   intro c
   have hU := usize_big
   have hew : e * w ≤ n * w := Nat.mul_le_mul_right _ hen
-  have hnw : n * w ≤ n * 8 := Nat.mul_le_mul_left _ (by omega)
   cases valid with
   | none =>
     have hc : ∀ m, cnt (vbit none) s m = m := fun m => cnt_all.2 fun _ _ => rfl
@@ -511,7 +605,16 @@ theorem compactFixed_page {valid : Option ByteArray} {src : ByteArray} {w n s e 
     have e3 : s * w ≤ i * w := Nat.mul_le_mul_right _ h1
     have e4 : i * w + w ≤ e * w := by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right _ h2
     rw [hc, gb_extract', ite_eq_left (by omega)]; congr 1; omega
-  | some bm => exact compactFixed_some hw (hv bm rfl).2 (by omega) hse hs (by omega) (by omega)
+  | some bm =>
+    rcases hw with hw | hw | rfl
+    · exact compactFixed_some (.inl hw) (hv bm rfl).2 (by omega) hse hs (by omega) (by omega)
+    · exact compactFixed_some (.inr hw) (hv bm rfl).2 (by omega) hse hs (by omega) (by omega)
+    · simp only [c, E.compactFixed, show ¬ (16 ≤ 8) by omega, ↓reduceIte]
+      have hz : (ByteArray.emptyWithCapacity (cnt (vbit (some bm)) s (e - s) * 16)).size = 0 := rfl
+      have := compactWide_spec (src := src) (w := 16) (a := s) (hv bm rfl).2 (e - s) s (ByteArray.emptyWithCapacity (cnt (vbit (some bm)) s (e - s) * 16))
+        (Nat.le_refl s) (by rw [show s + (e - s) = e by omega]; omega) (by omega) (by rw [hz, Nat.sub_self]; simp [cnt])
+        (fun i h1 h2 => absurd h2 (by omega))
+      rwa [show s + (e - s) - s = e - s by omega, show s + (e - s) = e by omega] at this
 
 /-- O estado da leitura de uma coluna de `n` linhas depois das linhas `[0, r)`. -/
 structure Got (p : Nat → Bool) (src : ByteArray) (n w r : Nat) (st : ColState) : Prop where
@@ -523,8 +626,8 @@ structure Got (p : Nat → Bool) (src : ByteArray) (n w r : Nat) (st : ColState)
 
 /-- Uma página já localizada: se níveis e valores são os das linhas `[s, e)`, decodificá-la avança de `s` para `e`. -/
 theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w s e : Nat} (ht : width t = w) (hw : 0 < w)
-    (hse : s < e) (hen : e ≤ n) (hs : s % 8 = 0) (hn : n * 8 < USize.size) (pg : Page) (pb : PageBuf) (st : ColState)
-    (d : Option Dict) (henc : pg.enc = 0) (hnv : pg.nv = e - s) (hvu : pb.vb.size < USize.size)
+    (hse : s < e) (hen : e ≤ n) (hs : s % 8 = 0) (hn : n * 8 < USize.size) (hnw : n * w < USize.size) (pg : Page) (pb : PageBuf) (st : ColState)
+    (d : Option Dict) (henc : pg.enc = pageEnc (physOf t) 0) (hnv : pg.nv = e - s) (hvu : pb.vb.size < USize.size)
     (hl : K.defLevels pb.lb pb.ls pb.le (e - s) = .ok (pv, cnt p s (e - s)))
     (hb : cnt p s (e - s) ≠ e - s → pv.size = (e - s + 7) / 8 ∧ ∀ i, bitAt pv i = (decide (i < e - s) && p (s + i)))
     (hve : pb.ve = pb.vs + cnt p s (e - s) * w) (hvs : pb.ve ≤ pb.vb.size)
@@ -533,9 +636,8 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
     ∃ st', decodeInto t true d pg pb s st = .ok st' ∧ Got p src n w e st' := by
   have hU := usize_big
   have hU2 := usize_le
-  have hw48 : w = 4 ∨ w = 8 := by subst ht; cases t <;> simp [width] at hw ⊢
+  have hw48 : w = 4 ∨ w = 8 ∨ w = 16 := by subst ht; cases t <;> simp [width] at hw ⊢
   have hcle := cnt_le p s (e - s)
-  have hnw : n * w ≤ n * 8 := Nat.mul_le_mul_left _ (by omega)
   have hew : e * w ≤ n * w := Nat.mul_le_mul_right _ hen
   have e1 : (e - s) * w = e * w - s * w := Nat.sub_mul ..
   have hsw : s * w ≤ e * w := Nat.mul_le_mul_right _ (by omega)
@@ -562,11 +664,12 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
       · unfold decodeInto
         have hlt : ¬ pb.ve - pb.vs < (e - s) * w := by omega
         have hse' : s + (e - s) = e := by omega
-        have hpl := asPlain_0 ht pb.vb hlt
+        have hpl := asPlain_page ht pb.vb (pres := e - s) (s := pb.vs) (e := pb.ve) (by omega) hvs hvu
+        rw [← henc] at hpl
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc, hc]
+             simp only [↓reduceIte, hnv, hl, hc]
              simp only [bind, Except.bind, pure, Except.pure, hpl, hlt, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
                Bool.false_eq_true, hse']
              rfl)
@@ -600,11 +703,12 @@ theorem decodeInto_page {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
       · unfold decodeInto
         have hlt : ¬ pb.ve - pb.vs < cnt p s (e - s) * w := by omega
         have hcb : (cnt p s (e - s) == e - s) = false := by simpa using hc
-        have hpl := asPlain_0 ht pb.vb hlt
+        have hpl := asPlain_page ht pb.vb (pres := cnt p s (e - s)) (s := pb.vs) (e := pb.ve) (by omega) hvs hvu
+        rw [← henc] at hpl
         cases t <;> simp [width] at ht <;> first
           | (exfalso; omega)
           | (subst ht
-             simp only [↓reduceIte, hnv, hl, henc]
+             simp only [↓reduceIte, hnv, hl]
              simp only [bind, Except.bind, pure, Except.pure, hpl, hlt, ↓reduceIte, width, hcb, Bool.not_true, Bool.false_eq_true]
              rfl)
       · intro i; rw [o2, z3, b2]

@@ -58,7 +58,7 @@ structure Piece (t : DType) (opt : Bool) (B rows : Nat) (S s : ColState) : Prop 
   nulls : s.nulls ≤ S.nulls
   req : opt = false → s.nulls = 0
 
-theorem runChunks_split {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray} {nm : String} {n : Nat} (hn : n * 8 < USize.size) :
+theorem runChunks_split {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray} {nm : String} {n : Nat} (hn : n * 8 < USize.size) (hnw : n * width t < USize.size) :
     ∀ (l : List (Nat × Array ColMeta)) (B : Nat) (cs : List (Nat × Chunk)) (S S' : ColState), chunksFrom bs nm l B = .ok cs →
       Ready t opt n B S → B + rowsOf l ≤ n → runChunks t opt bs cs S = .ok S' →
       Ready t opt n (B + rowsOf l) S' ∧ S.nulls ≤ S'.nulls ∧ (opt = false → S'.nulls = S.nulls) ∧
@@ -87,7 +87,8 @@ theorem runChunks_split {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteAr
     | error e => rw [hp] at h2; cases h2
     | ok S1 =>
     rw [hp] at h2
-    obtain ⟨s, k, s1, s2⟩ := runPages_pair ht hn (show rg.1 * 8 < USize.size by omega) (show B + rg.1 ≤ n by omega)
+    obtain ⟨s, k, s1, s2⟩ := runPages_pair ht hn (show rg.1 * 8 < USize.size by omega) hnw
+      (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (show rg.1 ≤ n by omega)) hnw) (show B + rg.1 ≤ n by omega)
       (show 0 + rg.1 ≤ rg.1 by omega) (chunkOf_rows hc) (hR.pair (emptyState_ready t opt rg.1)) hp
     obtain ⟨i1, i2, i3, i4, i5, i6⟩ := ih (B + rg.1) cs' S1 S' hl s2.readyS (by omega) h2
     have n1 := s2.nS
@@ -122,7 +123,7 @@ theorem runChunks_split {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteAr
         refine ⟨ch', s', j1, j2, ?_⟩
         rw [rowsOf_cons, ← Nat.add_assoc]; exact j3
 
-theorem runChunks_ok {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray} {nm : String} {n : Nat} (hn : n * 8 < USize.size) :
+theorem runChunks_ok {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray} {nm : String} {n : Nat} (hn : n * 8 < USize.size) (hnw : n * width t < USize.size) :
     ∀ (l : List (Nat × Array ColMeta)) (B : Nat) (S : ColState),
       (∀ rg ∈ l, ∃ ch s, chunkOf bs nm rg = .ok ch ∧ groupRun t opt bs rg.1 ch = .ok s) →
       Ready t opt n B S → B + rowsOf l ≤ n → ∃ cs S', chunksFrom bs nm l B = .ok cs ∧ runChunks t opt bs cs S = .ok S' := by
@@ -133,7 +134,8 @@ theorem runChunks_ok {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray
     intro B S h hR hB
     rw [rowsOf_cons] at hB
     obtain ⟨ch, s, c1, c2⟩ := h rg (by simp)
-    obtain ⟨S1, k, s1, s2⟩ := runPages_pair ht (show rg.1 * 8 < USize.size by omega) hn (show 0 + rg.1 ≤ rg.1 by omega)
+    obtain ⟨S1, k, s1, s2⟩ := runPages_pair ht (show rg.1 * 8 < USize.size by omega) hn
+      (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (show rg.1 ≤ n by omega)) hnw) hnw (show 0 + rg.1 ≤ rg.1 by omega)
       (show B + rg.1 ≤ n by omega) (chunkOf_rows c1) ((emptyState_ready t opt rg.1).pair hR) c2
     have hR1 : Ready t opt n (B + rg.1) S1 :=
       ⟨s2.vals.zs, s2.vals.blanks, fun o => (s2.valid o).zs, fun o => (s2.valid o).blanks⟩
@@ -143,16 +145,6 @@ theorem runChunks_ok {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray
     · unfold runChunks; rw [s1]; exact e2
 
 /-! ## Dos bytes aos valores -/
-
-theorem buf64_rd {n : Nat} (b : Buf UInt64 n) (i : Fin n) : b.get i = rd64 b.bytes (i.val * 8) := by
-  have hb : b.bytes.size = n * 8 := b.size_eq
-  have hu := b.lt_usize
-  have hi := i.isLt
-  show W64.read b.bytes i.val = _
-  unfold W64.read rd64
-  rw [dite_eq_left ⟨by omega, by omega⟩]
-  dsimp only
-  rw [dite_eq_left (by rw [toNat_ofNat_lt (by omega)]; omega)]
 
 theorem rd64_rowEq {a b : ByteArray} {i j : Nat} (h : ∀ k < 8, gb a (i * 8 + k) = gb b (j * 8 + k)) : rd64 a (i * 8) = rd64 b (j * 8) := by
   have h0 := h 0 (by omega)
@@ -171,13 +163,14 @@ def loadAt (t : DType) (a : ByteArray) (i : Nat) : t.Val :=
     | .w32 => rd32 a (i * 4)
     | .w64 => rd64 a (i * 8)
     | .str => ""
-    | .w128 => default)
+    | .w128 => ⟨be8 a (i * 16 + 15), (be8 a (i * 16 + 7)).toInt64⟩)
 
 theorem loadAt_congr {t : DType} {a b : ByteArray} {i j : Nat} (h : RowEq t a i b j) : loadAt t a i = loadAt t b j := by
   cases t <;> simp only [RowEq, loadAt, ↓reduceIte, reduceCtorEq, width] at h ⊢ <;> first
     | exact h
     | rw [rd32_rowEq h]
     | rw [rd64_rowEq h]
+    | rw [be8_congr h (o := 15) (by omega) (by omega), be8_congr h (o := 7) (by omega) (by omega)]
     | rfl
 
 theorem mkStore_fixed {t : DType} (ht : t ≠ .utf8) {n : Nat} (hn : n * 8 < USize.size) {c : ColBufs} (hz : VSize t c.vals n) :
@@ -204,6 +197,9 @@ theorem mkStore_fixed {t : DType} (ht : t ≠ .utf8) {n : Nat} (hn : n * 8 < USi
     | (have hs : c.vals.size = n * 8 ∧ c.vals.size < USize.size := ⟨hz, by omega⟩
        refine ⟨⟨c.vals, hs.1, hs.2⟩, dite_eq_left hs, fun i => ?_⟩
        simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, loadAt]; rw [buf64_rd])
+    | (have hs : c.vals.size = n * 16 ∧ n * 8 < USize.size := ⟨hz, hn⟩
+       refine ⟨_, dite_eq_left hs, fun i => ?_⟩
+       simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, loadAt, Buf128.get, half128_get])
 
 /-- A coluna montada a partir de um estado completo. -/
 theorem mkColumn_state {t : DType} (ht : t ≠ .utf8) {opt : Bool} {n : Nat} (hn : n * 8 < USize.size) {st : ColState} (hR : Ready t opt n n st)

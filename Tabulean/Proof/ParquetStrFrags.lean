@@ -108,7 +108,7 @@ theorem plainStr_page {o : WriteOpts} {c : RawCol} {n a b : Nat} {offs data bs :
   have hrows := hL.rows
   obtain ⟨⟨h1, h2, h3, h4, h5⟩, pre, suf, hbs, rfl⟩ := h
   have hP : PageSmall s e := ⟨h2, by omega⟩
-  obtain ⟨v1, v2⟩ := plainVals_str hT hpg hpt h2 h3 (by omega) h5
+  obtain ⟨v1, v2⟩ := plainVals_str hT (by omega) hpt h2 h3 (by omega) h5
   change bs = pre ++ (dataPageOf o _ _ 0 _ (plainVals c s e _)).bytes ++ suf at hbs
   unfold plainAt
   dsimp only

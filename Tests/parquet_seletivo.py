@@ -275,7 +275,7 @@ TIPOS = [  # nome, coluna, tipo lido ou trecho do erro
     ("u64", pa.array([0, None, 2**64 - 1], pa.uint64()), "uint64"),
     ("dec32", pa.array(D("1.50", None, "-2.25"), pa.decimal128(7, 2)), "decimal(7,2)"),
     ("dec64", pa.array(D("1.50", None, "-2.25"), pa.decimal128(15, 2)), "decimal(15,2)"),
-    ("dec128", pa.array(D("1.50", None, "-2.25"), pa.decimal128(30, 2)), "com DECIMAL(30, 2)"),
+    ("dec128", pa.array(D("1.50", None, "-2.25"), pa.decimal128(30, 2)), "decimal(30,2)"),
     ("ms", pa.array([T0, None, T0], pa.timestamp("ms")), "timestampMs"),
     ("ns", pa.array([T0, None, T0], pa.timestamp("ns")), "timestampNs"),
     ("date", pa.array([T0.date(), None, T0.date()]), "date"),
@@ -296,7 +296,7 @@ ALVO = {"bool": pa.bool_(), "int8": pa.int8(), "int16": pa.int16(), "uint8": pa.
         "int32": pa.int32(), "int64": pa.int64(), "float32": pa.float32(), "float64": pa.float64(),
         "utf8": pa.string(), "timestamp": pa.timestamp("us"), "date": pa.date32(),
         "timestampMs": pa.timestamp("ms"), "timestampNs": pa.timestamp("ns"), "time": pa.time64("ns"),
-        "decimal(7,2)": pa.decimal128(7, 2), "decimal(15,2)": pa.decimal128(15, 2)}
+        "decimal(7,2)": pa.decimal128(7, 2), "decimal(15,2)": pa.decimal128(15, 2), "decimal(30,2)": pa.decimal128(30, 2)}
 def confere_tipos(p, cols):
     global bad
     got = tipos(p, [n for n, _, _ in cols])

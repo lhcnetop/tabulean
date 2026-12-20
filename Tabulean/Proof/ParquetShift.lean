@@ -54,6 +54,45 @@ theorem Twin.put {w : Nat} (hw : w = 4 ∨ w = 8) {a b : ByteArray} {o o' : Nat}
     (wrote_put (V := fun _ i => byt v i) hw b o' v hb h' fun _ _ => rfl)
   rwa [Nat.one_mul] at this
 
+theorem put16_spec (v1 v2 : UInt64) (x : ByteArray) (q : Nat) (hx : x.size < USize.size) (hq : q + 16 ≤ x.size) :
+    (wru64 (wru64 x q.toUSize v1) (q.toUSize + 8) v2).size = x.size ∧ ∀ j, gb (wru64 (wru64 x q.toUSize v1) (q.toUSize + 8) v2) j =
+      if q ≤ j ∧ j < q + 16 then (if j < q + 8 then (v1 >>> (8 * (j - q)).toUInt64).toUInt8 else (v2 >>> (8 * (j - (q + 8))).toUInt64).toUInt8)
+      else gb x j := by
+  have hU := usize_big
+  have tq := toUSize_toNat (n := q) (by omega)
+  have e8 : (8 : USize).toNat = 8 := lit_toNat 8 (by omega)
+  have ho : (q.toUSize + 8).toNat = q + 8 := by rw [usize_toNat_add_lt _ _ (by rw [tq, e8]; omega), tq, e8]
+  have hz : (wru64 x q.toUSize v1).size = x.size := size_wru64 ..
+  rw [wru64_eq _ _ (by rw [hz]; exact hx) (by rw [hz, ho]; omega), ho, wru64_eq _ _ hx (by rw [tq]; omega), tq]
+  have hz' : (wr64 x q v1).size = x.size := size_wr64 ..
+  refine ⟨by rw [size_wr64, hz'], fun j => ?_⟩
+  rw [gb_wr64 _ _ _ _ (by rw [hz']; omega) (by rw [hz']; exact hx), gb_wr64 _ _ _ _ (by omega) hx]
+  by_cases c1 : q ≤ j ∧ j < q + 16
+  · rw [ite_eq_left c1]
+    by_cases c2 : q + 8 ≤ j ∧ j < q + 8 + 8
+    · rw [ite_eq_left c2, ite_eq_right (by omega)]
+    · rw [ite_eq_right c2, ite_eq_left (by omega), ite_eq_left (by omega)]
+  · rw [ite_eq_right c1, ite_eq_right (by omega), ite_eq_right (by omega)]
+
+theorem Twin.putW {w : Nat} (hw : w = 4 ∨ w = 8 ∨ w = 16) {a b : ByteArray} {o o' : Nat} (src : ByteArray) (p : USize)
+    (ha : a.size < USize.size) (hb : b.size < USize.size) (h : o + w ≤ a.size) (h' : o' + w ≤ b.size) :
+    Twin o o' w a (IO.K.putW a w.toUSize o.toUSize src p) b (IO.K.putW b w.toUSize o'.toUSize src p) := by
+  unfold IO.K.putW
+  rw [w16_beq hw]
+  rcases hw with rfl | rfl | rfl
+  · exact Twin.put (.inl rfl) _ ha hb h h'
+  · exact Twin.put (.inr rfl) _ ha hb h h'
+  · simp only [beq_self_eq_true, ↓reduceIte]
+    obtain ⟨a1, a2⟩ := put16_spec (rdu64 src p) (rdu64 src (p + 8)) a o ha h
+    obtain ⟨b1, b2⟩ := put16_spec (rdu64 src p) (rdu64 src (p + 8)) b o' hb h'
+    refine ⟨a1, b1, fun j hj => ?_, fun j hj => ?_, fun _ j hj => ?_⟩
+    · rw [a2, if_neg (show ¬(o ≤ j ∧ j < o + 16) by omega)]
+    · rw [b2, if_neg (show ¬(o' ≤ j ∧ j < o' + 16) by omega)]
+    · rw [a2, b2, if_pos (show o ≤ o + j ∧ o + j < o + 16 by omega), if_pos (show o' ≤ o' + j ∧ o' + j < o' + 16 by omega)]
+      by_cases c : j < 8
+      · rw [if_pos (show o + j < o + 8 by omega), if_pos (show o' + j < o' + 8 by omega)]; congr 3; omega
+      · rw [if_neg (show ¬(o + j < o + 8) by omega), if_neg (show ¬(o' + j < o' + 8) by omega)]; congr 3; omega
+
 /-! ## Trechos RLE -/
 
 theorem wru64_out (a : ByteArray) (i : USize) (v : UInt64) (h : a.size < i.toNat + 8) : wru64 a i v = a := by
@@ -234,7 +273,7 @@ theorem twin_gatherDict {w : Nat} (hw : w = 4 ∨ w = 8) (b : ByteArray) (p stop
 
 /-! ## Com nulos -/
 
-theorem cell {w n : Nat} (_ : w = 4 ∨ w = 8) {ob : Nat} {r : USize} {x : ByteArray} (hx : x.size < USize.size) (h : ob + n * w ≤ x.size)
+theorem cell {w n : Nat} (_ : w ≤ 16) {ob : Nat} {r : USize} {x : ByteArray} (hx : x.size < USize.size) (h : ob + n * w ≤ x.size)
     (hr : r.toNat < n) : ob.toUSize + r * w.toUSize = (ob + r.toNat * w).toUSize ∧ r.toNat * w + w ≤ n * w := by
   have hU := usize_big
   have e : r.toNat * w + w ≤ n * w := by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right _ hr
@@ -265,8 +304,8 @@ theorem twin_gatherSparse {w : Nat} (hw : w = 4 ∨ w = 8) (d : ByteArray) (dn :
           split at h
           · rename_i c4; rw [ite_eq_left c4]
             have hr := USize.lt_iff_toNat_lt.1 c
-            obtain ⟨e1, e2⟩ := cell hw hx h1 hr
-            obtain ⟨e3, _⟩ := cell hw hy h2 hr
+            obtain ⟨e1, e2⟩ := cell (by omega) hx h1 hr
+            obtain ⟨e3, _⟩ := cell (by omega) hy h2 hr
             rw [e1] at h; rw [e3]
             have T := Twin.put (o := ob + r.toNat * w) (o' := ob' + r.toNat * w) hw
               (dictVal d w.toUSize (rdu32 idx (k <<< 2)).toUInt64.toUSize) hx hy (by omega) (by omega)
@@ -277,7 +316,7 @@ theorem twin_gatherSparse {w : Nat} (hw : w = 4 ∨ w = 8) (d : ByteArray) (dn :
         · rename_i c3; rw [ite_eq_right c3]; exact ih _ _ _ _ _ hx hy h1 h2 h
     · rename_i c; rw [ite_eq_right c]; cases h; exact ⟨_, rfl, Twin.refl ..⟩
 
-theorem twin_expand {w : Nat} (hw : w = 4 ∨ w = 8) (src : ByteArray) (s : USize) (pv : ByteArray) (n : USize) {ob ob' : Nat} :
+theorem twin_expand {w : Nat} (hw : w = 4 ∨ w = 8 ∨ w = 16) (src : ByteArray) (s : USize) (pv : ByteArray) (n : USize) {ob ob' : Nat} :
     ∀ (f : Nat) (r k : USize) (x y : ByteArray), x.size < USize.size → y.size < USize.size →
       ob + n.toNat * w ≤ x.size → ob' + n.toNat * w ≤ y.size →
       Twin ob ob' (n.toNat * w) x (IO.K.expand w.toUSize src s pv x ob.toUSize r k n f) y (IO.K.expand w.toUSize src s pv y ob'.toUSize r k n f) := by
@@ -295,11 +334,10 @@ theorem twin_expand {w : Nat} (hw : w = 4 ∨ w = 8) (src : ByteArray) (s : USiz
         by_cases c3 : bitAtU pv r = true
         · rw [ite_eq_left c3, ite_eq_left c3]
           have hr := USize.lt_iff_toNat_lt.1 c
-          obtain ⟨e1, e2⟩ := cell hw hx h1 hr
-          obtain ⟨e3, _⟩ := cell hw hy h2 hr
+          obtain ⟨e1, e2⟩ := cell (by omega) hx h1 hr
+          obtain ⟨e3, _⟩ := cell (by omega) hy h2 hr
           rw [e1, e3]
-          generalize (if (w.toUSize == 8) = true then rdu64 src (s + k * w.toUSize) else (rdu32 src (s + k * w.toUSize)).toUInt64) = v
-          have T := Twin.put (o := ob + r.toNat * w) (o' := ob' + r.toNat * w) hw v hx hy (by omega) (by omega)
+          have T := Twin.putW (o := ob + r.toNat * w) (o' := ob' + r.toNat * w) hw src (s + k * w.toUSize) hx hy (by omega) (by omega)
           exact (T.within (by omega)).trans (ih _ _ _ _ (by rw [T.za]; exact hx) (by rw [T.zb]; exact hy) (by rw [T.za]; exact h1)
             (by rw [T.zb]; exact h2))
         · rw [ite_eq_right c3, ite_eq_right c3]; exact ih _ _ _ _ hx hy h1 h2

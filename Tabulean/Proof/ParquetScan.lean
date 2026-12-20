@@ -62,24 +62,39 @@ structure Fits (p : WPage) : Prop where
   csize : p.body.size < 2 ^ 64
   kind : p.kind.Fits p.body.size
 
-/-- O que o leitor registra ao passar pela página gravada em `pos`, com `row` linhas já vistas. -/
-def record (p : WPage) (pos row : Nat) (d : Option DictPage) (ps : Array Page) : Option DictPage × Array Page :=
+/-- O que o leitor registra ao passar pela página gravada em `pos`, com `row` linhas já vistas, num chunk de tipo físico `ph`
+(em FIXED_LEN_BYTE_ARRAY, o 7, PLAIN vira `encBig`). -/
+def record (p : WPage) (pos row : Nat) (d : Option DictPage) (ps : Array Page) (ph : Nat := 0) : Option DictPage × Array Page :=
   let body := pos + p.header.size
   match p.kind with
-  | .dict n => (some { body, csize := p.body.size, usize := p.usize, n, enc := 0 }, ps)
-  | .v1 nv enc => (d, ps.push { v2 := false, body, csize := p.body.size, usize := p.usize, nv, enc, dl := 0, rl := 0,
+  | .dict n => (some { body, csize := p.body.size, usize := p.usize, n, enc := dictEnc ph 0 }, ps)
+  | .v1 nv enc => (d, ps.push { v2 := false, body, csize := p.body.size, usize := p.usize, nv, enc := pageEnc ph enc, dl := 0, rl := 0,
                                 compressed := true, row })
-  | .v2 nv _ enc lv comp => (d, ps.push { v2 := true, body, csize := p.body.size, usize := p.usize, nv, enc, dl := lv,
+  | .v2 nv _ enc lv comp => (d, ps.push { v2 := true, body, csize := p.body.size, usize := p.usize, nv, enc := pageEnc ph enc, dl := lv,
                                           rl := 0, compressed := comp, row })
 
 end WPage
 
 /-- O registro de todas as páginas, gravadas em sequência a partir de `pos`. -/
-def recordAll : List WPage → (pos row : Nat) → Option DictPage → Array Page → Option DictPage × Array Page
-  | [], _, _, d, ps => (d, ps)
-  | p :: rest, pos, row, d, ps =>
-    let r := p.record pos row d ps
-    recordAll rest (pos + p.bytes.size) (row + p.kind.rows) r.1 r.2
+def recordAll (l : List WPage) (pos row : Nat) (d : Option DictPage) (ps : Array Page) (ph : Nat := 0) : Option DictPage × Array Page :=
+  match l with
+  | [] => (d, ps)
+  | p :: rest =>
+    let r := p.record pos row d ps ph
+    recordAll rest (pos + p.bytes.size) (row + p.kind.rows) r.1 r.2 ph
+
+theorem pageEnc_ne {ph : Nat} (h : ph ≠ 7) (e : Nat) : pageEnc ph e = e := by simp [pageEnc, h]
+theorem dictEnc_ne {ph : Nat} (h : ph ≠ 7) (e : Nat) : dictEnc ph e = e := by simp [dictEnc, h]
+
+theorem record_ne {ph : Nat} (h : ph ≠ 7) (p : WPage) (pos row : Nat) (d : Option DictPage) (ps : Array Page) :
+    p.record pos row d ps ph = p.record pos row d ps := by
+  unfold WPage.record; cases p.kind <;> simp only [pageEnc_ne h, dictEnc_ne h] <;> rfl
+
+theorem recordAll_ne {ph : Nat} (h : ph ≠ 7) (l : List WPage) (pos row : Nat) (d : Option DictPage) (ps : Array Page) :
+    recordAll l pos row d ps ph = recordAll l pos row d ps := by
+  induction l generalizing pos row d ps with
+  | nil => rfl
+  | cons p rest ih => simp only [recordAll, record_ne h, ih]
 
 def pagesBytes (ps : List WPage) : ByteArray := joined (ps.map WPage.bytes)
 def pagesRows (ps : List WPage) : Nat := (ps.map (·.kind.rows)).sum
@@ -121,16 +136,16 @@ abbrev ScanSt := Nat × Nat × Option DictPage × Array Page
 
 /-- O laço de `scanChunk`, por indução nas páginas. `f` é o corpo do laço, descrito por duas hipóteses:
 para quando viu todas as linhas e, diante de uma página gravada, a registra e avança. -/
-theorem scan_loop {bs : ByteArray} {stop last : Nat} {f : Nat → ScanSt → Except String (ForInStep ScanSt)}
+theorem scan_loop {bs : ByteArray} {stop last ph : Nat} {f : Nat → ScanSt → Except String (ForInStep ScanSt)}
     (hdone : ∀ i (s : ScanSt), last ≤ s.2.1 → f i s = pure (.done s))
     (hpage : ∀ i (pre suf : ByteArray) (p : WPage) (s : ScanSt), bs = pre ++ p.bytes ++ suf → p.Fits →
       s.1 = pre.size → s.2.1 < last → pre.size + p.bytes.size ≤ stop →
-      f i s = pure (.yield (pre.size + p.bytes.size, s.2.1 + p.kind.rows, p.record pre.size s.2.1 s.2.2.1 s.2.2.2))) :
+      f i s = pure (.yield (pre.size + p.bytes.size, s.2.1 + p.kind.rows, p.record pre.size s.2.1 s.2.2.1 s.2.2.2 ph))) :
     ∀ (ps : List WPage) (pre suf : ByteArray) (a n row : Nat) (d : Option DictPage) (pgs : Array Page),
       bs = pre ++ pagesBytes ps ++ suf → (∀ p ∈ ps, p.Fits) → Live ps → row + pagesRows ps = last →
       pre.size + (pagesBytes ps).size ≤ stop → ps.length < n →
       forIn (List.range' a n) (pre.size, row, d, pgs) f =
-        pure (pre.size + (pagesBytes ps).size, last, recordAll ps pre.size row d pgs) := by
+        pure (pre.size + (pagesBytes ps).size, last, recordAll ps pre.size row d pgs ph) := by
   intro ps
   induction ps with
   | nil =>
@@ -150,8 +165,8 @@ theorem scan_loop {bs : ByteArray} {stop last : Nat} {f : Nat → ScanSt → Exc
     rw [List.range'_succ, List.forIn_cons,
       hpage a pre _ p _ hb' (hf p List.mem_cons_self) rfl (by dsimp only; omega) (by omega)]
     simp only [pure_bind]
-    have := ih (pre ++ p.bytes) suf (a + 1) n (row + p.kind.rows) (p.record pre.size row d pgs).1
-      (p.record pre.size row d pgs).2 (by rw [hb', ByteArray.append_assoc, ByteArray.append_assoc, ByteArray.append_assoc])
+    have := ih (pre ++ p.bytes) suf (a + 1) n (row + p.kind.rows) (p.record pre.size row d pgs ph).1
+      (p.record pre.size row d pgs ph).2 (by rw [hb', ByteArray.append_assoc, ByteArray.append_assoc, ByteArray.append_assoc])
       (fun q hq => hf q (List.mem_cons_of_mem _ hq)) hl.2 (by omega) (by simp; omega) (by simp at hn; omega)
     simp only [ByteArray.size_append] at this
     rw [this, hz]
@@ -161,19 +176,19 @@ theorem scan_loop {bs : ByteArray} {stop last : Nat} {f : Nat → ScanSt → Exc
 theorem physOf_ne (t : DType) (h : t.prim ≠ .int128) : physOf t ≠ 7 := by
   unfold physOf; cases hp : t.prim <;> first | decide | exact absurd hp h
 
-/-- Um tipo de largura fixa na leitura não é de 128 bits. -/
-theorem prim_ne_of_width {t : DType} (h : 0 < width t) : t.prim ≠ .int128 := by
+/-- Um tipo de largura fixa de até 8 bytes não é de 128 bits. -/
+theorem prim_ne_of_width {t : DType} (h : width t ≤ 8) : t.prim ≠ .int128 := by
   intro e; unfold width at h; rw [e] at h; exact absurd h (by decide)
 
 /-- De um chunk que é a sequência `ps` de páginas, em qualquer posição do arquivo, `scanChunk` tira o
 registro de cada uma. -/
-theorem scanChunk_pages (pre suf : ByteArray) (ps : List WPage) (cm : ColMeta) (rowBase rows : Nat)
-    (hph : cm.physType ≠ 7) (hf : ∀ p ∈ ps, p.Fits) (hl : Live ps) (hr : pagesRows ps = rows)
+theorem scanChunk_pagesP (pre suf : ByteArray) (ps : List WPage) (cm : ColMeta) (rowBase rows : Nat)
+    (hf : ∀ p ∈ ps, p.Fits) (hl : Live ps) (hr : pagesRows ps = rows)
     (hsz : cm.totalCompressed = (pagesBytes ps).size)
     (hstart : (cm.dictPageOffset = none ∧ cm.dataPageOffset = pre.size) ∨
       (cm.dictPageOffset = some pre.size ∧ 0 < pre.size ∧ pre.size < cm.dataPageOffset)) :
     scanChunk (pre ++ pagesBytes ps ++ suf) cm rowBase rows =
-      .ok (let r := recordAll ps pre.size rowBase none #[]
+      .ok (let r := recordAll ps pre.size rowBase none #[] cm.physType
            { codec := cm.codec, dict := r.1, pages := r.2 }) := by
   have hlen : ps.length ≤ (pagesBytes ps).size := by
     clear hf hl hr hsz
@@ -232,16 +247,27 @@ theorem scanChunk_pages (pre suf : ByteArray) (ps : List WPage) (cm : ColMeta) (
     | dict n =>
       simp only [PageKind.typ, PageKind.sub, PageKind.rows] at e4 ⊢
       rw [e4]
-      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, pageEnc, dictEnc, hph]
+      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]
     | v1 n e =>
       simp only [PageKind.typ, PageKind.sub, PageKind.rows] at e4 ⊢
       rw [e4]
-      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, pageEnc, dictEnc, hph]
+      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?]
     | v2 n nn e lv c =>
       have hlv : ¬ lv > p.body.size := by have := hk.2.2.2.2; omega
       simp only [PageKind.typ, PageKind.sub, PageKind.rows] at e4 ⊢
       rw [e4]
-      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, pageEnc, dictEnc, hph, Val.bool?, hlv]
+      simp [toVal, toFields, Val.getNat, Val.getInt, Val.field, Val.int?, Val.bool?, hlv]
+
+/-- `scanChunk_pagesP` fora de FIXED_LEN_BYTE_ARRAY: as encodings ficam como gravadas. -/
+theorem scanChunk_pages (pre suf : ByteArray) (ps : List WPage) (cm : ColMeta) (rowBase rows : Nat)
+    (hph : cm.physType ≠ 7) (hf : ∀ p ∈ ps, p.Fits) (hl : Live ps) (hr : pagesRows ps = rows)
+    (hsz : cm.totalCompressed = (pagesBytes ps).size)
+    (hstart : (cm.dictPageOffset = none ∧ cm.dataPageOffset = pre.size) ∨
+      (cm.dictPageOffset = some pre.size ∧ 0 < pre.size ∧ pre.size < cm.dataPageOffset)) :
+    scanChunk (pre ++ pagesBytes ps ++ suf) cm rowBase rows =
+      .ok (let r := recordAll ps pre.size rowBase none #[]
+           { codec := cm.codec, dict := r.1, pages := r.2 }) := by
+  rw [scanChunk_pagesP pre suf ps cm rowBase rows hf hl hr hsz hstart, recordAll_ne hph]
 
 /-! ## As páginas que `encodeChunk` grava sem dicionário -/
 
@@ -447,12 +473,12 @@ theorem plainPages_rows (o : WriteOpts) (c : RawCol) (a b : Nat) :
 /-- **O leitor percorre o chunk do escritor:** sem dicionário, `scanChunk` devolve as páginas das linhas
 `[a, b)`, cada uma com a posição do corpo, o tamanho, a contagem e a primeira linha certas. O chunk pode
 estar em qualquer posição do arquivo; `chunkMeta` é o que `readFooter_writeRaw` diz que o leitor tem. -/
-theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : RawCol) (ht : c.t.prim ≠ .int128) (a b : Nat)
+theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : RawCol) (a b : Nat)
     (hf : ∀ p ∈ plainPages o c a b, p.Fits) (pre suf : ByteArray) (rowBase : Nat) :
     let ch := encodeChunk o c a b
     scanChunk (pre ++ joined ch.pieces.toList ++ suf) (chunkMeta o.codec c ch pre.size) rowBase (b - a) =
-      .ok { codec := o.codec.id, dict := (recordAll (plainPages o c a b) pre.size rowBase none #[]).1
-            pages := (recordAll (plainPages o c a b) pre.size rowBase none #[]).2 } := by
+      .ok { codec := o.codec.id, dict := (recordAll (plainPages o c a b) pre.size rowBase none #[] (physOf c.t)).1
+            pages := (recordAll (plainPages o c a b) pre.size rowBase none #[] (physOf c.t)).2 } := by
   dsimp only
   have hn : (encodeChunk o c a b).dictLen = none := by
     unfold encodeChunk
@@ -461,7 +487,7 @@ theorem scanChunk_encodeChunk {o : WriteOpts} (hd : o.dictionary = false) (c : R
   have hz : (encodeChunk o c a b).size = (pagesBytes (plainPages o c a b)).size := by
     rw [encodeChunk_size, pieces_size, encodeChunk_bytes hd]
   rw [encodeChunk_bytes hd]
-  exact scanChunk_pages pre suf _ _ rowBase (b - a) (physOf_ne c.t ht) hf (plainPages_rows o c a b).2 (plainPages_rows o c a b).1 hz
+  exact scanChunk_pagesP pre suf _ _ rowBase (b - a) hf (plainPages_rows o c a b).2 (plainPages_rows o c a b).1 hz
     (Or.inl (by simp [chunkMeta, hn]))
 
 end Tabulean.Parquet

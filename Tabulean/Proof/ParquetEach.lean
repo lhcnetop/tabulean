@@ -60,13 +60,13 @@ theorem each_rawList {P : (t : DType) → (n : Nat) → Column t n → Prop} {σ
 primeiros limites (2¹⁷ linhas por página, 2²⁰ por row group e 2²⁰ bytes de dicionário). O arquivo é limitado em bits porque
 as posições dos booleanos são contadas em bits; em 64 bits, `total` já garante `file`. -/
 structure WriteLimits {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop where
-  pageRows : o.pageRows ≤ 2 ^ 27
+  pageRows : o.pageRows ≤ 2 ^ 26
   rowGroupRows : o.rowGroupRows ≤ 2 ^ 31
   dictBytes : o.maxDictBytes ≤ 2 ^ 28
   names : σ.Distinct
   ncols : σ.length + 1 < 2 ^ 64
   nameSize : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64
-  rows : df.nrows * 8 + 64 < USize.size
+  rows : df.nrows * 16 + 64 < USize.size
   footer : footerSize df o < 2 ^ 32
   file : fileSize df o * 8 < USize.size
   total : fileSize df o < 2 ^ 58
@@ -145,13 +145,13 @@ theorem fixed_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteL
     (hfm : fm.leaves = (rawCols df.cols #[]).map leafOf) (par : Bool) {t : DType} (hw : 0 < width t) (nm : String) (c : Column t df.nrows)
     {l1 l2 : List RawCol} (hl : (rawCols df.cols #[]).toList = l1 ++ rawOf nm c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ nm) (h2 : ∀ x ∈ l2, x.name ≠ nm) :
     ColBack o (rawCols df.cols #[]) bs fm par nm c := by
-  obtain ⟨tk, k1, st, k2, k3⟩ := columnTask_steps (h.read hz) h.rowGroupRows tail hbs hfm par hl h1 h2 (fixed_rawOf nm c hw df.small)
-  obtain ⟨c', c1, c2⟩ := mkColumn_got nm c hw df.small k2
+  obtain ⟨tk, k1, st, k2, k3⟩ := columnTask_steps (h.read hz) h.rowGroupRows tail hbs hfm par hl h1 h2 (fixed_rawOf nm c hw (by have := h.rows; omega))
+  obtain ⟨c', c1, c2⟩ := mkColumn_got nm c hw (by have := h.rows; omega) k2
   exact ⟨tk, k1, _, c', k3, c1, c2⟩
 
 theorem fixed_fits {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLimits df o) {t : DType} (hw : 0 < width t) (nm : String)
     (c : Column t df.nrows) : MetaFits o (rawOf nm c) df.nrows := fun _ _ h1 h2 h3 h4 =>
-  chunk_limits (fixed_rawOf nm c hw df.small) h.pageRows h.dictBytes h.rows h1 h2 h3 h4
+  chunk_limits (fixed_rawOf nm c hw (by have := h.rows; omega)) h.pageRows h.dictBytes (by have := h.rows; omega) h1 h2 h3 h4
 
 theorem bits_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLimits df o) {tail bs : ByteArray} {fm : FileMeta}
     (hbs : bs = magic ++ joined (allPieces (chunksOf (rawCols df.cols #[]) df.nrows o)) ++ tail) (hz : bs.size = fileSize df o)
@@ -159,7 +159,7 @@ theorem bits_back {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLi
     {l1 l2 : List RawCol} (hl : (rawCols df.cols #[]).toList = l1 ++ rawOf nm c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ nm) (h2 : ∀ x ∈ l2, x.name ≠ nm) :
     ColBack o (rawCols df.cols #[]) bs fm par nm c := by
   obtain ⟨tk, k1, st, k2, k3⟩ := columnTask_run (t := .bool) (by decide) (by decide) (G := GotB (vbit (rawOf nm c).valid) c.data.bytes df.nrows) (o := o)
-    (c := rawOf nm c) rfl h.rowGroupRows tail hbs hfm par hl h1 h2
+    (c := rawOf nm c) rfl (by simp only [width, DType.prim]; have := h.rows; omega) h.rowGroupRows tail hbs hfm par hl h1 h2
     (fun a b pre suf g1 g2 g3 _ _ g6 => chunk_bits (bits_rawOf nm c) (h.read hz) (by rw [hz]; exact h.file) g1 g2 g3 pre suf g6 par)
     (gotB_init _ _ _)
   obtain ⟨c', c1, c2⟩ := mkColumn_bits nm c df.small k2
@@ -216,7 +216,7 @@ theorem bits_fits {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h : WriteLi
       rw [pageBounds_eq] at hx
       obtain ⟨x1, x2, x3⟩ := boundsFrom_P (P := PageSmall) (I := fun s => s % 8 = 0) (by omega) (fun s h => by omega)
         (fun s e h1 h2 => ⟨h1, by dsimp only at h2; omega⟩) _ a h1 x hx
-      have := (bits_small hF hrows x1 x2 (by omega)).2
+      have := (bits_small hF (by omega) x1 x2 (by omega)).2
       exact dataPage_usize64 _ _ _ (levels_small hF.valid df.small x1 x2 (by omega)) (by omega))
   refine ⟨k1, chunkOK_plain rfl _ a b (by omega) ?_⟩
   rw [m3]

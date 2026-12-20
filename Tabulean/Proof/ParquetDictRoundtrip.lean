@@ -46,7 +46,7 @@ theorem plain_steps {P : Nat → Nat → Prop} {o : WriteOpts} {c : RawCol} {n w
   have hu := usize_le
   have hn := hF.small
   obtain ⟨recs, k1, k2⟩ := scanChunk_chainP (P := P) (I := fun s => s % 8 = 0) (fun s (hs : s % 8 = 0) => by show (s + _) % 8 = 0; omega)
-    hC.page hd (prim_ne_of_width (hF.width ▸ hF.pos)) (chunkJob c.t par bs { codec := o.codec.id, dict := none, pages := #[] }) (fun p => ⟨rfl, rfl, chunkJob_buf ..⟩)
+    hC.page hd (chunkJob c.t par bs { codec := o.codec.id, dict := none, pages := #[] }) (fun p => ⟨rfl, rfl, chunkJob_buf ..⟩)
     (fun s e h1 h2 h3 => hC.usize hF s e h1 h2 (by omega)) ha hab hbu (by omega) pre suf hbs
   exact ⟨_, k1, k2.steps hC hF hbu hb⟩
 
@@ -60,10 +60,10 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
   have hu := usize_le
   have hpg := hL.pageRows
   have hrows := hL.rows
-  by_cases hdi : o.dictionary = true ∧ ∃ d, E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = some d
-  · obtain ⟨hdi, d, hd⟩ := hdi
+  by_cases hdi : o.dictionary = true ∧ w ≤ 8 ∧ ∃ d, E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = some d
+  · obtain ⟨hdi, hw8, d, hd⟩ := hdi
     have hw48 : w = 4 ∨ w = 8 := by
-      have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 ⊢
+      have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 hw8 ⊢
     have hlim : o.maxDictBytes / w ≤ 2 ^ 26 := by
       have := hL.dictBytes
       rcases hw48 with rfl | rfl <;> omega
@@ -71,7 +71,7 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
     have hdw : d.n * w ≤ 2 ^ 26 * 8 := Nat.mul_le_mul (Nat.le_trans hD.n hlim) (by omega)
     have hdz := hD.vsize
     have hdn := hD.n
-    obtain ⟨e1, e2, e3, _, _, _⟩ := encodeChunk_dict (K := fun _ _ => True) (fun _ _ => trivial) hF ha (Nat.le_of_lt hab) hb hdi hd trivial
+    obtain ⟨e1, e2, e3, _, _, _⟩ := encodeChunk_dict (K := fun _ _ => True) (fun _ _ => trivial) hF ha (Nat.le_of_lt hab) hb hdi hw8 hd trivial
       (fun _ _ => trivial)
     have hz : (encodeChunk o c a b).size = (pagesBytes (headPage o d :: dictPages o c d a b)).size := by
       rw [encodeChunk_size, pieces_size, e1]
@@ -123,7 +123,7 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
     have hh0 : 0 < (headPage o d).bytes.size := by
       have : 0 < (headPage o d).header.size := encode_pos _
       simp only [WPage.bytes, ByteArray.size_append]; omega
-    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t (prim_ne_of_width (hF.width ▸ hF.pos))) hfit hlive (by
+    have hscan := scanChunk_pages pre suf _ (chunkMeta o.codec c (encodeChunk o c a b) pre.size) a (b - a) (physOf_ne c.t (prim_ne_of_width (hF.width ▸ hw8))) hfit hlive (by
         have : pagesRows (headPage o d :: dictPages o c d a b) = 0 + pagesRows (dictPages o c d a b) := by simp [pagesRows]; rfl
         omega) hz (Or.inr ⟨by simp [chunkMeta, e2], hpre, by simp [chunkMeta, e2]; exact hh0⟩)
     obtain ⟨dp, hdp⟩ : ∃ dp : DictPage, dp = { body := pre.size + (headPage o d).header.size, csize := (headPage o d).body.size
@@ -143,7 +143,7 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
         (dictVals d (cnt (vbit c.valid) a (s - a)) (E.countValid c.valid s e)) pos s)
       (chunkJob c.t par bs { codec := o.codec.id, dict := some dp, pages := #[] }) (some dp) (fun s e pos ps => record_dataPage ..) hrw
       (a := a) (b := b) (fun s e pre' suf' h1 h2 h3 h4 h5 h6 st hG =>
-        decodeStep_dict hF hL hg hb hD pre' suf' h1 h2 h3 h4 h5 h6 (hdict _) rfl (chunkJob_buf ..) hG)
+        decodeStep_dict hF hL hg hb hw8 hD pre' suf' h1 h2 h3 h4 h5 h6 (hdict _) rfl (chunkJob_buf ..) hG)
       ((b - a) / (max 8 (o.pageRows / 8 * 8)) + 1) a (pre ++ (headPage o d).bytes) suf #[] (Nat.le_refl _) ha (Nat.le_of_lt hab) (by
         have := Nat.lt_div_mul_add (a := b - a) hpr
         rw [Nat.succ_mul]; exact this) (by rw [← hps]; exact hbs2)
@@ -155,10 +155,10 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
       rw [ByteArray.size_append, hdp]; rfl
     rw [hscan, hr, k1]
     simp [chunkMeta]
-  · have he := encodeChunk_none hF ha (Nat.le_of_lt hab) hb (fun h => by
+  · have he := encodeChunk_none hF ha (Nat.le_of_lt hab) hb (fun h h8 => by
       cases hx : E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) with
       | none => rfl
-      | some d => exact absurd ⟨h, d, hx⟩ hdi)
+      | some d => exact absurd ⟨h, h8, d, hx⟩ hdi)
     rw [he] at hbs ⊢
     by_cases hc : o.codec = .uncompressed
     · exact plain_steps (o := { o with dictionary := false }) rfl (codecOK_plain n hc (by dsimp only; omega)) hF hL.file ha (Nat.le_of_lt hab) hb pre suf hbs par
@@ -254,10 +254,8 @@ theorem columnTask_steps {o : WriteOpts} {cols : Array RawCol} {n : Nat} {bs : B
   have hlay : layoutOf cols n o = (boundsFrom (max 8 (o.rowGroupRows / 8 * 8)) n
       ((n - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2) := by
     unfold layoutOf groupsOf; rw [pageBounds_eq]
-  have h128 : c.t.prim ≠ .int128 := by
-    have := hF.width; have := hF.pos; cases h : c.t <;> simp_all [width, DType.prim]
   unfold columnTask
-  rw [checkColumn_leafOf hfm hcols h1 h2 h128]
+  rw [checkColumn_leafOf hfm hcols h1 h2]
   simp only [List.forIn_toArray]
   have hL := fun F hF' => groups_steps (t := c.t) (G := Got (vbit c.valid) src n w) (o := o) (cols := cols) (c := c) (l1 := l1) (l2 := l2) (bs := bs)
     hcols h1 (chunkJob c.t par bs) (n := n) hpr (by omega) (fun a b pre suf g1 g2 g3 g4 g5 g6 => chunk_steps hF hL g1 g2 g3 (by omega) pre suf g5 g6 par)
@@ -293,7 +291,8 @@ theorem columnTask_steps {o : WriteOpts} {cols : Array RawCol} {n : Nat} {bs : B
           let st ← decodeInto c.t true d j.2.1 pb j.2.1.row st
           pure (ForInStep.yield st) : Except String (ForInStep ColState))) = .ok st := f1
     rw [Array.forIn_toList] at f1'
-    simp only [hun, hbo, hr, Bool.false_eq_true, ↓reduceIte, f1']
+    have hge : ¬ (n * width c.t ≥ USize.size) := by rw [hF.width]; have := hF.wide; omega
+    simp only [hun, hbo, hr, Bool.false_eq_true, ↓reduceIte, f1', hge]
     split
     · apply mapList_get
       intro _
@@ -310,7 +309,7 @@ theorem dataPage_usize64 {o : WriteOpts} (nr nn enc : Nat) {lv vals : ByteArray}
   · exact dataPage_usize_packed hc _ _ _ h1 h2
 
 /-- Os metadados de um chunk, com ou sem dicionário, cabem no formato. -/
-theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hF : Fixed c n w src) (hpg : o.pageRows ≤ 2 ^ 27)
+theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hF : Fixed c n w src) (hpg : o.pageRows ≤ 2 ^ 26)
     (hmd : o.maxDictBytes ≤ 2 ^ 28) (hrows : n * 8 + 64 < USize.size) {a b : Nat} (ha : a % 8 = 0) (hab : a < b) (hb : b ≤ n) (hg : b - a < 2 ^ 32) :
     (encodeChunk o c a b).usize ≤ 64 * (encodeChunk o c a b).size ∧ ChunkOK (encodeChunk o c a b) := by
   have hu := usize_le
@@ -318,17 +317,17 @@ theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} 
   have hb3 := fun x hx => boundsFrom_P (P := fun s e => a ≤ s ∧ PageSmall s e) (I := fun s => a ≤ s ∧ s % 8 = 0) (b := b)
     (pr := max 8 (o.pageRows / 8 * 8)) (by omega) (fun s h => ⟨by omega, by omega⟩) (fun s e h1 h2 => ⟨h1.1, h1.2, by omega⟩)
     ((b - a) / (max 8 (o.pageRows / 8 * 8)) + 1) a ⟨Nat.le_refl _, ha⟩ x hx
-  by_cases hdi : o.dictionary = true ∧ ∃ d, E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = some d
-  · obtain ⟨hdi, d, hd⟩ := hdi
+  by_cases hdi : o.dictionary = true ∧ w ≤ 8 ∧ ∃ d, E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = some d
+  · obtain ⟨hdi, hw8, d, hd⟩ := hdi
     have hw48 : w = 4 ∨ w = 8 := by
-      have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 ⊢
+      have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 hw8 ⊢
     have hlim : o.maxDictBytes / w ≤ 2 ^ 26 := by rcases hw48 with rfl | rfl <;> omega
     have hD := dictFixed_spec hw48 (fun bm h => (hF.valid bm h).2) (Nat.le_of_lt hab) (by omega) hlim hd
     have hdw : d.n * w ≤ 2 ^ 26 * 8 := Nat.mul_le_mul (Nat.le_trans hD.n hlim) (by omega)
     have hdz := hD.vsize
     have hdn := hD.n
     have htot := cnt_le (vbit c.valid) a (b - a)
-    obtain ⟨e1, e2, e3, e4, e5, e6⟩ := encodeChunk_dict (K := fun u z => u ≤ 64 * z) (fun h1 h2 => by omega) hF ha (Nat.le_of_lt hab) hb hdi hd
+    obtain ⟨e1, e2, e3, e4, e5, e6⟩ := encodeChunk_dict (K := fun u z => u ≤ 64 * z) (fun h1 h2 => by omega) hF ha (Nat.le_of_lt hab) hb hdi hw8 hd
       (page_usize_le _ _ _ (by
         simp only [pieces_size, joined, ByteArray.append_empty]
         exact body_ratio _ (by omega)))
@@ -355,10 +354,10 @@ theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} 
       rcases hx with rfl | rfl | rfl <;> exact lt64 rfl
     · rw [e6]
       exact wf_statsW (by omega) (fun x he => by have := statsFixed_small _ _ _ x he; omega)
-  · have he := encodeChunk_none hF ha (Nat.le_of_lt hab) hb (fun h => by
+  · have he := encodeChunk_none hF ha (Nat.le_of_lt hab) hb (fun h h8 => by
       cases hx : E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) with
       | none => rfl
-      | some d => exact absurd ⟨h, d, hx⟩ hdi)
+      | some d => exact absurd ⟨h, h8, d, hx⟩ hdi)
     rw [he]
     obtain ⟨k1, nulls, mm, m1, m2, m3⟩ := encodeChunk_limitsK (K := fun u z => u ≤ 64 * z) (o := { o with dictionary := false }) (Nat.le_refl _)
       (fun h1 h2 => by omega) rfl hF.vals a b (by
@@ -377,14 +376,14 @@ theorem chunk_limits {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} 
 float64 e timestamp), com ou sem nulos, nomes diferentes, e tamanhos que cabem no formato e na memória. As opções padrão
 cumprem os três primeiros limites (2¹⁷ linhas por página, 2²⁰ por row group e 2²⁰ bytes de dicionário). -/
 structure WritableOpts {σ : Schema} (df : DataFrame σ) (o : WriteOpts) : Prop where
-  pageRows : o.pageRows ≤ 2 ^ 27
+  pageRows : o.pageRows ≤ 2 ^ 26
   rowGroupRows : o.rowGroupRows ≤ 2 ^ 31
   dictBytes : o.maxDictBytes ≤ 2 ^ 28
   names : σ.Distinct
   cols : ∀ p ∈ σ, 0 < width p.2
   ncols : σ.length + 1 < 2 ^ 64
   nameSize : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64
-  rows : df.nrows * 8 + 64 < USize.size
+  rows : df.nrows * 16 + 64 < USize.size
   footer : footerSize df o < 2 ^ 32
   file : fileSize df o < USize.size
   total : fileSize df o < 2 ^ 58
@@ -400,8 +399,8 @@ theorem footerFits_of_opts {σ : Schema} {df : DataFrame σ} {o : WriteOpts} (h 
     obtain ⟨⟨y1, y4⟩, y2, y3⟩ := boundsFrom_P (P := fun s e => s % 8 = 0 ∧ e - s < 2 ^ 32) (I := fun s => s % 8 = 0) (by omega) (fun s h => by omega)
       (fun s e h1 h2 => ⟨h1, by omega⟩) _ 0 rfl x hx
     rw [rawCols_eq, List.nil_append] at hc
-    obtain ⟨w, src, hF⟩ := fixed_list _ h.cols df.small c hc
-    exact chunk_limits hF h.pageRows h.dictBytes h.rows y1 y2 y3 y4
+    obtain ⟨w, src, hF⟩ := fixed_list _ h.cols (by have := h.rows; omega) c hc
+    exact chunk_limits hF h.pageRows h.dictBytes (by have := h.rows; omega) y1 y2 y3 y4
   refine footerFits_of_chunks (fun x hx => ?_) (fun x hx c hc => (key x hx c hc).2) h.ncols h.nameSize h.footer h.file
   have hle := chunksSize_le df o x hx
   have ht := h.total
@@ -422,11 +421,11 @@ theorem read_write_opts {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : W
     ∃ bs df', writeBytes df o = .ok bs ∧ readBytes σ bs parallel = .ok df' ∧ df'.toRows = df.toRows :=
   read_write_cols df o parallel (fun tail bs _ hbs hz hfm =>
     columnTask_steps ⟨h.pageRows, h.dictBytes, h.rows, by rw [hz]; exact h.file, by have := h.total; omega⟩ h.rowGroupRows tail hbs hfm parallel)
-    (footerFits_of_opts h) h.names h.cols
+    (footerFits_of_opts h) h.names h.cols (by have := h.rows; omega)
 
 /-- **Ida e volta com as opções padrão** (dicionário e Snappy): só sobram hipóteses sobre os nomes, os tipos e os tamanhos. -/
 theorem read_write_default {σ : Schema} (df : DataFrame σ) (names : σ.Distinct) (cols : ∀ p ∈ σ, 0 < width p.2)
-    (ncols : σ.length + 1 < 2 ^ 64) (nameSize : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (rows : df.nrows * 8 + 64 < USize.size)
+    (ncols : σ.length + 1 < 2 ^ 64) (nameSize : ∀ p ∈ σ, p.1.toUTF8.size < 2 ^ 64) (rows : df.nrows * 16 + 64 < USize.size)
     (footer : footerSize df {} < 2 ^ 32) (file : fileSize df {} < USize.size) (total : fileSize df {} < 2 ^ 58) :
     ∃ bs df', writeBytes df = .ok bs ∧ readBytes σ bs = .ok df' ∧ df'.toRows = df.toRows :=
   read_write_opts df {} ⟨by decide, by decide, by decide, names, cols, ncols, nameSize, rows, footer, file, total⟩

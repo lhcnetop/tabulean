@@ -109,20 +109,22 @@ theorem forIn'_index {σ : Type} {n : Nat} (M : Nat → σ → Prop) (F : (i : N
 
 /-- Sem dicionário que caiba, o chunk é o da gravação sem dicionário. -/
 theorem encodeChunk_none {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hF : Fixed c n w src) {a b : Nat} (ha : a % 8 = 0)
-    (hab : a ≤ b) (hb : b ≤ n) (hd : o.dictionary = true → E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = none) :
+    (hab : a ≤ b) (hb : b ≤ n) (hd : o.dictionary = true → w ≤ 8 → E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = none) :
     encodeChunk o c a b = encodeChunk { o with dictionary := false } c a b := by
   cases hdi : o.dictionary with
   | false => obtain ⟨⟩ := o; simp only at hdi; subst hdi; rfl
   | true =>
-    have hd := hd hdi
     have ht : ((pageBounds (max 8 (o.pageRows / 8 * 8)) a b).map fun x => E.countValid c.valid x.1 x.2).foldl (· + ·) 0 =
         cnt (vbit c.valid) a (b - a) := by
       rw [Array.foldl_map, ← Array.foldl_toList, pageBounds_eq, counts_sum hF.valid hb hF.small (by omega) (by omega) _ a 0 ha hab (by
         have := Nat.lt_div_mul_add (a := b - a) (b := max 8 (o.pageRows / 8 * 8)) (by omega)
         rw [Nat.succ_mul]; exact this), Nat.zero_add]
     unfold encodeChunk
-    simp only [Id.run, hdi, hF.vals, ht, hd, if_pos (show w ≤ 8 from hF.width ▸ width_le_eight c.t), Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, Option.map_none]
-    rfl
+    by_cases hw8 : w ≤ 8
+    · simp only [Id.run, hdi, hF.vals, ht, hd hdi hw8, hw8, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, Option.map_none]
+      rfl
+    · simp only [Id.run, hdi, hF.vals, ht, hw8, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+      rfl
 
 /-- Estado do laço das páginas depois de `i` páginas: o que já foi gravado e a posição do próximo índice. -/
 def DictLoop (K : Nat → Nat → Prop) (o : WriteOpts) (c : RawCol) (d : E.DictOut) (a b i : Nat) (st : Pieces × Nat × Nat) : Prop :=
@@ -134,7 +136,7 @@ def DictLoop (K : Nat → Nat → Prop) (o : WriteOpts) (c : RawCol) (d : E.Dict
 relação aditiva entre o tamanho descomprimido e o gravado, válida em cada página. -/
 theorem encodeChunk_dict {K : Nat → Nat → Prop} (hadd : ∀ {a b c d}, K a b → K c d → K (a + c) (b + d))
     {o : WriteOpts} {c : RawCol} {n w : Nat} {src : ByteArray} (hF : Fixed c n w src) {a b : Nat} (ha : a % 8 = 0)
-    (hab : a ≤ b) (hb : b ≤ n) (hdi : o.dictionary = true) {d : E.DictOut}
+    (hab : a ≤ b) (hb : b ≤ n) (hdi : o.dictionary = true) (h8 : w ≤ 8) {d : E.DictOut}
     (hd : E.dictFixed w src c.valid a b (cnt (vbit c.valid) a (b - a)) (o.maxDictBytes / w) = some d)
     (hK0 : let pg := page o 2 d.vals.size #[compressBody o.codec d.vals] (7, .struct #[(1, .i32 d.n), (2, .i32 0)]); K pg.2 (Pieces.size pg.1))
     (hK : ∀ x ∈ (pageBounds (max 8 (o.pageRows / 8 * 8)) a b).toList,
@@ -173,7 +175,7 @@ theorem encodeChunk_dict {K : Nat → Nat → Prop} (hadd : ∀ {a b c d}, K a b
                               stats := statsW (b - a - cnt (vbit c.valid) a (b - a)) (E.statsFixed (statKind c.t) d.vals d.n) } := by
     have hh := headPage_bytes o d
     unfold encodeChunk
-    simp only [Id.run, hdi, hF.vals, ht, hd, if_pos (show w ≤ 8 from hF.width ▸ width_le_eight c.t), Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
+    simp only [Id.run, hdi, hF.vals, ht, hd, h8, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Option.map_some,
       Std.Legacy.Range.forIn'_eq_forIn'_range', hz]
     refine ⟨_, ?_, by rw [← hh, ← pieces_size]; rfl⟩
     refine forIn'_index (DictLoop K o c d a b) _ ?_ _ ?_

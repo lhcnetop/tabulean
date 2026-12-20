@@ -176,9 +176,9 @@ theorem Steps.run {t : DType} {G : Nat → ColState → Prop} {s r : Nat} {js : 
 
 /-- O que a leitura de um chunk supõe das opções e dos tamanhos. -/
 structure ReadLimits (o : WriteOpts) (n : Nat) (bs : ByteArray) : Prop where
-  pageRows : o.pageRows ≤ 2 ^ 27
+  pageRows : o.pageRows ≤ 2 ^ 26
   dictBytes : o.maxDictBytes ≤ 2 ^ 28
-  rows : n * 8 + 64 < USize.size
+  rows : n * 16 + 64 < USize.size
   file : bs.size < USize.size
   file60 : bs.size < 2 ^ 60
 
@@ -214,7 +214,7 @@ theorem dictVals_spec {d : E.DictOut} {k m tot : Nat} (hn : d.n ≤ 2 ^ 26) (ht 
 
 /-- Uma página de índices leva o estado das linhas `[0, s)` ao das linhas `[0, e)`. -/
 theorem decodeStep_dict {o : WriteOpts} {c : RawCol} {n w a b s e : Nat} {src bs : ByteArray} (hF : Fixed c n w src) (hL : ReadLimits o n bs)
-    (hab : b - a < 2 ^ 32) (hb : b ≤ n) {d : E.DictOut} (hD : DictOK (vbit c.valid) w src (o.maxDictBytes / w) a b d)
+    (hab : b - a < 2 ^ 32) (hb : b ≤ n) (hw8 : w ≤ 8) {d : E.DictOut} (hD : DictOK (vbit c.valid) w src (o.maxDictBytes / w) a b d)
     (pre suf : ByteArray) (has : a ≤ s) (h8 : s % 8 = 0) (hse : s < e) (hen : e ≤ b) (hpe : e ≤ s + max 8 (o.pageRows / 8 * 8))
     (hbs : bs = pre ++ (dictPage o c d a s e).bytes ++ suf) {j : Job} {offs : ByteArray} (hd : j.1.get = .ok (some ⟨d.vals, offs, d.n⟩))
     (hp : j.2.1 = dataRec o (e - s) (e - s - E.countValid c.valid s e) 8 (E.defLevels c.valid s e (E.countValid c.valid s e))
@@ -225,7 +225,7 @@ theorem decodeStep_dict {o : WriteOpts} {c : RawCol} {n w a b s e : Nat} {src bs
   have hn := hF.small
   have hpg := hL.pageRows
   have hw48 : w = 4 ∨ w = 8 := by
-    have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 ⊢
+    have h1 := hF.width; have h2 := hF.pos; subst h1; cases h : c.t <;> simp [width, h] at h2 hw8 ⊢
   have hP : PageSmall s e := ⟨h8, by omega⟩
   have hcv := countValid_eq hF.valid (Nat.le_of_lt hse) (show e ≤ n by omega) h8 (by omega)
   have hlim : o.maxDictBytes / w ≤ 2 ^ 26 := by
@@ -262,7 +262,7 @@ theorem decodeStep_dict {o : WriteOpts} {c : RawCol} {n w a b s e : Nat} {src bs
   have hR := v4.shift (b' := pb.vb) (d := pb.vs) (fun x _ hx => by rw [Nat.add_comm]; exact x8 x hx)
   rw [Nat.add_comm 1, Nat.add_comm (dictVals _ _ _).size, ← x4] at hR
   obtain ⟨st', g1, g2⟩ := decodeInto_dict (t := c.t) (p := vbit c.valid) (src := src) (pv := pv) (n := n) (bw := E.bitWidth d.n)
-    (X := fun j => (rd32 d.idx (4 * (cnt (vbit c.valid) a (s - a) + j))).toNat) hF.width hF.pos hse (by omega) h8 hrows (by have := hP.2; omega)
+    (X := fun j => (rd32 d.idx (4 * (cnt (vbit c.valid) a (s - a) + j))).toNat) hF.width hF.pos hw8 hse (by omega) h8 (by omega) (by have := hP.2; omega)
     j.2.1 pb st ⟨d.vals, offs, d.n⟩ henc hnv x2 (by omega) k1 k2 (by omega) (by have := x8 0 v3; rw [Nat.add_zero] at this; rw [this, v2]) x6 hR
     (fun j hj => by have := hD.idx (cnt (vbit c.valid) a (s - a) + j) (by omega); exact ⟨by omega, this⟩) (by dsimp only; omega) (by dsimp only; omega)
     (fun i h1 h2 h3 k hk => by

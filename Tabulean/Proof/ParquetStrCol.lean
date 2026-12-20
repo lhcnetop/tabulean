@@ -183,7 +183,7 @@ theorem encodeChunk_strK {K : Nat → Nat → Prop} (h0 : K 0 0) (hadd : ∀ {a 
   exact ⟨h1, _, _, by omega, h2, rfl⟩
 
 /-- Os metadados de um chunk de texto, com ou sem dicionário, cabem no formato. -/
-theorem str_limits {o : WriteOpts} {c : RawCol} {n : Nat} {offs data : ByteArray} (hT : Texts c n offs data) (hpt : PageText o offs n) (hpg : o.pageRows ≤ 2 ^ 27)
+theorem str_limits {o : WriteOpts} {c : RawCol} {n : Nat} {offs data : ByteArray} (hT : Texts c n offs data) (hpt : PageText o offs n) (hpg : o.pageRows ≤ 2 ^ 26)
     (hmd : o.maxDictBytes ≤ 2 ^ 28) : MetaFits o c n := by
   intro a b ha hab hb hg
   have hu := usize_le
@@ -241,7 +241,7 @@ theorem str_limits {o : WriteOpts} {c : RawCol} {n : Nat} {offs data : ByteArray
         intro x hx nn
         rw [pageBounds_eq] at hx
         obtain ⟨⟨x0, x1, x4⟩, x2, x3⟩ := hb3 x hx
-        obtain ⟨v1, v2⟩ := plainVals_str hT hpg hpt x1 x2 (by omega) x4
+        obtain ⟨v1, v2⟩ := plainVals_str hT (by omega) hpt x1 x2 (by omega) x4
         exact dataPage_usize64 _ _ _ (levels_small hT.valid (by omega) (s := x.1) (e := x.2) ⟨x1, by omega⟩ x2 (by omega)) (by rw [v1]; exact v2))
     refine ⟨k1, chunkOK_plain rfl c a b (by omega) ?_⟩
     rw [m3]

@@ -44,7 +44,7 @@ theorem decodeStep_bits {o : WriteOpts} {c : RawCol} {n a b : Nat} {src bs : Byt
   obtain ⟨⟨h1, h2, h3, h4, h5⟩, pre, suf, hbs, hpe⟩ := h
   have hP : PageSmall s e := ⟨h2, by omega⟩
   have hcv := countValid_eq hF.valid (Nat.le_of_lt h3) (show e ≤ n by omega) h2 (by omega)
-  obtain ⟨v1, v2⟩ := bits_small hF hrows hP h3 (by omega)
+  obtain ⟨v1, v2⟩ := bits_small hF (by omega) hP h3 (by omega)
   have hls := levels_small hF.valid (by omega) hP h3 (by omega)
   have v3 := (compactBits_page (valid := c.valid) (src := src) (a := s) (b := e) (fun bm h => (hF.valid bm h).2) (by omega)
     (Nat.le_of_lt h3) (by omega)).2
@@ -66,7 +66,7 @@ theorem decodeStep_bits {o : WriteOpts} {c : RawCol} {n a b : Nat} {src bs : Byt
   obtain ⟨x1, x2, x3, x4, x5, x6, x7, x8⟩ := hloc
   obtain ⟨pv, k1, k2⟩ := hlv pb.lb pb.ls x1 (by omega) x7
   rw [← x3] at k1
-  obtain ⟨st', g1, g2⟩ := decodeInto_bits (p := vbit c.valid) (src := src) (pv := pv) h3 (show e ≤ n by omega) h2 hrows j.2.1 pb st d
+  obtain ⟨st', g1, g2⟩ := decodeInto_bits (p := vbit c.valid) (src := src) (pv := pv) h3 (show e ≤ n by omega) h2 (by omega) j.2.1 pb st d
     (by rw [hj, hpe]; rfl) (by rw [hj, hpe]; rfl) x2 (by omega) (by rw [← hcv]; exact k1) (by rw [← hcv]; exact k2) (by rw [x4, v1]) x6 (by
       intro i i1 i2 i3
       rw [← v3 i i1 i2 i3]
@@ -100,7 +100,7 @@ theorem chunk_bits {o : WriteOpts} {c : RawCol} {n : Nat} {src bs : ByteArray} (
   have hL' : ReadLimits { o with dictionary := false } n bs := ⟨hL.pageRows, hL.dictBytes, hL.rows, hL.file, hL.file60⟩
   obtain ⟨recs, k1, k2⟩ := plain_chunk (o := { o with dictionary := false }) rfl (by rw [hF.type]; decide) hF.valid hL' ha (Nat.le_of_lt hab) hb (fun s e h => by
     have hl := h.len; have hh := h.hi
-    have := (bits_small hF hrows (s := s) (e := e) ⟨h.align, by dsimp only at hl; omega⟩ h.lt (by omega)).2
+    have := (bits_small hF (by omega) (s := s) (e := e) ⟨h.align, by dsimp only at hl; omega⟩ h.lt (by omega)).2
     omega) pre suf hbs
   exact ⟨_, k1, k2.steps fun s e p h st hG => decodeStep_bits hF hL' hf8 hb h rfl rfl (chunkJob_buf ..) hG⟩
 
@@ -108,7 +108,7 @@ theorem chunk_bits {o : WriteOpts} {c : RawCol} {n : Nat} {src bs : ByteArray} (
 
 /-- **A tarefa de uma coluna que não é de texto:** se as páginas de cada chunk levam `G a` a `G b`, o estado final cumpre `G n`. -/
 theorem columnTask_run {t : DType} (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128) {G : Nat → ColState → Prop} {o : WriteOpts} {cols : Array RawCol} {c : RawCol}
-    {l1 l2 : List RawCol} {n : Nat} {bs : ByteArray} (hct : c.t = t) (hrg : o.rowGroupRows ≤ 2 ^ 31) (tail : ByteArray)
+    {l1 l2 : List RawCol} {n : Nat} {bs : ByteArray} (hct : c.t = t) (hnw : n * width t < USize.size) (hrg : o.rowGroupRows ≤ 2 ^ 31) (tail : ByteArray)
     (hbs : bs = magic ++ joined (allPieces (chunksOf cols n o)) ++ tail) {fm : FileMeta} (hfm : fm.leaves = cols.map leafOf) (par : Bool)
     (hcols : cols.toList = l1 ++ c :: l2) (h1 : ∀ x ∈ l1, x.name ≠ c.name) (h2 : ∀ x ∈ l2, x.name ≠ c.name)
     (hS : ∀ (a b : Nat) (pre suf : ByteArray), a % 8 = 0 → a < b → b ≤ n → b - a < 2 ^ 32 → 0 < pre.size →
@@ -122,7 +122,7 @@ theorem columnTask_run {t : DType} (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128
   have hlay : layoutOf cols n o = (boundsFrom (max 8 (o.rowGroupRows / 8 * 8)) n
       ((n - 0) / (max 8 (o.rowGroupRows / 8 * 8)) + 1) 0).map fun x => (x, cols.map fun c => encodeChunk o c x.1 x.2) := by
     unfold layoutOf groupsOf; rw [pageBounds_eq]
-  have hck := checkColumn_leafOf hfm hcols h1 h2 (by rw [hct]; exact h128)
+  have hck := checkColumn_leafOf hfm hcols h1 h2
   rw [hct] at hck
   unfold columnTask
   rw [hck]
@@ -161,7 +161,8 @@ theorem columnTask_run {t : DType} (ht : t ≠ .utf8) (h128 : t.prim ≠ .int128
           let st ← decodeInto t true d j.2.1 pb j.2.1.row st
           pure (ForInStep.yield st) : Except String (ForInStep ColState))) = .ok st := f1
     rw [Array.forIn_toList] at f1'
-    simp only [hun, hr, Bool.false_eq_true, ↓reduceIte, f1']
+    have hge : ¬ (n * width t ≥ USize.size) := by omega
+    simp only [hun, hr, Bool.false_eq_true, ↓reduceIte, f1', hge]
     split
     · apply mapList_get
       intro _

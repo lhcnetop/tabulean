@@ -220,29 +220,48 @@ theorem colRows_eq {t : DType} {n : Nat} {c : Column t n} {f : Nat → Option t.
 theorem chunksFrom_one {bs : ByteArray} {nm : String} {rg : RG} {ch : Chunk} (h : chunkOf bs nm rg = .ok ch) : chunksFrom bs nm [rg] 0 = .ok [(0, ch)] := by
   unfold chunksFrom; rw [h]; rfl
 
-theorem fix_finish {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray} {n : Nat} {cs : List (Nat × Chunk)} :
-    finishCol t opt bs n cs = (runChunks t opt bs cs (emptyState t opt n)).map bufsOf := by
+theorem fix_finish {t : DType} (ht : t ≠ .utf8) {opt : Bool} {bs : ByteArray} {n : Nat} {cs : List (Nat × Chunk)}
+    (hw : n * width t < USize.size) : finishCol t opt bs n cs = (runChunks t opt bs cs (emptyState t opt n)).map bufsOf := by
   unfold finishCol
   rw [ite_eq_right (by simpa using ht)]
+  have hge : ¬ (n * width t ≥ USize.size) := by omega
+  simp only [hge, ↓reduceIte]
   cases runChunks t opt bs cs (emptyState t opt n) <;> rfl
 
-theorem fix_split {t : DType} (ht : t ≠ .utf8) {bs : ByteArray} {nm : String} {opt : Bool} {l : List RG} {n : Nat} (hn : n = rowsOf l) (hu : n * 8 < USize.size)
-    {col : Column t n} (hc : colRead bs nm t opt l n = .ok col) :
-    (∀ rg ∈ l, ∃ ch s, chunkOf bs nm rg = .ok ch ∧ groupRun t opt bs rg.1 ch = .ok s) ∧ (∀ rg ∈ l, ∃ c, colRead bs nm t opt [rg] rg.1 = .ok c) ∧
-      colRows col = l.flatMap (groupRows bs nm t opt) := by
+/-- O leitor recusa uma coluna de largura fixa cujo buffer não cabe na memória: lida, ela cabe. -/
+theorem fix_wide {t : DType} (ht : t ≠ .utf8) {bs : ByteArray} {nm : String} {opt : Bool} {l : List RG} {n : Nat}
+    {col : Column t n} (hc : colRead bs nm t opt l n = .ok col) : n * width t < USize.size := by
+  refine Classical.byContradiction fun hw => ?_
   unfold colRead at hc
   cases h1 : chunksFrom bs nm l 0 with
   | error e => rw [h1] at hc; cases hc
   | ok cs =>
   rw [h1] at hc
   replace hc : (finishCol t opt bs n cs >>= mkColumn t n) = .ok col := hc
-  rw [fix_finish ht] at hc
+  unfold finishCol at hc
+  rw [ite_eq_right (by simpa using ht)] at hc
+  have hge : n * width t ≥ USize.size := by omega
+  simp only [hge, ↓reduceIte] at hc
+  cases hc
+
+theorem fix_split {t : DType} (ht : t ≠ .utf8) {bs : ByteArray} {nm : String} {opt : Bool} {l : List RG} {n : Nat} (hn : n = rowsOf l) (hu : n * 8 < USize.size)
+    {col : Column t n} (hc : colRead bs nm t opt l n = .ok col) :
+    (∀ rg ∈ l, ∃ ch s, chunkOf bs nm rg = .ok ch ∧ groupRun t opt bs rg.1 ch = .ok s) ∧ (∀ rg ∈ l, ∃ c, colRead bs nm t opt [rg] rg.1 = .ok c) ∧
+      colRows col = l.flatMap (groupRows bs nm t opt) := by
+  have hw := fix_wide ht hc
+  unfold colRead at hc
+  cases h1 : chunksFrom bs nm l 0 with
+  | error e => rw [h1] at hc; cases hc
+  | ok cs =>
+  rw [h1] at hc
+  replace hc : (finishCol t opt bs n cs >>= mkColumn t n) = .ok col := hc
+  rw [fix_finish ht hw] at hc
   cases h2 : runChunks t opt bs cs (emptyState t opt n) with
   | error e => rw [h2] at hc; cases hc
   | ok S =>
   rw [h2] at hc
   replace hc : mkColumn t n (bufsOf S) = .ok col := hc
-  obtain ⟨r1, _, r3, _, _, r6⟩ := runChunks_split ht hu l 0 cs _ S h1 (emptyState_ready t opt n) (by omega) h2
+  obtain ⟨r1, _, r3, _, _, r6⟩ := runChunks_split ht hu hw l 0 cs _ S h1 (emptyState_ready t opt n) (by omega) h2
   rw [Nat.zero_add, ← hn] at r1
   have key : ∀ l1 rg l2, l = l1 ++ rg :: l2 → ∃ ch s, chunkOf bs nm rg = .ok ch ∧ groupRun t opt bs rg.1 ch = .ok s ∧
       ∃ c, colRead bs nm t opt [rg] rg.1 = .ok c ∧ ∀ (i : Nat) (hi : i < rg.1), ∃ hj, c.get ⟨i, hi⟩ = col.get ⟨rowsOf l1 + i, hj⟩ := by
@@ -255,7 +274,7 @@ theorem fix_split {t : DType} (ht : t ≠ .utf8) {bs : ByteArray} {nm : String} 
     unfold colRead
     rw [chunksFrom_one a1]
     show (finishCol t opt bs rg.1 [(0, ch)] >>= mkColumn t rg.1) = _
-    rw [fix_finish ht, runChunks_one, a2]; exact b1
+    rw [fix_finish ht (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ (show rg.1 ≤ n by omega)) hw), runChunks_one, a2]; exact b1
   refine ⟨fun rg h => ?_, fun rg h => ?_, ?_⟩
   · obtain ⟨l1, l2, e⟩ := List.append_of_mem h
     obtain ⟨ch, s, a, b, _⟩ := key l1 rg l2 e; exact ⟨ch, s, a, b⟩
@@ -272,16 +291,16 @@ theorem fix_split {t : DType} (ht : t ≠ .utf8) {bs : ByteArray} {nm : String} 
     rw [← this, ← hn]; exact colRows_eq hf
 
 theorem fix_join {t : DType} (ht : t ≠ .utf8) {bs : ByteArray} {nm : String} {opt : Bool} {l : List RG} {n : Nat} (hn : n = rowsOf l) (hu : n * 8 < USize.size)
-    (h : ∀ rg ∈ l, ∃ ch s, chunkOf bs nm rg = .ok ch ∧ groupRun t opt bs rg.1 ch = .ok s) : ∃ col, colRead bs nm t opt l n = .ok col := by
-  obtain ⟨cs, S, h1, h2⟩ := runChunks_ok ht hu l 0 _ h (emptyState_ready t opt n) (by omega)
-  obtain ⟨r1, _, r3, _⟩ := runChunks_split ht hu l 0 cs _ S h1 (emptyState_ready t opt n) (by omega) h2
+    (hw : n * width t < USize.size) (h : ∀ rg ∈ l, ∃ ch s, chunkOf bs nm rg = .ok ch ∧ groupRun t opt bs rg.1 ch = .ok s) : ∃ col, colRead bs nm t opt l n = .ok col := by
+  obtain ⟨cs, S, h1, h2⟩ := runChunks_ok ht hu hw l 0 _ h (emptyState_ready t opt n) (by omega)
+  obtain ⟨r1, _, r3, _⟩ := runChunks_split ht hu hw l 0 cs _ S h1 (emptyState_ready t opt n) (by omega) h2
   rw [Nat.zero_add, ← hn] at r1
   obtain ⟨col, c1, _⟩ := mkColumn_state ht hu r1 (fun o => r3 o)
   refine ⟨col, ?_⟩
   unfold colRead
   rw [h1]
   show (finishCol t opt bs n cs >>= mkColumn t n) = _
-  rw [fix_finish ht, h2]; exact c1
+  rw [fix_finish ht hw, h2]; exact c1
 
 /-! ## Qualquer tipo -/
 
@@ -318,6 +337,14 @@ theorem colRead_sublist {t : DType} {bs : ByteArray} {nm : String} {opt : Bool} 
     have := flens_sublist (g := gf bs nm opt) hs
     obtain ⟨c, h, _⟩ := str_ok (fun rg h => s1 rg (hs.subset h)) rfl hu' (by omega)
     exact ⟨c, h⟩
-  · exact fix_join ht rfl hu' fun rg h => (fix_split ht hn hu hc).1 rg (hs.subset h)
+  · have hw := fix_wide ht hc
+    have hle : rowsOf l' ≤ n := by
+      rw [hn]
+      clear hn hc hw hu' hu
+      induction hs with
+      | slnil => exact Nat.le_refl _
+      | cons a _ ih => rw [rowsOf_cons]; omega
+      | cons_cons a _ ih => rw [rowsOf_cons, rowsOf_cons]; omega
+    exact fix_join ht rfl hu' (Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hle) hw) fun rg h => (fix_split ht hn hu hc).1 rg (hs.subset h)
 
 end Tabulean.Parquet

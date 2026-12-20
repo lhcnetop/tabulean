@@ -55,14 +55,30 @@ theorem asPlain_0 {t : DType} {w : Nat} (ht : width t = w) (b : ByteArray) {pres
     unfold asPlain
     exact fullWidth_0 rfl b h
   all_goals rfl
+/-- A página PLAIN como o escritor a grava: decimal de 128 bits passa como veio (16 bytes big-endian),
+os outros tipos como PLAIN comum. -/
+theorem asPlain_page {t : DType} {w : Nat} (ht : width t = w) (b : ByteArray) {pres s e : Nat} (he : e - s = pres * w)
+    (heb : e ≤ b.size) (hb : b.size < USize.size) :
+    asPlain t (pageEnc (physOf t) 0) pres b s e = .ok (0, b, s, e) := by
+  cases t
+  case decimal128 p q ok =>
+    simp only [width] at ht; subst ht
+    have h7 : pageEnc (physOf (.decimal128 p q ok)) 0 = encBig := rfl
+    rw [h7]
+    unfold asPlain fullWidth
+    simp [encBig, he, heb, hb]
+  all_goals
+    rw [pageEnc_ne (by simp [physOf, DType.prim])]
+    exact asPlain_0 ht b (by omega)
 theorem asPlain_8 (t : DType) (pres : Nat) (b : ByteArray) (s e : Nat) : asPlain t 8 pres b s e = .ok (8, b, s, e) := by cases t <;> rfl
 theorem asPlain_bool (enc pres : Nat) (b : ByteArray) (s e : Nat) : asPlain .bool enc pres b s e = .ok (enc, b, s, e) := by
   unfold asPlain; split <;> first | rfl | simp_all
 
 /-- Uma página PLAIN sem nulos, já localizada: níveis em `lb[ls, le)` e valores `V` em `vb[vs, ve)`. -/
 theorem decodeInto_dense {t : DType} {w : Nat} (ht : width t = w) (hw : 0 < w) (A V B : ByteArray) (pg : Page)
-    (row : Nat) (st : ColState) (d : Option Dict) (he : pg.enc = 0) (hV : V.size = pg.nv * w) (hn : pg.nv * 2 < 128 ^ 10)
-    (hu : (pg.nv + 7) / 8 + 8 < USize.size) :
+    (row : Nat) (st : ColState) (d : Option Dict) (he : pg.enc = pageEnc (physOf t) 0) (hV : V.size = pg.nv * w)
+    (hn : pg.nv * 2 < 128 ^ 10) (hu : (pg.nv + 7) / 8 + 8 < USize.size)
+    (hbs : (A ++ ByteArray.mk (denseLevels pg.nv).toArray ++ V ++ B).size < USize.size) :
     let lv := ByteArray.mk (denseLevels pg.nv).toArray
     ∃ valid, decodeInto t true d pg
       { lb := A ++ lv ++ V ++ B, ls := A.size, le := A.size + lv.size, vb := A ++ lv ++ V ++ B, vs := A.size + lv.size,
@@ -79,12 +95,14 @@ theorem decodeInto_dense {t : DType} {w : Nat} (ht : width t = w) (hw : 0 < w) (
   refine ⟨K.setRange st.valid row (row + pg.nv), ?_⟩
   unfold decodeInto
   have hve : ¬ A.size + lv.size + V.size - (A.size + lv.size) < pg.nv * w := by omega
-  have hP := asPlain_0 ht (A ++ lv ++ V ++ B) hve
+  have hP := asPlain_page ht (A ++ lv ++ V ++ B) (pres := pg.nv) (s := A.size + lv.size) (e := A.size + lv.size + V.size)
+    (by omega) (by simp only [ByteArray.size_append]; omega) hbs
+  rw [← he] at hP
   cases t <;> simp [width] at ht <;> first
     | (exfalso; omega)
     | (subst ht
        rw [← hls] at hd
-       simp only [↓reduceIte, hd, he]
+       simp only [↓reduceIte, hd]
        simp only [bind, Except.bind, pure, Except.pure, hP, hve, ↓reduceIte, width, beq_self_eq_true, Bool.not_true,
          Bool.false_eq_true, hc, Nat.sub_self, Nat.add_zero]
        rfl)
@@ -97,27 +115,27 @@ theorem wr32_zeros (v : UInt32) : wr32 (ByteArray.replicate 4 0) 0 v = le32 v :=
   simp
 
 /-- O que `scanChunk` registra da página das linhas `[s, e)`, gravada em `pos`. -/
-def plainRec (o : WriteOpts) (c : RawCol) (s e pos row : Nat) : Page :=
+def plainRec (o : WriteOpts) (c : RawCol) (s e pos row : Nat) (ph : Nat := 0) : Page :=
   let p := plainPage o c s e
-  { v2 := o.pageV2, body := pos + p.header.size, csize := p.body.size, usize := p.usize, nv := e - s, enc := 0
+  { v2 := o.pageV2, body := pos + p.header.size, csize := p.body.size, usize := p.usize, nv := e - s, enc := pageEnc ph 0
     dl := if o.pageV2 then (E.defLevels c.valid s e (E.countValid c.valid s e)).size else 0
     rl := 0, compressed := if o.pageV2 then o.codec != .uncompressed else true, row }
 
-theorem record_plainPage (o : WriteOpts) (c : RawCol) (s e pos row : Nat) (d : Option DictPage) (ps : Array Page) :
-    (plainPage o c s e).record pos row d ps = (d, ps.push (plainRec o c s e pos row)) := by
+theorem record_plainPage (o : WriteOpts) (c : RawCol) (s e pos row : Nat) (d : Option DictPage) (ps : Array Page) (ph : Nat := 0) :
+    (plainPage o c s e).record pos row d ps ph = (d, ps.push (plainRec o c s e pos row ph)) := by
   unfold plainRec WPage.record plainPage dataPageOf
   cases h : o.pageV2 <;> rfl
 
 /-- Onde estão os níveis e os valores de uma página gravada, V1 ou V2, sem compressão. -/
 theorem pageBuf_plain {o : WriteOpts} {c : RawCol} {w : Nat} {src : ByteArray} (hc : o.codec = .uncompressed)
     (hf : c.vals = .fixed w src) (s e : Nat) (pre suf : ByteArray)
-    (hbs : (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size) (row : Nat) :
+    (hbs : (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size) (row : Nat) (ph : Nat := 0) :
     let cv := E.countValid c.valid s e
     let lv := E.defLevels c.valid s e cv
     let V := E.compactFixed w src c.valid s e cv
     lv.size < 2 ^ 32 →
     let bs := pre ++ (plainPage o c s e).bytes ++ suf
-    ∃ A B, bs = A ++ lv ++ V ++ B ∧ pageBuf true bs o.codec.id (plainRec o c s e pre.size row) =
+    ∃ A B, bs = A ++ lv ++ V ++ B ∧ pageBuf true bs o.codec.id (plainRec o c s e pre.size row ph) =
       .ok { lb := bs, ls := A.size, le := A.size + lv.size, vb := bs, vs := A.size + lv.size, ve := A.size + lv.size + V.size } := by
   intro cv lv V hlz bs
   have hid : o.codec.id = 0 := by rw [hc]; rfl
@@ -172,7 +190,7 @@ theorem decodePage_plain {o : WriteOpts} {c : RawCol} {t : DType} {w : Nat} {src
     (hsrc : e * w ≤ src.size) (pre suf : ByteArray) (hbs : (pre ++ (plainPage o c s e).bytes ++ suf).size < USize.size)
     (hn : (e - s) * 2 < 128 ^ 10) (hu : (e - s + 7) / 8 + 8 < USize.size) (row : Nat) (st : ColState) (d : Option Dict) :
     let bs := pre ++ (plainPage o c s e).bytes ++ suf
-    let pg := plainRec o c s e pre.size row
+    let pg := plainRec o c s e pre.size row (physOf t)
     ∃ pb valid, pageBuf true bs o.codec.id pg = .ok pb ∧
       decodeInto t true d pg pb row st =
         .ok { vals := (src.extract (s * w) (e * w)).copySlice 0 st.vals (row * w) ((e - s) * w) false, valid
@@ -188,9 +206,11 @@ theorem decodePage_plain {o : WriteOpts} {c : RawCol} {t : DType} {w : Nat} {src
     simp only [← ByteArray.size_data, denseLevels, List.size_toArray, List.length_append, List.length_singleton]; omega
   have hvals : E.compactFixed w src c.valid s e (E.countValid c.valid s e) = src.extract (s * w) (e * w) := by
     rw [hv]; rfl
-  obtain ⟨A, B, e1, e2⟩ := pageBuf_plain hc hf s e pre suf hbs row (by rw [hlv]; exact hlz)
+  obtain ⟨A, B, e1, e2⟩ := pageBuf_plain hc hf s e pre suf hbs row (physOf t) (by rw [hlv]; exact hlz)
   rw [hlv, hvals] at e1 e2
-  obtain ⟨valid, hk⟩ := decodeInto_dense ht hw A (src.extract (s * w) (e * w)) B pg row st d rfl hV hn hu
+  obtain ⟨valid, hk⟩ := decodeInto_dense ht hw A (src.extract (s * w) (e * w)) B pg row st d rfl hV hn hu (by
+    have : pg.nv = e - s := rfl
+    rw [this, ← e1]; exact hbs)
   have hk' : decodeInto t true d pg
       { lb := A ++ ByteArray.mk (denseLevels (e - s)).toArray ++ src.extract (s * w) (e * w) ++ B, ls := A.size
         le := A.size + (ByteArray.mk (denseLevels (e - s)).toArray).size

@@ -120,7 +120,7 @@ theorem gatherSparse_spec {pv idx d : ByteArray} {w dn ob n : Nat} {X : Nat → 
 
 /-- **Uma página com dicionário:** se os níveis são os das linhas `[s, e)` e os índices apontam, no dicionário, para os valores
 dessas linhas, decodificá-la avança de `s` para `e`. -/
-theorem decodeInto_dict {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w s e bw : Nat} {X : Nat → Nat} (ht : width t = w) (hw : 0 < w)
+theorem decodeInto_dict {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w s e bw : Nat} {X : Nat → Nat} (ht : width t = w) (hw : 0 < w) (h8 : w ≤ 8)
     (hse : s < e) (hen : e ≤ n) (hs : s % 8 = 0) (hn : n * 8 + 64 < USize.size) (hn60 : e - s < 2 ^ 60) (pg : Page) (pb : PageBuf) (st : ColState)
     (d : Dict) (henc : pg.enc = 8) (hnv : pg.nv = e - s) (hvu : pb.vb.size < USize.size) (hvu2 : pb.vb.size < 2 ^ 60)
     (hl : K.defLevels pb.lb pb.ls pb.le (e - s) = .ok (pv, cnt p s (e - s)))
@@ -132,7 +132,7 @@ theorem decodeInto_dict {t : DType} {p : Nat → Bool} {src pv : ByteArray} {n w
     ∃ st', decodeInto t true (some d) pg pb s st = .ok st' ∧ Got p src n w e st' := by
   have hU := usize_big
   have hU2 := usize_le
-  have hw48 : w = 4 ∨ w = 8 := by subst ht; cases t <;> simp [width] at hw ⊢
+  have hw48 : w = 4 ∨ w = 8 := by subst ht; cases t <;> simp [width] at hw h8 ⊢
   have hcle := cnt_le p s (e - s)
   have hnw : n * w ≤ n * 8 := Nat.mul_le_mul_left _ (by omega)
   have hew : e * w ≤ n * w := Nat.mul_le_mul_right _ hen
