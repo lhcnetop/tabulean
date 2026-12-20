@@ -233,12 +233,17 @@ structure Col where
   parts : List Part
   values : ByteArray
 
-/-- Os valores de largura fixa, como estão no Arrow. No Parquet, e por isso em `mkStore`, os de 8 e 16 bits ocupam palavras de 32. -/
+/-- Os valores de largura fixa, como estão no Arrow. No Parquet, e por isso em `mkStore`, os de 8 e 16 bits ocupam palavras de 32,
+e os de 128 bits vêm em big-endian; no Arrow, a palavra baixa vem primeiro, em little-endian. -/
 def fixedStore (t : DType) (n : Nat) (b : ByteArray) : Except String (t.Store n) := go t.layout
 where
   go : (l : Layout) → Except String (l.Store n)
   | .w8 => if h : b.size = n * 1 ∧ b.size < USize.size then .ok ⟨b, h.1, h.2⟩ else bad "wrong size"
   | .w16 => if h : b.size = n * 2 ∧ b.size < USize.size then .ok ⟨b, h.1, h.2⟩ else bad "wrong size"
+  | .w128 =>
+    if h : b.size = n * 16 ∧ n * 8 < USize.size then
+      .ok (Buf128.ofFn n (fun i => ⟨rd64 b (i.val * 16), (rd64 b (i.val * 16 + 8)).toInt64⟩) h.2)
+    else bad "wrong size"
   | l => Parquet.mkStore.go n ⟨b, .empty, none⟩ l
 
 def fixedColumn (t : DType) (n : Nat) (b : ByteArray) (valid : Option ByteArray) : Except String (Column t n) := do

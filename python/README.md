@@ -69,7 +69,7 @@ Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A
 - Strict casts that may fail, such as `Float64` to `Int64`: pass `strict=False` to get null where the value does not fit. There are no casts from text, or from dates to text.
 - Arithmetic on `Float32` (cast to `Float64` first), and `//` and `%` on floats.
 - `unique(keep="last")` and `keep="none"`, `join(validate=...)`, `fill_null(strategy=...)`, `log(base)`, negative numbers in `head`, `tail` and `slice`.
-- `/`, `//` and `%` of `Decimal` (cast to `Float64` first), and reading Parquet decimals of more than 18 digits.
+- `/`, `//` and `%` of `Decimal` (cast to `Float64` first).
 - Time zones, times in milliseconds in a Parquet file, categories, lists and structs. `read_parquet`, `from_polars` and `from_arrow` refuse such columns and name them. Categories become text in `from_polars`, `from_arrow` and `from_pandas`.
 - `Series`, CSV and SQL.
 

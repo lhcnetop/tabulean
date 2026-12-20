@@ -337,9 +337,7 @@ class Times(unittest.TestCase):
 class Decimals(unittest.TestCase):
     """Decimals with up to 38 digits: 8 bytes for each value up to 18, 16 above that."""
 
-    # the files are read with up to 18 digits
-    FILES = [(1, 0), (4, 4), (9, 2), (10, 2), (18, 0), (18, 6), (18, 18)]
-    TYPES = FILES + [(19, 0), (20, 5), (38, 0), (38, 10), (38, 38)]
+    TYPES = [(1, 0), (4, 4), (9, 2), (10, 2), (18, 0), (18, 6), (18, 18), (19, 0), (20, 5), (38, 0), (38, 10), (38, 38)]
 
     def frame(self, p, s, rows=None):
         top = 10 ** p - 1
@@ -381,14 +379,7 @@ class Decimals(unittest.TestCase):
     def test_files(self):
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "t.parquet")
-            for p, s in self.TYPES[len(self.FILES):]:
-                # written, but not read yet
-                a, one = self.frame(p, s), Dec(1).scaleb(-s)
-                tb.from_polars(a).write_parquet(f)
-                assert_frame_equal(pl.read_parquet(f), a)
-                self.assertRaises(tb.UnsupportedError, tb.read_parquet, f)
-                assert_frame_equal(tb.read_parquet(f, columns=["k", "i"]).to_polars(), a.select("k", "i"))
-            for p, s in self.FILES:
+            for p, s in self.TYPES:
                 a, one = self.frame(p, s), Dec(1).scaleb(-s)
                 for kw in ({}, {"compression": "uncompressed"}, {"row_group_size": 2}, {"data_page_size": 8}):
                     a.write_parquet(f, **kw)
@@ -404,7 +395,7 @@ class Decimals(unittest.TestCase):
         import pyarrow.parquet as pq
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "t.parquet")
-            for p, s in self.FILES:
+            for p, s in self.TYPES:
                 a, one = self.frame(p, s), Dec(1).scaleb(-s)
                 t = pa.table({"a": pa.array(a["a"].to_list(), pa.decimal128(p, s))})
                 for kw in ({}, {"use_dictionary": False}, {"data_page_version": "2.0"}, {"row_group_size": 2}, {"store_decimal_as_integer": True},
