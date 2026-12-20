@@ -210,6 +210,7 @@ theorem ColOK_of_ne_utf8 (o : WriteOpts) {t : DType} {n : Nat} (c : Column t n) 
   | .timestampNs, _, _ => trivial
   | .time, _, _ => trivial
   | .decimal _ _ _, _, _ => trivial
+  | .decimal128 _ _ _, _, _ => trivial
   | .utf8, _, h => absurd rfl h
 
 /-- **Ida e volta de todos os tipos:** gravar um dataframe, com ou sem nulos, com ou sem dicionário, com ou sem Snappy, em

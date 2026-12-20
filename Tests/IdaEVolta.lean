@@ -36,6 +36,8 @@ def amostras : (t : DType) → List t.Val
   | .time => [⟨0⟩, ⟨86399999999999⟩, ⟨1⟩, ⟨43200000000000⟩, ⟨Int64.ofInt (-9223372036854775808)⟩, ⟨9223372036854775807⟩]
   | .decimal _ _ _ => [⟨0⟩, ⟨999999999999999999⟩, ⟨-999999999999999999⟩, ⟨1⟩, ⟨-1⟩, ⟨Int64.ofInt (-9223372036854775808)⟩,
       ⟨9223372036854775807⟩]
+  | .decimal128 _ _ _ => ([0, 10 ^ 38 - 1, -(10 ^ 38 - 1), 1, -1, 2 ^ 127 - 1, -(2 ^ 127), 2 ^ 64, -(2 ^ 64), 2 ^ 64 - 1,
+      2 ^ 63, -(2 ^ 63) - 1, 10 ^ 18] : List Int).map fun i => ⟨I128.ofInt i⟩
 
 /-- Igualdade exata; os floats pelos bits. -/
 def igual : (t : DType) → t.Val → t.Val → Bool
@@ -57,15 +59,18 @@ def igual : (t : DType) → t.Val → t.Val → Bool
   | .timestampNs, a, b => a == b
   | .time, a, b => a == b
   | .decimal _ _ _, a, b => a.units == b.units
+  | .decimal128 _ _ _, a, b => a.units == b.units
 
 /-- Os tipos testados: os de parâmetro fixo e decimais nos extremos de precisão e escala. -/
 def tipos : List DType :=
   [.bool, .int8, .int16, .int32, .int64, .uint8, .uint16, .uint32, .uint64, .float64, .float32, .utf8, .timestamp, .date,
-   .timestampMs, .timestampNs, .time, .decimal 1 0, .decimal 1 1, .decimal 9 2, .decimal 10 4, .decimal 18 0, .decimal 18 18]
+   .timestampMs, .timestampNs, .time, .decimal 1 0, .decimal 1 1, .decimal 9 2, .decimal 10 4, .decimal 18 0, .decimal 18 18,
+   .decimal128 19 0, .decimal128 19 19, .decimal128 20 2, .decimal128 38 10, .decimal128 38 38]
 
 /-- O mesmo construtor. -/
 def mesmo : DType → DType → Bool
   | .decimal _ _ _, .decimal _ _ _ => true
+  | .decimal128 _ _ _, .decimal128 _ _ _ => true
   | a, b => a == b
 
 /-- Todo construtor de `DType` está em `tipos`. -/
