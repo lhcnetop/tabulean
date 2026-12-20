@@ -324,7 +324,7 @@ class Files(unittest.TestCase):
 
     @unittest.skipUnless(pa, "needs pyarrow")
     def test_unsupported_columns(self):
-        pq.write_table(pa.table({"a": [1], "l": [[1, 2]], "z": pa.array([1], pa.decimal128(20, 2))}), self.path)
+        pq.write_table(pa.table({"a": [1], "l": [[1, 2]], "z": pa.array([1], pa.time32("ms"))}), self.path)
         with self.assertRaises(NotImplementedError) as e:
             tb.read_parquet(self.path)
         self.assertIn("z", str(e.exception))
