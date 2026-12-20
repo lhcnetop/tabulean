@@ -1,0 +1,58 @@
+axiomas de Tabulean.Parquet.read_write_all: [Classical.choice, Quot.sound, propext]
+axiomas de Tabulean.Parquet.ColOK_of_ne_utf8: [Classical.choice, Quot.sound, propext]
+
+Tabulean.Parquet.read_write_all : ∀ {σ : Tabulean.Schema} (df : Tabulean.DataFrame σ) (o : Tabulean.Parquet.WriteOpts),
+  Tabulean.Parquet.WriteLimits df o →
+    Tabulean.Parquet.EachCol (Tabulean.Parquet.ColOK o) df.cols →
+      ∀ (parallel : optParam Bool true),
+        ∃ bs df',
+          Tabulean.Parquet.writeBytes df o = Except.ok bs ∧
+            Tabulean.Parquet.readBytes σ bs parallel = Except.ok df' ∧ df'.toRows = df.toRows
+
+Tabulean.Parquet.ColOK_of_ne_utf8 : ∀ (o : Tabulean.Parquet.WriteOpts) {t : Tabulean.DType} {n : Nat} (c : Tabulean.Column t n),
+  t ≠ Tabulean.DType.utf8 → Tabulean.Parquet.ColOK o t n c
+
+Tabulean.Parquet.WriteLimits : {σ : Tabulean.Schema} → Tabulean.DataFrame σ → Tabulean.Parquet.WriteOpts → Prop
+  campos [pageRows, rowGroupRows, dictBytes, names, ncols, nameSize, rows, footer, file, total]
+  Tabulean.Parquet.WriteLimits.mk : ∀ {σ : Tabulean.Schema} {df : Tabulean.DataFrame σ} {o : Tabulean.Parquet.WriteOpts},
+  o.pageRows ≤ 2 ^ 27 →
+    o.rowGroupRows ≤ 2 ^ 31 →
+      o.maxDictBytes ≤ 2 ^ 28 →
+        σ.Distinct →
+          List.length σ + 1 < 2 ^ 64 →
+            (∀ (p : String × Tabulean.DType), p ∈ σ → p.fst.toUTF8.size < 2 ^ 64) →
+              df.nrows * 8 + 64 < USize.size →
+                Tabulean.Parquet.footerSize df o < 2 ^ 32 →
+                  Tabulean.Parquet.fileSize df o * 8 < USize.size →
+                    Tabulean.Parquet.fileSize df o < 2 ^ 58 → Tabulean.Parquet.WriteLimits df o
+
+Tabulean.Parquet.ColOK : Tabulean.Parquet.WriteOpts → (t : Tabulean.DType) → (n : Nat) → Tabulean.Column t n → Prop
+  := fun o x x_1 x_2 =>
+  match x, x_1, x_2 with
+  | Tabulean.DType.utf8, x, c => Tabulean.Parquet.TextOK o c
+  | x, x_3, x_4 => True
+
+Tabulean.Parquet.TextOK : Tabulean.Parquet.WriteOpts → {n : Nat} → Tabulean.Column Tabulean.DType.utf8 n → Prop
+  campos [arrow, boxed, page]
+  Tabulean.Parquet.TextOK.mk : ∀ {o : Tabulean.Parquet.WriteOpts} {n : Nat} {c : Tabulean.Column Tabulean.DType.utf8 n},
+  (c.data.boxed = none →
+      (∀ (i : Nat),
+          i < n → Tabulean.Parquet.offAt c.data.offsets.bytes i ≤ Tabulean.Parquet.offAt c.data.offsets.bytes (i + 1)) ∧
+        Tabulean.Parquet.offAt c.data.offsets.bytes n ≤ c.data.data.size ∧
+          c.data.data.size < USize.size ∧
+            Tabulean.Parquet.offAt c.data.offsets.bytes n < 2 ^ 31 ∧
+              ∀ (i : Fin n),
+                c.validAt i = true →
+                  (c.data.data.extract (Tabulean.StrBuf.start c.data i) (Tabulean.StrBuf.stop c.data i)).IsValidUTF8) →
+    (∀ (a : Array String),
+        c.data.boxed = some a →
+          a.size = n ∧ (Tabulean.Parquet.joined (List.map (fun x => x.toUTF8) a.toList)).size < 2 ^ 31) →
+      Tabulean.Parquet.PageText o (Tabulean.Parquet.textBufs c.data).fst n → Tabulean.Parquet.TextOK o c
+
+Tabulean.Parquet.PageText : Tabulean.Parquet.WriteOpts → ByteArray → Nat → Prop
+  := fun o offs n =>
+  ∀ (s e : Nat),
+    s ≤ e →
+      e ≤ n →
+        e ≤ s + max 8 (o.pageRows / 8 * 8) → Tabulean.Parquet.offAt offs e - Tabulean.Parquet.offAt offs s ≤ 2 ^ 29
+
