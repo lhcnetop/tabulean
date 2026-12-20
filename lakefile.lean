@@ -72,6 +72,10 @@ lean_exe «concat-teste» where
 lean_exe «missing-cases» where
   root := `Tests.MissingCases
 
+-- ida e volta do Parquet, tipo a tipo (`scripts/check.sh`)
+lean_exe «ida-e-volta» where
+  root := `Tests.IdaEVolta
+
 -- modelo de custo do estudo de GPU (`docs/gpu.md`): só provas, fora da biblioteca
 lean_lib «gpu-custo» where
   roots := #[`Tests.GpuCusto]

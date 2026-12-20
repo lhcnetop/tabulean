@@ -188,6 +188,30 @@ def ColOK (o : WriteOpts) : (t : DType) → (n : Nat) → Column t n → Prop
   | .utf8, _, c => TextOK o c
   | _, _, _ => True
 
+/-- **Guarda da ida e volta:** fora do texto, `ColOK` não supõe nada, e assim `read_write_all` vale para toda coluna de todo
+outro tipo. A prova lista os construtores de `DType` um a um, sem caso genérico: um tipo novo não compila sem entrar aqui, e uma
+exclusão em `ColOK` (como `| .novo .. => False`) torna este teorema falso. O enunciado está em `scripts/ida-e-volta.txt`. -/
+theorem ColOK_of_ne_utf8 (o : WriteOpts) {t : DType} {n : Nat} (c : Column t n) (ht : t ≠ .utf8) : ColOK o t n c :=
+  match t, c, ht with
+  | .bool, _, _ => trivial
+  | .int8, _, _ => trivial
+  | .int16, _, _ => trivial
+  | .int32, _, _ => trivial
+  | .int64, _, _ => trivial
+  | .uint8, _, _ => trivial
+  | .uint16, _, _ => trivial
+  | .uint32, _, _ => trivial
+  | .uint64, _, _ => trivial
+  | .float64, _, _ => trivial
+  | .float32, _, _ => trivial
+  | .timestamp, _, _ => trivial
+  | .date, _, _ => trivial
+  | .timestampMs, _, _ => trivial
+  | .timestampNs, _, _ => trivial
+  | .time, _, _ => trivial
+  | .decimal _ _ _, _, _ => trivial
+  | .utf8, _, h => absurd rfl h
+
 /-- **Ida e volta de todos os tipos:** gravar um dataframe, com ou sem nulos, com ou sem dicionário, com ou sem Snappy, em
 páginas V1 ou V2, e ler o resultado, com ou sem paralelismo, devolve as mesmas linhas, na mesma ordem. -/
 theorem read_write_all {σ : Schema} (df : DataFrame σ) (o : WriteOpts) (h : WriteLimits df o) (htext : EachCol (ColOK o) df.cols)
