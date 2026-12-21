@@ -148,6 +148,8 @@ theorem dfWF_sort (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (threads : N
   simp only
   generalize (if df.nrows < 65536 then 1 else threads) = T
   split
+  · exact hd
+  split
   · split
     · exact dfWF_takeFn hd ..
     · exact dfWF_take ..

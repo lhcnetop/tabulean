@@ -1,6 +1,6 @@
 import Tabulean.Api.Expr
 import Tabulean.Api.Schema
-import Tabulean.Api.SortFast
+import Tabulean.Api.SortSkip
 import Tabulean.Api.TakeFrame
 
 /-! # Verbos de dataframe (modelo polars) com especificação em listas
@@ -253,11 +253,13 @@ theorem toRows_sortMerge (df : DataFrame σ) (ks : List (SortKey σ)) :
   simp only [SortKey.leRows, SortKey.lexCmp_cols]
 
 /-- `sort`: ordenação estável por várias chaves, com radix sort e a permutação conferida
-(`Api/SortFast.lean`). Se a conferência falhar, por exemplo em texto com bytes fora de UTF-8, usa o merge
+(`Api/SortFast.lean`). Se as linhas já estão em ordem, devolve a própria tabela, sem copiar
+(`Api/SortSkip.lean`). Se a conferência falhar, por exemplo em texto com bytes fora de UTF-8, usa o merge
 sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
   let cs := ks.map fun k => k.col df
   let T := if df.nrows < 65536 then 1 else threads
+  if inOrder cs T then df else
   match sortPerm cs T with
   | some perm =>
     if checkPerm cs perm T then df.takeFn (permAt perm) df.small T
@@ -276,6 +278,12 @@ theorem toRows_sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat 
             isLE_trans := Std.TransCmp.isLE_trans (cmp := SortKey.cmpRows ks) }
   dsimp only
   generalize (if df.nrows < 65536 then 1 else threads) = T
+  split
+  · rename_i h
+    have h := inOrder_spec _ _ h
+    rw [e] at h
+    rw [toRows_eq_map]
+    exact (congrArg (List.map df.row) h).trans (List.map_mergeSort fun i _ j _ => rfl)
   split
   · split
     · rename_i perm _ h
