@@ -4,7 +4,7 @@ import Tabulean.Compute.VecOps
 
 A ordem de `String` é a dos bytes UTF-8 (`String.compare_toByteArray_toByteArray`), então duas linhas de uma
 coluna se comparam direto no buffer, sem criar as `String`. Isso só vale para UTF-8 válido: o buffer é
-validado uma vez (`StrBuf.clean`) e cada linha confere que começa e termina entre caracteres (`rowOk`). Com
+validado uma vez (`TextBuf.clean`) e cada linha confere que começa e termina entre caracteres (`rowOk`). Com
 isso o trecho é UTF-8 válido e seu valor são os próprios bytes (`toByteArray_load`). A linha que falhar é
 comparada como antes. -/
 
@@ -613,44 +613,40 @@ end Utf8
 
 /-! ## Linhas de uma coluna de texto -/
 
-namespace StrBuf
+namespace TextBuf
 variable {n m : Nat}
 
-/-- Layout Arrow com bytes UTF-8 válidos: as linhas podem ser comparadas pelos bytes. -/
-def clean (s : StrBuf n) : Bool := s.boxed.isNone && Utf8.valid s.data
+/-- Bytes UTF-8 válidos: as linhas podem ser comparadas pelos bytes. -/
+def clean (s : TextBuf n) : Bool := Utf8.valid s.data
 
 /-- O trecho da linha `i` existe e começa e termina entre caracteres. -/
-@[inline] def rowOk (s : StrBuf n) (i : Fin n) : Bool :=
+@[inline] def rowOk (s : TextBuf n) (i : Fin n) : Bool :=
   decide (s.start i ≤ s.stop i) && decide (s.stop i ≤ s.data.size) && Utf8.edge s.data (s.start i) && Utf8.edge s.data (s.stop i)
 
-theorem rowOk_iff {s : StrBuf n} {i : Fin n} (h : s.rowOk i = true) :
+theorem rowOk_iff {s : TextBuf n} {i : Fin n} (h : s.rowOk i = true) :
     s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size ∧ Utf8.edge s.data (s.start i) = true ∧ Utf8.edge s.data (s.stop i) = true := by
   simpa [rowOk, and_assoc] using h
 
 /-- **O valor de uma linha boa são os bytes dela.** -/
-theorem toByteArray_load {s : StrBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
+theorem toByteArray_load {s : TextBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
     (s.load i).toByteArray = s.data.extract (s.start i) (s.stop i) := by
   obtain ⟨h1, h2, h3, h4⟩ := rowOk_iff h
-  simp only [clean, Bool.and_eq_true, Option.isNone_iff_eq_none] at hc
-  have hv := Utf8.extract_valid (Utf8.valid_iff _ hc.2) h1 h2 h3 h4
-  unfold load
-  rw [hc.1]
-  show (Utf8.decode _ _ _).toByteArray = _
-  unfold Utf8.decode String.fromUTF8?
+  have hv := Utf8.extract_valid (Utf8.valid_iff _ hc) h1 h2 h3 h4
+  unfold load Utf8.decode String.fromUTF8?
   rw [dite_eq_left hv]
   rfl
 
-theorem start_lt (s : StrBuf n) (i : Fin n) : s.start i < 2 ^ 32 := UInt32.toNat_lt _
-theorem stop_lt (s : StrBuf n) (i : Fin n) : s.stop i < 2 ^ 32 := UInt32.toNat_lt _
+theorem start_lt (s : TextBuf n) (i : Fin n) : s.start i < 2 ^ 32 := UInt32.toNat_lt _
+theorem stop_lt (s : TextBuf n) (i : Fin n) : s.stop i < 2 ^ 32 := UInt32.toNat_lt _
 
 /-- Compara a linha `i` de `a` com a `j` de `b`. -/
-@[inline] def cmpRow (a : StrBuf n) (b : StrBuf m) (i : Fin n) (j : Fin m) : Ordering :=
+@[inline] def cmpRow (a : TextBuf n) (b : TextBuf m) (i : Fin n) (j : Fin m) : Ordering :=
   if h : a.rowOk i = true ∧ b.rowOk j = true then
     Utf8.cmpFast a.data b.data (a.start i) (a.stop i) (b.start j) (b.stop j) (rowOk_iff h.1).2.1 (rowOk_iff h.2).2.1
       (a.start_lt i) (a.stop_lt i) (b.start_lt j) (b.stop_lt j)
   else compare (a.load i) (b.load j)
 
-theorem cmpRow_eq {a : StrBuf n} {b : StrBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m) :
+theorem cmpRow_eq {a : TextBuf n} {b : TextBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m) :
     a.cmpRow b i j = compare (a.load i) (b.load j) := by
   unfold cmpRow
   split
@@ -659,13 +655,13 @@ theorem cmpRow_eq {a : StrBuf n} {b : StrBuf m} (ha : a.clean = true) (hb : b.cl
   · rfl
 
 /-- Compara a linha `i` com o texto `y`, dado em bytes. -/
-@[inline] def cmpLit (a : StrBuf n) (y : String) (yb : ByteArray) (i : Fin n) : Ordering :=
+@[inline] def cmpLit (a : TextBuf n) (y : String) (yb : ByteArray) (i : Fin n) : Ordering :=
   if h : a.rowOk i = true ∧ yb.size < 4294967296 then
     Utf8.cmpFast a.data yb (a.start i) (a.stop i) 0 yb.size (rowOk_iff h.1).2.1 (Nat.le_refl _) (a.start_lt i) (a.stop_lt i)
       (by decide) h.2
   else compare (a.load i) y
 
-theorem cmpLit_eq {a : StrBuf n} (ha : a.clean = true) (y : String) (i : Fin n) :
+theorem cmpLit_eq {a : TextBuf n} (ha : a.clean = true) (y : String) (i : Fin n) :
     a.cmpLit y y.toByteArray i = compare (a.load i) y := by
   unfold cmpLit
   split
@@ -673,7 +669,13 @@ theorem cmpLit_eq {a : StrBuf n} (ha : a.clean = true) (y : String) (i : Fin n) 
     rw [Utf8.cmpFast_eq, ← toByteArray_load ha h.1, ByteArray.extract_zero_size]; rfl
   · rfl
 
-end StrBuf
+end TextBuf
+
+/-- O texto no layout Arrow com bytes válidos, pronto para os laços sobre bytes. -/
+@[inline] def StrBuf.cleanText? {n : Nat} (s : StrBuf n) : Option {b : TextBuf n // b.clean = true ∧ ∀ i, b.load i = s.load i} :=
+  match h : s.text? with
+  | some b => if hc : b.clean = true then some ⟨b, hc, fun i => StrBuf.load_text? h i⟩ else none
+  | none => none
 
 /-! ## O núcleo -/
 
@@ -686,25 +688,30 @@ end StrBuf
     | .win a qa ha, .win b qb hb =>
       let a := Opd.winCol a qa ha
       let b := Opd.winCol b qb hb
-      let sa : StrBuf n := a.data
-      let sb : StrBuf n := b.data
-      if sa.clean && sb.clean then
-        { data := Bitmap.ofFnB n (fun i => f (sa.cmpRow sb i i)) h, valid := andValid h a.valid b.valid }
-      else aVoltas ()
+      match StrBuf.text? a.data, StrBuf.text? b.data with
+      | some sa, some sb =>
+        if sa.clean && sb.clean then
+          { data := Bitmap.ofFnB n (fun i => f (sa.cmpRow sb i i)) h, valid := andValid h a.valid b.valid }
+        else aVoltas ()
+      | _, _ => aVoltas ()
     | .win a qa ha, .lit (some y) =>
       let a := Opd.winCol a qa ha
-      let sa : StrBuf n := a.data
-      if sa.clean then
-        let yb := String.toByteArray y
-        { data := Bitmap.ofFnB n (fun i => f (sa.cmpLit y yb i)) h, valid := a.valid }
-      else aVoltas ()
+      match StrBuf.text? a.data with
+      | some sa =>
+        if sa.clean then
+          let yb := String.toByteArray y
+          { data := Bitmap.ofFnB n (fun i => f (sa.cmpLit y yb i)) h, valid := a.valid }
+        else aVoltas ()
+      | none => aVoltas ()
     | .lit (some x), .win b qb hb =>
       let b := Opd.winCol b qb hb
-      let sb : StrBuf n := b.data
-      if sb.clean then
-        let xb := String.toByteArray x
-        { data := Bitmap.ofFnB n (fun i => f (sb.cmpLit x xb i).swap) h, valid := b.valid }
-      else aVoltas ()
+      match StrBuf.text? b.data with
+      | some sb =>
+        if sb.clean then
+          let xb := String.toByteArray x
+          { data := Bitmap.ofFnB n (fun i => f (sb.cmpLit x xb i).swap) h, valid := b.valid }
+        else aVoltas ()
+      | none => aVoltas ()
     | _, _ => aVoltas ()
   ok {n} h a b i := by
     simp only
@@ -715,25 +722,34 @@ end StrBuf
     split
     · rename_i Na a qa ha Nb b qb hb
       split
-      · rename_i hc
-        have hc := Bool.and_eq_true_iff.mp hc
-        rw [key, StrBuf.cmpRow_eq hc.1 hc.2, ← hg, vget_andValid]
-        rw [← Opd.get_winCol a, ← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol a qa ha), Column.get_eq_vget (Opd.winCol b qb hb)]
-        cases vget (Opd.winCol a qa ha).valid i <;> cases vget (Opd.winCol b qb hb).valid i <;> rfl
+      · rename_i sa sb ea eb
+        split
+        · rename_i hc
+          have hc := Bool.and_eq_true_iff.mp hc
+          rw [key, TextBuf.cmpRow_eq hc.1 hc.2, ← hg, vget_andValid, StrBuf.load_text? ea, StrBuf.load_text? eb]
+          rw [← Opd.get_winCol a, ← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol a qa ha), Column.get_eq_vget (Opd.winCol b qb hb)]
+          cases vget (Opd.winCol a qa ha).valid i <;> cases vget (Opd.winCol b qb hb).valid i <;> rfl
+        · exact Kern2.ok _ h _ _ i
       · exact Kern2.ok _ h _ _ i
     · rename_i Na a qa ha y
       split
-      · rename_i hc
-        rw [key, StrBuf.cmpLit_eq hc, ← hg]
-        rw [← Opd.get_winCol a, Column.get_eq_vget (Opd.winCol a qa ha)]
-        cases vget (Opd.winCol a qa ha).valid i <;> rfl
+      · rename_i sa ea
+        split
+        · rename_i hc
+          rw [key, TextBuf.cmpLit_eq hc, ← hg, StrBuf.load_text? ea]
+          rw [← Opd.get_winCol a, Column.get_eq_vget (Opd.winCol a qa ha)]
+          cases vget (Opd.winCol a qa ha).valid i <;> rfl
+        · exact Kern2.ok _ h _ _ i
       · exact Kern2.ok _ h _ _ i
     · rename_i x Nb b qb hb
       split
-      · rename_i hc
-        rw [key, StrBuf.cmpLit_eq hc, ← Std.OrientedOrd.eq_swap, ← hg]
-        rw [← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol b qb hb)]
-        cases vget (Opd.winCol b qb hb).valid i <;> rfl
+      · rename_i sb eb
+        split
+        · rename_i hc
+          rw [key, TextBuf.cmpLit_eq hc, ← Std.OrientedOrd.eq_swap, ← hg, StrBuf.load_text? eb]
+          rw [← Opd.get_winCol b, Column.get_eq_vget (Opd.winCol b qb hb)]
+          cases vget (Opd.winCol b qb hb).valid i <;> rfl
+        · exact Kern2.ok _ h _ _ i
       · exact Kern2.ok _ h _ _ i
     · exact Kern2.ok _ h _ _ i
 

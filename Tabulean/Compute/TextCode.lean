@@ -150,7 +150,7 @@ theorem code_eq (b : ByteArray) (p l : USize) (hl : l.toNat ≤ 7) : (code b p l
 variable {n : Nat}
 
 /-- O código da linha `k` mais um, se o texto serve e tem até `mx` bytes. -/
-@[inline] def rowCode (s : StrBuf n) (dU : USize) (hd : dU.toNat = s.data.size) (mx : USize) (k : USize) (h : k.toNat < n) : UInt64 :=
+@[inline] def rowCode (s : TextBuf n) (dU : USize) (hd : dU.toNat = s.data.size) (mx : USize) (k : USize) (h : k.toNat < n) : UInt64 :=
   let p := offU s k (by omega)
   let q := offU s (k + 1) (by
     have := s.offsets.size_eq; have := s.offsets.lt_usize
@@ -158,7 +158,7 @@ variable {n : Nat}
     exact Nat.lt_of_le_of_lt (Nat.mod_le ..) (by omega))
   if p ≤ q && q ≤ dU && q - p ≤ mx && edgeU s.data dU hd p && edgeU s.data dU hd q then code s.data p (q - p) + 1 else badCode
 
-theorem rowCode_spec (s : StrBuf n) (dU : USize) (hd) (mx : USize) (hmx : mx.toNat ≤ 7) (k : USize) (h : k.toNat < n)
+theorem rowCode_spec (s : TextBuf n) (dU : USize) (hd) (mx : USize) (hmx : mx.toNat ≤ 7) (k : USize) (h : k.toNat < n)
     (hb : rowCode s dU hd mx k h ≠ badCode) : s.rowOk ⟨k.toNat, h⟩ = true ∧ s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩ ≤ mx.toNat ∧
       (rowCode s dU hd mx k h).toNat = codeNat s.data (s.start ⟨k.toNat, h⟩) (s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩) + 1 := by
   have hn : (n + 1) * 4 < USize.size := s.offsets.size_eq ▸ s.offsets.lt_usize
@@ -171,14 +171,14 @@ theorem rowCode_spec (s : StrBuf n) (dU : USize) (hd) (mx : USize) (hmx : mx.toN
     simp only [Bool.and_eq_true, decide_eq_true_eq, edgeU_eq] at hc
     obtain ⟨⟨⟨⟨c1, c2⟩, c3⟩, c4⟩, c5⟩ := hc
     have es : (offU s k (by omega)).toNat = s.start ⟨k.toNat, h⟩ := offU_eq ..
-    have et : (offU s (k + 1) (by omega)).toNat = s.stop ⟨k.toNat, h⟩ := by rw [offU_eq]; unfold StrBuf.stop; simp only [e]
+    have et : (offU s (k + 1) (by omega)).toNat = s.stop ⟨k.toNat, h⟩ := by rw [offU_eq]; unfold TextBuf.stop; simp only [e]
     have hp1 := USize.le_iff_toNat_le.mp c1
     have hp2 := USize.le_iff_toNat_le.mp c2
     have hp3 := USize.le_iff_toNat_le.mp c3
     have el := USize.toNat_sub_of_le _ _ c1
     rw [el] at hp3
     rw [es] at c4 hp1 hp3 el; rw [et] at c5 hp1 hp2 hp3 el
-    refine ⟨by simp only [StrBuf.rowOk, c4, c5, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]; omega, hp3, ?_⟩
+    refine ⟨by simp only [TextBuf.rowOk, c4, c5, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]; omega, hp3, ?_⟩
     have hv := code_eq s.data (offU s k (by omega)) (offU s (k + 1) (by omega) - offU s k (by omega)) (by omega)
     have hl := codeNat_lt s.data (s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩) (s.start ⟨k.toNat, h⟩)
     have h4 : 256 ^ (s.stop ⟨k.toNat, h⟩ - s.start ⟨k.toNat, h⟩) ≤ 256 ^ 7 := Nat.pow_le_pow_right (by decide) (by omega)
@@ -188,12 +188,12 @@ theorem rowCode_spec (s : StrBuf n) (dU : USize) (hd) (mx : USize) (hmx : mx.toN
   · exact absurd rfl hb
 
 /-- Linhas boas: códigos iguais, textos iguais. -/
-theorem code_load {s : StrBuf n} (hs : s.clean = true) {i j : Fin n} (oi : s.rowOk i = true) (oj : s.rowOk j = true) :
+theorem code_load {s : TextBuf n} (hs : s.clean = true) {i j : Fin n} (oi : s.rowOk i = true) (oj : s.rowOk j = true) :
     codeNat s.data (s.start i) (s.stop i - s.start i) = codeNat s.data (s.start j) (s.stop j - s.start j) ↔ s.load i = s.load j := by
-  obtain ⟨i1, i2, _, _⟩ := StrBuf.rowOk_iff oi
-  obtain ⟨j1, j2, _, _⟩ := StrBuf.rowOk_iff oj
+  obtain ⟨i1, i2, _, _⟩ := TextBuf.rowOk_iff oi
+  obtain ⟨j1, j2, _, _⟩ := TextBuf.rowOk_iff oj
   have hb : s.load i = s.load j ↔ s.data.extract (s.start i) (s.stop i) = s.data.extract (s.start j) (s.stop j) := by
-    rw [← StrBuf.toByteArray_load hs oi, ← StrBuf.toByteArray_load hs oj]
+    rw [← TextBuf.toByteArray_load hs oi, ← TextBuf.toByteArray_load hs oj]
     exact ⟨fun h => by rw [h], fun h => String.toByteArray_inj.mp h⟩
   rw [hb]
   constructor

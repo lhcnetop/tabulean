@@ -9,12 +9,12 @@ Escolher linhas de colunas bem formadas (`TextWF`), como fazem `join`, `sort`, `
 namespace Tabulean.Parquet
 open Tabulean.IO
 
-/-- Trechos `[lo j, hi j)` de um buffer, copiados por `StrBuf.slices?`: basta o UTF-8 dos trechos das linhas não nulas. -/
-theorem slices_wf {m : Nat} {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : StrBuf m}
-    (e : StrBuf.slices? d lo hi h T = some r) (v : Option (Bitmap m))
-    (hu : ∀ j, (⟨r, v⟩ : Column .utf8 m).validAt j = true → (d.extract (lo j) (hi j)).IsValidUTF8) : TextWF (⟨r, v⟩ : Column .utf8 m) := by
+/-- Trechos `[lo j, hi j)` de um buffer, copiados por `TextBuf.slices?`: basta o UTF-8 dos trechos das linhas não nulas. -/
+theorem slices_wf {m : Nat} {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : TextBuf m}
+    (e : TextBuf.slices? d lo hi h T = some r) (v : Option (Bitmap m))
+    (hu : ∀ j, (⟨.plain r, v⟩ : Column .utf8 m).validAt j = true → (d.extract (lo j) (hi j)).IsValidUTF8) : TextWF (⟨.plain r, v⟩ : Column .utf8 m) := by
   have hU := usize_big
-  unfold StrBuf.slices? at e
+  unfold TextBuf.slices? at e
   simp only [Slices.bytes_eq] at e
   split at e
   case isFalse => cases e
@@ -29,7 +29,7 @@ theorem slices_wf {m : Nat} {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 <
     have := congrArg UInt32.toNat (hg ⟨i, by omega⟩)
     rw [buf32_rd, UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (hle i hi) (Nat.lt_trans hb (by decide)))] at this
     unfold offAt; rw [Nat.mul_comm]; exact this
-  refine ⟨fun _ => ⟨fun i hi => ?_, ?_, ?_, ?_, fun j hj => ?_⟩, fun a e => by cases e⟩
+  refine .plain ⟨fun i hi => ?_, ?_, ?_, ?_, fun j hj => ?_⟩
   · dsimp only; rw [hoff i (by omega), hoff (i + 1) (by omega), Slices.cat_succ w i hi, ByteArray.size_append]; omega
   · dsimp only; rw [hoff m (Nat.le_refl _)]; exact Nat.le_refl _
   · dsimp only; omega
@@ -55,13 +55,13 @@ theorem take_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (idx : Fin m �
   simp only
   split
   · exact textWF_build _ h v
-  · rename_i hb
+  · rename_i b hb
     split
     · rename_i r e
       refine slices_wf e v fun j hj => ?_
       by_cases k : ok j = true
-      · rw [ite_eq_left k, ite_eq_left k]; exact (hc.arrow hb).2.2.2.2 (idx j) (hv _ j hj)
-      · rw [ite_eq_right k, ite_eq_right k, show c.data.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
+      · rw [ite_eq_left k, ite_eq_left k]; exact (hc.arrow b hb).2.2.2.2 (idx j) (hv _ j hj)
+      · rw [ite_eq_right k, ite_eq_right k, show b.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
         exact ByteArray.isValidUTF8_empty
     · exact textWF_build _ h v
 
@@ -116,31 +116,31 @@ theorem colsWF_takeOpt {n m : Nat} (ix : Array Nat) (hm : ix.size = m) (h : m * 
     split <;> exact ⟨colWF_takeOpt hc.1 ix hm h _, colsWF_takeOpt ix hm h T hc.2⟩
 
 /-- Linhas de uma coluna de texto, copiadas num laço só (`StrBuf.takeF`): basta o UTF-8 das escolhidas. -/
-theorem lookBase_wf_of {n m : Nat} {c : Column .utf8 n} (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
-    (hc : c.data.boxed = none → ∀ j, c.validAt (idx j) = true → (c.data.data.extract (c.data.start (idx j)) (c.data.stop (idx j))).IsValidUTF8)
+theorem lookBase_wf_of {n m : Nat} {c : Column .utf8 n} (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+    (hc : ∀ b, StrBuf.text? c.data = some b → ∀ j, c.validAt (idx j) = true → (b.data.extract (b.start (idx j)) (b.stop (idx j))).IsValidUTF8)
     (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) := by
   obtain ⟨d, v⟩ := c
-  show TextWF (⟨StrBuf.takeF d (span d) idx h, v.map (·.gather idx h)⟩ : Column .utf8 m)
+  show TextWF (⟨StrBuf.takeF d span idx h, v.map (·.gather idx h)⟩ : Column .utf8 m)
   unfold StrBuf.takeF
   simp only
   split
   · exact textWF_build _ h _
-  · rename_i hb
+  · rename_i b hb
     split
     · rename_i r e
-      rw [StrBuf.slicesF?_eq] at e
+      rw [TextBuf.slicesF?_eq] at e
       refine slices_wf e _ fun j hj => ?_
       rw [hs]
-      refine hc hb j ?_
+      refine hc b hb j ?_
       cases v with
       | none => rfl
       | some b => simpa [Column.validAt, Bitmap.get_gather] using hj
     · exact textWF_build _ h _
 
 /-- As linhas de uma coluna de texto bem formada, copiadas num laço só. -/
-theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
+theorem lookBase_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n)
     (h : m * 8 < USize.size) (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j))) : TextWF (c.lookBase span idx h) :=
-  lookBase_wf_of span idx (fun hb j hj => (hc.arrow hb).2.2.2.2 (idx j) hj) h hs
+  lookBase_wf_of span idx (fun b hb j hj => (hc.arrow b hb).2.2.2.2 (idx j) hj) h hs
 
 /-- Uma coluna feita em blocos bem formados é bem formada. -/
 theorem colWF_blocks {t : DType} {n : Nat} (h : n * 8 < USize.size) {f : (q len : Nat) → 8 * q + len ≤ n → Column t len} {T : Nat}

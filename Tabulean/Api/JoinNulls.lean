@@ -37,11 +37,11 @@ def StrBuf.fill {n : Nat} (s : StrBuf n) (v : Option (Bitmap n)) (h : n * 8 < US
   | none => s
   | some b =>
     let aVoltas := fun (_ : Unit) => build n (fun i => if b.get i then s.load i else "") h
-    match s.boxed with
-    | some _ => aVoltas ()
-    | none =>
-      match slices? s.data (fun i => if b.get i then s.start i else 0) (fun i => if b.get i then s.stop i else 0) h 1 with
-      | some r => r
+    match s.text? with
+    | none => aVoltas ()
+    | some s =>
+      match TextBuf.slices? s.data (fun i => if b.get i then s.start i else 0) (fun i => if b.get i then s.stop i else 0) h 1 with
+      | some r => .plain r
       | none => aVoltas ()
 
 theorem StrBuf.load_fill {n : Nat} (s : StrBuf n) (v : Option (Bitmap n)) (h : n * 8 < USize.size) (i : Fin n) :
@@ -53,13 +53,13 @@ theorem StrBuf.load_fill {n : Nat} (s : StrBuf n) (v : Option (Bitmap n)) (h : n
     simp only
     split
     · exact load_build _ _ h i
-    · rename_i hb
+    · rename_i t ht
       split
       · rename_i r e
-        rw [load_slices? e i]
-        show _ = if b.get i then s.load i else ""
+        show r.load i = if b.get i then s.load i else ""
+        rw [TextBuf.load_slices? e i, ← load_text? ht]
         cases b.get i with
-        | true => simp only [ite_true, load, hb, loadArrow]
+        | true => rfl
         | false => exact Utf8.decode_zero _
       · exact load_build _ _ h i
 

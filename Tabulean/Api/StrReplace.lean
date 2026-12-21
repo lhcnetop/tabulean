@@ -183,12 +183,12 @@ theorem toList_ne_nil {x : String} (h : 0 < x.toByteArray.size) : x.toList ≠ [
   omega
 
 /-- `replace` de um padrão não vazio, por coluna. -/
-@[inline] def replace? (pb rb : ByteArray) (b : Bool) (k : Nat) (hpb : 0 < pb.size) (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) :=
+@[inline] def replace? (pb rb : ByteArray) (b : Bool) (k : Nat) (hpb : 0 < pb.size) (s : TextBuf n) (h : n * 8 < USize.size) : Option (TextBuf n) :=
   if s.clean then
     if hk : allOk s = true then
       let f := pb[0]
-      StrBuf.put? (fun i a =>
-        have h2 := (StrBuf.rowOk_iff (allOk_spec hk i)).2.1
+      TextBuf.put? (fun i a =>
+        have h2 := (TextBuf.rowOk_iff (allOk_spec hk i)).2.1
         have h3 := s.stop_lt i
         if k2 : s.start i + pb.size ≤ s.stop i then
           have big := USize.le_size
@@ -199,7 +199,7 @@ theorem toList_ne_nil {x : String} (h : 0 < x.toByteArray.size) : x.toList ≠ [
     else none
   else none
 
-theorem load_replace? (pat rep : String) (b : Bool) (k : Nat) (hpb : 0 < pat.toByteArray.size) (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n)
+theorem load_replace? (pat rep : String) (b : Bool) (k : Nat) (hpb : 0 < pat.toByteArray.size) (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n)
     (e : replace? pat.toByteArray rep.toByteArray b k hpb s h = some r) :
     r.load i = String.ofList (repL pat.toList rep.toList (lim b k) (s.load i).toList) := by
   unfold replace? at e
@@ -207,12 +207,12 @@ theorem load_replace? (pat rep : String) (b : Bool) (k : Nat) (hpb : 0 < pat.toB
   · rename_i hc
     split at e
     · rename_i hk
-      refine StrBuf.load_put?_enc (fun i => repL pat.toList rep.toList (lim b k) (s.load i).toList) (fun j a => ?_) e i
+      refine TextBuf.load_put?_enc (fun i => repL pat.toList rep.toList (lim b k) (s.load i).toList) (fun j a => ?_) e i
       have hj := allOk_spec hk j
-      obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hj
+      obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hj
       have h3 := s.stop_lt j
       have hp := toList_ne_nil hpb
-      rw [← repL_enc _ _ hp, StrBuf.enc_load hc hj, enc_toList, enc_toList]
+      rw [← repL_enc _ _ hp, TextBuf.enc_load hc hj, enc_toList, enc_toList]
       have hl : pat.toByteArray.data.toList.length = pat.toByteArray.size := by simp
       split
       · rename_i k2

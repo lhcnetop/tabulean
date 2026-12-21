@@ -467,12 +467,12 @@ structure StrSt where
   pos : Nat
 
 /-- Junta uma peça: os bytes usados num bloco só e os offsets deslocados. `offs` vazio = recusa. -/
-def strStep (m : Nat) (s : StrSt) (p : (n : Nat) × StrBuf n) : StrSt :=
+def strStep (m : Nat) (s : StrSt) (p : (n : Nat) × TextBuf n) : StrSt :=
   let ⟨offs, data, pos⟩ := s
   let src := p.2.offsets.bytes
   let lo := W32.read src 0
   let hi := W32.read src p.1
-  if offs.size ≠ 0 ∧ p.2.boxed = none ∧ pos + p.1 ≤ m ∧ lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ p.2.data.size ∧
+  if offs.size ≠ 0 ∧ pos + p.1 ≤ m ∧ lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ p.2.data.size ∧
       data.size + (hi.toNat - lo.toNat) < 2 ^ 31 then
     let delta := data.size.toUInt32 - lo
     { offs := offsGo src (USize.ofNat p.1) lo hi delta (USize.ofNat pos) 0 offs
@@ -480,7 +480,7 @@ def strStep (m : Nat) (s : StrSt) (p : (n : Nat) × StrBuf n) : StrSt :=
       pos := pos + p.1 }
   else ⟨.empty, data, pos⟩
 
-def strL {n : Nat} (s : StrBuf n) : List String := List.ofFn s.load
+def strL {n : Nat} (s : TextBuf n) : List String := List.ofFn s.load
 
 structure StrOk (m : Nat) (s : StrSt) (l : List String) : Prop where
   size : s.offs.size = (m + 1) * 4
@@ -500,7 +500,7 @@ theorem byteAt_extract (b : ByteArray) {lo hi j : Nat} (h : j < hi - lo) (hs : h
   rw [dite_eq_left (by simp only [ByteArray.size_extract]; omega), dite_eq_left (by omega), ByteArray.getElem_extract]
 
 theorem strStep_ok {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : StrSt) (l : List String)
-    (p : (n : Nat) × StrBuf n) (h : s.offs.size = 0 ∨ StrOk m s l) :
+    (p : (n : Nat) × TextBuf n) (h : s.offs.size = 0 ∨ StrOk m s l) :
     (strStep m s p).offs.size = 0 ∨ StrOk m (strStep m s p) (l ++ strL p.2) := by
   obtain ⟨offs, data, pos⟩ := s
   obtain ⟨n, p⟩ := p
@@ -509,7 +509,7 @@ theorem strStep_ok {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : StrSt) (l : Li
   split
   case isFalse => exact .inl rfl
   rename_i hc
-  obtain ⟨h0, hb, hpos, hlh, hhs, hfit⟩ := hc
+  obtain ⟨h0, hpos, hlh, hhs, hfit⟩ := hc
   rcases h with h | h
   · exact absurd h h0
   obtain ⟨hsz, _, hlen, hle, hlast, hvals⟩ := h
@@ -576,7 +576,7 @@ theorem strStep_ok {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : StrSt) (l : Li
       have hv : (strL p)[i - l.length]'(by simpa [strL] using hin) =
           Utf8.decode p.data (W32.read p.offsets.bytes (i - l.length)).toNat
             (W32.read p.offsets.bytes (i - l.length + 1)).toNat := by
-        simp [strL, StrBuf.load, hb]; rfl
+        simp [strL, TextBuf.load]; rfl
       rw [hv]
       generalize (W32.read p.offsets.bytes (i - l.length)).toNat = x at *
       generalize (W32.read p.offsets.bytes (i - l.length + 1)).toNat = y at *
@@ -590,20 +590,32 @@ theorem strStep_ok {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : StrSt) (l : Li
         (fun j _ hj => by rw [byteAt_append, ite_eq_right (by omega), Nat.add_sub_cancel])
       rw [e2, ← e1]; congr 1 <;> omega
 
+/-- `foldl` que solta cada peça assim que a seguinte começa. O vetor não serve para nada no resultado: `Array.push` consome a peça, e por isso o
+código compilado é dono da lista, em vez de só a ler. Sem isso, as peças ficam todas na memória até o fim da junção. -/
+@[specialize] def foldFree {P S : Type} (f : S → P → S) (s : S) (ps : List P) : S := (ps.foldl (fun a p => (f a.1 p, (#[] : Array P).push p)) (s, #[])).1
+
+theorem foldFree_eq {P S : Type} (f : S → P → S) (s : S) (ps : List P) : foldFree f s ps = ps.foldl f s := by
+  have key : ∀ (ps : List P) (a : S × Array P), (ps.foldl (fun a p => (f a.1 p, (#[] : Array P).push p)) a).1 = ps.foldl f a.1 := by
+    intro ps
+    induction ps with
+    | nil => intro a; rfl
+    | cons p ps ih => intro a; exact ih _
+  exact key ps _
+
 /-- Bytes usados por uma peça (só para reservar a memória). -/
-def strUsed (p : (n : Nat) × StrBuf n) : Nat :=
+def strUsed (p : (n : Nat) × TextBuf n) : Nat :=
   (W32.read p.2.offsets.bytes p.1).toNat - (W32.read p.2.offsets.bytes 0).toNat
 
-def catStr? (ps : Pieces StrBuf) (m : Nat) : Option (StrBuf m) :=
+def catText? (ps : Pieces TextBuf) (m : Nat) : Option (TextBuf m) :=
   let total := ps.foldl (fun a p => a + strUsed p) 0
-  let s := ps.foldl (strStep m) ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity (min total (2 ^ 31)), 0⟩
+  let s := foldFree (strStep m) ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity (min total (2 ^ 31)), 0⟩ ps
   if h : s.pos = m ∧ s.offs.size = (m + 1) * Word.width UInt32 ∧ s.offs.size < USize.size then
     some { offsets := ⟨s.offs, h.2.1, h.2.2⟩, data := s.data } else none
 
-theorem strL_catStr? {ps : Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) {b : StrBuf m}
-    (h : catStr? ps m = some b) : strL b = ps.flatMap (fun p => strL p.2) := by
-  unfold catStr? at h
-  simp only at h
+theorem strL_catText? {ps : Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) {b : TextBuf m}
+    (h : catText? ps m = some b) : strL b = ps.flatMap (fun p => strL p.2) := by
+  unfold catText? at h
+  simp only [foldFree_eq] at h
   generalize min (_ : Nat) _ = cap at h
   have hw := foldl_inv (fun s l => s.offs.size = 0 ∨ StrOk m s l) (strStep m) (fun p => strL p.2)
     (strStep_ok hm) ps ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity cap, 0⟩ []
@@ -623,7 +635,42 @@ theorem strL_catStr? {ps : Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.si
       apply List.ext_getElem
       · rw [hl]; simp [strL]
       · intro i h1 h2
-        rw [← (hw.vals i h2).2]; simp [strL, StrBuf.load]; rfl
+        rw [← (hw.vals i h2).2]; simp [strL, TextBuf.load]; rfl
+  · cases h
+
+/-- As peças no layout Arrow, se todas estiverem nele. -/
+def texts? : Pieces StrBuf → Option (Pieces TextBuf)
+  | [] => some []
+  | p :: ps => match p.2.text?, texts? ps with
+    | some b, some bs => some (⟨p.1, b⟩ :: bs)
+    | _, _ => none
+
+theorem strL_texts? : ∀ {ps : Pieces StrBuf} {bs : Pieces TextBuf}, texts? ps = some bs →
+    bs.flatMap (fun p => strL p.2) = ps.flatMap (fun p => List.ofFn p.2.load)
+  | [], _, h => by cases h; rfl
+  | p :: ps, _, h => by
+    unfold texts? at h
+    split at h
+    · rename_i b bs hb hs
+      cases h
+      rw [List.flatMap_cons, List.flatMap_cons, strL_texts? hs]
+      congr 1
+      exact congrArg List.ofFn (funext (StrBuf.load_text? hb))
+    · cases h
+
+def catStr? (ps : Pieces StrBuf) (m : Nat) : Option (StrBuf m) :=
+  match texts? ps with
+  | some bs => (catText? bs m).map .plain
+  | none => none
+
+theorem strL_catStr? {ps : Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) {b : StrBuf m}
+    (h : catStr? ps m = some b) : List.ofFn b.load = ps.flatMap (fun p => List.ofFn p.2.load) := by
+  unfold catStr? at h
+  split at h
+  · rename_i bs hs
+    obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp h
+    rw [← strL_texts? hs]
+    exact strL_catText? hm hr
   · cases h
 
 instance : WordAppend UInt8 where

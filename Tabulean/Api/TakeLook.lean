@@ -60,16 +60,16 @@ theorem fuseGo_eq (d : ByteArray) (span : Fin m → Nat × Nat) (mU : USize) (hm
 
 end Slices
 
-namespace StrBuf
-variable {n m : Nat}
+namespace TextBuf
+variable {m : Nat}
 
 /-- `slices?` com os dois laços num só. -/
-@[specialize] def slicesF? (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < USize.size) : Option (StrBuf m) :=
+@[specialize] def slicesF? (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < USize.size) : Option (TextBuf m) :=
   let r := Slices.fuseGo d span (USize.ofNat m) (toNat_ofNat_lt (by omega)) 0 .empty 0
     (Word.write (ByteArray.replicate ((m + 1) * Word.width UInt32) 0) 0 (0 : UInt32)) (by rw [Word.size_write, Buf.size_replicate])
-    (by rw [Word.size_write, Buf.size_replicate]; exact StrBuf.offs_small m h)
+    (by rw [Word.size_write, Buf.size_replicate]; exact TextBuf.offs_small m h)
   if r.1.size < 2 ^ 31 then
-    some { offsets := ⟨r.2.1, r.2.2, by rw [r.2.2]; exact StrBuf.offs_small m h⟩, data := r.1 }
+    some { offsets := ⟨r.2.1, r.2.2, by rw [r.2.2]; exact TextBuf.offs_small m h⟩, data := r.1 }
   else none
 
 theorem slicesF?_eq (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < USize.size) :
@@ -88,28 +88,34 @@ theorem slicesF?_eq (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < U
   simp only [Slices.fuseGo_eq, e]
   rfl
 
-/-- Os textos `idx j`, com início e fim em `span j`. Onde `ok j` é falso, o valor não importa. -/
-@[specialize] def takeF (s : StrBuf n) (span : Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : StrBuf m :=
+end TextBuf
+
+namespace StrBuf
+variable {n m : Nat}
+
+/-- Os textos `idx j`, com início e fim em `span s j`. Onde `ok j` é falso, o valor não importa. -/
+@[specialize] def takeF (s : StrBuf n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : StrBuf m :=
   let aVoltas := fun (_ : Unit) => build m (fun j => s.load (idx j)) h
-  match s.boxed with
-  | some _ => aVoltas ()
-  | none =>
-    match slicesF? s.data span h with
-    | some r => r
+  match s.text? with
+  | none => aVoltas ()
+  | some s =>
+    match TextBuf.slicesF? s.data (span s) h with
+    | some r => .plain r
     | none => aVoltas ()
 
-theorem load_takeF (s : StrBuf n) (span : Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (j : Fin m)
-    (hj : span j = (s.start (idx j), s.stop (idx j))) : (s.takeF span idx h).load j = s.load (idx j) := by
+theorem load_takeF (s : StrBuf n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (j : Fin m)
+    (hj : ∀ s, span s j = (s.start (idx j), s.stop (idx j))) : (s.takeF span idx h).load j = s.load (idx j) := by
   unfold takeF
   simp only
   split
   · exact load_build _ _ h j
-  · rename_i hb
+  · rename_i b hb
     split
     · rename_i r e
-      rw [slicesF?_eq] at e
-      rw [load_slices? e j, hj]
-      simp only [load, hb, loadArrow]
+      rw [TextBuf.slicesF?_eq] at e
+      rw [← load_text? hb]
+      show r.load j = _
+      rw [TextBuf.load_slices? e j, hj]; rfl
     · exact load_build _ _ h j
 
 end StrBuf
@@ -120,18 +126,18 @@ namespace Column
 variable {t : DType} {n m : Nat}
 
 /-- As linhas `idx 0, idx 1, …`. `span s j` é o trecho do texto `idx j` em `s`; onde não for, o valor do texto não importa. -/
-@[inline] def lookBase (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
+@[inline] def lookBase (c : Column t n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) : Column t m :=
   match t, c with
-  | .utf8, c => { data := StrBuf.takeF c.data (span c.data) idx h, valid := c.valid.map (·.gather idx h) }
+  | .utf8, c => { data := StrBuf.takeF c.data span idx h, valid := c.valid.map (·.gather idx h) }
   | _, c => c.gather idx h
 
-theorem get_lookBase (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h) (j : Fin m)
+theorem get_lookBase (c : Column t n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h) (j : Fin m)
     (hv : ∀ s, span s j = (s.start (idx j), s.stop (idx j))) :
     (c.lookBase span idx h).get j = c.get (idx j) := by
   cases t with
   | utf8 =>
     obtain ⟨d, v⟩ := c
-    have := StrBuf.load_takeF d (span d) idx h j (hv d)
+    have := StrBuf.load_takeF d span idx h j hv
     cases v with
     | none => exact congrArg some this
     | some v =>
@@ -141,12 +147,12 @@ theorem get_lookBase (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat)
   | _ => exact get_gather c _ h j
 
 /-- As linhas `idx 0, idx 1, …`, nulas onde `ok j` é falso. `full` diz que isso não acontece. -/
-@[inline] def lookFn (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (ok : Fin m → Bool) (full : Bool) (h : m * 8 < USize.size) :
+@[inline] def lookFn (c : Column t n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (ok : Fin m → Bool) (full : Bool) (h : m * 8 < USize.size) :
     Column t m :=
   let c' := c.lookBase span idx h
   if full then c' else { data := c'.data, valid := some (Bitmap.ofFn m (fun j => ok j && c.validAt (idx j)) h) }
 
-theorem get_lookFn (c : Column t n) (span : StrBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (ok : Fin m → Bool) (full : Bool) (hf : full = true → ∀ j, ok j = true)
+theorem get_lookFn (c : Column t n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (ok : Fin m → Bool) (full : Bool) (hf : full = true → ∀ j, ok j = true)
     (hsp : ∀ s j, ok j = true → span s j = (s.start (idx j), s.stop (idx j)))
     (h) (j : Fin m) : (c.lookFn span idx ok full h).get j = if ok j then c.get (idx j) else none := by
   unfold lookFn

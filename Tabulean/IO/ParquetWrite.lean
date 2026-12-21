@@ -62,7 +62,7 @@ structure RawCol where
   valid : Option ByteArray
   vals : RawVals
 
-/-- Strings na forma `boxed` (raro) viram offsets + bytes. -/
+/-- Textos fora do layout Arrow (raro) viram offsets + bytes. -/
 def boxedToArrow (a : Array String) : ByteArray × ByteArray := Id.run do
   let mut offs := ByteArray.replicate (4 * (a.size + 1)) 0
   let mut data := ByteArray.empty
@@ -82,9 +82,9 @@ def rawOf {t : DType} {n : Nat} (name : String) (c : Column t n) : RawCol :=
     | .w16, d => .fixed 4 (if t.prim.signed then widen (wide16 true) d else widen (wide16 false) d)
     | .w32, d => .fixed 4 d.bytes
     | .w64, d => .fixed 8 d.bytes
-    | .str, d => match d.boxed with
-      | some a => let (o, x) := boxedToArrow a; .str o x
-      | none => .str d.offsets.bytes d.data
+    | .str, d => match StrBuf.text? d with
+      | some b => .str b.offsets.bytes b.data
+      | none => let (o, x) := boxedToArrow (Array.ofFn (StrBuf.load d)); .str o x
   { name, t, valid := c.valid.map (·.bytes), vals }
 
 def rawCols : {σ : Schema} → {n : Nat} → Cols σ n → Array RawCol → Array RawCol

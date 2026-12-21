@@ -18,7 +18,7 @@ structure TextSide (n : Nat) where
   lit : Bool
   txt : String
   /-- A coluna; não é lida se o lado é fixo. -/
-  col : StrBuf n
+  col : TextBuf n
   data : ByteArray
   asc : Bool
   len : USize
@@ -59,8 +59,8 @@ theorem row (t : TextSide n) (i : Fin n) (h : t.ok i = true) :
     exact ⟨{ r with ascii := t.ascii }, s⟩
   | false =>
     obtain ⟨hd, hc⟩ := t.ofCol' hl
-    have e1 : (t.start i).toNat = t.col.start i := by simp [start, hl, StrBuf.start]
-    have e2 : (t.stop i).toNat = t.col.stop i := by simp [stop, hl, StrBuf.stop]
+    have e1 : (t.start i).toNat = t.col.start i := by simp [start, hl, TextBuf.start]
+    have e2 : (t.stop i).toNat = t.col.stop i := by simp [stop, hl, TextBuf.stop]
     simp only [ok, hl, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, USize.le_iff_toNat_le] at h
     obtain ⟨⟨h1, h2⟩, h3⟩ := h
     have h3 : edge t.data (t.start i).toNat = true ∧ edge t.data (t.stop i).toNat = true := by
@@ -69,32 +69,42 @@ theorem row (t : TextSide n) (i : Fin n) (h : t.ok i = true) :
       · exact h3
     have hr : t.col.rowOk i = true := by
       rw [hd] at h2 h3; rw [e1, e2] at h1 h3; rw [e2] at h2
-      simp [StrBuf.rowOk, h1, h2, h3]
+      simp [TextBuf.rowOk, h1, h2, h3]
     refine ⟨⟨h1, h2, h3.2, hs, t.ascii⟩, ⟨h1, h2, ?_⟩⟩
-    simp only [load, hl]
-    rw [e1, e2, hd]; exact StrBuf.enc_load hc hr
+    simp only [load, hl, Bool.false_eq_true, ite_false]
+    rw [e1, e2, hd]; exact TextBuf.enc_load hc hr
 
 /-- O lado de uma coluna. -/
 @[inline] def ofCol (s : StrBuf n) : Option (TextSide n) :=
+  match s.text? with
+  | none => none
+  | some s =>
   match e : s.mode with
   | none => none
   | some a =>
     if hs : s.data.size < 2 ^ 30 then
-      some { lit := false, txt := "", col := s, data := s.data, asc := a, len := 0, small := hs, ascii := (StrBuf.mode_spec e).2
+      some { lit := false, txt := "", col := s, data := s.data, asc := a, len := 0, small := hs, ascii := (TextBuf.mode_spec e).2
              ofTxt := fun h => by cases h
-             ofCol' := fun _ => ⟨rfl, (StrBuf.mode_spec e).1⟩ }
+             ofCol' := fun _ => ⟨rfl, (TextBuf.mode_spec e).1⟩ }
     else none
 
 theorem load_ofCol {s : StrBuf n} {t : TextSide n} (h : ofCol s = some t) (i : Fin n) : t.load i = s.load i := by
   unfold ofCol at h
   split at h
   · cases h
-  · split at h
-    · cases h; rfl
+  · rename_i b hb
+    rw [← StrBuf.load_text? hb]
+    split at h
     · cases h
+    · split at h
+      · cases h; rfl
+      · cases h
 
 /-- O lado de um texto fixo; `s` é a coluna do outro lado, que só ocupa o lugar. -/
 @[inline] def ofLit (s : StrBuf n) (y : String) : Option (TextSide n) :=
+  match s.text? with
+  | none => none
+  | some s =>
   if hs : y.toByteArray.size < 2 ^ 30 then
     some { lit := true, txt := y, col := s, data := y.toByteArray, asc := asciiAll y.toByteArray, len := USize.ofNat y.toByteArray.size, small := hs
            ascii := id, ofTxt := fun _ => ⟨rfl, rfl⟩, ofCol' := fun h => by cases h }
@@ -103,8 +113,10 @@ theorem load_ofCol {s : StrBuf n} {t : TextSide n} (h : ofCol s = some t) (i : F
 theorem load_ofLit {s : StrBuf n} {y : String} {t : TextSide n} (h : ofLit s y = some t) (i : Fin n) : t.load i = y := by
   unfold ofLit at h
   split at h
-  · cases h; rfl
   · cases h
+  · split at h
+    · cases h; rfl
+    · cases h
 
 end TextSide
 

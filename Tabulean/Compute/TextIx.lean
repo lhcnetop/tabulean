@@ -3,7 +3,7 @@ import Tabulean.Compute.TextCmp
 /-! # Ler uma coluna de texto com índices `USize`
 
 O começo de uma linha (`offU`), o teste de que uma posição está entre caracteres (`edgeU`) e os bytes de uma palavra. São as
-mesmas leituras de `StrBuf.start`, `StrBuf.stop` e `Utf8.edge`, sem passar por `Nat` a cada linha. -/
+mesmas leituras de `TextBuf.start`, `TextBuf.stop` e `Utf8.edge`, sem passar por `Nat` a cada linha. -/
 
 namespace Tabulean
 namespace TextIx
@@ -28,9 +28,9 @@ theorem edgeU_eq (d : ByteArray) (dU : USize) (hd : dU.toNat = d.size) (p : USiz
     rw [dite_eq_right h, dite_eq_right (show ¬ p.toNat < d.size by omega)]
 
 /-- Começo da linha `k` (o fim da linha `k - 1`). -/
-@[inline] def offU (s : StrBuf n) (k : USize) (h : k.toNat < n + 1) : USize := (s.offsets.getOff 0 (USize.ofNat 0) rfl k (by omega)).toUSize
+@[inline] def offU (s : TextBuf n) (k : USize) (h : k.toNat < n + 1) : USize := (s.offsets.getOff 0 (USize.ofNat 0) rfl k (by omega)).toUSize
 
-theorem offU_eq (s : StrBuf n) (k : USize) (h : k.toNat < n + 1) : (offU s k h).toNat = (s.offsets.get ⟨k.toNat, h⟩).toNat := by
+theorem offU_eq (s : TextBuf n) (k : USize) (h : k.toNat < n + 1) : (offU s k h).toNat = (s.offsets.get ⟨k.toNat, h⟩).toNat := by
   unfold offU
   rw [Buf.getOff_eq]
   simp [Nat.zero_add]

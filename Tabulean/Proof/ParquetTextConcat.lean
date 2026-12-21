@@ -15,10 +15,10 @@ theorem read_rd {a : ByteArray} {i : Nat} (h : i * 4 + 4 ≤ a.size) (hs : a.siz
   rw [dite_eq_left ⟨h, hs⟩, dite_eq_left ⟨by rw [e]; exact h, e⟩]
 
 /-- Os bytes da linha `i`. -/
-def bytesAt {n : Nat} (s : StrBuf n) (i : Fin n) : ByteArray := s.data.extract (s.start i) (s.stop i)
+def bytesAt {n : Nat} (s : TextBuf n) (i : Fin n) : ByteArray := s.data.extract (s.start i) (s.stop i)
 
-/-- Offsets em ordem e dentro dos dados, quando a coluna está no layout Arrow. -/
-def InOrder {n : Nat} (s : StrBuf n) : Prop := s.boxed = none → ∀ i < n, (W32.read s.offsets.bytes i).toNat ≤ (W32.read s.offsets.bytes (i + 1)).toNat
+/-- Offsets em ordem. -/
+def InOrder {n : Nat} (s : TextBuf n) : Prop := ∀ i < n, (W32.read s.offsets.bytes i).toNat ≤ (W32.read s.offsets.bytes (i + 1)).toNat
 
 theorem extract_shift {a b : ByteArray} {s d len : Nat} (ha : s + len ≤ a.size) (hb : d + len ≤ b.size) (h : ∀ k < len, gb a (s + k) = gb b (d + k)) :
     a.extract s (s + len) = b.extract d (d + len) := by
@@ -40,7 +40,7 @@ structure SlOk (m : Nat) (s : Cat.StrSt) (l : List ByteArray) : Prop where
   vals : ∀ i (h : i < l.length), (W32.read s.offs i).toNat ≤ (W32.read s.offs (i + 1)).toNat ∧ (W32.read s.offs (i + 1)).toNat ≤ s.data.size ∧
     s.data.extract (W32.read s.offs i).toNat (W32.read s.offs (i + 1)).toNat = l[i]
 
-theorem strStep_sl {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : Cat.StrSt) (l : List ByteArray) (p : (n : Nat) × StrBuf n) (hp : InOrder p.2)
+theorem strStep_sl {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : Cat.StrSt) (l : List ByteArray) (p : (n : Nat) × TextBuf n) (hp : InOrder p.2)
     (h : s.offs.size = 0 ∨ SlOk m s l) : (Cat.strStep m s p).offs.size = 0 ∨ SlOk m (Cat.strStep m s p) (l ++ List.ofFn (bytesAt p.2)) := by
   obtain ⟨offs, data, pos⟩ := s
   obtain ⟨n, p⟩ := p
@@ -49,12 +49,12 @@ theorem strStep_sl {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : Cat.StrSt) (l 
   split
   case isFalse => exact .inl rfl
   rename_i hc
-  obtain ⟨h0, hb, hpos, hlh, hhs, hfit⟩ := hc
+  obtain ⟨h0, hpos, hlh, hhs, hfit⟩ := hc
   rcases h with h | h
   · exact absurd h h0
   obtain ⟨hsz, _, hlen, hle, hlast, hvals⟩ := h
-  replace hp := hp hb
   simp only at hsz hlen hle hlast hvals hp
+  unfold InOrder at hp
   have hso : p.offsets.bytes.size = (n + 1) * 4 := p.offsets.size_eq
   have hsu := p.offsets.lt_usize
   have hnU : (USize.ofNat n).toNat = n := toNat_ofNat_lt (by omega)
@@ -124,30 +124,30 @@ theorem strStep_sl {m : Nat} (hm : (m + 1) * 4 < USize.size) (s : Cat.StrSt) (l 
         rw [d2, ite_eq_right (by omega), gb_extract', ite_eq_left (by omega)]; congr 1; omega)
       rwa [Nat.add_sub_cancel' ho, show x - lo.toNat + data.size + (y - x) = y - lo.toNat + data.size by omega] at this
 
-theorem strFold_sl {m : Nat} (hm : (m + 1) * 4 < USize.size) : ∀ (ps : Tabulean.Pieces StrBuf) (s : Cat.StrSt) (l : List ByteArray), (∀ p ∈ ps, InOrder p.2) →
+theorem strFold_sl {m : Nat} (hm : (m + 1) * 4 < USize.size) : ∀ (ps : Tabulean.Pieces TextBuf) (s : Cat.StrSt) (l : List ByteArray), (∀ p ∈ ps, InOrder p.2) →
     (s.offs.size = 0 ∨ SlOk m s l) → (ps.foldl (Cat.strStep m) s).offs.size = 0 ∨ SlOk m (ps.foldl (Cat.strStep m) s) (l ++ ps.flatMap fun p => List.ofFn (bytesAt p.2))
   | [], _, _, _, h => by simpa using h
   | p :: ps, s, l, hp, h => by
     rw [List.foldl_cons, List.flatMap_cons, ← List.append_assoc]
     exact strFold_sl hm ps _ _ (fun x hx => hp x (by simp [hx])) (strStep_sl hm s l p (hp p (by simp)) h)
 
-theorem inOrder_of {n : Nat} {c : Column .utf8 n} (h : TextWF c) : InOrder c.data := by
-  intro hb i hi
-  have hs : c.data.offsets.bytes.size = (n + 1) * 4 := c.data.offsets.size_eq
-  have hu := c.data.offsets.lt_usize
-  have := (h.arrow hb).1 i hi
+theorem inOrder_of {n : Nat} {c : Column .utf8 n} (h : TextWF c) {b : TextBuf n} (hb : StrBuf.text? c.data = some b) : InOrder b := by
+  intro i hi
+  have hs : b.offsets.bytes.size = (n + 1) * 4 := b.offsets.size_eq
+  have hu := b.offsets.lt_usize
+  have := (h.arrow b hb).1 i hi
   rw [read_rd (by omega) hu, read_rd (by omega) hu]; exact this
 
 theorem slOk_wf {m : Nat} {s : Cat.StrSt} {l : List ByteArray} (hw : SlOk m s l)
     (hc : s.pos = m ∧ s.offs.size = (m + 1) * Word.width UInt32 ∧ s.offs.size < USize.size) (v : Option (Bitmap m))
-    (hu : ∀ i : Fin m, (⟨⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data, none⟩, v⟩ : Column .utf8 m).validAt i = true → ∀ x, l[i.val]? = some x → x.IsValidUTF8) :
-    TextWF (⟨⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data, none⟩, v⟩ : Column .utf8 m) := by
+    (hu : ∀ i : Fin m, (⟨.plain ⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data⟩, v⟩ : Column .utf8 m).validAt i = true → ∀ x, l[i.val]? = some x → x.IsValidUTF8) :
+    TextWF (⟨.plain ⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data⟩, v⟩ : Column .utf8 m) := by
   have hU := usize_big
   obtain ⟨z1, z2, z3, -, z5, z6⟩ := hw
   have hl : l.length = m := z3.trans hc.1
   rw [hc.1] at z5
   have ho : ∀ i ≤ m, offAt s.offs i = (W32.read s.offs i).toNat := fun i hi => by rw [read_rd (by omega) (by omega)]; rfl
-  refine ⟨fun _ => ⟨fun i hi => ?_, ?_, ?_, ?_, fun i hi => ?_⟩, fun a e => by cases e⟩
+  refine .plain ⟨fun i hi => ?_, ?_, ?_, ?_, fun i hi => ?_⟩
   · dsimp only; rw [ho i (by omega), ho (i + 1) (by omega)]; exact (z6 i (by omega)).1
   · dsimp only; rw [ho m (Nat.le_refl _), z5]; exact Nat.le_refl _
   · dsimp only; omega
@@ -156,12 +156,12 @@ theorem slOk_wf {m : Nat} {s : Cat.StrSt} {l : List ByteArray} (hw : SlOk m s l)
     exact hu i hi _ (List.getElem?_eq_getElem _)
 
 /-- Junta de blocos: offsets em ordem, e os bytes das linhas são os das peças. -/
-theorem catStr_wf {ps : Tabulean.Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) (hp : ∀ p ∈ ps, InOrder p.2) {b : StrBuf m} (h : Cat.catStr? ps m = some b)
-    (v : Option (Bitmap m)) (hu : ∀ i : Fin m, (⟨b, v⟩ : Column .utf8 m).validAt i = true →
-      ∀ x, (ps.flatMap fun p => List.ofFn (bytesAt p.2))[i.val]? = some x → x.IsValidUTF8) : TextWF (⟨b, v⟩ : Column .utf8 m) := by
+theorem catText_wf {ps : Tabulean.Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) (hp : ∀ p ∈ ps, InOrder p.2) {b : TextBuf m} (h : Cat.catText? ps m = some b)
+    (v : Option (Bitmap m)) (hu : ∀ i : Fin m, (⟨.plain b, v⟩ : Column .utf8 m).validAt i = true →
+      ∀ x, (ps.flatMap fun p => List.ofFn (bytesAt p.2))[i.val]? = some x → x.IsValidUTF8) : TextWF (⟨.plain b, v⟩ : Column .utf8 m) := by
   have hU := usize_big
-  unfold Cat.catStr? at h
-  simp only at h
+  unfold Cat.catText? at h
+  simp only [Cat.foldFree_eq] at h
   generalize min (_ : Nat) _ = cap at h
   have hw := strFold_sl hm ps ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity cap, 0⟩ [] hp
     (.inr ⟨Buf.size_replicate _ _, by simp [Cat.size_emptyCap], rfl, Nat.zero_le _, by
@@ -179,40 +179,62 @@ theorem catStr_wf {ps : Tabulean.Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < US
     exact absurd this (Nat.ne_of_gt (Nat.mul_pos (Nat.succ_pos m) (by decide)))
   · exact slOk_wf hw hc v hu
 
+/-- As linhas de uma peça, em bytes; vazias fora do layout Arrow. -/
+def pieceBytes {n : Nat} (s : StrBuf n) : List ByteArray :=
+  match s.text? with
+  | some b => List.ofFn (bytesAt b)
+  | none => List.replicate n .empty
+
+theorem length_pieceBytes {n : Nat} (s : StrBuf n) : (pieceBytes s).length = n := by unfold pieceBytes; split <;> simp
+
+theorem getElem_pieceBytes {n : Nat} (s : StrBuf n) (j : Nat) (h : j < (pieceBytes s).length) :
+    (∃ b : TextBuf n, s.text? = some b ∧ (pieceBytes s)[j] = bytesAt b ⟨j, length_pieceBytes s ▸ h⟩) ∨ (pieceBytes s)[j] = .empty := by
+  cases hb : s.text? with
+  | some b => left; exact ⟨b, rfl, by simp only [pieceBytes, hb, List.getElem_ofFn]⟩
+  | none => right; simp only [pieceBytes, hb, List.getElem_replicate]
+
+theorem texts_bytes : ∀ {ps : Tabulean.Pieces StrBuf} {bs : Tabulean.Pieces TextBuf}, Cat.texts? ps = some bs →
+    (bs.flatMap fun p => List.ofFn (bytesAt p.2)) = ps.flatMap fun p => pieceBytes p.2
+  | [], _, h => by cases h; rfl
+  | p :: ps, _, h => by
+    unfold Cat.texts? at h
+    split at h
+    · rename_i b bs hb hs
+      cases h
+      rw [List.flatMap_cons, List.flatMap_cons, texts_bytes hs]
+      unfold pieceBytes; rw [hb]
+    · cases h
+
+/-- Cada peça de `texts?` é o texto de uma peça da entrada. -/
+theorem mem_texts : ∀ {ps : Tabulean.Pieces StrBuf} {bs : Tabulean.Pieces TextBuf}, Cat.texts? ps = some bs →
+    ∀ q ∈ bs, ∃ s : StrBuf q.1, ⟨q.1, s⟩ ∈ ps ∧ s.text? = some q.2
+  | [], _, h, q, hq => by cases h; cases hq
+  | p :: ps, _, h, q, hq => by
+    unfold Cat.texts? at h
+    split at h
+    · rename_i b bs hb hs
+      cases h
+      rcases List.mem_cons.1 hq with rfl | hq
+      · exact ⟨p.2, by simp, hb⟩
+      · obtain ⟨s, s1, s2⟩ := mem_texts hs q hq
+        exact ⟨s, by simp [s1], s2⟩
+    · cases h
+
 /-- Numa junção, o que é válido veio de uma linha válida. -/
-theorem pieces_utf8 {ps : Tabulean.Pieces (Column .utf8)} (hp : ∀ p ∈ ps, TextWF p.2) (hb : ∀ p ∈ ps, p.2.data.boxed = none) {i : Nat} {x : ByteArray}
-    (hv : (ps.flatMap fun p => List.ofFn p.2.validAt)[i]? = some true) (hx : (ps.flatMap fun p => List.ofFn (bytesAt p.2.data))[i]? = some x) : x.IsValidUTF8 := by
-  have hz := Cat.zipWith_flatMap Prod.mk (fun p : (n : Nat) × Column .utf8 n => List.ofFn p.2.validAt) (fun p => List.ofFn (bytesAt p.2.data)) ps (fun p => by simp)
-  have h1 : (List.zipWith Prod.mk (ps.flatMap fun p => List.ofFn p.2.validAt) (ps.flatMap fun p => List.ofFn (bytesAt p.2.data)))[i]? = some (true, x) := by
+theorem pieces_utf8 {ps : Tabulean.Pieces (Column .utf8)} (hp : ∀ p ∈ ps, TextWF p.2) {i : Nat} {x : ByteArray}
+    (hv : (ps.flatMap fun p => List.ofFn p.2.validAt)[i]? = some true) (hx : (ps.flatMap fun p => pieceBytes p.2.data)[i]? = some x) : x.IsValidUTF8 := by
+  have hz := Cat.zipWith_flatMap Prod.mk (fun p : (n : Nat) × Column .utf8 n => List.ofFn p.2.validAt) (fun p => pieceBytes p.2.data) ps
+    (fun p => by rw [length_pieceBytes]; simp)
+  have h1 : (List.zipWith Prod.mk (ps.flatMap fun p => List.ofFn p.2.validAt) (ps.flatMap fun p => pieceBytes p.2.data))[i]? = some (true, x) := by
     rw [List.getElem?_zipWith, hv, hx]
   rw [hz] at h1
   obtain ⟨p, p1, p2⟩ := List.mem_flatMap.1 (List.mem_of_getElem? h1)
   obtain ⟨j, j1, j2⟩ := List.getElem_of_mem p2
   simp only [List.getElem_zipWith, List.getElem_ofFn, Prod.mk.injEq] at j2
   rw [← j2.2]
-  exact ((hp p p1).arrow (hb p p1)).2.2.2.2 _ j2.1
-
-theorem strStep_boxed {m : Nat} {s : Cat.StrSt} {p : (n : Nat) × StrBuf n} (h : (Cat.strStep m s p).offs.size ≠ 0) : p.2.boxed = none ∧ s.offs.size ≠ 0 := by
-  unfold Cat.strStep at h
-  simp only at h
-  split at h
-  · rename_i hc; exact ⟨hc.2.1, hc.1⟩
-  · exact absurd rfl h
-
-theorem strFold_boxed {m : Nat} : ∀ (ps : Tabulean.Pieces StrBuf) (s : Cat.StrSt), (ps.foldl (Cat.strStep m) s).offs.size ≠ 0 → (∀ p ∈ ps, p.2.boxed = none) ∧ s.offs.size ≠ 0
-  | [], _, h => ⟨by simp, h⟩
-  | p :: ps, s, h => by
-    obtain ⟨a, b⟩ := strFold_boxed ps _ h
-    obtain ⟨c, d⟩ := strStep_boxed b
-    exact ⟨fun x hx => by exact (List.mem_cons.1 hx).elim (fun e => e ▸ c) (a x), d⟩
-
-theorem catStr_boxed {ps : Tabulean.Pieces StrBuf} {m : Nat} {b : StrBuf m} (h : Cat.catStr? ps m = some b) : ∀ p ∈ ps, p.2.boxed = none := by
-  unfold Cat.catStr? at h
-  simp only at h
-  split at h
-  · rename_i hc
-    exact (strFold_boxed ps _ (hc.2.1 ▸ Nat.ne_of_gt (Nat.mul_pos (Nat.succ_pos m) (by decide)))).1
-  · cases h
+  rcases getElem_pieceBytes p.2.data j (by simp only [List.length_zipWith] at j1; omega) with ⟨b, hb, e⟩ | e
+  · rw [e]; exact ((hp p p1).arrow b hb).2.2.2.2 _ j2.1
+  · rw [e]; exact ByteArray.isValidUTF8_empty
 
 theorem textWF_cat? {ps : Tabulean.Pieces (Column .utf8)} {m : Nat} (h : m * 8 < USize.size) (hp : ∀ p ∈ ps, TextWF p.2) {c : Column .utf8 m}
     (hc : Column.cat? ps m = some c) : TextWF c := by
@@ -222,22 +244,30 @@ theorem textWF_cat? {ps : Tabulean.Pieces (Column .utf8)} {m : Nat} (h : m * 8 <
   · cases hc
   rename_i data hd
   replace hd : Cat.catStr? (ps.map fun p => ⟨p.1, p.2.data⟩) m = some data := hd
-  have hb : ∀ p ∈ ps, p.2.data.boxed = none := fun p hx => catStr_boxed hd ⟨p.1, p.2.data⟩ (List.mem_map.2 ⟨p, hx, rfl⟩)
-  have ho : ∀ p ∈ (ps.map fun p => (⟨p.1, p.2.data⟩ : (n : Nat) × StrBuf n)), InOrder p.2 := by
-    intro q hq
-    obtain ⟨p, p1, rfl⟩ := List.mem_map.1 hq
-    exact inOrder_of (hp p p1)
-  have fin : ∀ v : Option (Bitmap m), (∀ i : Fin m, (⟨data, v⟩ : Column .utf8 m).validAt i = true →
-      ∀ x, (ps.flatMap fun p => List.ofFn (bytesAt p.2.data))[i.val]? = some x → (ps.flatMap fun p => List.ofFn p.2.validAt)[i.val]? = some true) →
-      TextWF (⟨data, v⟩ : Column .utf8 m) := fun v hv =>
-    catStr_wf (by omega) ho hd v fun i hi x hx => by
-      rw [List.flatMap_map] at hx
-      exact pieces_utf8 hp hb (hv i hi x hx) hx
+  unfold Cat.catStr? at hd
+  split at hd
+  case h_2 => cases hd
+  rename_i bs hbs
+  obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.1 hd
+  have ho : ∀ q ∈ bs, InOrder q.2 := by
+    rintro ⟨n, q⟩ hq
+    obtain ⟨s, s1, s2⟩ := mem_texts hbs _ hq
+    obtain ⟨p, p1, p2⟩ := List.mem_map.1 s1
+    cases p2
+    exact inOrder_of (hp p p1) s2
+  have hby := texts_bytes hbs
+  rw [List.flatMap_map] at hby
+  have fin : ∀ v : Option (Bitmap m), (∀ i : Fin m, (⟨.plain r, v⟩ : Column .utf8 m).validAt i = true →
+      ∀ x, (ps.flatMap fun p => pieceBytes p.2.data)[i.val]? = some x → (ps.flatMap fun p => List.ofFn p.2.validAt)[i.val]? = some true) →
+      TextWF (⟨.plain r, v⟩ : Column .utf8 m) := fun v hv =>
+    catText_wf (by omega) ho hr v fun i hi x hx => by
+      rw [hby] at hx
+      exact pieces_utf8 hp (hv i hi x hx) hx
   split at hc
   · rename_i ha
     cases hc
     refine fin none fun i _ x hx => ?_
-    have hlen : (ps.flatMap fun p => List.ofFn p.2.validAt).length = (ps.flatMap fun p => List.ofFn (bytesAt p.2.data)).length := by simp [List.length_flatMap]
+    have hlen : (ps.flatMap fun p => List.ofFn p.2.validAt).length = (ps.flatMap fun p => pieceBytes p.2.data).length := by simp [List.length_flatMap, length_pieceBytes]
     have hi := (List.getElem?_eq_some_iff.1 hx).1
     rw [← hlen] at hi
     rw [List.getElem?_eq_getElem hi]

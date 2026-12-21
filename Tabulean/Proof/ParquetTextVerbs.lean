@@ -481,20 +481,21 @@ theorem colWF_pickB {t : DType} {m n : Nat} (c : Column t n) (b : Buf UInt32 m) 
   cases t <;> try exact trivial
   show TextWF (c.pickText b hb h T)
   unfold Column.pickText
-  simp only
   split
   · rename_i hk
-    simp only [Bool.and_eq_true] at hk
-    have hcl := TextBest.clean_of_cleanT hk.1.2
-    have hv : ∀ j, c.validAt (pickRow b hb j) = true → (c.data.data.extract (c.data.start (pickRow b hb j)) (c.data.stop (pickRow b hb j))).IsValidUTF8 := fun j hj => by
+    unfold Column.pickOk at hk
+    have hv : ∀ s, StrBuf.text? c.data = some s → ∀ j, c.validAt (pickRow b hb j) = true → (s.data.extract (s.start (pickRow b hb j)) (s.stop (pickRow b hb j))).IsValidUTF8 := fun s hs j hj => by
+      rw [hs] at hk
+      simp only [Bool.and_eq_true] at hk
+      have hcl := TextBest.clean_of_cleanT hk.1.2
       have := allRows_spec _ _ hk.2 j
       rw [hj] at this
-      rw [← StrBuf.toByteArray_load hcl (by simpa using this)]
+      rw [← TextBuf.toByteArray_load hcl (by simpa using this)]
       exact String.isValidUTF8 _
     unfold Column.takeText
     apply colWF_blocks (t := .utf8) h
-    · intro q len hq; exact lookBase_wf_of _ _ (fun _ j hj => hv _ hj) _ fun _ _ => rfl
-    · exact lookBase_wf_of _ _ (fun _ j hj => hv _ hj) _ fun _ _ => rfl
+    · intro q len hq; exact lookBase_wf_of _ _ (fun s hs j hj => hv s hs _ hj) _ fun _ _ => rfl
+    · exact lookBase_wf_of _ _ (fun s hs j hj => hv s hs _ hj) _ fun _ _ => rfl
   · exact textWF_ofFn _ h
 
 theorem colsWF_pickB {m n : Nat} (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat) : ∀ {κ : Schema} (cs : Cols κ n), EachCol ColWF (cs.pickB b hb h T)

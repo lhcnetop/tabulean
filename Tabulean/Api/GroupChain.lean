@@ -208,7 +208,7 @@ Uma linha esquerda nula vale `nul`: `false` se nulo não casa, e se há nulo à 
     (b || (nul && !validOf vl i)) == keep
 
 /-- Os textos são comparados pelos bytes, sem criar `String`. -/
-@[inline] def matchIdxBytes {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : StrBuf nl) (vr : Option (Bitmap nr)) (cr : StrBuf nr)
+@[inline] def matchIdxBytes {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : TextBuf nl) (vr : Option (Bitmap nr)) (cr : TextBuf nr)
     (nul keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
   Chain.selS (validOf vl) (fun i => i) (validOf vr) (fun r => cr.hashRow r) (fun i => cl.hashRow i) (fun i r => cl.eqRow cr i r) hr T fun i b =>
     (b || (nul && !validOf vl i)) == keep
@@ -224,8 +224,9 @@ def matchIdxN {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (n
   if ht : t = .utf8 then
     let a : StrBuf nl := (ht ▸ cl.data : DType.Store .utf8 nl)
     let b : StrBuf nr := (ht ▸ cr.data : DType.Store .utf8 nr)
-    if a.clean && b.clean then matchIdxBytes cl.valid a cr.valid b nul keep (by omega) T
-    else matchIdxStr cl.valid a cr.valid b nul keep (by omega) T
+    match (StrBuf.cleanText? a).bind fun x => (StrBuf.cleanText? b).map fun y => (x, y) with
+    | some (x, y) => matchIdxBytes cl.valid x.1 cr.valid y.1 nul keep (by omega) T
+    | none => matchIdxStr cl.valid a cr.valid b nul keep (by omega) T
   else matchIdxU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) nul keep (by omega) T
 
 theorem has_matchRows {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (nul : Bool) (i : Fin nl) :
@@ -247,13 +248,14 @@ theorem matchIdxN_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
     subst ht
     simp only
     split
-    · rename_i hc
-      obtain ⟨ha, hb⟩ := Bool.and_eq_true_iff.mp hc
+    · rename_i x y _
+      obtain ⟨x, ha, la⟩ := x
+      obtain ⟨y, hb, lb⟩ := y
       unfold matchIdxBytes
-      rw [Chain.selS_eq ⟨hr32, by omega, fun k r h => StrBuf.hashRow_congr ha hb k r h⟩]
+      rw [Chain.selS_eq ⟨hr32, by omega, fun k r h => TextBuf.hashRow_congr ha hb k r h⟩]
       congr 1; funext i
       simp only [validOf_eq cr, validOf_eq cl]
-      rw [matchesOf_eq cl cr (fun i => i) _ (fun i r => StrBuf.eqRow_eq ha hb i r)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
+      rw [matchesOf_eq cl cr (fun i => i) _ (fun i r => (TextBuf.eqRow_eq ha hb i r).trans (by rw [la, lb]; rfl))]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
     · unfold matchIdxStr
       rw [Chain.selS_eq (sidesStr cr.valid cr.data hr hr32)]
       congr 1; funext i

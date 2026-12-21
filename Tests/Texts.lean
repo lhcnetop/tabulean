@@ -386,9 +386,9 @@ def repeated : IO Bool := do
       let good := frame ps 11
       let c : Column .utf8 good.nrows := good.col "a"
       -- o mesmo, com um byte inválido no meio
-      let s : StrBuf good.nrows := c.data
-      let s' : StrBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF }
-      let c' : Column .utf8 good.nrows := { data := s', valid := c.valid }
+      let some s := StrBuf.text? c.data | continue
+      let s' : TextBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF }
+      let c' : Column .utf8 good.nrows := { data := .plain s', valid := c.valid }
       let bad : DataFrame P := ⟨good.nrows, .cons "a" c' (.cons "b" c .nil), good.small⟩
       ok := (← check s!"distintos achados, {d} textos, alfabeto {k}" ((Distinct.find s).isSome == decide (d < 1000))) && ok
       if s.data.size > 0 then ok := (← check "bytes inválidos: sem atalho" (Distinct.find s').isNone) && ok

@@ -68,43 +68,61 @@ theorem Bitmap.get_slice {n : Nat} (b : Bitmap n) (q len : Nat) (h : 8 * q + len
   · congr 2; show q + i.val / 8 = (8 * q + i.val) / 8; omega
   · show i.val % 8 = (8 * q + i.val) % 8; omega
 
-namespace StrBuf
-
 /-- O trecho com os bytes do original, sem cópia do texto. -/
-def view {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) : StrBuf len where
+def TextBuf.view {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) : TextBuf len where
   offsets := s.offsets.slice lo (len + 1) (by omega)
   data := s.data
-  boxed := s.boxed.map fun a => Array.ofFn (n := len) fun i => a.getD (lo + i.val) ""
 
-theorem load_view {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
+theorem TextBuf.load_view {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
     (s.view lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
-  unfold load view
-  cases s.boxed with
-  | some a => simp [Array.getD]
-  | none =>
-    show loadArrow _ _ = loadArrow _ _
-    unfold loadArrow start stop
-    simp only [Buf.get_slice]; rfl
+  unfold load view start stop
+  simp only [Buf.get_slice]; rfl
 
-/-- O trecho com os próprios bytes. Assim, o que se faz com o texto inteiro (`StrBuf.clean`) custa o
+/-- O trecho com os próprios bytes. Assim, o que se faz com o texto inteiro (`TextBuf.clean`) custa o
 tamanho do trecho. -/
-def sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) : StrBuf len :=
-  (Cat.catStr? [⟨len, s.view lo len h⟩] len).getD (s.view lo len h)
+def TextBuf.sub {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) : TextBuf len :=
+  (Cat.catText? [⟨len, s.view lo len h⟩] len).getD (s.view lo len h)
 
-theorem load_sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
+theorem TextBuf.load_sub {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
     (s.sub lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
   rw [← load_view s lo len h i]
   unfold sub
-  cases hc : Cat.catStr? [⟨len, s.view lo len h⟩] len with
+  cases hc : Cat.catText? [⟨len, s.view lo len h⟩] len with
   | none => rfl
   | some b =>
     have hm : (len + 1) * 4 < USize.size := by
       have h1 : s.offsets.bytes.size = (n + 1) * 4 := s.offsets.size_eq
       have := s.offsets.lt_usize
       omega
-    have e := Cat.strL_catStr? hm hc
+    have e := Cat.strL_catText? hm hc
     simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, Cat.strL] at e
     exact ofFn_fun e i
+
+namespace StrBuf
+
+/-- `TextBuf.view`, em qualquer forma. -/
+def view {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) : StrBuf len :=
+  match s with
+  | .plain b => .plain (b.view lo len h)
+  | .boxed a => .boxed (Array.ofFn (n := len) fun i => a.getD (lo + i.val) "")
+
+theorem load_view {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
+    (s.view lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
+  cases s with
+  | plain b => exact b.load_view lo len h i
+  | boxed a => simp [load, view, Array.getD]
+
+/-- `TextBuf.sub`, em qualquer forma. -/
+def sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) : StrBuf len :=
+  match s with
+  | .plain b => .plain (b.sub lo len h)
+  | .boxed _ => s.view lo len h
+
+theorem load_sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
+    (s.sub lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
+  cases s with
+  | plain b => exact b.load_sub lo len h i
+  | boxed a => exact load_view (.boxed a) lo len h i
 
 end StrBuf
 

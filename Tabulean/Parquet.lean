@@ -577,7 +577,7 @@ where
     else throw "buffer de 64 bits com tamanho errado"
   | .str =>
     if hv : c.offs.size = (n + 1) * 4 ∧ c.offs.size < USize.size then
-      pure { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals }
+      pure (.plain { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals })
     else throw "offsets utf8 com tamanho errado"
 
 def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) := do

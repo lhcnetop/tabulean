@@ -3,7 +3,7 @@ import Tabulean.Compute.TextCmp
 /-! # Funções de texto pelos bytes
 
 As funções de `.str` leem os bytes UTF-8 da linha no buffer, sem criar a `String`. Valem as condições
-de `TextCmp`: buffer validado uma vez (`StrBuf.clean`) e linha entre bordas de caractere (`rowOk`).
+de `TextCmp`: buffer validado uma vez (`TextBuf.clean`) e linha entre bordas de caractere (`rowOk`).
 
 A ponte entre bytes e caracteres é `enc l`, os bytes dos caracteres `l`. Cada caractere tem um só byte
 inicial (`IsUTF8FirstByte`), o primeiro. Daí saem a contagem (`length_eq`), a posição do caractere `k`
