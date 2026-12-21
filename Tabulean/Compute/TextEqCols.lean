@@ -7,25 +7,24 @@ por vez, sem copiar o bloco nem validar o UTF-8. Basta que os bytes de **uma** d
 tem U+FFFD, a outra só pode ser igual a ela com os mesmos bytes (`load_beq`), com UTF-8 válido ou não. O resto segue por `textEqLitK`. -/
 
 namespace Tabulean
-namespace StrBuf
+namespace TextBuf
 variable {n m : Nat}
 
 /-- Os bytes `[lo, hi)` de `s` são todos ASCII. -/
-structure AsciiIn (s : StrBuf n) (lo hi : USize) : Prop where
-  boxed : s.boxed = none
+structure AsciiIn (s : TextBuf n) (lo hi : USize) : Prop where
   le : hi.toNat ≤ s.data.size
   ascii : ∀ j (h1 : lo.toNat ≤ j) (h2 : j < hi.toNat), s.data[j]'(by omega) < 0x80
 
 /-- `AsciiIn`, testado 8 bytes por vez. -/
-def asciiIn? (s : StrBuf n) (lo hi : USize) : Option (PLift (AsciiIn s lo hi)) :=
-  if h : s.boxed.isNone = true ∧ hi.toNat ≤ s.data.size then
-    if hk : Utf8.asciiGo s.data lo hi h.2 (s.data.size / 8 + 9) = true then
-      some ⟨⟨Option.isNone_iff_eq_none.mp h.1, h.2, fun j h1 h2 => Utf8.asciiGo_spec _ _ _ h.2 _ hk j h1 h2⟩⟩
+def asciiIn? (s : TextBuf n) (lo hi : USize) : Option (PLift (AsciiIn s lo hi)) :=
+  if h : hi.toNat ≤ s.data.size then
+    if hk : Utf8.asciiGo s.data lo hi h (s.data.size / 8 + 9) = true then
+      some ⟨⟨h, fun j h1 h2 => Utf8.asciiGo_spec _ _ _ h _ hk j h1 h2⟩⟩
     else none
   else none
 
 /-- Uma linha ASCII vale os próprios bytes, e nenhum é de U+FFFD. -/
-theorem AsciiIn.load {s : StrBuf n} {lo hi : USize} (H : AsciiIn s lo hi) {i : Fin n} (h1 : lo.toNat ≤ s.start i) (h2 : s.stop i ≤ hi.toNat) :
+theorem AsciiIn.load {s : TextBuf n} {lo hi : USize} (H : AsciiIn s lo hi) {i : Fin n} (h1 : lo.toNat ≤ s.start i) (h2 : s.stop i ≤ hi.toNat) :
     (s.load i).toByteArray = s.data.extract (s.start i) (s.stop i) ∧ Utf8.fffd ∉ (s.load i).toList := by
   have hl := H.le
   have ha : ∀ x ∈ (s.data.extract (s.start i) (s.stop i)).data.toList, x < 0x80 := by
@@ -43,10 +42,7 @@ theorem AsciiIn.load {s : StrBuf n} {lo hi : USize} (H : AsciiIn s lo hi) {i : F
       apply ByteArray.ext; rw [List.data_toByteArray]
     rwa [e] at this
   have e : (s.load i).toByteArray = s.data.extract (s.start i) (s.stop i) := by
-    unfold StrBuf.load
-    rw [H.boxed]
-    show (Utf8.decode _ _ _).toByteArray = _
-    unfold Utf8.decode String.fromUTF8?
+    unfold TextBuf.load Utf8.decode String.fromUTF8?
     rw [dite_eq_left hv]
     rfl
   refine ⟨e, fun hf => ?_⟩
@@ -60,15 +56,14 @@ theorem AsciiIn.load {s : StrBuf n} {lo hi : USize} (H : AsciiIn s lo hi) {i : F
   exact absurd (ha _ hm) (by decide)
 
 /-- Linhas iguais são bytes iguais, se uma das duas é ASCII. -/
-theorem load_beq_ascii {a : StrBuf n} {b : StrBuf m} {lo hi : USize} (ha : a.boxed = none) (H : AsciiIn b lo hi) {i : Fin n} {j : Fin m}
+theorem load_beq_ascii {a : TextBuf n} {b : TextBuf m} {lo hi : USize} (H : AsciiIn b lo hi) {i : Fin n} {j : Fin m}
     (hi' : a.stop i ≤ a.data.size) (h1 : lo.toNat ≤ b.start j) (h2 : b.stop j ≤ hi.toNat) :
     (a.load i == b.load j) = decide (a.data.extract (a.start i) (a.stop i) = b.data.extract (b.start j) (b.stop j)) := by
   obtain ⟨e, hf⟩ := H.load h1 h2
-  rw [load_beq ha hf hi', e]
+  rw [load_beq hf hi', e]
 
 /-- O que se confere uma vez por bloco: `b` é ASCII em `[lo, hi)`, `sa` é o tamanho de `a`, e `a8` e `b8`, os tamanhos menos 8. -/
-structure EqOk (a : StrBuf n) (b : StrBuf m) (lo hi sa a8 b8 : USize) : Prop where
-  boxed : a.boxed = none
+structure EqOk (a : TextBuf n) (b : TextBuf m) (lo hi sa a8 b8 : USize) : Prop where
   ascii : AsciiIn b lo hi
   sa : sa.toNat ≤ a.data.size
   a8 : a8.toNat + 8 ≤ a.data.size
@@ -95,7 +90,7 @@ theorem wordShift_eq (l : USize) (h : 0 < l.toNat) : wordShift l = UInt64.ofNat 
 
 /-- A linha `i` de `a` é igual à linha `j` de `b`? Primeiro o comprimento, depois a primeira palavra; o resto dos bytes só é lido se
 as duas passam. -/
-@[inline] def sameRow {a : StrBuf n} {b : StrBuf m} {lo hi sa a8 b8 : USize} (H : EqOk a b lo hi sa a8 b8) (i : Fin n) (j : Fin m) : Bool :=
+@[inline] def sameRow {a : TextBuf n} {b : TextBuf m} {lo hi sa a8 b8 : USize} (H : EqOk a b lo hi sa a8 b8) (i : Fin n) (j : Fin m) : Bool :=
   let p := (a.offsets.get ⟨i.val, by omega⟩).toUSize
   let e := (a.offsets.get ⟨i.val + 1, by omega⟩).toUSize
   let q := (b.offsets.get ⟨j.val, by omega⟩).toUSize
@@ -113,7 +108,7 @@ as duas passam. -/
       else Utf8.eqW a.data b.data p e q f he hf a.data.size
   else a.load i == b.load j
 
-theorem sameRow_eq {a : StrBuf n} {b : StrBuf m} {lo hi sa a8 b8 : USize} (H : EqOk a b lo hi sa a8 b8) (i : Fin n) (j : Fin m) :
+theorem sameRow_eq {a : TextBuf n} {b : TextBuf m} {lo hi sa a8 b8 : USize} (H : EqOk a b lo hi sa a8 b8) (i : Fin n) (j : Fin m) :
     sameRow H i j = (a.load i == b.load j) := by
   unfold sameRow
   simp only
@@ -133,7 +128,7 @@ theorem sameRow_eq {a : StrBuf n} {b : StrBuf m} {lo hi sa a8 b8 : USize} (H : E
     have h5 := USize.le_iff_toNat_le.mp h5
     have k1 := H.sa
     have k2 := H.ascii.le
-    rw [load_beq_ascii H.boxed H.ascii (by omega) (by omega) (by omega)]
+    rw [load_beq_ascii H.ascii (by omega) (by omega) (by omega)]
     have full : ∀ (ha : ((a.offsets.get ⟨i.val + 1, by omega⟩).toUSize).toNat ≤ a.data.size) (hb : ((b.offsets.get ⟨j.val + 1, by omega⟩).toUSize).toNat ≤ b.data.size) (k : Nat),
         Utf8.eqW a.data b.data (a.offsets.get ⟨i.val, by omega⟩).toUSize (a.offsets.get ⟨i.val + 1, by omega⟩).toUSize
         (b.offsets.get ⟨j.val, by omega⟩).toUSize (b.offsets.get ⟨j.val + 1, by omega⟩).toUSize ha hb k =
@@ -172,49 +167,52 @@ theorem sameRow_eq {a : StrBuf n} {b : StrBuf m} {lo hi sa a8 b8 : USize} (H : E
   · rfl
 
 /-- `EqOk` para o trecho de `b` que as linhas usam, testado. `none`: há bytes que não são ASCII, ou menos de 8 bytes. -/
-def eqOk? (a : StrBuf n) (b : StrBuf m) : Option ((lo : USize) ×' (hi : USize) ×' (sa : USize) ×' (a8 : USize) ×' (b8 : USize) ×' EqOk a b lo hi sa a8 b8) :=
+def eqOk? (a : TextBuf n) (b : TextBuf m) : Option ((lo : USize) ×' (hi : USize) ×' (sa : USize) ×' (a8 : USize) ×' (b8 : USize) ×' EqOk a b lo hi sa a8 b8) :=
   let lo := (b.offsets.get ⟨0, by omega⟩).toUSize
   let hi := (b.offsets.get ⟨m, by omega⟩).toUSize
   let sa := USize.ofNat a.data.size
   let a8 := USize.ofNat (a.data.size - 8)
   let b8 := USize.ofNat (b.data.size - 8)
-  if h : a.boxed.isNone = true ∧ sa.toNat ≤ a.data.size ∧ a8.toNat + 8 ≤ a.data.size ∧ b8.toNat + 8 ≤ b.data.size then
+  if h : sa.toNat ≤ a.data.size ∧ a8.toNat + 8 ≤ a.data.size ∧ b8.toNat + 8 ≤ b.data.size then
     match asciiIn? b lo hi with
-    | some ⟨H⟩ => some ⟨lo, hi, sa, a8, b8, ⟨Option.isNone_iff_eq_none.mp h.1, H, h.2.1, h.2.2.1, h.2.2.2⟩⟩
+    | some ⟨H⟩ => some ⟨lo, hi, sa, a8, b8, ⟨H, h.1, h.2.1, h.2.2⟩⟩
     | none => none
   else none
 
-end StrBuf
+end TextBuf
 
 /-- Duas colunas de texto, linha a linha. `none` se nenhuma das duas é ASCII. -/
 def eqCols {n : Nat} (h : n * 8 < USize.size) (a b : Column .utf8 n) : Option (Column .bool n) :=
-  let sa : StrBuf n := a.data
-  let sb : StrBuf n := b.data
-  match StrBuf.eqOk? sa sb with
-  | some ⟨_, _, _, _, _, H⟩ => some { data := Bitmap.ofFnB n (fun i => StrBuf.sameRow H i i) h, valid := andValid h a.valid b.valid }
-  | none => match StrBuf.eqOk? sb sa with
-    | some ⟨_, _, _, _, _, H⟩ => some { data := Bitmap.ofFnB n (fun i => StrBuf.sameRow H i i) h, valid := andValid h a.valid b.valid }
-    | none => none
+  match StrBuf.text? a.data, StrBuf.text? b.data with
+  | some sa, some sb =>
+    match TextBuf.eqOk? sa sb with
+    | some ⟨_, _, _, _, _, H⟩ => some { data := Bitmap.ofFnB n (fun i => TextBuf.sameRow H i i) h, valid := andValid h a.valid b.valid }
+    | none => match TextBuf.eqOk? sb sa with
+      | some ⟨_, _, _, _, _, H⟩ => some { data := Bitmap.ofFnB n (fun i => TextBuf.sameRow H i i) h, valid := andValid h a.valid b.valid }
+      | none => none
+  | _, _ => none
 
 theorem get_eqCols {n : Nat} (h : n * 8 < USize.size) (a b : Column .utf8 n) {o : Column .bool n} (e : eqCols h a b = some o) (i : Fin n) :
     o.get i = match a.get i, b.get i with | some x, some y => some ((x : String) == y) | _, _ => none := by
   unfold eqCols at e
-  simp only at e
   split at e
-  · cases e
-    rw [get_bool, Column.get_eq_vget a, Column.get_eq_vget b, vget_andValid]
-    simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn, StrBuf.sameRow_eq]
-    cases vget a.valid i <;> cases vget b.valid i <;> rfl
-  · split at e
+  · rename_i sa sb ha hb
+    split at e
     · cases e
       rw [get_bool, Column.get_eq_vget a, Column.get_eq_vget b, vget_andValid]
-      simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn, StrBuf.sameRow_eq]
-      cases vget a.valid i <;> cases vget b.valid i
-      · rfl
-      · rfl
-      · rfl
-      · exact congrArg some (Bool.beq_comm ..)
-    · cases e
+      simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn, TextBuf.sameRow_eq, StrBuf.load_text? ha, StrBuf.load_text? hb]
+      cases vget a.valid i <;> cases vget b.valid i <;> rfl
+    · split at e
+      · cases e
+        rw [get_bool, Column.get_eq_vget a, Column.get_eq_vget b, vget_andValid]
+        simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn, TextBuf.sameRow_eq, StrBuf.load_text? ha, StrBuf.load_text? hb]
+        cases vget a.valid i <;> cases vget b.valid i
+        · rfl
+        · rfl
+        · rfl
+        · exact congrArg some (Bool.beq_comm ..)
+      · cases e
+  · cases e
 
 /-- `==` de textos, direto nos bytes contra um literal ou entre duas colunas. -/
 def textEqColsK : Kern2 (t := .utf8) (u := .utf8) (v := .bool) (fun x y => some ((x : String) == y)) where

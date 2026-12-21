@@ -466,37 +466,37 @@ open Utf8
 variable {n : Nat}
 
 /-- Troca de caracteres e espaços simples, por coluna. -/
-@[inline] def squeeze? (asc : UInt8 → UInt8) (g : Char → Option Char) (s : StrBuf n) (hn : n * 8 < USize.size) : Option (StrBuf n) :=
+@[inline] def squeeze? (asc : UInt8 → UInt8) (g : Char → Option Char) (s : TextBuf n) (hn : n * 8 < USize.size) : Option (TextBuf n) :=
   if s.mode.isSome then
     if hk : allOk s = true then
-      StrBuf.put? (fun i o =>
+      TextBuf.put? (fun i o =>
         squeezeGo asc g s.data (USize.ofNat (s.stop i)) (by
           have big := USize.le_size
-          have h2 := (StrBuf.rowOk_iff (allOk_spec hk i)).2.1
+          have h2 := (TextBuf.rowOk_iff (allOk_spec hk i)).2.1
           have h3 := s.stop_lt i
           rw [toNat_ofNat_lt (by omega)]; exact h2) (USize.ofNat (s.start i)) o false false) hn
     else none
   else none
 
 /-- O que cada linha acrescenta. -/
-theorem squeeze_row {asc : UInt8 → UInt8} {g : Char → Option Char} (H : PlainOk asc g) {s : StrBuf n} (hm : s.mode.isSome = true) {i : Fin n}
+theorem squeeze_row {asc : UInt8 → UInt8} {g : Char → Option Char} (H : PlainOk asc g) {s : TextBuf n} (hm : s.mode.isSome = true) {i : Fin n}
     (hi : s.rowOk i = true) (o : ByteArray) (he) :
     (squeezeGo asc g s.data (USize.ofNat (s.stop i)) he (USize.ofNat (s.start i)) o false false).data.toList =
       o.data.toList ++ enc (collapseList ((s.load i).toList.filterMap g)) := by
   obtain ⟨a, ha⟩ := Option.isSome_iff_exists.mp hm
-  obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hi
+  obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hi
   have h3 := s.stop_lt i
   have big := USize.le_size
-  rw [toList_squeezeGo, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load (StrBuf.mode_spec ha).1 hi, squeezeL_enc H]; rfl
+  rw [toList_squeezeGo, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← TextBuf.enc_load (TextBuf.mode_spec ha).1 hi, squeezeL_enc H]; rfl
 
-theorem load_squeeze? {asc : UInt8 → UInt8} {g : Char → Option Char} (H : PlainOk asc g) (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n)
+theorem load_squeeze? {asc : UInt8 → UInt8} {g : Char → Option Char} (H : PlainOk asc g) (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n)
     (e : squeeze? asc g s h = some r) : r.load i = String.ofList (collapseList ((s.load i).toList.filterMap g)) := by
   unfold squeeze? at e
   split at e
   · rename_i hm
     split at e
     · rename_i hk
-      exact StrBuf.load_put?_enc (fun i => collapseList ((s.load i).toList.filterMap g)) (fun j o => squeeze_row H hm (allOk_spec hk j) o _) e i
+      exact TextBuf.load_put?_enc (fun i => collapseList ((s.load i).toList.filterMap g)) (fun j o => squeeze_row H hm (allOk_spec hk j) o _) e i
     · cases e
   · cases e
 

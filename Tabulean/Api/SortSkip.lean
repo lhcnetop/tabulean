@@ -46,12 +46,11 @@ theorem Prim.eachNext_eq {β : Type} (p : Prim) (hp : p ≠ .utf8) (s : p.layout
   let d := k.descending
   let l := k.nullsLast
   match k.t, k.col.data, k.col.valid with
-  | .utf8, s, none =>
-    if cl then f fun k hk => cmpText s (fun _ => true) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
-    else f fun k hk => cmpAt .utf8 s (fun _ => true) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
-  | .utf8, s, some v =>
-    if cl then f fun k hk => cmpText s (fun i => v.get i) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
-    else f fun k hk => cmpAt .utf8 s (fun i => v.get i) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
+  | .utf8, s, v => match if cl then StrBuf.text? s else none, v with
+    | some b, none => f fun k hk => cmpText b (fun _ => true) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
+    | some b, some v => f fun k hk => cmpText b (fun i => v.get i) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
+    | none, none => f fun k hk => cmpAt .utf8 s (fun _ => true) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
+    | none, some v => f fun k hk => cmpAt .utf8 s (fun i => v.get i) d l ⟨lo + k.toNat, by omega⟩ ⟨lo + 1 + k.toNat, by omega⟩
   | t, s, v => t.prim.eachNext s v d l lo m h f
 
 theorem SortCol.withNext_eq {β : Type} (k : SortCol n) (cl : Bool) (hc : cl = true → k.clean = true) (lo m : Nat) (h : lo + m < n)
@@ -61,7 +60,12 @@ theorem SortCol.withNext_eq {β : Type} (k : SortCol n) (cl : Bool) (hc : cl = t
   · obtain ⟨⟨s, v⟩, d, l⟩ := k
     cases ht
     have e := withCmpT_eq ⟨⟨s, v⟩, d, l⟩ cl hc fun c => f fun q hq => c ⟨lo + q.toNat, by omega⟩ ⟨lo + 1 + q.toNat, by omega⟩
-    cases v <;> cases cl <;> exact e
+    rw [← e]
+    cases cl with
+    | false => cases v <;> rfl
+    | true =>
+      simp only [withNext, withCmpT, ite_true]
+      cases v <;> cases StrBuf.text? s <;> rfl
   · have key := k.ccmp_eq ht
     have e : k.withNext cl lo m h f = k.t.prim.eachNext k.col.data k.col.valid k.descending k.nullsLast lo m h f := by
       obtain ⟨⟨s, v⟩, d, l⟩ := k

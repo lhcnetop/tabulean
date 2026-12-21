@@ -10,7 +10,7 @@ que entra, como em `pick`. -/
 namespace Tabulean
 
 /-- Vale a pena conferir o texto todo para copiar `m` linhas dele? -/
-def pickBytes {n : Nat} (s : StrBuf n) (m : Nat) : Bool := 4096 ≤ m && s.data.size ≤ 256 * m
+def pickBytes {n : Nat} (s : TextBuf n) (m : Nat) : Bool := 4096 ≤ m && s.data.size ≤ 256 * m
 
 section
 variable {m n : Nat}
@@ -18,11 +18,16 @@ variable {m n : Nat}
 /-- A linha que `b[j]` guarda. -/
 @[inline] def pickRow (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (j : Fin m) : Fin n := ⟨(b.get j).toNat, hb j⟩
 
+/-- Dá para copiar os bytes das linhas `b[j]`: o texto está no layout Arrow, é UTF-8 válido e as linhas começam e terminam entre caracteres. -/
+@[inline] def Column.pickOk (c : Column .utf8 n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (T : Nat) : Bool :=
+  match StrBuf.text? c.data with
+  | some s => pickBytes s m && TextBest.cleanT s T && allRows (fun j => !c.validAt (pickRow b hb j) || s.rowOk (pickRow b hb j)) T
+  | none => false
+
 /-- Os textos das linhas `b[0], b[1], …`. -/
 def Column.pickText (c : Column .utf8 n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (h : m * 8 < USize.size) (T : Nat) : Column .utf8 m :=
-  let s : StrBuf n := c.data
-  if pickBytes s m && TextBest.cleanT s T && allRows (fun j => !c.validAt (pickRow b hb j) || s.rowOk (pickRow b hb j)) T then
-    c.takeText (fun j => pickRow b hb j) h T
+  if c.pickOk b hb T
+  then c.takeText (fun j => pickRow b hb j) h T
   else Column.ofFn m (fun j => c.get (pickRow b hb j)) h
 
 /-- As linhas `b[0], b[1], …` de uma coluna. Os índices vêm num buffer porque uma função que guarda um objeto teria o contador de
@@ -38,7 +43,6 @@ theorem Column.get_pickB {t : DType} (c : Column t n) (b : Buf UInt32 m) (hb : �
   case utf8 =>
     show (c.pickText b hb h T).get j = _
     unfold pickText
-    simp only
     split
     · exact get_takeText ..
     · rw [get_ofFn, show DType.canon .utf8 = id from funext (DType.canon_id .utf8), Option.map_id]; rfl

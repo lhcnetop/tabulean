@@ -22,59 +22,57 @@ theorem offAt_slice {n : Nat} (o : Buf UInt32 (n + 1)) (lo len : Nat) (h : lo + 
   simp only [buf32_rd] at this
   simp only [offAt, Nat.mul_comm 4]; exact this
 
-theorem view_wf {n : Nat} {c : Column .utf8 n} (hc : TextWF c) (lo len : Nat) (h : lo + len ≤ n) (v : Option (Bitmap len))
-    (hv : ∀ (d : StrBuf len) (j : Fin len), (⟨d, v⟩ : Column .utf8 len).validAt j = true → c.validAt ⟨lo + j.val, by omega⟩ = true) :
-    TextWF (⟨c.data.view lo len h, v⟩ : Column .utf8 len) := by
-  refine ⟨fun hb => ?_, fun a e => ?_⟩
-  · have hb : c.data.boxed = none := by simpa [StrBuf.view] using hb
-    obtain ⟨a1, a2, a3, a4, a5⟩ := hc.arrow hb
-    have mono : ∀ k, lo + len + k ≤ n → offAt c.data.offsets.bytes (lo + len) ≤ offAt c.data.offsets.bytes (lo + len + k) := by
-      intro k
-      induction k with
-      | zero => intro _; exact Nat.le_refl _
-      | succ k ih => intro hk; exact Nat.le_trans (ih (by omega)) (a1 _ (by omega))
-    have hl := mono (n - (lo + len)) (by omega)
-    rw [show lo + len + (n - (lo + len)) = n by omega] at hl
-    refine ⟨fun i hi => ?_, ?_, a3, ?_, fun i hi => ?_⟩
-    · show offAt (c.data.offsets.slice lo (len + 1) (by omega)).bytes _ ≤ offAt (c.data.offsets.slice lo (len + 1) (by omega)).bytes _
-      rw [offAt_slice _ _ _ h (by omega), offAt_slice _ _ _ h (by omega)]; exact a1 _ (by omega)
-    · show offAt (c.data.offsets.slice lo (len + 1) (by omega)).bytes _ ≤ c.data.data.size
-      rw [offAt_slice _ _ _ h (Nat.le_refl _)]; omega
-    · show offAt (c.data.offsets.slice lo (len + 1) (by omega)).bytes _ < _
-      rw [offAt_slice _ _ _ h (Nat.le_refl _)]; omega
-    · have := a5 ⟨lo + i.val, by omega⟩ (hv _ i hi)
-      show (c.data.data.extract ((c.data.offsets.slice lo (len + 1) (by omega)).get _).toNat ((c.data.offsets.slice lo (len + 1) (by omega)).get _).toNat).IsValidUTF8
-      rw [Buf.get_slice, Buf.get_slice]; exact this
-  · have e : c.data.boxed.map (fun a => Array.ofFn (n := len) fun i => a.getD (lo + i.val) "") = some a := e
-    obtain ⟨b, _, rfl⟩ := Option.map_eq_some_iff.1 e
-    simp
+theorem view_wf {n : Nat} {b : TextBuf n} {w : Option (Bitmap n)} (hc : TextWF (⟨.plain b, w⟩ : Column .utf8 n)) (lo len : Nat) (h : lo + len ≤ n) (v : Option (Bitmap len))
+    (hv : ∀ (d : StrBuf len) (j : Fin len), (⟨d, v⟩ : Column .utf8 len).validAt j = true → (⟨.plain b, w⟩ : Column .utf8 n).validAt ⟨lo + j.val, by omega⟩ = true) :
+    TextWF (⟨.plain (b.view lo len h), v⟩ : Column .utf8 len) := by
+  obtain ⟨a1, a2, a3, a4, a5⟩ := hc.arrow b rfl
+  have mono : ∀ k, lo + len + k ≤ n → offAt b.offsets.bytes (lo + len) ≤ offAt b.offsets.bytes (lo + len + k) := by
+    intro k
+    induction k with
+    | zero => intro _; exact Nat.le_refl _
+    | succ k ih => intro hk; exact Nat.le_trans (ih (by omega)) (a1 _ (by omega))
+  have hl := mono (n - (lo + len)) (by omega)
+  rw [show lo + len + (n - (lo + len)) = n by omega] at hl
+  refine .plain ⟨fun i hi => ?_, ?_, a3, ?_, fun i hi => ?_⟩
+  · show offAt (b.offsets.slice lo (len + 1) (by omega)).bytes _ ≤ offAt (b.offsets.slice lo (len + 1) (by omega)).bytes _
+    rw [offAt_slice _ _ _ h (by omega), offAt_slice _ _ _ h (by omega)]; exact a1 _ (by omega)
+  · show offAt (b.offsets.slice lo (len + 1) (by omega)).bytes _ ≤ b.data.size
+    rw [offAt_slice _ _ _ h (Nat.le_refl _)]; omega
+  · show offAt (b.offsets.slice lo (len + 1) (by omega)).bytes _ < _
+    rw [offAt_slice _ _ _ h (Nat.le_refl _)]; omega
+  · have := a5 ⟨lo + i.val, by omega⟩ (hv _ i hi)
+    show (b.data.extract ((b.offsets.slice lo (len + 1) (by omega)).get _).toNat ((b.offsets.slice lo (len + 1) (by omega)).get _).toNat).IsValidUTF8
+    rw [Buf.get_slice, Buf.get_slice]; exact this
 
 theorem colWF_slice {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (q len : Nat) (h : 8 * q + len ≤ n) : ColWF t len (c.slice q len h) := by
   cases t <;> try exact trivial
-  have hv : ∀ (d : StrBuf len) (j : Fin len), (⟨d, c.valid.map fun v => v.slice q len h⟩ : Column .utf8 len).validAt j = true →
-      c.validAt ⟨8 * q + j.val, by omega⟩ = true := fun d j hj => by
-    obtain ⟨cd, cv⟩ := c
-    cases cv with
-    | none => rfl
-    | some b => simpa [Column.validAt, Bitmap.get_slice] using hj
-  have hw := view_wf hc (8 * q) len h _ hv
-  show TextWF (⟨StrBuf.sub c.data (8 * q) len h, _⟩ : Column .utf8 len)
-  unfold StrBuf.sub
-  cases e : Cat.catStr? [⟨len, c.data.view (8 * q) len h⟩] len with
-  | none => exact hw
-  | some b =>
-    have hm : (len + 1) * 4 < USize.size := by
-      have h1 : c.data.offsets.bytes.size = (n + 1) * 4 := c.data.offsets.size_eq
-      have := c.data.offsets.lt_usize
-      omega
-    refine catStr_wf hm (fun p hp => ?_) e _ fun i hi x hx => ?_
-    · rw [List.mem_singleton.1 hp]; exact inOrder_of hw
-    · have hb := catStr_boxed e _ (List.mem_singleton.2 rfl)
-      simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at hx
-      rw [List.getElem?_eq_getElem (by simp)] at hx
-      cases hx
-      rw [List.getElem_ofFn]
-      exact (hw.arrow hb).2.2.2.2 i hi
+  obtain ⟨cd, cv⟩ := c
+  show TextWF (⟨StrBuf.sub cd (8 * q) len h, _⟩ : Column .utf8 len)
+  cases cd with
+  | boxed a => exact .boxed ..
+  | plain b =>
+    have hv : ∀ (d : StrBuf len) (j : Fin len), (⟨d, cv.map fun v => v.slice q len h⟩ : Column .utf8 len).validAt j = true →
+        (⟨.plain b, cv⟩ : Column .utf8 n).validAt ⟨8 * q + j.val, by omega⟩ = true := fun d j hj => by
+      cases cv with
+      | none => rfl
+      | some b => simpa [Column.validAt, Bitmap.get_slice] using hj
+    have hw := view_wf hc (8 * q) len h _ hv
+    show TextWF (⟨.plain (b.sub (8 * q) len h), _⟩ : Column .utf8 len)
+    unfold TextBuf.sub
+    cases e : Cat.catText? [⟨len, b.view (8 * q) len h⟩] len with
+    | none => exact hw
+    | some r =>
+      have hm : (len + 1) * 4 < USize.size := by
+        have h1 : b.offsets.bytes.size = (n + 1) * 4 := b.offsets.size_eq
+        have := b.offsets.lt_usize
+        omega
+      refine catText_wf hm (fun p hp => ?_) e _ fun i hi x hx => ?_
+      · rw [List.mem_singleton.1 hp]; exact inOrder_of hw rfl
+      · simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at hx
+        rw [List.getElem?_eq_getElem (by simp)] at hx
+        cases hx
+        rw [List.getElem_ofFn]
+        exact (hw.arrow _ rfl).2.2.2.2 i hi
 
 /-- O trecho de um operando, como coluna. -/
 theorem colWF_winCol {t : DType} {n N : Nat} {c : Column t N} (hc : ColWF t N c) (q : Nat) (h : 8 * q + n ≤ N) : ColWF t n (Opd.winCol c q h) := by
@@ -85,31 +83,31 @@ theorem colWF_winCol {t : DType} {n N : Nat} {c : Column t N} (hc : ColWF t N c)
 
 /-! ## `takeLook` -/
 
-theorem takeF_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size)
+theorem takeF_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size)
     (v : Option (Bitmap m)) (hv : ∀ (d : StrBuf m) j, (⟨d, v⟩ : Column .utf8 m).validAt j = true → c.validAt (idx j) = true)
-    (hs : ∀ j, span j = (c.data.start (idx j), c.data.stop (idx j)) ∨ span j = (0, 0)) : TextWF (⟨StrBuf.takeF c.data span idx h, v⟩ : Column .utf8 m) := by
+    (hs : ∀ s j, span s j = (s.start (idx j), s.stop (idx j)) ∨ span s j = (0, 0)) : TextWF (⟨StrBuf.takeF c.data span idx h, v⟩ : Column .utf8 m) := by
   unfold StrBuf.takeF
   simp only
   split
   · exact textWF_build _ h v
-  · rename_i hb
+  · rename_i b hb
     split
     · rename_i r e
-      rw [StrBuf.slicesF?_eq] at e
+      rw [TextBuf.slicesF?_eq] at e
       refine slices_wf e v fun j hj => ?_
-      rcases hs j with k | k <;> rw [k]
-      · exact (hc.arrow hb).2.2.2.2 (idx j) (hv _ j hj)
-      · rw [show c.data.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
+      rcases hs b j with k | k <;> rw [k]
+      · exact (hc.arrow b hb).2.2.2.2 (idx j) (hv _ j hj)
+      · rw [show b.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
         exact ByteArray.isValidUTF8_empty
     · exact textWF_build _ h v
 
 theorem colWF_lookPiece {t : DType} {n m : Nat} {c : Column t n} (hc : ColWF t n c) (b : Buf UInt32 m) (full : Bool) (hn : 0 < n) (o len : Nat) (hq : o + len ≤ m)
     (h : len * 8 < USize.size) : ColWF t len (c.lookPiece b full hn o len hq h) := by
   cases t <;> try exact trivial
-  have hs : ∀ j : Fin len, (if hv : (b.get ⟨o + j.val, by omega⟩ - 1).toNat < n then (c.data.start ⟨_, hv⟩, c.data.stop ⟨_, hv⟩) else (0, 0)) =
-      (c.data.start (Column.orZero hn (b.get ⟨o + j.val, by omega⟩ - 1).toNat), c.data.stop (Column.orZero hn (b.get ⟨o + j.val, by omega⟩ - 1).toNat)) ∨
-      (if hv : (b.get ⟨o + j.val, by omega⟩ - 1).toNat < n then (c.data.start ⟨_, hv⟩, c.data.stop ⟨_, hv⟩) else (0, 0)) = (0, 0) := by
-    intro j
+  have hs : ∀ (s : TextBuf n) (j : Fin len), (if hv : (b.get ⟨o + j.val, by omega⟩ - 1).toNat < n then (s.start ⟨_, hv⟩, s.stop ⟨_, hv⟩) else (0, 0)) =
+      (s.start (Column.orZero hn (b.get ⟨o + j.val, by omega⟩ - 1).toNat), s.stop (Column.orZero hn (b.get ⟨o + j.val, by omega⟩ - 1).toNat)) ∨
+      (if hv : (b.get ⟨o + j.val, by omega⟩ - 1).toNat < n then (s.start ⟨_, hv⟩, s.stop ⟨_, hv⟩) else (0, 0)) = (0, 0) := by
+    intro s j
     by_cases hv : (b.get ⟨o + j.val, by omega⟩ - 1).toNat < n
     · left; simp [hv, Column.orZero]
     · right; simp [hv]
@@ -170,35 +168,38 @@ theorem skip_enc {b : ByteArray} {a : Bool} (ha : a = true → Utf8.asciiAll b =
   rw [h3] at e1
   exact List.append_cancel_right (e1.trans e2)
 
-theorem textCol_wf {f : String → String} {fast : {n : Nat} → StrBuf n → n * 8 < USize.size → Option (StrBuf n)} {hf}
-    (hw : ∀ {n : Nat} (c : Column .utf8 n) (h : n * 8 < USize.size) (r : StrBuf n), TextWF c → fast c.data h = some r → TextWF (⟨r, c.valid⟩ : Column .utf8 n)) :
+theorem textCol_wf {f : String → String} {fast : {n : Nat} → TextBuf n → n * 8 < USize.size → Option (TextBuf n)} {hf}
+    (hw : ∀ {n : Nat} (s : TextBuf n) (v : Option (Bitmap n)) (h : n * 8 < USize.size) (r : TextBuf n), TextWF (⟨.plain s, v⟩ : Column .utf8 n) → fast s h = some r →
+      TextWF (⟨.plain r, v⟩ : Column .utf8 n)) :
     KernWF (Kern1.textCol f fast hf) := by
   intro n h c hc
-  show TextWF (match fast (n := n) c.data h with | some r => _ | none => _)
+  show TextWF (match (StrBuf.text? c.data).bind (fast · h) with | some r => _ | none => _)
   split
-  · rename_i r e; exact hw c h r hc e
+  · rename_i r e
+    obtain ⟨s, hs, e⟩ := Option.bind_eq_some_iff.1 e
+    exact hw s c.valid h r (.plain (hc.arrow s hs)) e
   · exact textWF_build _ h _
 
 /-- `.str.slice`. -/
 theorem kernWF_slice (offset : Int) (length : Option Nat) : KernWF (StrKern.slice offset length) := by
-  refine textCol_wf fun {n} c h r _ e => ?_
+  refine textCol_wf fun {n} s v h r _ e => ?_
   unfold StrKern.slice? at e
   split at e
   · cases e
   rename_i a m
-  obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
+  obtain ⟨hc, ha⟩ := TextBuf.mode_spec m
   split at e
   case isFalse => cases e
   rename_i k
   refine slices_wf e _ fun i _ => ?_
   have hi := StrKern.allOk_spec k i
-  obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hi
-  have h3 := c.data.stop_lt i
-  have u : ∀ q, q ≤ c.data.stop i → (UInt32.ofNat q).toNat = q := fun q hq => UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hq h3)
+  obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hi
+  have h3 := s.stop_lt i
+  have u : ∀ q, q ≤ s.stop i → (UInt32.ofNat q).toNat = q := fun q hq => UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hq h3)
   simp only [Buf.get_ofFn]
-  generalize (StrKern.from? c.data a offset i h2) = f
-  obtain ⟨l1, l2, _, l4⟩ := skip_enc ha (he := h2) (hs := h3) f.toNat h1 (StrBuf.enc_load hc hi).symm
-  generalize Utf8.skip c.data.data a (c.data.start i) (c.data.stop i) h2 h3 f.toNat = lo at l1 l2 l4 ⊢
+  generalize (StrKern.from? s a offset i h2) = f
+  obtain ⟨l1, l2, _, l4⟩ := skip_enc ha (he := h2) (hs := h3) f.toNat h1 (TextBuf.enc_load hc hi).symm
+  generalize Utf8.skip s.data a (s.start i) (s.stop i) h2 h3 f.toNat = lo at l1 l2 l4 ⊢
   rw [u lo l2]
   cases length with
   | none => simp only; rw [u _ (Nat.le_refl _)]; exact valid_of_bs l4
@@ -208,11 +209,11 @@ theorem kernWF_slice (offset : Int) (length : Option Nat) : KernWF (StrKern.slic
     rw [u _ r2]; exact valid_of_bs r3
 
 /-- Uma coluna escrita linha a linha, em que a linha `j` são os bytes dos caracteres `l j`. -/
-theorem put_wf {m : Nat} {w : Fin m → ByteArray → ByteArray} {h : m * 8 < USize.size} {r : StrBuf m} (l : Fin m → List Char)
-    (hw : ∀ j a, (w j a).data.toList = a.data.toList ++ Utf8.enc (l j)) (e : StrBuf.put? w h = some r) (v : Option (Bitmap m)) :
-    TextWF (⟨r, v⟩ : Column .utf8 m) := by
+theorem put_wf {m : Nat} {w : Fin m → ByteArray → ByteArray} {h : m * 8 < USize.size} {r : TextBuf m} (l : Fin m → List Char)
+    (hw : ∀ j a, (w j a).data.toList = a.data.toList ++ Utf8.enc (l j)) (e : TextBuf.put? w h = some r) (v : Option (Bitmap m)) :
+    TextWF (⟨.plain r, v⟩ : Column .utf8 m) := by
   have hU := usize_big
-  unfold StrBuf.put? at e
+  unfold TextBuf.put? at e
   obtain ⟨k1, k2⟩ := StrPut.run_spec (fun j => (l j).utf8Encode) w (fun j a => by
     apply ByteArray.ext; apply Array.toList_inj.mp
     rw [hw, ByteArray.data_append, Array.toList_append, Utf8.utf8Encode_eq]; simp) h
@@ -228,10 +229,10 @@ theorem put_wf {m : Nat} {w : Fin m → ByteArray → ByteArray} {h : m * 8 < US
     rw [k2 i hi, UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt (hle i hi) (Nat.lt_trans hb (by decide)))]
   have hoff' : ∀ i ≤ m, offAt (StrPut.run w h).1.2 i = (Slices.cat g i).size := fun i hi => by
     have := hoff i hi
-    have e := buf32_rd (n := m + 1) ⟨(StrPut.run w h).1.2, (StrPut.run w h).2, by rw [(StrPut.run w h).2]; exact StrBuf.offs_small m h⟩ ⟨i, by omega⟩
+    have e := buf32_rd (n := m + 1) ⟨(StrPut.run w h).1.2, (StrPut.run w h).2, by rw [(StrPut.run w h).2]; exact TextBuf.offs_small m h⟩ ⟨i, by omega⟩
     have e' : Word.read (α := UInt32) (StrPut.run w h).1.2 i = _ := e
     unfold offAt; rw [Nat.mul_comm 4, ← this, e']
-  refine ⟨fun _ => ⟨fun i hi => ?_, ?_, ?_, ?_, fun j hj => ?_⟩, fun a e => by cases e⟩
+  refine .plain ⟨fun i hi => ?_, ?_, ?_, ?_, fun j hj => ?_⟩
   · dsimp only; rw [hoff' i (by omega), hoff' (i + 1) (by omega), Slices.cat_succ g i hi, ByteArray.size_append]; omega
   · dsimp only; rw [hoff' m (Nat.le_refl _), k1]; exact Nat.le_refl _
   · dsimp only; rw [k1]; omega
@@ -242,13 +243,13 @@ theorem put_wf {m : Nat} {w : Fin m → ByteArray → ByteArray} {h : m * 8 < US
     exact ByteArray.isValidUTF8_utf8Encode
 
 /-- Troca de caracteres, um a um: `.str.toLowercase` e `.str.toUppercase`. -/
-theorem case_wf {g : Char → List Char} {asc : UInt8 → UInt8} {emit : ByteArray → Char → ByteArray} (H : Utf8.CaseOk g asc emit) {n : Nat} (c : Column .utf8 n)
-    (h : n * 8 < USize.size) (r : StrBuf n) (hw : TextWF c) (e : StrKern.case? asc emit c.data h = some r) : TextWF (⟨r, c.valid⟩ : Column .utf8 n) := by
+theorem case_wf {g : Char → List Char} {asc : UInt8 → UInt8} {emit : ByteArray → Char → ByteArray} (H : Utf8.CaseOk g asc emit) {n : Nat} (s : TextBuf n) (v : Option (Bitmap n))
+    (h : n * 8 < USize.size) (r : TextBuf n) (hw : TextWF (⟨.plain s, v⟩ : Column .utf8 n)) (e : StrKern.case? asc emit s h = some r) : TextWF (⟨.plain r, v⟩ : Column .utf8 n) := by
   unfold StrKern.case? at e
   split at e
   · cases e
   · rename_i m
-    obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
+    obtain ⟨hc, ha⟩ := TextBuf.mode_spec m
     split at e
     case isFalse => cases e
     rename_i hs
@@ -256,37 +257,36 @@ theorem case_wf {g : Char → List Char} {asc : UInt8 → UInt8} {emit : ByteArr
     case isFalse => cases e
     rename_i k
     cases e
-    have hb : c.data.boxed = none := by simpa [StrBuf.clean] using (Bool.and_eq_true_iff.1 hc).1
-    obtain ⟨a1, a2, a3, a4, _⟩ := hw.arrow hb
-    have hz : (StrKern.mapBytes asc c.data.data hs).size = c.data.data.size := by
-      have := congrArg List.length (StrKern.mapBytes_eq asc c.data.data hs); simpa using this
-    refine ⟨fun _ => ⟨a1, ?_, ?_, a4, fun i _ => ?_⟩, fun a e => by cases e⟩
+    obtain ⟨a1, a2, a3, a4, _⟩ := hw.arrow s rfl
+    have hz : (StrKern.mapBytes asc s.data hs).size = s.data.size := by
+      have := congrArg List.length (StrKern.mapBytes_eq asc s.data hs); simpa using this
+    refine .plain ⟨a1, ?_, ?_, a4, fun i _ => ?_⟩
     · dsimp only; rw [hz]; exact a2
     · dsimp only; rw [hz]; exact a3
-    · have hx := StrBuf.enc_load hc (StrKern.allOk_spec k i)
-      refine valid_of_bs (l := (c.data.load i).toList.flatMap g) ?_
+    · have hx := TextBuf.enc_load hc (StrKern.allOk_spec k i)
+      refine valid_of_bs (l := (s.load i).toList.flatMap g) ?_
       rw [Utf8.enc_flatMap_ascii H _ (fun x hx' => ?_), hx]
       · simp only [Utf8.bs, StrKern.mapBytes_eq, List.map_take, List.map_drop]; rfl
       · rw [hx] at hx'
         obtain ⟨j, hj, rfl⟩ := Utf8.mem_bs hx'
         exact Utf8.asciiAll_spec (ha rfl) j hj
   · rename_i m
-    have hc := (StrBuf.mode_spec m).1
+    have hc := (TextBuf.mode_spec m).1
     split at e
     case isFalse => cases e
     rename_i hk
-    refine put_wf (fun i => (c.data.load i).toList.flatMap g) (fun j a => ?_) e _
+    refine put_wf (fun i => (s.load i).toList.flatMap g) (fun j a => ?_) e _
     have hj := StrKern.allOk_spec hk j
-    obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hj
-    have h3 := c.data.stop_lt j
+    obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hj
+    have h3 := s.stop_lt j
     have big := USize.le_size
-    rw [Utf8.toList_caseGo H, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load hc hj, Utf8.caseL_enc H]
+    rw [Utf8.toList_caseGo H, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← TextBuf.enc_load hc hj, Utf8.caseL_enc H]
 
 /-- `.str.stripAccents`. -/
-theorem kernWF_unaccent : KernWF StrKern.unaccentK := textCol_wf fun c h r hw e => case_wf StrKern.unaccent_ok c h r hw e
+theorem kernWF_unaccent : KernWF StrKern.unaccentK := textCol_wf fun s v h r hw e => case_wf StrKern.unaccent_ok s v h r hw e
 
-theorem squeeze_wf {asc : UInt8 → UInt8} {g : Char → Option Char} (H : Utf8.PlainOk asc g) {n : Nat} (c : Column .utf8 n)
-    (h : n * 8 < USize.size) (r : StrBuf n) (e : StrKern.squeeze? asc g c.data h = some r) : TextWF (⟨r, c.valid⟩ : Column .utf8 n) := by
+theorem squeeze_wf {asc : UInt8 → UInt8} {g : Char → Option Char} (H : Utf8.PlainOk asc g) {n : Nat} (s : TextBuf n) (v : Option (Bitmap n))
+    (h : n * 8 < USize.size) (r : TextBuf n) (e : StrKern.squeeze? asc g s h = some r) : TextWF (⟨.plain r, v⟩ : Column .utf8 n) := by
   unfold StrKern.squeeze? at e
   split at e
   case isFalse => cases e
@@ -294,35 +294,35 @@ theorem squeeze_wf {asc : UInt8 → UInt8} {g : Char → Option Char} (H : Utf8.
   split at e
   case isFalse => cases e
   rename_i hk
-  exact put_wf (fun i => collapseList ((c.data.load i).toList.filterMap g)) (fun j o => StrKern.squeeze_row H hm (StrKern.allOk_spec hk j) o _) e _
+  exact put_wf (fun i => collapseList ((s.load i).toList.filterMap g)) (fun j o => StrKern.squeeze_row H hm (StrKern.allOk_spec hk j) o _) e _
 
 /-- `.str.collapseSpaces`. -/
-theorem kernWF_collapse : KernWF StrKern.collapseK := textCol_wf fun c h r _ e => squeeze_wf StrKern.collapse_ok c h r e
+theorem kernWF_collapse : KernWF StrKern.collapseK := textCol_wf fun s v h r _ e => squeeze_wf StrKern.collapse_ok s v h r e
 /-- `.str.normalize`. -/
-theorem kernWF_normalize : KernWF StrKern.normalizeK := textCol_wf fun c h r _ e => squeeze_wf StrKern.plain_ok c h r e
+theorem kernWF_normalize : KernWF StrKern.normalizeK := textCol_wf fun s v h r _ e => squeeze_wf StrKern.plain_ok s v h r e
 
 /-- `.str.toLowercase`. -/
-theorem kernWF_lower : KernWF StrKern.toLowercase := textCol_wf fun c h r hw e => case_wf Utf8.lower_ok c h r hw e
+theorem kernWF_lower : KernWF StrKern.toLowercase := textCol_wf fun s v h r hw e => case_wf Utf8.lower_ok s v h r hw e
 /-- `.str.toUppercase`. -/
-theorem kernWF_upper : KernWF StrKern.toUppercase := textCol_wf fun c h r hw e => case_wf Utf8.upper_ok c h r hw e
+theorem kernWF_upper : KernWF StrKern.toUppercase := textCol_wf fun s v h r hw e => case_wf Utf8.upper_ok s v h r hw e
 
 /-- `.str.stripChars`, `stripPrefix`, `stripSuffix`, `head` e `tail`. -/
 theorem kernWF_cut {f : List Char → List Char} (C : Cut f) : KernWF C.kern := by
-  refine textCol_wf fun {n} c h r _ e => ?_
+  refine textCol_wf fun {n} s v h r _ e => ?_
   unfold Cut.col? at e
   split at e
   · cases e
   rename_i a m
-  obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
+  obtain ⟨hc, ha⟩ := TextBuf.mode_spec m
   split at e
   case isFalse => cases e
   rename_i k
   refine slices_wf e _ fun i _ => ?_
   have hi := StrKern.allOk_spec k i
-  obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hi
-  have h3 := c.data.stop_lt i
-  obtain ⟨q1, q2, q3⟩ := C.ok c.data.data a (c.data.start i) (c.data.stop i) h2 h3 _ h1 ha (StrBuf.enc_load hc hi).symm
-  have u : ∀ q, q ≤ c.data.stop i → (UInt32.ofNat q).toNat = q := fun q hq => UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hq h3)
+  obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hi
+  have h3 := s.stop_lt i
+  obtain ⟨q1, q2, q3⟩ := C.ok s.data a (s.start i) (s.stop i) h2 h3 _ h1 ha (TextBuf.enc_load hc hi).symm
+  have u : ∀ q, q ≤ s.stop i → (UInt32.ofNat q).toNat = q := fun q hq => UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hq h3)
   simp only [Buf.get_ofFn, u _ q1, u _ q2]
   exact valid_of_bs q3
 
@@ -332,7 +332,7 @@ theorem kernWF_replace (pat rep : String) (b : Bool) (k : Nat) : KernWF (StrKern
   simp only
   split
   · rename_i hpb
-    refine textCol_wf fun {n} c h r _ e => ?_
+    refine textCol_wf fun {n} s v h r _ e => ?_
     unfold StrKern.replace? at e
     split at e
     case isFalse => cases e
@@ -340,18 +340,18 @@ theorem kernWF_replace (pat rep : String) (b : Bool) (k : Nat) : KernWF (StrKern
     split at e
     case isFalse => cases e
     rename_i hk
-    refine put_wf (fun i => repL pat.toList rep.toList (Utf8.lim b k) (c.data.load i).toList) (fun j a => ?_) e _
+    refine put_wf (fun i => repL pat.toList rep.toList (Utf8.lim b k) (s.load i).toList) (fun j a => ?_) e _
     have hj := StrKern.allOk_spec hk j
-    obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hj
-    have h3 := c.data.stop_lt j
+    obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hj
+    have h3 := s.stop_lt j
     have hp := StrKern.toList_ne_nil hpb
-    rw [← Utf8.repL_enc _ _ hp, StrBuf.enc_load hc hj, Utf8.enc_toList, Utf8.enc_toList]
+    rw [← Utf8.repL_enc _ _ hp, TextBuf.enc_load hc hj, Utf8.enc_toList, Utf8.enc_toList]
     have hl : pat.toByteArray.data.toList.length = pat.toByteArray.size := by simp
     split
     · rename_i k2
       have big := USize.le_size
-      have e1 : (USize.ofNat (c.data.stop j - pat.toByteArray.size + 1)).toNat = c.data.stop j - pat.toByteArray.size + 1 := toNat_ofNat_lt (by omega)
-      have e2 : (USize.ofNat (c.data.start j)).toNat = c.data.start j := toNat_ofNat_lt (by omega)
+      have e1 : (USize.ofNat (s.stop j - pat.toByteArray.size + 1)).toNat = s.stop j - pat.toByteArray.size + 1 := toNat_ofNat_lt (by omega)
+      have e2 : (USize.ofNat (s.start j)).toNat = s.start j := toNat_ofNat_lt (by omega)
       rw [Utf8.toList_repGo rfl h2 (by rw [e1]; omega) _ _ _ _ _ (Nat.le_refl _) (by rw [e2]; exact h1), e2, Utf8.bs_nil (Nat.le_refl _), List.append_nil]
     · rename_i k2
       rw [Utf8.toList_putBytes, repL_short _ _ _ _ (by rw [Utf8.length_bs h2, hl]; omega)]

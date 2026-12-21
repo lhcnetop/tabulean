@@ -75,13 +75,13 @@ def tamanhos : Array Nat := #[0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 63, 64, 65, 100]
 /-! ## Textos com buffers fora do comum -/
 
 def offs (xs : Array UInt32) (n : Nat) (h : n * 8 < USize.size) : Buf UInt32 (n + 1) :=
-  .ofFn (n + 1) (fun i => xs[i.val]!) (StrBuf.offs_small n h)
+  .ofFn (n + 1) (fun i => xs[i.val]!) (TextBuf.offs_small n h)
 
 abbrev T : Schema := [("s", .utf8)]
 
 def texto (o : Array UInt32) (d : ByteArray) (boxed : Option (Array String) := none) (n : Nat := o.size - 1)
     (h : n * 8 < USize.size := by frame_small) : DataFrame T :=
-  { nrows := n, small := h, cols := .cons "s" { data := { offsets := offs o n h, data := d, boxed }, valid := none } .nil }
+  { nrows := n, small := h, cols := .cons "s" { data := boxed.elim (.plain { offsets := offs o n h, data := d }) .boxed, valid := none } .nil }
 
 /-- Começa no meio do buffer e sobra texto no fim. -/
 def recorte := texto #[3, 5, 5, 9] "abcdefghijkl".toUTF8 (n := 3)

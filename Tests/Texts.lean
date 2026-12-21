@@ -386,9 +386,9 @@ def repeated : IO Bool := do
       let good := frame ps 11
       let c : Column .utf8 good.nrows := good.col "a"
       -- o mesmo, com um byte inválido no meio
-      let s : StrBuf good.nrows := c.data
-      let s' : StrBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF }
-      let c' : Column .utf8 good.nrows := { data := s', valid := c.valid }
+      let some s := StrBuf.text? c.data | continue
+      let s' : TextBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF }
+      let c' : Column .utf8 good.nrows := { data := .plain s', valid := c.valid }
       let bad : DataFrame P := ⟨good.nrows, .cons "a" c' (.cons "b" c .nil), good.small⟩
       ok := (← check s!"distintos achados, {d} textos, alfabeto {k}" ((Distinct.find s).isSome == decide (d < 1000))) && ok
       if s.data.size > 0 then ok := (← check "bytes inválidos: sem atalho" (Distinct.find s').isNone) && ok
@@ -496,6 +496,23 @@ def collisions : IO Bool := do
     ok := (← try1 "nulo e número" (nul.groupBy ["s", "k"]) T) && ok
   return ok
 
+/-- Textos fora dos buffers (`boxed`): o `sort` de linhas já em ordem e o `group_by` dão o mesmo, sem números de grupo. -/
+def boxedText : IO Bool := do
+  let d0 := (frame (pairs 77 700 [0, 1, 5, 9, 17] (alphabets.getD 1 [])).toArray 7).select sel![a := col "a"]
+  let d := d0.sort [asc (col "a")]
+  let box (d : DataFrame [("a", .utf8)]) : DataFrame [("a", .utf8)] :=
+    let c : Column .utf8 d.nrows := d.col "a"
+    ⟨d.nrows, .cons "a" ⟨(.boxed (Array.ofFn fun i => StrBuf.load c.data i) : StrBuf d.nrows), c.valid⟩ .nil, d.small⟩
+  let mut ok := true
+  for T in [1, 4] do
+    let key : DataFrame.SortKey [("a", .utf8)] := asc (col "a")
+    ok := (← check s!"boxed, em ordem, T={T}" (inOrder [key.col (box d)] T && !inOrder [key.col (box d0)] T)) && ok
+    ok := (← check s!"boxed, sort, T={T}" (((box d).sort [key] T).toRows == d.toRows && ((box d0).sort [key] T).toRows == d.toRows)) && ok
+    let g := (box d0).groupBy ["a"]
+    let as : Aggs [("a", .utf8)] [("n", .int64)] := aggs![n := len]
+    ok := (← check s!"boxed, group_by, T={T}" ((g.keyCols.gidCol g.df.small T).isNone && (g.agg as T).toRows == ((d0.groupBy ["a"]).agg as T).toRows)) && ok
+  return ok
+
 #print axioms Cols.gidCol
 #print axioms Utf8.hashAt_tail_inj
 
@@ -511,5 +528,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← repeated) && ok
   ok := (← hashes) && ok
   ok := (← collisions) && ok
+  ok := (← boxedText) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

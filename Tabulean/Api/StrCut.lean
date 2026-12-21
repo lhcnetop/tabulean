@@ -4,7 +4,7 @@ import Tabulean.Api.Str
 
 Cada função é dada sobre a lista de caracteres (`stripList`, `headList`, …) e executada por um `Cut`,
 que acha o começo e o fim do trecho nos bytes da linha. Os bytes do trecho são copiados por
-`StrBuf.slices?`, como em `slice`. -/
+`TextBuf.slices?`, como em `slice`. -/
 
 namespace Tabulean
 
@@ -230,33 +230,33 @@ namespace Cut
 open Utf8 StrKern
 variable {f : List Char → List Char} {n : Nat}
 
-@[inline] def col? (C : Cut f) (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) :=
+@[inline] def col? (C : Cut f) (s : TextBuf n) (h : n * 8 < USize.size) : Option (TextBuf n) :=
   match s.mode with
   | none => none
   | some a =>
     if k : allOk s = true then
-      have ok := fun i => (StrBuf.rowOk_iff (allOk_spec k i)).2.1
+      have ok := fun i => (TextBuf.rowOk_iff (allOk_spec k i)).2.1
       have h4 : n * Word.width UInt32 < USize.size := by show n * 4 < _; omega
       let lo : Buf UInt32 n := Buf.ofFn n (fun i => UInt32.ofNat (C.lo s.data a (s.start i) (s.stop i) (ok i) (s.stop_lt i))) h4
       let hi : Buf UInt32 n := Buf.ofFn n (fun i =>
         UInt32.ofNat (C.hi s.data a (s.start i) (s.stop i) (ok i) (s.stop_lt i) (lo.get i).toNat)) h4
-      StrBuf.slices? s.data (fun i => (lo.get i).toNat) (fun i => (hi.get i).toNat) h 1
+      TextBuf.slices? s.data (fun i => (lo.get i).toNat) (fun i => (hi.get i).toNat) h 1
     else none
 
-theorem load_col? (C : Cut f) (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : C.col? s h = some r) :
+theorem load_col? (C : Cut f) (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : C.col? s h = some r) :
     r.load i = String.ofList (f (s.load i).toList) := by
   unfold col? at e
   split at e
   · cases e
   · rename_i a m
-    obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
+    obtain ⟨hc, ha⟩ := TextBuf.mode_spec m
     split at e
     · rename_i k
       have hi := allOk_spec k i
-      obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hi
+      obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hi
       have h3 := s.stop_lt i
-      obtain ⟨q1, q2, q3⟩ := C.ok s.data a (s.start i) (s.stop i) h2 h3 _ h1 ha (StrBuf.enc_load hc hi).symm
-      rw [StrBuf.load_slices? e i]
+      obtain ⟨q1, q2, q3⟩ := C.ok s.data a (s.start i) (s.stop i) h2 h3 _ h1 ha (TextBuf.enc_load hc hi).symm
+      rw [TextBuf.load_slices? e i]
       apply decode_of_bs
       have u : ∀ q, q ≤ s.stop i → (UInt32.ofNat q).toNat = q := fun q hq => UInt32.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt hq h3)
       simp only [Buf.get_ofFn, u _ q1, u _ q2]

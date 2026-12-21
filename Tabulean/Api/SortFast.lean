@@ -184,18 +184,20 @@ theorem ccmp_eq (k : SortCol n) (ht : k.t ≠ .utf8) (i j : Fin n) :
 /-- O texto da chave pode ser comparado pelos bytes? (`true` nos outros tipos.) Percorre a coluna toda. -/
 def clean (k : SortCol n) : Bool :=
   match k.t, k.col.data with
-  | .utf8, s => StrBuf.clean s
+  | .utf8, s => match StrBuf.text? s with
+    | some b => b.clean
+    | none => false
   | _, _ => true
 
 /-- `cmpAt` de textos, sem criar as `String`. -/
-@[inline] def cmpText (s : StrBuf n) (valid : Fin n → Bool) (descending nullsLast : Bool) (i j : Fin n) : Ordering :=
+@[inline] def cmpText (s : TextBuf n) (valid : Fin n → Bool) (descending nullsLast : Bool) (i j : Fin n) : Ordering :=
   if valid i then
     if valid j then (if descending then s.cmpRow s j i else s.cmpRow s i j)
     else if nullsLast then .lt else .gt
   else if valid j then (if nullsLast then .gt else .lt) else .eq
 
-theorem cmpText_eq {s : StrBuf n} (hs : s.clean = true) (valid : Fin n → Bool) (d l : Bool) (i j : Fin n) :
-    cmpText s valid d l i j = cmpAt .utf8 s valid d l i j := by
+theorem cmpText_eq {t : StrBuf n} {s : TextBuf n} (ht : t.text? = some s) (hs : s.clean = true) (valid : Fin n → Bool) (d l : Bool) (i j : Fin n) :
+    cmpText s valid d l i j = cmpAt .utf8 t valid d l i j := by
   have key : ∀ x y : String, compare x y = if decide (x < y) then .lt else if decide (y < x) then .gt else .eq := by
     intro x y
     cases h : compare x y with
@@ -203,7 +205,7 @@ theorem cmpText_eq {s : StrBuf n} (hs : s.clean = true) (valid : Fin n → Bool)
     | gt => rw [Std.compare_eq_gt] at h; simp [h, Std.not_lt.mpr (Std.le_of_lt h)]
     | eq => rw [Std.compare_eq_iff_eq] at h; subst h; simp [Std.lt_irrefl]
   unfold cmpText cmpAt
-  rw [StrBuf.cmpRow_eq hs hs, StrBuf.cmpRow_eq hs hs, key, key]
+  rw [TextBuf.cmpRow_eq hs hs, TextBuf.cmpRow_eq hs hs, key, key, StrBuf.load_text? ht, StrBuf.load_text? ht]
   cases d <;> rfl
 
 /-- `withCmp`, com o texto comparado pelos bytes se `cl`. -/
@@ -212,8 +214,10 @@ theorem cmpText_eq {s : StrBuf n} (hs : s.clean = true) (valid : Fin n → Bool)
     let d := k.descending
     let l := k.nullsLast
     match k.t, k.col.data, k.col.valid with
-    | .utf8, s, none => f fun i j => cmpText s (fun _ => true) d l i j
-    | .utf8, s, some v => f fun i j => cmpText s (fun i => v.get i) d l i j
+    | .utf8, s, v => match StrBuf.text? s, v with
+      | some s, none => f fun i j => cmpText s (fun _ => true) d l i j
+      | some s, some v => f fun i j => cmpText s (fun i => v.get i) d l i j
+      | none, _ => k.withCmp f
     | _, _, _ => k.withCmp f
   else k.withCmp f
 
@@ -228,10 +232,17 @@ theorem withCmpT_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = true → k
     rename_i t
     cases t with
     | utf8 =>
-      have e := cmpText_eq (s := s) h
-      cases v with
-      | none => exact congrArg f (funext fun i => funext fun j => e _ d l i j)
-      | some v => exact congrArg f (funext fun i => funext fun j => e _ d l i j)
+      have h : (match StrBuf.text? s with | some b => b.clean | none => false) = true := h
+      unfold withCmpT
+      simp only [ite_true]
+      cases hs : StrBuf.text? s with
+      | none => cases v <;> rfl
+      | some b =>
+        rw [hs] at h
+        have e := cmpText_eq hs h
+        cases v with
+        | none => exact congrArg f (funext fun i => funext fun j => e _ d l i j)
+        | some v => exact congrArg f (funext fun i => funext fun j => e _ d l i j)
     | _ => rfl
 
 end SortCol
@@ -307,12 +318,12 @@ comparados nas linhas de origem. -/
   let d := k.descending
   let l := k.nullsLast
   match k.t, k.col.data, k.col.valid with
-  | .utf8, s, none =>
-    if cl then f fun j => cmpText s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
-    else f fun j => cmpAt .utf8 s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
-  | .utf8, s, some v =>
-    if cl then f fun j => cmpText s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
-    else f fun j => cmpAt .utf8 s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+  | .utf8, s, none => match if cl then StrBuf.text? s else none with
+    | some b => f fun j => cmpText b (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+    | none => f fun j => cmpAt .utf8 s (fun _ => true) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+  | .utf8, s, some v => match if cl then StrBuf.text? s else none with
+    | some b => f fun j => cmpText b (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
+    | none => f fun j => cmpAt .utf8 s (fun i => v.get i) d l (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
   | t, s, none =>
     let K := pairCodes t s perm h0 lo m hm
     f fun j => ccmp d l true true (K.get ⟨j.val, by omega⟩) (K.get ⟨j.val + 1, by omega⟩)
@@ -327,7 +338,12 @@ theorem SortCol.withPairs_eq {β : Type} (k : SortCol n) (cl : Bool) (h : cl = t
   · obtain ⟨⟨s, v⟩, d, l⟩ := k
     cases ht
     have e := withCmpT_eq ⟨⟨s, v⟩, d, l⟩ cl h fun c => f fun j => c (permN perm h0 (lo + j.val)) (permN perm h0 (lo + j.val + 1))
-    cases v <;> cases cl <;> exact e
+    rw [← e]
+    cases cl with
+    | false => cases v <;> rfl
+    | true =>
+      simp only [withPairs, withCmpT, ite_true]
+      cases v <;> dsimp only <;> cases StrBuf.text? s <;> rfl
   · have key := k.ccmp_eq ht
     obtain ⟨⟨s, v⟩, d, l⟩ := k
     rename_i t
@@ -494,13 +510,15 @@ decreasing_by
 
 end Radix
 
-/-- Ordena por uma chave a partir da ordem `prev`. `none` num texto fora do layout Arrow (`StrBuf.boxed`). -/
+/-- Ordena por uma chave a partir da ordem `prev`. `none` num texto fora do layout Arrow. -/
 def SortCol.step {n : Nat} (k : SortCol n) (prev : Option ByteArray) (T : Nat := 1) : Option ByteArray :=
   let d := k.descending
   let l := k.nullsLast
   match k with
   | ⟨(⟨s, v⟩ : Column .utf8 n), _, _⟩ =>
-    if s.boxed.isSome then none else
+    match StrBuf.text? s with
+    | none => none
+    | some s =>
       let offs := s.offsets.bytes
       let post := fun nv idx => Radix.textOrder offs s.data d nv idx T
       match v with
