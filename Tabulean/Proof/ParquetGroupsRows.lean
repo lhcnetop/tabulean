@@ -193,7 +193,7 @@ theorem str_split {bs : ByteArray} {nm : String} {opt : Bool} {l : List RG} {n :
   by_cases c : flens (l.flatMap (gf bs nm opt)) < 2 ^ 31
   · exact c
   · replace hc : (assembleStr n (l.flatMap (gf bs nm opt)) >>= mkColumn .utf8 n) = .ok col := hc
-    rw [assembleStr_eq, ite_eq_left (by omega)] at hc; cases hc
+    rw [assembleStr_big (by omega)] at hc; cases hc
 
 /-! ## Largura fixa e booleanos -/
 

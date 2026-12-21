@@ -1,4 +1,5 @@
-import Tabulean.Proof.ParquetGroupsFixed
+import Tabulean.Buf
+import Tabulean.Proof.KernelWords
 
 /-! # Textos: os offsets de uma página
 
@@ -6,7 +7,7 @@ Os offsets que o leitor calcula para uma página de texto crescem, começam em 0
 qualquer página que ele aceite: PLAIN (`plainStrs_offs`) ou com dicionário (`dictStrs_offs`). -/
 
 namespace Tabulean.Parquet
-open Tabulean.IO Tabulean.Thrift
+open Tabulean.IO
 open IO.K IO.Snappy
 
 /-- O offset `i`. -/

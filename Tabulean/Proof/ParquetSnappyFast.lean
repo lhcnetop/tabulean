@@ -135,9 +135,6 @@ theorem gb_wru {a : ByteArray} {i : USize} {v : UInt64} (hs : a.size < USize.siz
     gb (wru64 a i v) j = if i.toNat ≤ j ∧ j < i.toNat + 8 then (v >>> (8 * (j - i.toNat)).toUInt64).toUInt8 else gb a j := by
   rw [wru64_eq _ _ hs h]; exact gb_wr64 _ _ _ _ h hs
 
-theorem ext_gb {a b : ByteArray} (hz : a.size = b.size) (h : ∀ i, gb a i = gb b i) : a = b :=
-  good_all (s := b) hz fun i _ => h i
-
 /-- Ler 8 bytes só depende desses 8 bytes. -/
 theorem rdu64_congr {a b : ByteArray} {i : USize} (h : ∀ j, i.toNat ≤ j → j < i.toNat + 8 → gb a j = gb b j) : rdu64 a i = rdu64 b i := by
   rw [rdu64_eq, rdu64_eq]

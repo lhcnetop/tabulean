@@ -109,6 +109,11 @@ structure StrPage (R : List (Option ByteArray)) (V : ByteArray) (pg : Page) (pb 
 /-- O fragmento `f` tem as linhas `R`. -/
 def FragIs (R : List (Option ByteArray)) (f : Frag) : Prop := fragRows f = R.map (Option.map strOf) ∧ flen f = (txt R).size
 
+theorem page_of_raw {R : List (Option ByteArray)} {opt : Bool} {d : Option Dict} {pg : Page} {pb : PageBuf} {g : Frag}
+    (h : decodeStrRaw opt d pg pb = .ok g) (hi : FragIs R g) : ∃ f, decodeStrPage opt d pg pb = .ok f ∧ FragIs R f := by
+  obtain ⟨c, e⟩ := decodeStrPage_of h
+  exact ⟨_, e, hi⟩
+
 theorem size_mem_joined : ∀ {vs : List ByteArray} {v : ByteArray}, v ∈ vs → v.size ≤ (joined vs).size
   | x :: vs, v, h => by
     simp only [joined, ByteArray.size_append]
@@ -133,8 +138,8 @@ theorem decodeStr_plain {R : List (Option ByteArray)} {pg : Page} {pb : PageBuf}
     (Nat.le_refl _) h6 hu (by simpa using c2)
   have hd := r2.data.done rfl
   rw [List.nil_append] at r2 hd
-  refine ⟨_, ?_, built_rows (valid := if (R.length - pres == 0) = true then ByteArray.empty else pv) (nulls := R.length - pres) r2 c2⟩
-  rw [decodeStrPage_eq, h1, checkStrCount_eq h2 (by omega)]
+  refine page_of_raw ?_ (built_rows (valid := if (R.length - pres == 0) = true then ByteArray.empty else pv) (nulls := R.length - pres) r2 c2)
+  rw [decodeStrRaw_eq, h1, checkStrCount_eq h2 (by omega)]
   simp only [pageLevels, ↓reduceIte, l1, bind, Except.bind, strTail, he, h1, hp, checkStrRange_eq (b := pb.vb) (s := pb.vs) (e := pb.ve) (by omega) (by omega) (by omega) h8]
   rw [← hp, show (0 : UInt64) = (0 : Nat).toUInt64 from rfl, hp, hT, Nat.zero_add]
   simp only [checkStrTotal_eq h4]
@@ -173,8 +178,8 @@ theorem decodeStr_dict {R : List (Option ByteArray)} {V : ByteArray} {pg : Page}
   obtain ⟨o, da, r1, r2⟩ := dictStrs_read (T := (joined (somes R)).size) (n := R.length) hd (by omega) h4 c1 R [] 0 _ _ (by simp) (.start _ _)
     (Nat.le_refl _) hPk (by omega) (by simpa using c2)
   rw [List.nil_append] at r2
-  refine ⟨_, ?_, built_rows (valid := if (R.length - pres == 0) = true then ByteArray.empty else pv) (nulls := R.length - pres) r2 c2⟩
-  rw [decodeStrPage_eq, h1, checkStrCount_eq h2 (by omega)]
+  refine page_of_raw ?_ (built_rows (valid := if (R.length - pres == 0) = true then ByteArray.empty else pv) (nulls := R.length - pres) r2 c2)
+  rw [decodeStrRaw_eq, h1, checkStrCount_eq h2 (by omega)]
   simp only [pageLevels, ↓reduceIte, l1, bind, Except.bind, strTail, he, h1, hb']
   rw [hp, i1]
   dsimp only

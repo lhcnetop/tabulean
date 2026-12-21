@@ -251,11 +251,6 @@ def dataPageOf (o : WriteOpts) (nrows nnull enc : Nat) (lv vals : ByteArray) : W
     crc := if o.crc then some (crc32Pieces pieces) else none
     body := joined pieces.toList }
 
-theorem size_wr32 (a : ByteArray) (i : Nat) (v : UInt32) : (wr32 a i v).size = a.size := by
-  unfold wr32; dsimp only; split
-  · exact W32.size_uset ..
-  · rfl
-
 theorem dataPage_bytes (o : WriteOpts) (nrows nnull enc : Nat) (lv vals : ByteArray) :
     joined (dataPage o nrows nnull enc lv vals).1.toList = (dataPageOf o nrows nnull enc lv vals).bytes := by
   unfold dataPage dataPageOf page WPage.bytes WPage.header

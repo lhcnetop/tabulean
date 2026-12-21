@@ -307,27 +307,6 @@ theorem twin_expand {w : Nat} (hw : w = 4 ∨ w = 8) (src : ByteArray) (s : USiz
 
 /-! ## Cópia direta -/
 
-theorem copySlice_any (src dst : ByteArray) (s d len : Nat) (ex : Bool) (h : d + len ≤ dst.size) :
-    (src.copySlice s dst d len ex).size = dst.size ∧ ∀ j, gb (src.copySlice s dst d len ex) j =
-      if d ≤ j ∧ j < d + min len (src.size - s) then gb src (s + (j - d)) else gb dst j := by
-  rw [ByteArray.copySlice_eq_append]
-  generalize hm : min len (src.size - s) = m
-  have e : min len (src.data.size - s) = m := by rw [← hm]; simp only [ByteArray.size_data]
-  have z1 : (dst.extract 0 d).size = d := by simp; omega
-  have z2 : (src.extract s (s + len)).size = m := by simp; omega
-  rw [e]
-  refine ⟨by simp; omega, fun j => ?_⟩
-  rw [ByteArray.append_assoc, gb_append, z1, gb_append, z2, gb_extract', gb_extract', gb_extract']
-  by_cases c1 : j < d
-  · simp [c1, show ¬ d ≤ j by omega]
-  · by_cases c2 : j < d + m
-    · simp [c1, c2, show d ≤ j by omega, show j - d < m by omega, show j - d < len by omega]
-    · simp only [c1, c2, ↓reduceIte, show ¬ j - d < m by omega, and_false, ByteArray.size_data]
-      rw [show d + m + (j - d - m) = j by omega]
-      split
-      · rfl
-      · rw [gb_ge (by omega)]
-
 theorem twin_copy (src : ByteArray) (s : Nat) {o o' len : Nat} {a b : ByteArray} (ex : Bool) (h : o + len ≤ a.size) (h' : o' + len ≤ b.size) :
     Twin o o' len a (src.copySlice s a o len ex) b (src.copySlice s b o' len ex) := by
   obtain ⟨h1, h2⟩ := copySlice_any src a s o len ex h
