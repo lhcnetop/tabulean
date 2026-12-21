@@ -317,26 +317,26 @@ variable {n : Nat}
 @[inline] def nullCode : UInt64 := 0x9E3779B97F4A7C15
 
 /-- Hash dos bytes da linha `i`. Só depende deles (`textHash_congr`). -/
-@[inline] def textHash (s : StrBuf n) (i : Fin n) : UInt64 :=
-  if h : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size then Utf8.hashAt s.data (s.start i) (s.stop i) h.1 h.2 (s.stop_lt i) else 0
+@[inline] def textHash (z : UInt64) (s : StrBuf n) (i : Fin n) : UInt64 :=
+  if h : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size then Utf8.hashAt s.data (s.start i) (s.stop i) h.1 h.2 (s.stop_lt i) z else 0
 
-theorem textHash_congr (s : StrBuf n) (i j : Fin n) (hi : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size)
-    (hj : s.start j ≤ s.stop j ∧ s.stop j ≤ s.data.size) (h : s.slice i = s.slice j) : textHash s i = textHash s j := by
+theorem textHash_congr (z : UInt64) (s : StrBuf n) (i j : Fin n) (hi : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size)
+    (hj : s.start j ≤ s.stop j ∧ s.stop j ≤ s.data.size) (h : s.slice i = s.slice j) : textHash z s i = textHash z s j := by
   unfold textHash
   rw [dif_pos hi, dif_pos hj]
-  exact Utf8.hashAt_congr _ _ _ _ _ _ hi.1 hj.1 _ _ _ _ h
+  exact Utf8.hashAt_congr _ _ _ _ _ _ hi.1 hj.1 _ _ _ _ h z
 
-/-- Junta a coluna ao hash das linhas. -/
-def addHash (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) : Buf UInt64 n :=
+/-- Junta a coluna ao hash das linhas. `z` é a semente. -/
+def addHash (z : UInt64) (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) : Buf UInt64 n :=
   match acc, w with
   | none, .code b none => b
-  | none, .code b (some v) => Buf.ofFnT n (fun i => if v.get i then b.get i else nullCode) h T
-  | none, .text s none => Buf.ofFnT n (fun i => textHash s i) h T
-  | none, .text s (some v) => Buf.ofFnT n (fun i => if v.get i then textHash s i else nullCode) h T
-  | some a, .code b none => Buf.ofFnT n (fun i => Chain.mix (a.get i) + b.get i) h T
-  | some a, .code b (some v) => Buf.ofFnT n (fun i => Chain.mix (a.get i) + if v.get i then b.get i else nullCode) h T
-  | some a, .text s none => Buf.ofFnT n (fun i => Chain.mix (a.get i) + textHash s i) h T
-  | some a, .text s (some v) => Buf.ofFnT n (fun i => Chain.mix (a.get i) + if v.get i then textHash s i else nullCode) h T
+  | none, .code b (some v) => Buf.ofFnT n (fun i => if v.get i then b.get i else nullCode ^^^ z) h T
+  | none, .text s none => Buf.ofFnT n (fun i => textHash z s i) h T
+  | none, .text s (some v) => Buf.ofFnT n (fun i => if v.get i then textHash z s i else nullCode ^^^ z) h T
+  | some a, .code b none => Buf.ofFnT n (fun i => Chain.mix (a.get i ^^^ z) + b.get i) h T
+  | some a, .code b (some v) => Buf.ofFnT n (fun i => Chain.mix (a.get i ^^^ z) + if v.get i then b.get i else nullCode ^^^ z) h T
+  | some a, .text s none => Buf.ofFnT n (fun i => Chain.mix (a.get i ^^^ z) + textHash z s i) h T
+  | some a, .text s (some v) => Buf.ofFnT n (fun i => Chain.mix (a.get i ^^^ z) + if v.get i then textHash z s i else nullCode ^^^ z) h T
 
 /-- As linhas `i` e `j` têm o mesmo valor nesta coluna. -/
 def Same (w : KeyView n) (i j : Fin n) : Prop :=
@@ -399,18 +399,18 @@ theorem check_spec (w : KeyView n) (gid : Buf UInt32 n) (first : ByteArray) (h0 
       exact ⟨by rw [hv]; simpa using this.symm, fun h => by rw [hv] at h; cases h⟩
 
 /-- O que a coluna põe no hash da linha `i`. -/
-def val (w : KeyView n) (i : Fin n) : UInt64 :=
+def val (z : UInt64) (w : KeyView n) (i : Fin n) : UInt64 :=
   match w with
-  | .code b v => if validOf v i then b.get i else nullCode
-  | .text s v => if validOf v i then textHash s i else nullCode
+  | .code b v => if validOf v i then b.get i else nullCode ^^^ z
+  | .text s v => if validOf v i then textHash z s i else nullCode ^^^ z
 
-theorem get_addHash (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) (i : Fin n) :
-    (w.addHash h acc T).get i = match acc with | none => w.val i | some a => Chain.mix (a.get i) + w.val i := by
+theorem get_addHash (z : UInt64) (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) (i : Fin n) :
+    (w.addHash z h acc T).get i = match acc with | none => w.val z i | some a => Chain.mix (a.get i ^^^ z) + w.val z i := by
   cases acc <;> cases w <;> rename_i v <;> cases v <;> simp only [addHash, val, validOf, Buf.get_ofFnT, ite_true] <;> rfl
 
 /-- Linhas que somam o mesmo ao mesmo hash continuam iguais. -/
-theorem addHash_congr (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) (i j : Fin n)
-    (ha : ∀ a, acc = some a → a.get i = a.get j) (hw : w.val i = w.val j) : (w.addHash h acc T).get i = (w.addHash h acc T).get j := by
+theorem addHash_congr (z : UInt64) (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) (i j : Fin n)
+    (ha : ∀ a, acc = some a → a.get i = a.get j) (hw : w.val z i = w.val z j) : (w.addHash z h acc T).get i = (w.addHash z h acc T).get j := by
   rw [get_addHash, get_addHash, hw]
   cases acc with
   | none => rfl
@@ -433,11 +433,11 @@ theorem load_bytes (s : StrBuf n) (hb : s.boxed.isNone = true) (i : Fin n) (hv :
 
 /-- **Depois de `check`, linhas iguais têm o mesmo hash.** Num texto, porque os bytes de cada linha são os da representante, que é UTF-8
 válido. -/
-theorem val_of_check (w : KeyView n) (gid : Buf UInt32 n) (first : ByteArray) (h0 : 0 < n) (ng : Nat) (T : Nat)
-    (h : w.check gid first h0 ng T = true) (i j : Fin n) (e : w.Same i j) : w.val i = w.val j := by
+theorem val_of_check (z : UInt64) (w : KeyView n) (gid : Buf UInt32 n) (first : ByteArray) (h0 : 0 < n) (ng : Nat) (T : Nat)
+    (h : w.check gid first h0 ng T = true) (i j : Fin n) (e : w.Same i j) : w.val z i = w.val z j := by
   match w, h, e with
   | .code b v, _, e =>
-    show (if validOf v i then b.get i else nullCode) = if validOf v j then b.get j else nullCode
+    show (if validOf v i then b.get i else nullCode ^^^ z) = if validOf v j then b.get j else nullCode ^^^ z
     rw [← e.1]
     split
     · rename_i hv; exact e.2 hv
@@ -470,13 +470,13 @@ theorem val_of_check (w : KeyView n) (gid : Buf UInt32 n) (first : ByteArray) (h
       · rw [s.sameBytes_spec _ _ h4]
         have := allRows_spec _ _ h2 ⟨(gid.get k).toNat, h3⟩
         rwa [show UInt32.ofNat (gid.get k).toNat = gid.get k from by simp] at this
-    show (if validOf v i then textHash s i else nullCode) = if validOf v j then textHash s j else nullCode
+    show (if validOf v i then textHash z s i else nullCode ^^^ z) = if validOf v j then textHash z s j else nullCode ^^^ z
     rw [← e.1]
     split
     · rename_i hv
       obtain ⟨b1, b2, b3⟩ := key i hv
       obtain ⟨_, c2, c3⟩ := key j (e.1 ▸ hv)
-      exact textHash_congr s i j b2 c2 (by rw [← load_bytes s b1 i b3, ← load_bytes s b1 j c3, e.2 hv])
+      exact textHash_congr z s i j b2 c2 (by rw [← load_bytes s b1 i b3, ← load_bytes s b1 j c3, e.2 hv])
     · rfl
 
 end KeyView
@@ -580,13 +580,13 @@ theorem Cols.same_views {n : Nat} (h : n * 8 < USize.size) (T : Nat) {κ : Schem
     · exact ih h i j e2 w hw
 
 /-- O hash das linhas, coluna a coluna. -/
-def hashViews {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List (KeyView n)) : Option (Buf UInt64 n) :=
-  ws.foldl (fun a w => some (w.addHash h a T)) none
+def hashViews (z : UInt64) {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List (KeyView n)) : Option (Buf UInt64 n) :=
+  ws.foldl (fun a w => some (w.addHash z h a T)) none
 
-theorem hashViews_congr {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List (KeyView n)) (i j : Fin n) (hw : ∀ w ∈ ws, w.val i = w.val j)
-    {a : Buf UInt64 n} (e : hashViews h T ws = some a) : a.get i = a.get j := by
-  have key : ∀ (ws : List (KeyView n)) (acc : Option (Buf UInt64 n)), (∀ w ∈ ws, w.val i = w.val j) → (∀ a, acc = some a → a.get i = a.get j) →
-      ∀ a, ws.foldl (fun a w => some (w.addHash h a T)) acc = some a → a.get i = a.get j := by
+theorem hashViews_congr (z : UInt64) {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List (KeyView n)) (i j : Fin n) (hw : ∀ w ∈ ws, w.val z i = w.val z j)
+    {a : Buf UInt64 n} (e : hashViews z h T ws = some a) : a.get i = a.get j := by
+  have key : ∀ (ws : List (KeyView n)) (acc : Option (Buf UInt64 n)), (∀ w ∈ ws, w.val z i = w.val z j) → (∀ a, acc = some a → a.get i = a.get j) →
+      ∀ a, ws.foldl (fun a w => some (w.addHash z h a T)) acc = some a → a.get i = a.get j := by
     intro ws
     induction ws with
     | nil => intro acc _ ha a e; exact ha a e
@@ -594,18 +594,18 @@ theorem hashViews_congr {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List 
       intro acc hw ha a e
       refine ih _ (fun w h => hw w (List.mem_cons_of_mem _ h)) (fun b hb => ?_) a e
       cases hb
-      exact w.addHash_congr h acc T i j ha (hw w (List.mem_cons_self ..))
+      exact w.addHash_congr z h acc T i j ha (hw w (List.mem_cons_self ..))
   exact key ws none hw (fun _ h => by cases h) a e
 
 /-! ## Os números de grupo -/
 
-/-- Coluna com o número do grupo de cada linha: igual em duas linhas se e só se as chaves são iguais.
-`none` se a conferência falhar. -/
-def Cols.gidCol {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) :
+/-- Os números de grupo a partir do hash de semente `z`; `ws` são as colunas-chave. `none` se a conferência falhar, por exemplo porque duas
+chaves diferentes têm o mesmo hash. -/
+def Cols.gidWith (z : UInt64) {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) :
     Option { c : Column .int32 n // ∀ i j, (c.get i == c.get j) = (cs.row i == cs.row j) } :=
   if hn : 0 < n then
     let ws := cs.views h T
-    match ha : hashViews h T ws with
+    match ha : hashViews z h T ws with
     | none => none
     | some a =>
       let F := GroupFind.build (fun i => a.get i) T
@@ -625,9 +625,23 @@ def Cols.gidCol {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size
             simp only [cs.enc_spec, beq_iff_eq] at ri rj ⊢
             rw [ri, rj]
           · intro e
-            have := hashViews_congr h T ws i j (fun w hw => w.val_of_check gid F.first hn F.ng T (hc w hw) i j (cs.same_views h T i j e w hw)) ha
+            have := hashViews_congr z h T ws i j (fun w hw => w.val_of_check z gid F.first hn F.ng T (hc w hw) i j (cs.same_views h T i j e w hw)) ha
             simp only [gid, Buf.get_ofFnT, this]⟩
       else none
   else none
+
+/-- Os textos da coluna estão em bytes, e são UTF-8 válido? -/
+def KeyView.clean {n : Nat} : KeyView n → Bool
+  | .code .. => true
+  | .text s _ => StrBuf.clean s
+
+/-- Coluna com o número do grupo de cada linha: igual em duas linhas se e só se as chaves são iguais.
+Se duas chaves diferentes têm o mesmo hash, tenta de novo com outra semente: agrupar sem os números custa dez vezes mais.
+`none` se a conferência falhar outra vez, ou se algum texto não for UTF-8 válido. -/
+def Cols.gidCol {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) :
+    Option { c : Column .int32 n // ∀ i j, (c.get i == c.get j) = (cs.row i == cs.row j) } :=
+  match cs.gidWith 0 h T with
+  | some r => some r
+  | none => if (cs.views h T).all (·.clean) then cs.gidWith 0xD1B54A32D192ED03 h T else none
 
 end Tabulean

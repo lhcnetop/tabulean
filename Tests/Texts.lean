@@ -458,6 +458,45 @@ def hashes : IO Bool := do
     ok := (← check s!"hash, {nm}: {rep} repetidos; as metades quase não repetem: {half}" (rep == 0 && half)) && ok
   return ok
 
+/-- Pares de textos diferentes de 16 bytes com o mesmo hash, feitos de propósito: o segundo bloco desfaz a diferença que o primeiro deixou. -/
+def twins (n : Nat) : List (String × String) := Id.run do
+  let word (i : Nat) : ByteArray := (digits 8 i).toUTF8
+  let w64 (b : ByteArray) : UInt64 := (List.range 8).foldr (fun j x => x * 256 + (b.get! j).toUInt64) 0
+  let st (b : ByteArray) : UInt64 := Chain.mix (0x9E3779B97F4A7C15 ^^^ w64 b)
+  let end1 := word 12345678
+  let mut out := []
+  let mut i := 0
+  while out.length < n && i < 1000000 do
+    let (a, b) := (word (2 * i), word (2 * i + 1))
+    let x := w64 end1 ^^^ st a ^^^ st b
+    let end2 := (List.range 8).foldl (fun (r : ByteArray) j => r.push (x >>> (8 * UInt64.ofNat j)).toUInt8) .empty
+    if x &&& 0x8080808080808080 == 0 then  -- só ASCII, para o texto ser UTF-8 válido
+      if let (some s, some t) := (String.fromUTF8? (a ++ end1), String.fromUTF8? (b ++ end2)) then out := (s, t) :: out
+    i := i + 1
+  return out
+
+/-- Hashes repetidos não levam o `group_by` ao caminho lento: os números de grupo saem com a outra semente. -/
+def collisions : IO Bool := do
+  let ts := twins 300
+  let mut ok ← check "textos diferentes com o mesmo hash" (ts.length == 300 && ts.all fun (a, b) => a != b && Utf8.hashStr a == Utf8.hashStr b)
+  let ps := (ts ++ ts.take 100).toArray.flatMap fun (a, b) => #[(a, b), (b, a)]
+  let df := frame ps 7
+  -- o nulo entra no hash como este número: as duas primeiras linhas têm o mesmo hash
+  let nul : DataFrame [("s", .utf8), ("k", .int64)] := ofRows _ ((List.range 600).map fun i =>
+    (some "um texto de mais de 7 bytes", if i % 3 == 0 then none else some (if i % 3 == 1 then KeyView.nullCode.toInt64 else Int64.ofNat i), ()))
+  let try1 {σ κ ρ : Schema} [SAppend κ [("n", .int64)] ρ] (nm : String) (g : GroupBy σ κ) (T : Nat) : IO Bool := do
+    let as : Aggs σ [("n", .int64)] := aggs![n := len]
+    let a ← check s!"hashes repetidos, {nm}, T={T}: a primeira semente falha" (g.keyCols.gidWith 0 g.df.small T).isNone
+    let b ← check s!"hashes repetidos, {nm}, T={T}: há números de grupo" (g.keyCols.gidCol g.df.small T).isSome
+    let c ← check s!"hashes repetidos, {nm}, T={T}: agg" ((g.agg as T).toRows == g.aggRows as)
+    return a && b && c
+  for T in [1, 16] do
+    ok := (← try1 "uma chave" (df.groupBy ["a"]) T) && ok
+    ok := (← try1 "duas chaves" (df.groupBy ["a", "b"]) T) && ok
+    ok := (← try1 "nulo e número" (nul.groupBy ["s", "k"]) T) && ok
+  return ok
+
+#print axioms Cols.gidCol
 #print axioms Utf8.hashAt_tail_inj
 
 def main (_ : List String) : IO UInt32 := do
@@ -471,5 +510,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← utf8) && ok
   ok := (← repeated) && ok
   ok := (← hashes) && ok
+  ok := (← collisions) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

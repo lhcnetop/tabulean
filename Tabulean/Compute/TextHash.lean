@@ -126,11 +126,12 @@ theorem hashGo_tail_inj (a b : ByteArray) (pe qe : USize) (ha hb) : ∀ (k : Nat
     · have := r2 (j - 8) (by omega)
       rwa [w.2, w'.2, Nat.add_assoc, Nat.add_assoc, show 8 + (j - 8) = j by omega] at this
 
-/-- Hash de `a[p, pe)`, com posições menores que `2^32`. -/
-@[inline] def hashAt (a : ByteArray) (p pe : Nat) (hp : p ≤ pe) (ha : pe ≤ a.size) (h2 : pe < 2 ^ 32) : UInt64 :=
+/-- Hash de `a[p, pe)`, com posições menores que `2^32`. Outra semente `z` dá outro hash: textos que se repetem numa não se repetem na outra,
+a não ser por acaso. -/
+@[inline] def hashAt (a : ByteArray) (p pe : Nat) (hp : p ≤ pe) (ha : pe ≤ a.size) (h2 : pe < 2 ^ 32) (z : UInt64 := 0) : UInt64 :=
   have big := USize.le_size
   hashGo a (USize.ofNat p) (USize.ofNat pe) (by rw [toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega)]; exact hp)
-    (by rw [toNat_ofNat_lt (by omega)]; exact ha) 0x9E3779B97F4A7C15
+    (by rw [toNat_ofNat_lt (by omega)]; exact ha) (0x9E3779B97F4A7C15 ^^^ z)
 
 theorem byteAt_of_extract {a b : ByteArray} {p pe q qe : Nat} (ha : pe ≤ a.size) (hb : qe ≤ b.size) (h : a.extract p pe = b.extract q qe) (j : Nat)
     (hj : j < pe - p) : byteAt a (p + j) = byteAt b (q + j) := by
@@ -142,8 +143,8 @@ theorem byteAt_of_extract {a b : ByteArray} {p pe q qe : Nat} (ha : pe ≤ a.siz
   simp only [ByteArray.getElem_extract] at this
   rw [byteAt_eq (by omega), byteAt_eq (by omega)]; exact this
 
-theorem hashAt_congr (a b : ByteArray) (p pe q qe : Nat) (hp hq ha hb h1 h2) (h : a.extract p pe = b.extract q qe) :
-    hashAt a p pe hp ha h1 = hashAt b q qe hq hb h2 := by
+theorem hashAt_congr (a b : ByteArray) (p pe q qe : Nat) (hp hq ha hb h1 h2) (h : a.extract p pe = b.extract q qe) (z : UInt64 := 0) :
+    hashAt a p pe hp ha h1 z = hashAt b q qe hq hb h2 z := by
   have hs := congrArg ByteArray.size h
   simp only [ByteArray.size_extract] at hs
   have big := USize.le_size
@@ -156,8 +157,8 @@ theorem hashAt_congr (a b : ByteArray) (p pe q qe : Nat) (hp hq ha hb h1 h2) (h 
   exact byteAt_of_extract ha hb h j (by omega)
 
 /-- **Textos que só diferem depois do último bloco inteiro de 8 bytes não têm o mesmo hash.** -/
-theorem hashAt_tail_inj (a b : ByteArray) (p pe q qe : Nat) (hp hq ha hb h1 h2) (k : Nat) (hk : (pe - p) / 8 = k) (hk' : (qe - q) / 8 = k)
-    (hx : a.extract p (p + 8 * k) = b.extract q (q + 8 * k)) (e : hashAt a p pe hp ha h1 = hashAt b q qe hq hb h2) :
+theorem hashAt_tail_inj (a b : ByteArray) (p pe q qe : Nat) (hp hq ha hb h1 h2) (z : UInt64) (k : Nat) (hk : (pe - p) / 8 = k) (hk' : (qe - q) / 8 = k)
+    (hx : a.extract p (p + 8 * k) = b.extract q (q + 8 * k)) (e : hashAt a p pe hp ha h1 z = hashAt b q qe hq hb h2 z) :
     a.extract p pe = b.extract q qe := by
   have big := USize.le_size
   have e1 := toNat_ofNat_lt (n := p) (by omega)
