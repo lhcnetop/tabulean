@@ -2152,6 +2152,50 @@ def testaConfereCodigos (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Boo
             let ref := certo a
             for T in [1, 3, 16] do confere p s!"{nome} T={T}" (checkPerm ks a T == ref)
 
+/-- `sort` de tabelas já em ordem ou quase: a conferência (`inOrder`) diz o mesmo que a comparação de cada par de linhas vizinhas, e o
+resultado é o do `mergeSort`, com os empates na ordem de entrada (`v` numera as linhas). As trocas caem no começo, no fim e nas divisas da
+primeira olhada (64 linhas), dos blocos (4096) e das tarefas. -/
+def testaEmOrdem (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let esp : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 1]
+    let c : Column t n := match t, coluna t n m 11 nulos h with
+      | .float64, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then esp[mistura i.val 7 3]! else Buf.get c.data i) h, c.valid⟩
+      | .float32, c => ⟨Buf.ofFn n (fun i => if i.val % 5 == 0 then #[0, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00001, 1][mistura i.val 7 3]! else Buf.get c.data i) (by show n * 4 < _; omega), c.valid⟩
+      | _, c => c
+    let d0 : DataFrame [("k", t), ("f", .float64), ("i", .int32)] :=
+      ⟨n, .cons "k" c (.cons "f" (coluna .float64 n 3 5 true h) (.cons "i" (coluna .int32 n 3 7 nulos h) .nil)), h⟩
+    let k : Expr [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] t := col "k"
+    let f : Expr [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] .float64 := col "f"
+    let i : Expr [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] .int32 := col "i"
+    let numera (d : DataFrame [("k", t), ("f", .float64), ("i", .int32)]) : DataFrame [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] :=
+      ⟨d.nrows, match d.cols with
+        | .cons _ a (.cons _ b (.cons _ e .nil)) => .cons "k" a (.cons "f" b (.cons "i" e (.cons "v" (Column.ofFnDense d.nrows (fun i => Int64.ofNat i.val) d.small) .nil))), d.small⟩
+    let semV (d : DataFrame [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)]) : DataFrame [("k", t), ("f", .float64), ("i", .int32)] :=
+      ⟨d.nrows, match d.cols with | .cons _ a (.cons _ b (.cons _ e _)) => .cons "k" a (.cons "f" b (.cons "i" e .nil)), d.small⟩
+    for d1 in [false, true] do
+      for l1 in (if n < 5000 then [false, true] else [d1]) do
+        let a : DataFrame.SortKey _ := if d1 then DataFrame.desc k l1 else DataFrame.asc k l1
+        for (q, ks) in ([("k", [a]), ("i k", [DataFrame.asc i l1, a]), ("i k f", [DataFrame.desc i l1, a, DataFrame.asc f (!l1)]), ("", [])] : List _).take (if n < 5000 then 4 else 2) do
+          let o := numera (semV ((numera d0).sort ks))
+          let N := o.nrows
+          let trocas := [(0, 0), (0, 1), (0, N - 1), (N - 2, N - 1), (N / 2, N / 2 + 1), (63, 64), (64, 65), (4095, 4096), (4096, 4097), (4159, 4160),
+            ((N - 1) / 3, (N - 1) / 3 + 1), ((N - 1) / 16, (N - 1) / 16 + 1), ((N - 1) / 16 - 1, (N - 1) / 16)]
+          let trocadas := (trocas.filter fun x => x.1 < N && x.2 < N).map fun x => (s!"troca {x}", numera (semV (o.takeFn (m := N)
+            (fun j => if hx : x.1 < N ∧ x.2 < N then (if j.val == x.1 then ⟨x.2, hx.2⟩ else if j.val == x.2 then ⟨x.1, hx.1⟩ else j) else j) o.small 1)))
+          let inverso := numera (semV (o.takeFn (m := N) (fun j => ⟨N - 1 - j.val, by omega⟩) o.small 1))
+          for (rot, e) in ("inverso", inverso) :: trocadas do
+            let nome := s!"em ordem {nomeTipo t} n={n} m={m} nulos={nulos} [{q}] desc={d1} nulosNoFim={l1} {rot}"
+            let cs := ks.map fun k => k.col e
+            let cmp := lexCmp (cs.map (·.cmp))
+            let certo := (List.range (e.nrows - 1)).all fun j => if hj : j + 1 < e.nrows then cmp ⟨j, by omega⟩ ⟨j + 1, hj⟩ != .gt else true
+            if rot == "troca (0, 0)" then confere p s!"{nome} é ordenado" certo
+            for T in [1, 3, 16] do confere p s!"{nome} T={T}" (inOrder cs T == certo)
+            if n < 200 then
+              let ref := e.toRows.mergeSort (DataFrame.SortKey.leRows ks)
+              for T in [1, 16] do confere p s!"{nome} sort T={T}" (tudoIgual (e.sort ks T).toRows ref)
+            else if certo then
+              confere p s!"{nome} sort" (((e.sort ks).col "v").toList == (e.col "v").toList)
+
 /-- `topK` acima do tamanho em que há corte: o resultado é o do `sort`, e o corte deixa passar ao menos `k` linhas e poucas a mais. -/
 def testaTopK (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos muitos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
@@ -2191,6 +2235,11 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
       for ks in [[DataFrame.asc k], [DataFrame.desc k true], [DataFrame.asc v, DataFrame.desc k], [DataFrame.asc k true, DataFrame.desc v]] do
         let ref := ls.mergeSort (DataFrame.SortKey.leRows ks)
         for T in [1, 4] do confere p s!"sort texto {nome} n={n} T={T}" (tudoIgual (d.sort ks T).toRows ref)
+        let o := d.sort ks
+        let cs := ks.map fun k => k.col o
+        let cmp := lexCmp (cs.map (·.cmp))
+        confere p s!"sort texto {nome} em ordem n={n}" ((List.range (o.nrows - 1)).all fun j => if hj : j + 1 < o.nrows then cmp ⟨j, by omega⟩ ⟨j + 1, hj⟩ != .gt else true)
+        for T in [1, 4] do confere p s!"sort texto {nome} de novo n={n} T={T}" (inOrder cs T && tudoIgual (o.sort ks T).toRows ref)
         if exige then
           let cs := ks.map fun k => k.col d
           confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
@@ -2451,6 +2500,26 @@ def testes : IO UInt32 := do
       testaMinMax p .utf8 n m v nulos
       testaMinMax p .utf8 n m v nulos (sujo := true)
   for n in [0, 1, 2, 50, 3000] do testaSortTexto p n
+  for nulos in [true, false] do
+    for (n, m) in [(0, 1), (1, 1), (2, 2), (9, 3), (66, 5), (4300, 40)] do
+      testaEmOrdem p .bool n m nulos
+      testaEmOrdem p .int8 n m nulos
+      testaEmOrdem p .int16 n m nulos
+      testaEmOrdem p .int32 n m nulos
+      testaEmOrdem p .int64 n m nulos
+      testaEmOrdem p .uint8 n m nulos
+      testaEmOrdem p .uint16 n m nulos
+      testaEmOrdem p .uint32 n m nulos
+      testaEmOrdem p .uint64 n m nulos
+      testaEmOrdem p .float32 n m nulos
+      testaEmOrdem p .float64 n m nulos
+      testaEmOrdem p .date n m nulos
+      testaEmOrdem p .timestamp n m nulos
+      testaEmOrdem p .timestampNs n m nulos
+      testaEmOrdem p .utf8 n m nulos
+    testaEmOrdem p .int64 70003 30000 nulos
+    testaEmOrdem p .float64 70003 900 nulos
+    testaEmOrdem p .utf8 70003 900 nulos
   for (n, passo) in [(0, 1), (1, 1), (5, 3), (400, 1), (70000, 7), (140000, 2)] do
     for nulos in [false, true] do
       for corte in [false, true] do testaMinMaxTexto p n passo nulos corte
