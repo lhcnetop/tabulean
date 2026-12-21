@@ -1,4 +1,5 @@
-import Tabulean.Proof.ParquetBits
+import Tabulean.Proof.KernelWords
+import Tabulean.Proof.ParquetLevels
 
 /-! # Índices bit-packed, 8 por vez
 
@@ -28,44 +29,6 @@ theorem ulebF_eq (b : ByteArray) (p : Nat) : ulebF b p = uleb b p := by
   · rfl
 
 /-! ## Oito escritas -/
-
-theorem usize_uset (a : ByteArray) (i : USize) (v : UInt64) (h : i.toNat + 8 ≤ a.size) : (a.usetUInt64LE i v h).usize = a.usize := by
-  unfold ByteArray.usize; rw [W64.size_uset]
-
-theorem wru64_uset {a : ByteArray} {o : USize} (h : o + 64 ≤ a.usize ∧ o ≤ o + 64) (k : USize) (hk : k.toNat ≤ 56) (v : UInt64) :
-    wru64 a (o + k) v = a.usetUInt64LE (o + k) v (fits8 h k hk) := by
-  have f := fits8 h k hk
-  have hu := usize_le_size a
-  have hb := usize_big
-  have e64 : (64 : USize).toNat = 64 := toUSize_toNat (n := 64) (by omega)
-  have e8 : (8 : USize).toNat = 8 := toUSize_toNat (n := 8) (by omega)
-  have h1 := USize.le_iff_toNat_le.1 h.1
-  have h2 := USize.le_iff_toNat_le.1 h.2
-  have hs : USize.size = 2 ^ System.Platform.numBits := rfl
-  rw [USize.toNat_add, e64, ← hs] at h1 h2
-  have ho := o.toNat_lt_size
-  have g : o.toNat + 64 < USize.size := by
-    by_cases c : o.toNat + 64 < USize.size
-    · exact c
-    · rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)] at h2; omega
-  rw [Nat.mod_eq_of_lt g] at h1 h2
-  have ek : (o + k).toNat = o.toNat + k.toNat := by rw [USize.toNat_add, ← hs, Nat.mod_eq_of_lt (by omega)]
-  have ek8 : (o + k + 8).toNat = o.toNat + k.toNat + 8 := by rw [USize.toNat_add, ek, e8, ← hs, Nat.mod_eq_of_lt (by omega)]
-  unfold wru64
-  rw [dite_eq_left ⟨by rw [USize.le_iff_toNat_le, ek8]; omega, by rw [USize.le_iff_toNat_le, ek8, ek]; omega⟩]
-
-theorem wr8x64_eq (a : ByteArray) (o : USize) (v0 v1 v2 v3 v4 v5 v6 v7 : UInt64) : wr8x64 a o v0 v1 v2 v3 v4 v5 v6 v7 =
-    wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 (wru64 a (o + 0) v0) (o + 8) v1) (o + 16) v2) (o + 24) v3) (o + 32) v4) (o + 40) v5) (o + 48) v6)
-      (o + 56) v7 := by
-  unfold wr8x64
-  split
-  · rename_i h
-    dsimp only
-    rw [wru64_uset h 0 (lit8 _ (by decide)), wru64_uset (by simp only [usize_uset]; exact h) 8 (lit8 _ (by decide)),
-      wru64_uset (by simp only [usize_uset]; exact h) 16 (lit8 _ (by decide)), wru64_uset (by simp only [usize_uset]; exact h) 24 (lit8 _ (by decide)),
-      wru64_uset (by simp only [usize_uset]; exact h) 32 (lit8 _ (by decide)), wru64_uset (by simp only [usize_uset]; exact h) 40 (lit8 _ (by decide)),
-      wru64_uset (by simp only [usize_uset]; exact h) 48 (lit8 _ (by decide)), wru64_uset (by simp only [usize_uset]; exact h) 56 (lit8 _ (by decide))]
-  · rfl
 
 /-! ## Oito índices -/
 

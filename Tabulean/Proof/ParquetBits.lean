@@ -1,4 +1,4 @@
-import Tabulean.Proof.ParquetLevels
+import Tabulean.Proof.KernelBytes
 
 /-! # Bits e bytes dos buffers
 

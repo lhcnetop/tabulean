@@ -429,10 +429,6 @@ structure FooterFits (cols : Array RawCol) (n : Nat) (o : WriteOpts) : Prop wher
   footer : (W.encode (.struct (footerOf cols n o))).size < 2 ^ 32
   file : 4 + groupsSize cols (layoutOf cols n o) + (W.encode (.struct (footerOf cols n o))).size + 8 < USize.size
 
-theorem usize_le : USize.size ≤ 2 ^ 64 := by
-  unfold USize.size
-  rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> decide
-
 theorem wf_footerOf {cols : Array RawCol} {n : Nat} {o : WriteOpts} (h : FooterFits cols n o) :
     (W.struct (footerOf cols n o)).WF := by
   have hu := usize_le

@@ -55,13 +55,13 @@ theorem mkColumn_rawOf {t : DType} {n : Nat} (nm : String) (c : Column t n) (hw 
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column _ n))
         (dite_ok (α := DType.Store _ n) ⟨d.size_eq, d.lt_usize⟩ rfl)
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .int8 n))
-        (mkStore_wide8 hn ⟨widen (wide8 true) d, .empty, none⟩ true d rfl)
+        (mkStore_wide8 hn ⟨widen (wide8 true) d, .empty, none, .unknown⟩ true d rfl)
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .int16 n))
-        (mkStore_wide16 hn ⟨widen (wide16 true) d, .empty, none⟩ true d rfl)
+        (mkStore_wide16 hn ⟨widen (wide16 true) d, .empty, none, .unknown⟩ true d rfl)
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .uint8 n))
-        (mkStore_wide8 hn ⟨widen (wide8 false) d, .empty, none⟩ false d rfl)
+        (mkStore_wide8 hn ⟨widen (wide8 false) d, .empty, none, .unknown⟩ false d rfl)
     | exact congrArg (fun x => x >>= fun s => Except.ok ({ data := s, valid := none } : Column .uint16 n))
-        (mkStore_wide16 hn ⟨widen (wide16 false) d, .empty, none⟩ false d rfl)
+        (mkStore_wide16 hn ⟨widen (wide16 false) d, .empty, none, .unknown⟩ false d rfl)
 
 /-- As colunas do arquivo, lidas na ordem do schema. `l1` são as já vistas. -/
 theorem buildCols_dense {o : WriteOpts} {cols : Array RawCol} {n : Nat} (hc : o.codec = .uncompressed)

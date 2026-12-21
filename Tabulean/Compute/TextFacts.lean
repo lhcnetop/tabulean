@@ -3,8 +3,9 @@ import Tabulean.Compute.Par
 
 /-! # Conferir o texto uma vez
 
-`TextFacts.scan` diz se os bytes de um texto são ASCII ou UTF-8 válido, com a prova, em paralelo. A leitura chama isto uma vez por coluna, e
-o resultado fica em `TextBuf.facts`: as funções de texto não leem os bytes de novo para conferir. -/
+`TextFacts.scan` diz se os bytes de um texto são ASCII ou UTF-8 válido, com a prova, em paralelo. O resultado fica em `TextBuf.facts`: as
+funções de texto não leem os bytes de novo para conferir. A leitura de um Parquet não precisa disto: ela confere cada página e cada dicionário,
+e o fato da coluna sai daí (`Proof/TextPages.lean`, `Parquet.joinFacts`). `orScan` fica para as colunas que chegam sem fato. -/
 
 namespace Tabulean
 
@@ -83,5 +84,10 @@ def TextFacts.scan (d : ByteArray) (T : Nat) : TextFacts d :=
     else if hv : Utf8.validT d T = true then .utf8 (Utf8.validT_spec hv)
     else .unknown
   else .unknown
+
+/-- O fato que já se tem; sem nenhum, confere os bytes. -/
+@[inline] def TextFacts.orScan {d : ByteArray} (T : Nat) : TextFacts d → TextFacts d
+  | .unknown => .scan d T
+  | f => f
 
 end Tabulean

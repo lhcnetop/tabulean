@@ -343,10 +343,6 @@ def decodeVals (t : DType) (dict : Option Dict) (enc nv : Nat) (pv : ByteArray) 
   let v ← asPlain t enc pres vb vs ve
   decodeValsAt t dict v.1 nv pv pres v.2.1 v.2.2.1 v.2.2.2 row stVals
 
-/-- Os níveis de uma página. -/
-def pageLevels (optional : Bool) (pb : PageBuf) (nv : Nat) : Except String (ByteArray × Nat) :=
-  if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
-
 /-- O bitmap de validade depois da página. -/
 def stepValid (optional : Bool) (pv : ByteArray) (pres nv row : Nat) (valid : ByteArray) : ByteArray :=
   if !optional then valid else if pres == nv then IO.K.setRange valid row (row + nv) else IO.K.orBits pv 0 valid row nv
@@ -389,20 +385,6 @@ theorem decodeInto_eq (t : DType) (optional : Bool) (dict : Option Dict) (pg : P
     all_goals
       clear wide
       (repeat' split) <;> first | with_reducible rfl | (exfalso; simp_all; done) | simp_all
-
-theorem pageLevels_le {optional : Bool} {pb : PageBuf} {nv : Nat} {pv : ByteArray} {pres : Nat}
-    (h : pageLevels optional pb nv = .ok (pv, pres)) : pres ≤ nv ∧ pv.size ≤ (nv + 7) / 8 := by
-  unfold pageLevels at h
-  cases optional
-  · cases h; exact ⟨Nat.le_refl _, by simp⟩
-  · simp only [↓reduceIte] at h
-    unfold IO.K.defLevels at h
-    simp only [bind, Except.bind, pure, Except.pure] at h
-    split at h
-    · cases h
-    · cases h
-      refine ⟨?_, by simp; omega⟩
-      rw [popcount_eq]; exact cnt_le ..
 
 theorem size_expandBits (src : ByteArray) (s : USize) (pv : ByteArray) (n : USize) : ∀ (f : Nat) (r k : USize) (out : ByteArray),
     (expandBits src s pv out r k n f).size = out.size := by

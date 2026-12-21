@@ -1,4 +1,5 @@
-import Tabulean.Proof.ParquetBits
+import Tabulean.Proof.KernelWords
+import Tabulean.Proof.ParquetLevels
 import Tabulean.Proof.ParquetDecode
 
 /-! # Uma página com nulos volta como foi gravada
@@ -134,12 +135,6 @@ theorem defLevels_sparse {bm b : ByteArray} {s e c p : Nat} (hs : s % 8 = 0) (hs
 
 theorem cnt_succ (p : Nat → Bool) {a r : Nat} (h : a ≤ r) : cnt p a (r + 1 - a) = cnt p a (r - a) + (if p r then 1 else 0) := by
   rw [show r + 1 - a = (r - a) + 1 by omega]; simp only [cnt]; rw [show a + (r - a) = r by omega]
-
-theorem shl_toNat (r : USize) (k w : Nat) (hk : k ≤ 8) (hw : w = 2 ^ k) (h : r.toNat * w < USize.size) :
-    (r <<< (OfNat.ofNat k : USize)).toNat = r.toNat * w := by
-  rw [USize.toNat_shiftLeft, lit_toNat k hk, Nat.mod_eq_of_lt (a := k) (by
-    rcases System.Platform.numBits_eq with h | h <;> rw [h] <;> omega), Nat.shiftLeft_eq, ← hw]
-  exact Nat.mod_eq_of_lt h
 
 theorem w8_beq {w : Nat} (hw : w = 4 ∨ w = 8) : (w.toUSize == 8) = (w == 8) := by
   have := usize_big

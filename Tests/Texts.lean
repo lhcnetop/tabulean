@@ -463,7 +463,46 @@ def facts : IO Bool := do
     else ok := (← check "número de linhas" false)
   return ok
 
+/-- Os textos de um arquivo chegam com o fato certo, e ele vem da conferência do leitor: já está nos buffers da coluna, antes da conferência
+de reserva de `mkStore`. -/
+def readFacts : IO Bool := do
+  let mut ok := true
+  let files := alphabets.zipIdx.map fun (alpha, k) => (s!"alfabeto {k}", pairs (UInt64.ofNat (70 + k)) 2000 [0, 1, 5, 9, 17] alpha)
+  let ascii := files.head!.2
+  let accents := (files.getD 1 ("", [])).2
+  let few := ascii.map fun p => (String.ofList (p.1.toList.take 1), "é")
+  let cases := files ++ [("poucos distintos", few), ("um acento no fim", ascii ++ [("é", "é")]), ("acentos num row group só", ascii ++ accents ++ ascii),
+    ("só vazios", List.replicate 2000 ("", "")), ("sem linhas", [])]
+  for (nm, ps) in cases do
+    for (gn, gap) in [("com nulos", 7), ("sem nulos", ps.length + 10), ("só nulos", 1)] do
+      let df := if gap == 1 then ofRows P (ps.map fun _ => (none, none, ())) else frame ps.toArray gap
+      let mut bad := []
+      for dictionary in [true, false] do
+        for maxDictBytes in [300, 1048576] do
+          for codec in [Parquet.Codec.uncompressed, .snappy, .zstd] do
+            for pageV2 in [false, true] do
+              for (rowGroupRows, pageRows) in [(1048576, 131072), (2000, 64), (700, 200)] do
+                let got : Except String Bool := do
+                  let bs ← Parquet.writeBytes df { codec, dictionary, maxDictBytes, pageV2, rowGroupRows, pageRows }
+                  let fm ← Parquet.readFooter bs
+                  let mut good := true
+                  for col in ["a", "b"] do
+                    for par in [true, false] do
+                      let c ← (← Parquet.columnTask bs fm fm.rowGroups fm.numRows par col .utf8).get
+                      good := good && level c.facts == levelRef c.vals
+                  let back ← Parquet.readBytes P bs
+                  pure (good && back.toRows == df.toRows)
+                match got with
+                | .ok true => pure ()
+                | .ok false => bad := s!"{dictionary} {maxDictBytes} {repr codec} {pageV2} {rowGroupRows}/{pageRows}" :: bad
+                | .error e => bad := e :: bad
+      ok := (← check s!"fato na leitura, {nm}, {gn} {bad}" bad.isEmpty) && ok
+  return ok
+
 #print axioms TextFacts.scan
+#print axioms Parquet.decodeStrRaw_utf8
+#print axioms Parquet.decodeStrRaw_dict
+#print axioms Parquet.joinFacts
 #print axioms Kern2.once
 #print axioms Column.get_once
 
@@ -590,5 +629,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← boxedText) && ok
   ok := (← scans) && ok
   ok := (← facts) && ok
+  ok := (← readFacts) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

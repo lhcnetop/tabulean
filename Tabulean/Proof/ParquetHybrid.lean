@@ -13,26 +13,6 @@ open IO.K IO.Snappy
 
 /-! ## Escrever itens de largura fixa -/
 
-/-- O byte `i` de uma palavra. -/
-def byt (v : UInt64) (i : Nat) : UInt8 := (v >>> (8 * i).toUInt64).toUInt8
-
-theorem byt_bit (v : UInt64) (i k : Nat) (hi : i < 8) (hk : k < 8) : (byt v i).toNat.testBit k = v.toNat.testBit (8 * i + k) := by
-  have e : (8 * i).toUInt64.toNat = 8 * i := by simp; omega
-  unfold byt
-  rw [UInt64.toNat_toUInt8, UInt64.toNat_shiftRight, e, Nat.mod_eq_of_lt (a := 8 * i) (by omega),
-    Nat.testBit_mod_two_pow, Nat.testBit_shiftRight]
-  simp [hk]
-
-theorem u8_ext {x y : UInt8} (h : ∀ k < 8, x.toNat.testBit k = y.toNat.testBit k) : x = y := u8_of_bits fun k hk => h k hk
-
-theorem byt32 (v : UInt64) (i : Nat) (hi : i < 4) : (v.toUInt32 >>> (8 * i).toUInt32).toUInt8 = byt v i := by
-  apply u8_ext
-  intro k hk
-  have e : (8 * i).toUInt32.toNat = 8 * i := by simp; omega
-  rw [byt_bit v i k (by omega) hk, UInt32.toNat_toUInt8, UInt32.toNat_shiftRight, e, Nat.mod_eq_of_lt (a := 8 * i) (by omega),
-    Nat.testBit_mod_two_pow, Nat.testBit_shiftRight, UInt64.toNat_toUInt32, Nat.testBit_mod_two_pow]
-  simp [hk]; omega
-
 /-- `out'` é `out` com `m` itens de `w` bytes escritos a partir do byte `o`; o item `j` tem os bytes `V j`. -/
 structure Wrote (out out' : ByteArray) (o w m : Nat) (V : Nat → Nat → UInt8) : Prop where
   size : out'.size = out.size

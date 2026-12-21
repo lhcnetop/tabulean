@@ -10,70 +10,11 @@ namespace Tabulean.Parquet
 open Tabulean.IO Tabulean.Thrift
 open IO.K IO.Snappy
 
-/-! ## Cortar um texto válido -/
-
-/-- O byte não é continuação de um caractere. -/
-abbrev Head (x : UInt8) : Prop := (x &&& 0xC0 == 0x80) = false
-
-theorem head_first : ∀ n < 248, Head n.toUInt8 → n.toUInt8.IsUTF8FirstByte := by
-  unfold UInt8.IsUTF8FirstByte Head
-  decide +kernel
-
-theorem encodeChar_lt (c : Char) : ∀ x ∈ String.utf8EncodeChar c, x.toNat < 248 := by
-  have k : ∀ n < 248, (UInt8.ofNat n).toNat < 248 := fun n h => by rw [UInt8.toNat_ofNat']; omega
-  intro x hx
-  unfold String.utf8EncodeChar at hx
-  dsimp only at hx
-  split at hx
-  · simp only [List.mem_singleton] at hx; subst hx; exact k _ (by omega)
-  split at hx
-  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-    rcases hx with rfl | rfl <;> exact k _ (by omega)
-  split at hx
-  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-    rcases hx with rfl | rfl | rfl <;> exact k _ (by omega)
-  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
-    rcases hx with rfl | rfl | rfl | rfl <;> exact k _ (by omega)
-
-theorem utf8_lt {b : ByteArray} (h : b.IsValidUTF8) {i : Nat} (hi : i < b.size) : b[i].toNat < 248 := by
-  obtain ⟨m, rfl⟩ := h
-  have : (m.utf8Encode)[i] ∈ m.flatMap String.utf8EncodeChar := by
-    simp only [ByteArray.getElem_eq_getElem_data]
-    exact Array.getElem_mem_toList _
-  obtain ⟨c, _, hc⟩ := List.mem_flatMap.1 this
-  exact encodeChar_lt c _ hc
-
-theorem utf8_pos {b : ByteArray} (h : b.IsValidUTF8) {k : Nat} (hk : k = b.size ∨ k < b.size ∧ Head (gb b k)) :
-    (⟨k⟩ : String.Pos.Raw).IsValid (String.ofByteArray b h) := by
-  rw [String.Pos.Raw.isValid_iff_isUTF8FirstByte]
-  rcases hk with rfl | ⟨h1, h2⟩
-  · exact .inl rfl
-  · refine .inr ⟨by simpa [String.Pos.Raw.lt_iff] using h1, ?_⟩
-    show (b[k]).IsUTF8FirstByte
-    rw [gb_lt h1] at h2
-    have := head_first b[k].toNat (utf8_lt h h1)
-    rw [show b[k].toNat.toUInt8 = b[k] by simp] at this
-    exact this h2
-
-/-- Uma fatia de um texto válido, com os dois cortes entre caracteres, é um texto válido. -/
-theorem utf8_cut {b : ByteArray} (h : b.IsValidUTF8) {i j : Nat} (hij : i ≤ j) (hj : j ≤ b.size) (h1 : i = b.size ∨ i < b.size ∧ Head (gb b i))
-    (h2 : j = b.size ∨ j < b.size ∧ Head (gb b j)) : (b.extract i j).IsValidUTF8 :=
-  (String.Pos.Raw.isValidUTF8_extract_iff (s := String.ofByteArray b h) ⟨i⟩ ⟨j⟩ (by simpa [String.Pos.Raw.le_iff] using hij)
-    (by simpa [String.Pos.Raw.le_iff] using hj)).2 (.inr ⟨utf8_pos h h1, utf8_pos h h2⟩)
-
 theorem checkStrRange_ok {b : ByteArray} {s e : Nat} {u : Unit} (h : checkStrRange b s e = .ok u) :
     s ≤ e ∧ e ≤ b.size ∧ b.size < 2 ^ 62 ∧ b.size < USize.size := by
   unfold checkStrRange at h; split at h
   · assumption
   · cases h
-
-theorem checkUtf8_ok {b : ByteArray} {bad : Bool} {u : Unit} (h : checkUtf8 b bad = .ok u) : bad = false ∧ b.IsValidUTF8 := by
-  unfold checkUtf8 at h
-  split at h
-  · cases h
-  · rename_i c
-    simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_false'] at c
-    exact ⟨c.1, ByteArray.validateUTF8_eq_true_iff.1 c.2⟩
 
 /-! ## PLAIN -/
 
@@ -242,7 +183,7 @@ theorem decodeDict_utf8 {bs : ByteArray} {codec : Nat} {dp : DictPage} {d : Dict
   cases h
   obtain ⟨c1, c2⟩ := checkStrCount_ok hc
   have ht := checkStrTotal_ok hc2
-  obtain ⟨u1, u2⟩ := checkUtf8_ok hc3
+  obtain ⟨u1, u2⟩ := checkUtf8_ok (checkedUtf8_ok hc3)
   obtain ⟨o1, o2⟩ := plainStrs_page c2 c1 ht (Nat.le_add_right _ 8) (.inl rfl) rfl hT
   have hH := plainStrs_utf8 c2 c1 ht (Nat.le_add_right _ 8) (Nat.le_refl _) (.inl rfl) (checkStrRange_ok hr) rfl hT u1
   have gw := fun j => gb_wr64 _ T j 0 (by rw [o2]; exact Nat.le_refl _) (by rw [o2]; omega)
@@ -391,7 +332,11 @@ def FragU (f : Frag) : Prop := Utf8Rows f.offs f.vals f.nv
 theorem decodeStrPage_utf8 {opt : Bool} {dict : Option Dict} {pg : Page} {pb : PageBuf} {f : Frag} (hd : ∀ d, dict = some d → StrDict d ∧ DictU d)
     (h : decodeStrPage opt dict pg pb = .ok f) : FragU f := by
   have hU := usize_big
-  rw [decodeStrPage_eq] at h
+  obtain ⟨g, c, hr, rfl⟩ := decodeStrPage_raw h
+  replace h := hr
+  clear hr
+  show FragU g
+  rw [decodeStrRaw_eq] at h
   cases hc : checkStrCount pg.nv with
   | error e => rw [hc] at h; cases h
   | ok u =>
@@ -399,7 +344,7 @@ theorem decodeStrPage_utf8 {opt : Bool} {dict : Option Dict} {pg : Page} {pb : P
   | error e => rw [hc, hl] at h; cases h
   | ok l =>
   rw [hc, hl] at h
-  replace h : strTail dict pg pb l.1 l.2 = .ok f := h
+  replace h : strTail dict pg pb l.1 l.2 = .ok g := h
   obtain ⟨c1, c2⟩ := checkStrCount_ok hc
   obtain ⟨pv, pres⟩ := l
   unfold strTail at h
@@ -637,12 +582,14 @@ theorem mkColumn_data {n : Nat} {c : ColBufs} {col : Column .utf8 n} (h : mkColu
 theorem assembleStr_wf {n : Nat} (hn : n * 8 < USize.size) {fs : List Frag} (hf : ∀ f ∈ fs, FragOK f) (hu : ∀ f ∈ fs, FragU f) (hs : nvs fs = n)
     {c : ColBufs} (hc : assembleStr n fs = .ok c) {col : Column .utf8 n} (hm : mkColumn .utf8 n c = .ok col) : TextWF col := by
   have hU := usize_big
-  rw [assembleStr_eq] at hc
-  split at hc
-  · cases hc
-  rename_i ht
-  have ht : flens fs < 2 ^ 31 := by omega
+  have ht : flens fs < 2 ^ 31 := by
+    by_cases ht : flens fs < 2 ^ 31
+    · exact ht
+    · rw [assembleStr_big (by omega)] at hc; cases hc
+  obtain ⟨facts, e⟩ := assembleStr_eq n fs ht
+  rw [e] at hc
   cases hc
+  clear e
   obtain ⟨cd, cv⟩ := col
   obtain ⟨b, rfl, m1, m2⟩ := mkColumn_data hm
   dsimp only at m1 m2

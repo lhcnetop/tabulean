@@ -11,11 +11,6 @@ open Tabulean.Parquet Tabulean.IO.K Tabulean.Thrift
 
 /-! ## O compressor: literais e cópias -/
 
-theorem size_wru32 (a : ByteArray) (i : USize) (v : UInt32) : (wru32 a i v).size = a.size := by
-  unfold wru32; split
-  · exact W32.size_uset ..
-  · rfl
-
 /-- Copiar os dados do literal não mexe no que vem antes. -/
 theorem emitData_spec {src out : ByteArray} {a q ln : Nat} (hs : src.size + 16 < USize.size) (hz : out.size + 16 < USize.size)
     (ha : a + ln ≤ src.size) (hq : q + ln ≤ out.size) :

@@ -18,7 +18,7 @@ theorem fragPages_shift {d : Except String (Option Dict)} {bs : ByteArray} {cd B
     rw [List.map_cons]
     unfold fragPages
     rw [fragPages_shift ps]
-    rfl
+    simp only [decodeStrPage_shift]; rfl
 
 theorem groupFrags_scan {bs : ByteArray} {nm : String} {rg : RG} {cm : ColMeta} {a : Nat} {ch : Chunk} {fs : List Frag}
     (h1 : rg.2.find? (·.name == nm) = some cm) (h2 : scanChunk bs cm a rg.1 = .ok ch)
