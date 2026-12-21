@@ -42,7 +42,7 @@ fi
 # Testes das frentes: entram quando o arquivo existe (`Tests/X.lean`, com um `lean_exe` de raiz
 # `Tests.X`). Recebem os dois Parquets de `testdata` e falham com código de saída diferente de 0.
 EXTRAS=""
-for t in Interfaces Texts Execucao Concat ParquetSeletivo MissingCases; do
+for t in Interfaces Texts Execucao Concat ParquetSeletivo MissingCases IdaEVolta; do
   [ -f "Tests/$t.lean" ] || continue
   exe=$(tr -d '\r' < lakefile.lean | sed -nE "/^lean_exe/{s/^lean_exe «?([^ »]+).*/\1/;h}; /root := \`Tests\.$t\$/{x;p}")
   [ -n "$exe" ] || { echo "FALHOU: Tests/$t.lean existe, mas lakefile.lean não tem o executável"; exit 1; }
@@ -54,6 +54,8 @@ passo "dados de teste" "$PY" -I scripts/gen_taxi.py
 [ -f testdata/dict_snappy_v2_rg.parquet ] || passo "fixtures" "$PY" -I scripts/gen_fixtures.py testdata
 passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
+# `read_write_all` vale para todo tipo: axiomas e enunciados conferidos com scripts/ida-e-volta.txt
+passo "guarda da ida e volta do Parquet" lake env lean scripts/IdaEVolta.lean
 passo "inventário dos usos de tarefas" lake env lean scripts/Tarefas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
   regressoes parquet-copy schema-test taxi-example api-bench gpu-custo tabulean-engine $EXTRAS
