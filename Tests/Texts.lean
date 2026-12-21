@@ -463,6 +463,82 @@ def facts : IO Bool := do
     else ok := (← check "número de linhas" false)
   return ok
 
+/-! ## Colunas com dicionário, montadas à mão -/
+
+abbrev Q : Schema := [("s", .utf8), ("t", .utf8), ("i", .int64)]
+
+/-- `n` linhas com `d` textos. `loose`: códigos fora do dicionário em algumas linhas, nulas ou não. Devolve a tabela com a coluna `s` em dicionário e a
+mesma com `s` construída linha a linha. -/
+def dictFrames (n : Nat) (pool : Array String) (loose nulls dup : Bool) : Option (DataFrame Q × DataFrame Q) := do
+  let d := pool.size
+  if h : n * 8 < USize.size then
+    if hd : d * 8 < USize.size then
+      let vals ← (StrBuf.build d (fun i => pool[i]) hd).text?
+      let codes : Buf UInt32 n := Buf.ofFn n (fun i => UInt32.ofNat (if loose && i.val % 13 == 5 then d + i.val else (i.val * 7919) % max d 1)) (by show _ * 4 < _; omega)
+      let u ← if hu : ∀ i j, vals.load i = vals.load j → i = j then some (some ⟨hu⟩) else if dup then some none else none
+      let v : Option (Bitmap n) := if nulls then some (Bitmap.ofFn n (fun i => i.val % 13 != 5 && i.val % 7 != 2) h) else none
+      let dict : Column .utf8 n := ⟨.dict codes (vals.withFacts (.scan vals.data 4)) u, v⟩
+      let plain : Column .utf8 n := Column.ofFn n (fun i => if nulls && (i.val % 13 == 5 || i.val % 7 == 2) then none else
+        some (if loose && i.val % 13 == 5 then "" else pool.getD ((i.val * 7919) % max d 1) "")) h
+      let t : Column .utf8 n := Column.ofFn n (fun i => some (pool.getD (i.val % max d 1) "")) h
+      let k : Column .int64 n := Column.ofFn n (fun i => some (Int64.ofNat ((i.val * 31) % (n + 1)))) h
+      return (⟨n, .cons "s" dict (.cons "t" t (.cons "i" k .nil)), h⟩, ⟨n, .cons "s" plain (.cons "t" t (.cons "i" k .nil)), h⟩)
+    else none
+  else none
+
+/-- Tudo o que se faz com a coluna dá o mesmo com e sem dicionário, inclusive a ida e volta pelo Parquet. -/
+def dicts : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    let words := (((pairs (UInt64.ofNat (91 + k)) 60 [0, 1, 5, 9, 17] alpha).map (·.1)).eraseDups).toArray
+    for (n, pool, loose, nulls, dup) in [(0, #[], false, false, false), (0, words, false, false, false), (9, #[], true, true, false), (1, words, false, false, false),
+        (3000, words, false, false, false), (3000, words, false, true, false), (3000, words, true, true, false), (3000, words, true, false, false),
+        (3000, words ++ words, false, true, true)] do
+      let nm := s!"alfabeto {k}, {n} linhas, {pool.size} textos, soltos={loose}, nulos={nulls}"
+      let some (a, b) := dictFrames n pool loose nulls dup | ok := (← check s!"montar, {nm}" false)
+      let c : Column .utf8 a.nrows := a.col "s"
+      let same {σ : Schema} [BEq (Row σ)] (f : DataFrame Q → DataFrame σ) : Bool := (f a).toRows == (f b).toRows
+      let mut bad : List String := []
+      let isDict := match (c.data : StrBuf a.nrows) with | .dict .. => true | _ => false
+      if !isDict then bad := "forma" :: bad
+      if a.toRows != b.toRows then bad := "linhas" :: bad
+      let p : Column .utf8 a.nrows := ⟨StrBuf.toPlain c.data, c.valid⟩
+      if List.ofFn p.get != List.ofFn c.get then bad := "toPlain" :: bad
+      if !(match p.data with | .plain _ => true | _ => false) then bad := "forma de toPlain" :: bad
+      let some x := StrBuf.text? c.data | bad := "text?" :: bad
+      if List.ofFn x.load != List.ofFn (StrBuf.load c.data) then bad := "text? linhas" :: bad
+      if level x.facts > levelRef x.data then bad := "fatos" :: bad
+      for T in [1, 7] do
+        if !same (·.filterE (col "i" >. 100) T) then bad := s!"filtro por número T={T}" :: bad
+        if !same (·.filterE (col "s" ==. lit (words.getD 3 "")) T) then bad := s!"filtro igual T={T}" :: bad
+        if !same (·.filterE (col "s" ==. col "t") T) then bad := s!"filtro com outra coluna T={T}" :: bad
+        if !same (·.filterE ((col "s").str.contains "a") T) then bad := s!"filtro contains T={T}" :: bad
+        if !same (fun d => d.select (sel![k := (col "s").str.toUppercase, l := (col "s").str.lenChars, z := (col "s").fillNull (col "t")]) T) then bad := s!"funções T={T}" :: bad
+      if !same (·.sort [asc (col "s"), asc (col "i")]) then bad := "sort por texto" :: bad
+      if !same (·.sort [desc (col "i")]) then bad := "sort por número" :: bad
+      if !same (·.topK 7 [key (col "i")]) then bad := "topK" :: bad
+      if !same (·.head' 5) then bad := "head" :: bad
+      if !same (·.slice 8 400) then bad := "slice" :: bad
+      if !same (·.unique) then bad := "unique" :: bad
+      if !same (fun d => ((d.groupBy ["s"]).agg aggs![n := len, m := (col "i").sum])) then bad := "group_by" :: bad
+      if !same (fun d => ((d.groupBy ["t"]).agg aggs![m := (col "s").min, w := (col "s").max, f := (col "s").first, u := (col "s").nUnique])) then bad := "agregações de texto" :: bad
+      if !same (fun d => concat [d, b, d]) then bad := "concat" :: bad
+      let r : DataFrame [("s", .utf8), ("w", .int64)] := ((b.groupBy ["s"]).agg aggs![w := (col "i").sum])
+      if !same (·.join r "s") then bad := "join" :: bad
+      let r' : DataFrame [("s", .utf8), ("w", .int64)] := (a.select sel![s := col "s", w := col "i"]).head' 50
+      if (b.join r' "s").toRows != (b.join ((b.select sel![s := col "s", w := col "i"]).head' 50) "s").toRows then bad := "join à direita" :: bad
+      for o in [({} : Parquet.WriteOpts), { rowGroupRows := 700 }] do
+        match Parquet.writeBytes a o with
+        | .error e => bad := s!"gravar: {e}" :: bad
+        | .ok bs => match Parquet.readBytes Q bs with
+          | .error e => bad := s!"ler: {e}" :: bad
+          | .ok d => if d.toRows != b.toRows then bad := "ida e volta" :: bad
+      ok := (← check s!"dicionário, {nm} {bad}" bad.isEmpty) && ok
+  return ok
+
+#print axioms StrBuf.load_toPlain
+#print axioms StrBuf.load_dict_eq_iff
+#print axioms Parquet.TextWF.ofDict
 #print axioms TextFacts.scan
 #print axioms Kern2.once
 #print axioms Column.get_once
@@ -479,5 +555,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← repeated) && ok
   ok := (← scans) && ok
   ok := (← facts) && ok
+  ok := (← dicts) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

@@ -50,6 +50,18 @@ theorem slices_wf {m : Nat} {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 <
     subst hw
     exact hu j hj
 
+/-- **Uma coluna com dicionário é bem formada** se os textos que as linhas não nulas usam são UTF-8 válido. Posições fora de ordem ou fora dos
+dados e códigos fora do dicionário não atrapalham: `text?` monta posições novas. -/
+theorem TextWF.ofDict {n d : Nat} (codes : Buf UInt32 n) (vals : TextBuf d) (u) (v : Option (Bitmap n))
+    (h : UsedOK (.dict codes vals u) (⟨.dict codes vals u, v⟩ : Column .utf8 n).validAt) : TextWF (⟨.dict codes vals u, v⟩ : Column .utf8 n) := by
+  refine ⟨fun b e => ?_, h⟩
+  obtain ⟨hn, r, f, hs, rfl⟩ := StrBuf.dictText?_eq e
+  refine (slices_wf hs v fun j hj => ?_).arrow r rfl
+  unfold StrBuf.codeSpan
+  split
+  · rename_i hk; exact h j hj hk
+  · rw [ByteArray.extract_eq_empty_iff.mpr (by simp)]; exact ByteArray.isValidUTF8_empty
+
 /-- Escolher linhas de uma coluna bem formada. Onde `ok` é falso, a linha de saída tem de ser nula ou não importa. -/
 theorem take_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (idx : Fin m → Fin n) (ok : Fin m → Bool) (h : m * 8 < USize.size) (T : Nat)
     (v : Option (Bitmap m)) (hv : ∀ (d : StrBuf m) j, (⟨d, v⟩ : Column .utf8 m).validAt j = true → c.validAt (idx j) = true) :

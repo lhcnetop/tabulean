@@ -14,15 +14,6 @@ set_option linter.deprecated false
 
 namespace Tabulean
 
-/-- Tamanho do bloco ("morsel") das operações paralelas. -/
-def blockSize : Nat := 65536
-
-/-- Número de blocos para `n` linhas. -/
-@[inline] def nBlocks (n : Nat) : Nat := (n + blockSize - 1) / blockSize
-
-theorem nBlocks_cover (n : Nat) : n ≤ nBlocks n * blockSize := by
-  unfold nBlocks blockSize; omega
-
 /-- Soma em blocos, paralela, de valores `Int64` = soma sequencial. -/
 theorem sumBlocks_eq {n : Nat} (g : Fin n → Int64) (T : Nat) :
     parCombine (nBlocks n) (fun b => foldR (fun a i => a + g i) (b.val * blockSize) ((b.val + 1) * blockSize) 0)

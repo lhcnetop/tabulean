@@ -9,23 +9,32 @@ namespace Tabulean.Parquet
 open Tabulean.IO Tabulean.Thrift
 open IO.K IO.Snappy
 
-/-- Uma coluna de texto bem formada: offsets em ordem e dentro dos dados, menos de 2 GiB, UTF-8 válido nas linhas não nulas. -/
+/-- Numa coluna com dicionário, os textos que as linhas `ok` usam são UTF-8 válido. -/
+def UsedOK {n : Nat} (s : StrBuf n) (ok : Fin n → Bool) : Prop :=
+  match s with
+  | .dict (d := d) codes vals _ => ∀ i, ok i = true → ∀ h : (codes.get i).toNat < d,
+      (vals.data.extract (vals.start ⟨_, h⟩) (vals.stop ⟨_, h⟩)).IsValidUTF8
+  | _ => True
+
+/-- Uma coluna de texto bem formada: offsets em ordem e dentro dos dados, menos de 2 GiB, UTF-8 válido nas linhas não nulas. Com dicionário,
+isto vale para os buffers que `text?` monta, e os textos usados são válidos mesmo que ele não os monte. -/
 structure TextWF {n : Nat} (c : Column .utf8 n) : Prop where
   arrow : ∀ b, StrBuf.text? c.data = some b → (∀ i < n, offAt b.offsets.bytes i ≤ offAt b.offsets.bytes (i + 1)) ∧
     offAt b.offsets.bytes n ≤ b.data.size ∧ b.data.size < USize.size ∧ offAt b.offsets.bytes n < 2 ^ 31 ∧
     ∀ i : Fin n, c.validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8
+  dict : UsedOK c.data c.validAt
 
 /-- Para uma coluna no layout Arrow, basta olhar os buffers dela. -/
 theorem TextWF.plain {n : Nat} {b : TextBuf n} {v : Option (Bitmap n)} (h : (∀ i < n, offAt b.offsets.bytes i ≤ offAt b.offsets.bytes (i + 1)) ∧
     offAt b.offsets.bytes n ≤ b.data.size ∧ b.data.size < USize.size ∧ offAt b.offsets.bytes n < 2 ^ 31 ∧
     ∀ i : Fin n, (⟨.plain b, v⟩ : Column .utf8 n).validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8) :
-    TextWF (⟨.plain b, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e; exact h⟩
+    TextWF (⟨.plain b, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e; exact h, trivial⟩
 
 /-- Saber mais dos bytes não muda nada. -/
 theorem TextWF.withFacts {n : Nat} {b : TextBuf n} {v : Option (Bitmap n)} (h : TextWF (⟨.plain b, v⟩ : Column .utf8 n)) (f : TextFacts b.data) :
     TextWF (⟨.plain (b.withFacts f), v⟩ : Column .utf8 n) := .plain (h.arrow b rfl)
 
-theorem TextWF.boxed {n : Nat} (a : Array String) (v : Option (Bitmap n)) : TextWF (⟨.boxed a, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e⟩
+theorem TextWF.boxed {n : Nat} (a : Array String) (v : Option (Bitmap n)) : TextWF (⟨.boxed a, v⟩ : Column .utf8 n) := ⟨fun _ e => (by cases e), trivial⟩
 
 /-- Os textos que `build` junta. -/
 def utf8s {n : Nat} (f : Fin n → String) : List ByteArray := (List.ofFn f).map (·.toUTF8)

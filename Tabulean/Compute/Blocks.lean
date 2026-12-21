@@ -105,24 +105,29 @@ namespace StrBuf
 def view {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) : StrBuf len :=
   match s with
   | .plain b => .plain (b.view lo len h)
+  | .dict codes vals u => .dict (codes.slice lo len h) vals u
   | .boxed a => .boxed (Array.ofFn (n := len) fun i => a.getD (lo + i.val) "")
 
 theorem load_view {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
     (s.view lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
   cases s with
   | plain b => exact b.load_view lo len h i
+  | dict codes vals u =>
+    show codeText vals _ = codeText vals _
+    rw [Buf.get_slice]
   | boxed a => simp [load, view, Array.getD]
 
 /-- `TextBuf.sub`, em qualquer forma. -/
 def sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) : StrBuf len :=
   match s with
   | .plain b => .plain (b.sub lo len h)
-  | .boxed _ => s.view lo len h
+  | .dict .. | .boxed _ => s.view lo len h
 
 theorem load_sub {n : Nat} (s : StrBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
     (s.sub lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
   cases s with
   | plain b => exact b.load_sub lo len h i
+  | dict codes vals u => exact load_view (.dict codes vals u) lo len h i
   | boxed a => exact load_view (.boxed a) lo len h i
 
 end StrBuf
