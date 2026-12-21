@@ -65,7 +65,7 @@ theorem assembleStr_eq (n : Nat) (fs : List Frag) : assembleStr n fs =
       exact congrArg (fun x : Except String AsmSt => x >>= fun v => Except.ok ({ vals := v.2.2.1, offs := v.2.2.2.1, valid := some v.1 } : ColBufs)) this
 
 /-- O `StrBuf` sobre os buffers montados. -/
-def strBuf {n : Nat} (offs data : ByteArray) (h : offs.size = (n + 1) * 4 ∧ offs.size < USize.size) : StrBuf n := .plain { offsets := ⟨offs, h.1, h.2⟩, data := data }
+def strBuf {n : Nat} (offs data : ByteArray) (h : offs.size = (n + 1) * 4 ∧ offs.size < USize.size) : StrBuf n := .plain { offsets := ⟨offs, h.1, h.2⟩, data := data, facts := .scan data 8 }
 
 theorem strBuf_load {n : Nat} {offs data : ByteArray} (h : offs.size = (n + 1) * 4 ∧ offs.size < USize.size) (i : Fin n) :
     DType.utf8.load (strBuf offs data h) i = Utf8.decode data (offAt offs i.val) (offAt offs (i.val + 1)) := by

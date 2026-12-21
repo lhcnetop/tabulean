@@ -101,7 +101,7 @@ def rowsOk (ascii : Bool) (offs data : ByteArray) (i : USize) (prev : UInt32) : 
 
 /-- O texto inteiro é UTF-8, e as posições crescem de 0 até o fim sem cair no meio de um caractere. -/
 def checkText (offs data : ByteArray) (n : Nat) : Except String Unit :=
-  let ascii := if h : data.size < 2 ^ 32 then TextBest.asciiT data h 8 else false
+  let ascii := if h : data.size < 2 ^ 32 then Utf8.asciiT data h 8 else false
   if !ascii && !data.validateUTF8 then bad "the text is not valid UTF-8"
   else
     let rows (p : Nat × Nat) : Bool := rowsOk ascii offs data (p.1 + 1).toUSize (rd32 offs (4 * p.1)) (p.2 - p.1)

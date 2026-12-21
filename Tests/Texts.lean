@@ -387,7 +387,7 @@ def repeated : IO Bool := do
       let c : Column .utf8 good.nrows := good.col "a"
       -- o mesmo, com um byte inválido no meio
       let some s := StrBuf.text? c.data | continue
-      let s' : TextBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF }
+      let s' : TextBuf good.nrows := { s with data := s.data.set! (s.data.size / 2) 0xFF, facts := .unknown }
       let c' : Column .utf8 good.nrows := { data := .plain s', valid := c.valid }
       let bad : DataFrame P := ⟨good.nrows, .cons "a" c' (.cons "b" c .nil), good.small⟩
       ok := (← check s!"distintos achados, {d} textos, alfabeto {k}" ((Distinct.find s).isSome == decide (d < 1000))) && ok
@@ -405,6 +405,65 @@ def repeated : IO Bool := do
         ok := (← checkPair (t := .int64) s!"str.lcsLen, {nm}" df (a.str.lcsLen (lit y)) fun a _ => a.map fun a => Int64.ofNat (lcsRef a y)) && ok
   return ok
 
+/-! ## O que se guarda dos bytes (`TextFacts`) -/
+
+/-- O que um `TextFacts` afirma: 0 nada, 1 UTF-8, 2 ASCII. -/
+def level {d : ByteArray} : TextFacts d → Nat
+  | .unknown => 0
+  | .utf8 _ => 1
+  | .ascii _ => 2
+
+def levelRef (d : ByteArray) : Nat := if d.data.all (· < 0x80) then 2 else if d.validateUTF8 then 1 else 0
+
+/-- A conferência em blocos contra uma byte a byte, com um caractere largo ou um byte inválido em volta das bordas dos blocos. -/
+def scans : IO Bool := do
+  let mut ok := true
+  let b := Utf8.bloco
+  let base (n : Nat) : ByteArray := ByteArray.replicate n 97
+  let put (d : ByteArray) (p : Nat) (l : List UInt8) : ByteArray := (l.zipIdx).foldl (fun d (x, k) => d.set! (p + k) x) d
+  let mut cases : List (String × ByteArray) := [("vazio", .empty), ("curto", "abc".toUTF8), ("acento", "ação".toUTF8), ("só largos", (String.ofList (List.replicate (b / 2) '𝄞')).toUTF8),
+    ("bytes soltos", ⟨Array.replicate (b + 9) 0x80⟩)]
+  for n in [b - 1, b, b + 1, 2 * b, 2 * b + 3] do
+    cases := (s!"ASCII, {n} bytes", base n) :: cases
+  for p in [0, b - 4, b - 3, b - 2, b - 1, b, b + 1, 2 * b - 2, 2 * b + 1] do
+    cases := (s!"4 bytes em {p}", put (base (2 * b + 5)) p [0xF0, 0x9D, 0x84, 0x9E]) :: (s!"3 bytes em {p}", put (base (2 * b + 5)) p [0xE6, 0xBC, 0xA2]) ::
+      (s!"2 bytes em {p}", put (base (2 * b + 5)) p [0xC3, 0xA9]) :: (s!"inválido em {p}", put (base (2 * b + 5)) p [0xFF]) ::
+      (s!"cortado em {p}", put (base (2 * b + 5)) p [0xE6, 0xBC]) :: cases
+  let mut bad := []
+  for (nm, d) in cases do
+    for T in [1, 8] do
+      if level (TextFacts.scan d T) != levelRef d then bad := s!"{nm}, T={T}" :: bad
+  ok := (← check s!"TextFacts.scan: {cases.length} casos {bad}" bad.isEmpty) && ok
+  return ok
+
+/-- Trechos, junções e linhas escolhidas guardam o que dá para guardar, e nunca afirmam o que não vale. -/
+def facts : IO Bool := do
+  let mut ok := true
+  for (alpha, k) in alphabets.zipIdx do
+    let ps := (pairs (UInt64.ofNat (55 + k)) 3000 [0, 1, 5, 9, 17] alpha).toArray
+    let df := frame ps 7
+    let c : Column .utf8 df.nrows := df.col "a"
+    let some s0 := StrBuf.text? c.data | ok := (← check "sem buffers" false)
+    let s : TextBuf df.nrows := s0.withFacts (.scan s0.data 8)
+    let want := levelRef s.data
+    ok := (← check s!"scan, alfabeto {k}" (level s.facts == want)) && ok
+    if hn : df.nrows = 3000 then
+      let v := s.view 100 900 (by omega)
+      let u := s.sub 100 900 (by omega)
+      ok := (← check s!"view, alfabeto {k}" (level v.facts == want && (List.finRange 900).all fun i => v.load i == s.load ⟨100 + i.val, by omega⟩)) && ok
+      ok := (← check s!"sub, alfabeto {k}" (level u.facts == want && level u.facts ≤ levelRef u.data && (List.finRange 900).all fun i => u.load i == s.load ⟨100 + i.val, by omega⟩)) && ok
+      let two : List ((n : Nat) × TextBuf n) := [⟨900, u⟩, ⟨df.nrows, s⟩, ⟨900, v⟩]
+      let r := Cat.catF? two (1800 + df.nrows)
+      ok := (← check s!"junção, alfabeto {k}" ((r.map fun r => level r.facts == want && level r.facts ≤ levelRef r.data).getD false)) && ok
+      let r := Cat.catF? [⟨900, u⟩, ⟨900, v.withFacts .unknown⟩] 1800
+      ok := (← check s!"junção com peça não conferida, alfabeto {k}" ((r.map fun r => level r.facts == 0).getD false)) && ok
+      if h : 900 * 8 < USize.size then
+        let t := StrBuf.take (.plain s) (fun i : Fin 900 => ⟨(i.val * 7919) % df.nrows, Nat.mod_lt _ (by omega)⟩) (fun _ => true) h 4
+        ok := (← check s!"linhas escolhidas, alfabeto {k}" ((StrBuf.text? t |>.map fun r => level r.facts == (if want == 2 then 2 else 0)).getD false)) && ok
+    else ok := (← check "número de linhas" false)
+  return ok
+
+#print axioms TextFacts.scan
 #print axioms Kern2.once
 #print axioms Column.get_once
 
@@ -418,5 +477,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← limits) && ok
   ok := (← utf8) && ok
   ok := (← repeated) && ok
+  ok := (← scans) && ok
+  ok := (← facts) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

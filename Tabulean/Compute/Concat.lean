@@ -606,16 +606,20 @@ theorem foldFree_eq {P S : Type} (f : S → P → S) (s : S) (ps : List P) : fol
 def strUsed (p : (n : Nat) × TextBuf n) : Nat :=
   (W32.read p.2.offsets.bytes p.1).toNat - (W32.read p.2.offsets.bytes 0).toNat
 
-def catText? (ps : Pieces TextBuf) (m : Nat) : Option (TextBuf m) :=
-  let total := ps.foldl (fun a p => a + strUsed p) 0
-  let s := foldFree (strStep m) ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity (min total (2 ^ 31)), 0⟩ ps
+/-- A coluna juntada, se nenhuma peça foi recusada. -/
+@[inline] def strDone (m : Nat) (s : StrSt) : Option (TextBuf m) :=
   if h : s.pos = m ∧ s.offs.size = (m + 1) * Word.width UInt32 ∧ s.offs.size < USize.size then
     some { offsets := ⟨s.offs, h.2.1, h.2.2⟩, data := s.data } else none
+
+def catText? (ps : Pieces TextBuf) (m : Nat) : Option (TextBuf m) :=
+  let total := ps.foldl (fun a p => a + strUsed p) 0
+  strDone m (foldFree (strStep m) ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity (min total (2 ^ 31)), 0⟩ ps)
 
 theorem strL_catText? {ps : Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) {b : TextBuf m}
     (h : catText? ps m = some b) : strL b = ps.flatMap (fun p => strL p.2) := by
   unfold catText? at h
   simp only [foldFree_eq] at h
+  unfold strDone at h
   generalize min (_ : Nat) _ = cap at h
   have hw := foldl_inv (fun s l => s.offs.size = 0 ∨ StrOk m s l) (strStep m) (fun p => strL p.2)
     (strStep_ok hm) ps ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity cap, 0⟩ []
@@ -637,6 +641,74 @@ theorem strL_catText? {ps : Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < USize.
       · intro i h1 h2
         rw [← (hw.vals i h2).2]; simp [strL, TextBuf.load]; rfl
   · cases h
+
+/-! ### O que se sabe dos bytes da junção -/
+
+/-- Os bytes usados por uma peça. -/
+def used {n : Nat} (b : TextBuf n) : ByteArray := b.data.extract (W32.read b.offsets.bytes 0).toNat (W32.read b.offsets.bytes n).toNat
+
+def usedAll : Pieces TextBuf → ByteArray
+  | [] => .empty
+  | p :: ps => used p.2 ++ usedAll ps
+
+theorem strStep_data {m : Nat} {s : StrSt} {p : (n : Nat) × TextBuf n} (h : (strStep m s p).offs.size ≠ 0) :
+    s.offs.size ≠ 0 ∧ (strStep m s p).data = s.data ++ used p.2 := by
+  unfold strStep at h ⊢
+  simp only at h ⊢
+  split at h
+  · rename_i hc
+    refine ⟨hc.1, ?_⟩
+    rw [ite_eq_left hc]
+    dsimp only
+    rw [ByteArray.copySlice_eq_append, Nat.add_sub_cancel' hc.2.2.1]
+    have e1 : s.data.extract 0 s.data.size = s.data := ByteArray.extract_zero_size
+    have e2 : ∀ k, s.data.extract (s.data.size + k) s.data.data.size = ByteArray.empty := fun k =>
+      ByteArray.extract_eq_empty_iff.mpr (by simp only [ByteArray.size_data]; omega)
+    rw [e1, e2, ByteArray.append_empty]; rfl
+  · exact absurd rfl h
+
+theorem strFold_data {m : Nat} : ∀ (ps : Pieces TextBuf) (s : StrSt), (ps.foldl (strStep m) s).offs.size ≠ 0 →
+    s.offs.size ≠ 0 ∧ (ps.foldl (strStep m) s).data = s.data ++ usedAll ps
+  | [], s, h => ⟨h, by simp [usedAll]⟩
+  | p :: ps, s, h => by
+    obtain ⟨a, b⟩ := strFold_data ps _ h
+    obtain ⟨c, d⟩ := strStep_data a
+    refine ⟨c, ?_⟩
+    rw [List.foldl_cons, b, d, usedAll, ByteArray.append_assoc]
+
+theorem catText_data {ps : Pieces TextBuf} {m : Nat} {b : TextBuf m} (h : catText? ps m = some b) : usedAll ps = b.data := by
+  unfold catText? at h
+  simp only [foldFree_eq] at h
+  unfold strDone at h
+  split at h
+  · rename_i hc
+    cases h
+    have := (strFold_data ps _ (hc.2.1 ▸ Nat.ne_of_gt (Nat.mul_pos (Nat.succ_pos m) (by decide)))).2
+    refine Eq.symm (this.trans ?_)
+    exact ByteArray.empty_append
+  · cases h
+
+def factsAll : (ps : Pieces TextBuf) → TextFacts (usedAll ps)
+  | [] => .ascii .empty
+  | p :: ps => (p.2.facts.extract ..).append (factsAll ps)
+
+/-- `catText?`, com o que se sabe das peças. Os fatos vêm antes da junção: assim ela é a última a usar as peças e libera cada uma ao copiar. -/
+def catF? (ps : Pieces TextBuf) (m : Nat) : Option (TextBuf m) :=
+  let f := factsAll ps
+  match h : catText? ps m with
+  | some b => some (b.withFacts (f.cast (catText_data h)))
+  | none => none
+
+theorem catF?_eq {ps : Pieces TextBuf} {m : Nat} {r : TextBuf m} (h : catF? ps m = some r) : ∃ b f, catText? ps m = some b ∧ r = b.withFacts f := by
+  unfold catF? at h
+  split at h
+  · rename_i b hb; cases h; exact ⟨b, _, hb, rfl⟩
+  · cases h
+
+theorem strL_catF? {ps : Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) {b : TextBuf m}
+    (h : catF? ps m = some b) : strL b = ps.flatMap (fun p => strL p.2) := by
+  obtain ⟨r, f, hr, rfl⟩ := catF?_eq h
+  exact (strL_catText? hm hr : strL r = _)
 
 /-- As peças no layout Arrow, se todas estiverem nele. -/
 def texts? : Pieces StrBuf → Option (Pieces TextBuf)
@@ -660,7 +732,7 @@ theorem strL_texts? : ∀ {ps : Pieces StrBuf} {bs : Pieces TextBuf}, texts? ps 
 
 def catStr? (ps : Pieces StrBuf) (m : Nat) : Option (StrBuf m) :=
   match texts? ps with
-  | some bs => (catText? bs m).map .plain
+  | some bs => (catF? bs m).map .plain
   | none => none
 
 theorem strL_catStr? {ps : Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) {b : StrBuf m}
@@ -670,7 +742,7 @@ theorem strL_catStr? {ps : Pieces StrBuf} {m : Nat} (hm : (m + 1) * 4 < USize.si
   · rename_i bs hs
     obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp h
     rw [← strL_texts? hs]
-    exact strL_catText? hm hr
+    exact strL_catF? hm hr
   · cases h
 
 instance : WordAppend UInt8 where

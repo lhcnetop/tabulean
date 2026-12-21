@@ -63,14 +63,15 @@ end Slices
 namespace TextBuf
 variable {m : Nat}
 
+/-- A coluna com os bytes e as posições que um laço escreveu. -/
+@[inline] def ofParts (r : ByteArray × {a : ByteArray // a.size = (m + 1) * Word.width UInt32}) (h : m * 8 < USize.size) : Option (TextBuf m) :=
+  if r.1.size < 2 ^ 31 then some { offsets := ⟨r.2.1, r.2.2, by rw [r.2.2]; exact TextBuf.offs_small m h⟩, data := r.1 } else none
+
 /-- `slices?` com os dois laços num só. -/
 @[specialize] def slicesF? (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < USize.size) : Option (TextBuf m) :=
-  let r := Slices.fuseGo d span (USize.ofNat m) (toNat_ofNat_lt (by omega)) 0 .empty 0
+  ofParts (Slices.fuseGo d span (USize.ofNat m) (toNat_ofNat_lt (by omega)) 0 .empty 0
     (Word.write (ByteArray.replicate ((m + 1) * Word.width UInt32) 0) 0 (0 : UInt32)) (by rw [Word.size_write, Buf.size_replicate])
-    (by rw [Word.size_write, Buf.size_replicate]; exact TextBuf.offs_small m h)
-  if r.1.size < 2 ^ 31 then
-    some { offsets := ⟨r.2.1, r.2.2, by rw [r.2.2]; exact TextBuf.offs_small m h⟩, data := r.1 }
-  else none
+    (by rw [Word.size_write, Buf.size_replicate]; exact TextBuf.offs_small m h)) h
 
 theorem slicesF?_eq (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < USize.size) :
     slicesF? d span h = slices? d (fun j => (span j).1) (fun j => (span j).2) h 1 := by
@@ -85,7 +86,8 @@ theorem slicesF?_eq (d : ByteArray) (span : Fin m → Nat × Nat) (h : m * 8 < U
     rw [parCombine_eq, foldR_blocks _ ByteArray.empty blockSize (nBlocks m) (nBlocks_cover m) (· ++ ·)
       (fun acc lo hi => (Slices.foldR_append _ lo hi acc).symm)]
   unfold slicesF? slices?
-  simp only [Slices.fuseGo_eq, e]
+  show ofParts _ h = _
+  rw [Slices.fuseGo_eq, e]
   rfl
 
 end TextBuf
@@ -99,8 +101,8 @@ variable {n m : Nat}
   match s.text? with
   | none => aVoltas ()
   | some s =>
-    match TextBuf.slicesF? s.data (span s) h with
-    | some r => .plain r
+    match hs : TextBuf.slicesF? s.data (span s) h with
+    | some r => .plain (r.carry s.facts (TextBuf.ascii_slices ((TextBuf.slicesF?_eq ..).symm.trans hs)))
     | none => aVoltas ()
 
 theorem load_takeF (s : StrBuf n) (span : TextBuf n → Fin m → Nat × Nat) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (j : Fin m)

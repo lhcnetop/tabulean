@@ -85,7 +85,7 @@ def dir (t : DType) (n m seed : Nat) (nulos : Bool) (h : n * 8 < USize.size) : D
 
 /-- Os buffers de uma coluna de texto que está no layout Arrow. -/
 def buffers {n : Nat} (s : StrBuf n) (h : n * 8 < USize.size) : TextBuf n :=
-  s.text?.getD ⟨Buf.ofFn (n + 1) (fun _ => 0) (TextBuf.offs_small n h), .empty⟩
+  s.text?.getD ⟨Buf.ofFn (n + 1) (fun _ => 0) (TextBuf.offs_small n h), .empty, .unknown⟩
 
 /-! ## Comparação bit a bit -/
 
@@ -195,7 +195,7 @@ def testaSemiTexto (p : IO.Ref Placar) : IO Unit := do
     let par := (String.ofList (List.replicate (s.data.size / 2 + 1) 'é')).toByteArray
     let dados := if corte then par else if sujo then (List.range s.data.size).foldl (fun (b : ByteArray) i => if i % 50 == 0 then b.set! i 0xF0 else b) s.data
       else s.data
-    let c : Column .utf8 n := ⟨(.plain ⟨s.offsets, dados⟩ : StrBuf n), if nulos then some (Bitmap.ofFn n (fun i => i.val % 7 != 2) h) else none⟩
+    let c : Column .utf8 n := ⟨(.plain ⟨s.offsets, dados, .unknown⟩ : StrBuf n), if nulos then some (Bitmap.ofFn n (fun i => i.val % 7 != 2) h) else none⟩
     (⟨n, .cons "s" c (.cons "v" (coluna .int64 n n 1 false h) .nil), h⟩ : DataFrame [("s", .utf8), ("v", .int64)])
   for (nl, nr) in [(textos.size, 150), (1500, 40), (300, 0), (0, 3), (66000, 5)] do
     if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
@@ -807,7 +807,7 @@ def testaMinMax (p : IO.Ref Placar) (t : DType) [OrdT t] (n m v : Nat) (nulos : 
       | .utf8, c => if sujo then
           let sb : TextBuf n := buffers c.data h
           let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
-          ⟨(.plain ⟨sb.offsets, bytes⟩ : StrBuf n), c.valid⟩
+          ⟨(.plain ⟨sb.offsets, bytes, .unknown⟩ : StrBuf n), c.valid⟩
         else c
       | _, c => c
     let d : DataFrame [("g", .int64), ("v", t)] := ⟨n, .cons "g" (coluna .int64 n m 11 false h) (.cons "v" c .nil), h⟩
@@ -838,7 +838,7 @@ def testaMinMaxTexto (p : IO.Ref Placar) (n passo : Nat) (nulos corte : Bool) : 
       let c : Column .utf8 n := if corte then
           let sb : TextBuf n := buffers c.data h
           ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => sb.offsets.get i + (if i.val % 1000 == 17 then 1 else if i.val % 1000 == 400 then 60 else 0)) (TextBuf.offs_small n h),
-            sb.data⟩ : StrBuf n), c.valid⟩
+            sb.data, .unknown⟩ : StrBuf n), c.valid⟩
         else c
       let d : DataFrame [("v", .utf8)] := ⟨n, .cons "v" c .nil, h⟩
       let x : Expr [("v", .utf8)] .utf8 := col "v"
@@ -1213,7 +1213,7 @@ def testaMuitosGrupos (p : IO.Ref Placar) (n m : Nat) (nulos : Bool) : IO Unit :
     let sb : TextBuf n := buffers texto.data h
     -- a mesma coluna nas outras formas: em caixas, e com um byte inválido no fim
     let caixas : Column .utf8 n := ⟨(.boxed (Array.ofFn fun i => sb.load i) : StrBuf n), texto.valid⟩
-    let ruim : Column .utf8 n := ⟨(.plain ⟨sb.offsets, sb.data.set! (sb.data.size - 1) 0xC3⟩ : StrBuf n), none⟩
+    let ruim : Column .utf8 n := ⟨(.plain ⟨sb.offsets, sb.data.set! (sb.data.size - 1) 0xC3, .unknown⟩ : StrBuf n), none⟩
     for (forma, c) in [("bytes", texto), ("caixas", caixas), ("UTF-8 inválido", ruim)] do
       let d : DataFrame [("s", .utf8), ("k", .int32), ("f", .float64), ("x", .float64), ("i", .int32), ("t", .utf8)] :=
         ⟨n, .cons "s" c (.cons "k" (coluna .int32 n m 3 nulos h) (.cons "f" (coluna .float64 n 9 5 true h) (.cons "x" (coluna .float64 n 50 4 nulos h)
@@ -1277,7 +1277,7 @@ def testaCurtos (p : IO.Ref Placar) : IO Unit := do
         confere p s!"texto longo sob nulo {n} T={T}"
           ((⟨longo.data, some (Bitmap.ofFn n (fun i => i.val % 3 != 0) h)⟩ : Column .utf8 n).shortKey? h T).isSome
         let bytes := sb.data.set! (sb.data.size - 1) 0xC3
-        if n > 5 then confere p s!"UTF-8 inválido {n} T={T}" ((⟨(.plain ⟨sb.offsets, bytes⟩ : StrBuf n), c.valid⟩ : Column .utf8 n).shortKey? h T).isNone
+        if n > 5 then confere p s!"UTF-8 inválido {n} T={T}" ((⟨(.plain ⟨sb.offsets, bytes, .unknown⟩ : StrBuf n), c.valid⟩ : Column .utf8 n).shortKey? h T).isNone
 
 /-- Só textos de até 3 bytes (códigos de 32 bits), um texto maior fora da amostra, e offsets incoerentes. -/
 def testaCurtos32 (p : IO.Ref Placar) : IO Unit := do
@@ -1304,7 +1304,7 @@ def testaCurtos32 (p : IO.Ref Placar) : IO Unit := do
         let sb : TextBuf n := buffers c.data h
         for ruim in [(0xFFFF : UInt32), 0xFFFFFFF0] do
           let off := Buf.ofFn (n + 1) (fun i => if i.val == n / 2 then ruim else (sb.offsets.get i)) (sb.offsets.size_eq ▸ sb.offsets.lt_usize)
-          confere p s!"offset ruim {n} T={T}" ((⟨(.plain ⟨off, sb.data⟩ : StrBuf n), none⟩ : Column .utf8 n).shortKey? h T).isNone
+          confere p s!"offset ruim {n} T={T}" ((⟨(.plain ⟨off, sb.data, .unknown⟩ : StrBuf n), none⟩ : Column .utf8 n).shortKey? h T).isNone
 
 /-- Somas com a chave repetida em sequência: o laço que guarda a soma em registradores, contra a definição. -/
 def testaSequencias (p : IO.Ref Placar) : IO Unit := do
@@ -1747,7 +1747,7 @@ def testaTextoColunas (p : IO.Ref Placar) : IO Unit := do
       let a : Column .utf8 n := Column.ofFn n (fun i => if i.val % 17 == 5 then none else some xs[i.val / ys.size]!) h
       let b : Column .utf8 n := Column.ofFn n (fun i => if i.val % 19 == 3 then none else some ys[i.val % ys.size]!) h
       let sa : TextBuf n := buffers a.data h
-      let com (f : Fin (n + 1) → Nat) (x : ByteArray) : Column .utf8 n := ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, x⟩ : StrBuf n), a.valid⟩
+      let com (f : Fin (n + 1) → Nat) (x : ByteArray) : Column .utf8 n := ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, x, .unknown⟩ : StrBuf n), a.valid⟩
       let o (i : Fin (n + 1)) : Nat := (sa.offsets.get i).toNat
       let ruim (k : Nat) (v : UInt8) : ByteArray := (List.range sa.data.size).foldl (fun (x : ByteArray) i => if i % k == 0 then x.set! i v else x) sa.data
       let cols : List (String × Column .utf8 n) := [("normal", a), ("inválido F0", com o (ruim 5 0xF0)), ("sequência cortada", com o (ruim 7 0xC3)),
@@ -1805,8 +1805,8 @@ def testaEscolha (p : IO.Ref Placar) : IO Unit := do
     let c := coluna .utf8 n 300 3 true h
     let sb : TextBuf n := buffers c.data h
     let ruim := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 7 == 0 then b.set! i 0xF0 else b) sb.data
-    for (nome, x) in [("inválido", (⟨(.plain ⟨sb.offsets, ruim⟩ : StrBuf n), c.valid⟩ : Column .utf8 n)),
-        ("buffer curto", ⟨(.plain ⟨sb.offsets, sb.data.extract 0 1000⟩ : StrBuf n), c.valid⟩),
+    for (nome, x) in [("inválido", (⟨(.plain ⟨sb.offsets, ruim, .unknown⟩ : StrBuf n), c.valid⟩ : Column .utf8 n)),
+        ("buffer curto", ⟨(.plain ⟨sb.offsets, sb.data.extract 0 1000, .unknown⟩ : StrBuf n), c.valid⟩),
         ("caixas", ⟨(.boxed (Array.ofFn fun i => sb.load i) : StrBuf n), c.valid⟩)] do
       for T in [1, 16] do
         let ix : Fin n → Fin n := fun i => ⟨mistura i.val n 8 % n, Nat.mod_lt _ (by decide)⟩
@@ -1842,11 +1842,11 @@ def testaTextoBytes (p : IO.Ref Placar) (n : Nat) : IO Unit := do
     let estraga (c : Column .utf8 n) : Column .utf8 n :=
       let sb : TextBuf n := buffers c.data h
       let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
-      ⟨(.plain ⟨sb.offsets, bytes⟩ : StrBuf n), c.valid⟩
+      ⟨(.plain ⟨sb.offsets, bytes, .unknown⟩ : StrBuf n), c.valid⟩
     -- buffer válido, mas com linhas de tamanho fixo que não respeitam os caracteres
     let corta (c : Column .utf8 n) : Column .utf8 n :=
       let sb : TextBuf n := buffers c.data h
-      ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (min (3 * i.val) sb.data.size)) h4, sb.data⟩ : StrBuf n), c.valid⟩
+      ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (min (3 * i.val) sb.data.size)) h4, sb.data, .unknown⟩ : StrBuf n), c.valid⟩
     let caixa (c : Column .utf8 n) : Column .utf8 n :=
       let sb : TextBuf n := buffers c.data h
       ⟨(.boxed (Array.ofFn fun i => sb.load i) : StrBuf n), c.valid⟩
@@ -1924,7 +1924,7 @@ def testaTextoLiteral (p : IO.Ref Placar) : IO Unit := do
     let sb : TextBuf n := buffers c.data h
     let sz := sb.data.size
     let ruim (k : Nat) (v : UInt8) : ByteArray := (List.range sz).foldl (fun (b : ByteArray) i => if i % k == 0 then b.set! i v else b) sb.data
-    let com (f : Fin (n + 1) → Nat) (b : ByteArray) : Column .utf8 n := ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, b⟩ : StrBuf n), c.valid⟩
+    let com (f : Fin (n + 1) → Nat) (b : ByteArray) : Column .utf8 n := ⟨(.plain ⟨Buf.ofFn (n + 1) (fun i => UInt32.ofNat (f i)) h4, b, .unknown⟩ : StrBuf n), c.valid⟩
     let o (i : Fin (n + 1)) : Nat := (sb.offsets.get i).toNat
     let cols : List (String × Bool × Column .utf8 n) := [("normal", true, c), ("inválido F0", true, com o (ruim 5 0xF0)), ("inválido 80", true, com o (ruim 9 0x80)),
       ("sequência cortada", true, com o (ruim 7 0xC3)), ("além do fim", true, com (fun i => 2 * o i) sb.data),
@@ -2187,7 +2187,7 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
     let c : Column .utf8 n := Column.ofFn n (fun i => if mistura i.val 7 1 == 0 then none else some (texto i.val)) h
     let sb : TextBuf n := buffers c.data h
     let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
-    let ruim : Column .utf8 n := ⟨(.plain ⟨sb.offsets, bytes⟩ : StrBuf n), c.valid⟩
+    let ruim : Column .utf8 n := ⟨(.plain ⟨sb.offsets, bytes, .unknown⟩ : StrBuf n), c.valid⟩
     for (nome, c, exige) in [("válido", c, true), ("inválido", ruim, false)] do
       let d : DataFrame [("k", .utf8), ("v", .int64)] := ⟨n, .cons "k" c (.cons "v" (coluna .int64 n 3 1 false h) .nil), h⟩
       let ls := d.toRows

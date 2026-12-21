@@ -183,20 +183,6 @@ theorem cmpFast_eq (a b : ByteArray) (p pe q qe : Nat) (ha hb h1 h2 h3 h4) :
   simp only [toNat_ofNat_lt (show p < USize.size by omega), toNat_ofNat_lt (show pe < USize.size by omega),
     toNat_ofNat_lt (show q < USize.size by omega), toNat_ofNat_lt (show qe < USize.size by omega)]
 
-/-! ### Buffer todo em ASCII: é UTF-8 válido -/
-
-theorem ascii_valid (l : List UInt8) (h : ∀ x ∈ l, x < 0x80) : l.toByteArray.IsValidUTF8 := by
-  induction l with
-  | nil => exact ByteArray.isValidUTF8_empty
-  | cons x l ih =>
-    have hx : ∀ k : Fin 128, String.utf8EncodeChar (Char.ofNat k.val) = [UInt8.ofNat k.val] := by decide +kernel
-    have hx := hx ⟨x.toNat, by have := UInt8.lt_iff_toNat_lt.mp (h x (by simp)); simpa using this⟩
-    have h1 : [x].toByteArray.IsValidUTF8 := by
-      have := Char.isValidUTF8_toByteArray_utf8EncodeChar (c := Char.ofNat x.toNat)
-      rwa [hx, show UInt8.ofNat x.toNat = x from UInt8.ofNat_toNat] at this
-    have := h1.append (ih fun y hy => h y (by simp [hy]))
-    rwa [← List.toByteArray_append] at this
-
 /-- Os bits altos dos 8 bytes são zero: cada byte é menor que 128. -/
 theorem byte_lt_of_mask (w : UInt64) (h : w &&& 0x8080808080808080 = 0) (i : Nat) (hi : i < 8) :
     (w >>> (8 * UInt64.ofNat i)).toUInt8 < 0x80 := by
@@ -575,6 +561,12 @@ def valid (b : ByteArray) : Bool :=
     asciiGo b 0 (USize.ofNat b.size) (by rw [toNat_ofNat_lt (by omega)]; exact Nat.le_refl _) (b.size / 8 + 9) || validate b
   else b.validateUTF8
 
+theorem valid_of_utf8 {b : ByteArray} (h : b.IsValidUTF8) : valid b = true := by
+  have v : b.validateUTF8 = true := ByteArray.validateUTF8_eq_true_iff.mpr h
+  unfold valid
+  rw [validate_eq, v]
+  split <;> simp
+
 theorem valid_iff (b : ByteArray) (h : valid b = true) : b.IsValidUTF8 := by
   unfold valid at h
   split at h
@@ -591,24 +583,6 @@ theorem valid_iff (b : ByteArray) (h : valid b = true) : b.IsValidUTF8 := by
     · rw [validate_eq] at h; exact ByteArray.validateUTF8_eq_true_iff.mp h
   · exact ByteArray.validateUTF8_eq_true_iff.mp h
 
-/-- A posição `p` está entre dois caracteres (ou no fim)? -/
-@[inline] def edge (b : ByteArray) (p : Nat) : Bool :=
-  if h : p < b.size then decide (b[p].IsUTF8FirstByte) else true
-
-/-- Num buffer válido, o trecho entre duas bordas é válido. -/
-theorem extract_valid {b : ByteArray} (hv : b.IsValidUTF8) {p q : Nat} (h : p ≤ q) (hq : q ≤ b.size)
-    (e1 : edge b p = true) (e2 : edge b q = true) : (b.extract p q).IsValidUTF8 := by
-  let s : String := ⟨b, hv⟩
-  have key : ∀ r, r ≤ b.size → edge b r = true → String.Pos.Raw.IsValid s ⟨r⟩ := by
-    intro r hr he
-    rw [String.Pos.Raw.isValid_iff_isUTF8FirstByte]
-    unfold edge at he
-    split at he
-    · rename_i hlt
-      exact .inr ⟨hlt, of_decide_eq_true he⟩
-    · exact .inl (String.Pos.Raw.ext (show r = b.size by omega))
-  exact (String.Pos.Raw.isValidUTF8_extract_iff (s := s) ⟨p⟩ ⟨q⟩ h hq).mpr (.inr ⟨key p (by omega) e1, key q hq e2⟩)
-
 end Utf8
 
 /-! ## Linhas de uma coluna de texto -/
@@ -616,8 +590,18 @@ end Utf8
 namespace TextBuf
 variable {n m : Nat}
 
-/-- Bytes UTF-8 válidos: as linhas podem ser comparadas pelos bytes. -/
-def clean (s : TextBuf n) : Bool := Utf8.valid s.data
+/-- Bytes UTF-8 válidos: as linhas podem ser comparadas pelos bytes. Se `facts` já sabe, nada é lido. -/
+def clean (s : TextBuf n) : Bool :=
+  match s.facts with
+  | .unknown => Utf8.valid s.data
+  | _ => true
+
+theorem valid_of_clean {s : TextBuf n} (h : s.clean = true) : s.data.IsValidUTF8 := by
+  unfold clean at h
+  cases hf : s.facts with
+  | unknown => rw [hf] at h; exact Utf8.valid_iff _ h
+  | utf8 h => exact h
+  | ascii h => exact h.valid
 
 /-- O trecho da linha `i` existe e começa e termina entre caracteres. -/
 @[inline] def rowOk (s : TextBuf n) (i : Fin n) : Bool :=
@@ -631,7 +615,7 @@ theorem rowOk_iff {s : TextBuf n} {i : Fin n} (h : s.rowOk i = true) :
 theorem toByteArray_load {s : TextBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
     (s.load i).toByteArray = s.data.extract (s.start i) (s.stop i) := by
   obtain ⟨h1, h2, h3, h4⟩ := rowOk_iff h
-  have hv := Utf8.extract_valid (Utf8.valid_iff _ hc) h1 h2 h3 h4
+  have hv := Utf8.extract_valid (valid_of_clean hc) h1 h2 h3 h4
   unfold load Utf8.decode String.fromUTF8?
   rw [dite_eq_left hv]
   rfl
