@@ -101,10 +101,12 @@ lean_exe «conc-bench» where
 lean_exe «tabulean-engine» where
   root := `Engine.Main
 
--- estudo de min/max por bloco e run-length: protótipo, fora da biblioteca
+-- estudo de min/max por bloco, run-length e textos comprimidos: protótipo, fora da biblioteca
 lean_lib Estudo where
-  roots := #[`Estudo.Medir, `Estudo.Blocos, `Estudo.Sequencias]
+  roots := #[`Estudo.Medir, `Estudo.Blocos, `Estudo.Sequencias, `Estudo.Textos, `Estudo.TextosProvas]
 
 lean_exe «estudo-bs» where
   root := `Estudo.BenchBS
 
+lean_exe «estudo-textos» where
+  root := `Estudo.BenchTextos

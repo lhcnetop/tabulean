@@ -20,13 +20,15 @@ def ok {α : Type} (x : Except String α) : IO α := IO.ofExcept x
     IO.Process.exit 0
   if let some so ← IO.getEnv "SO" then unless (so.splitOn ",").any (nome.startsWith ·) do return
   let mut melhor := 0
+  let mut gasto := 0
   let mut r : Nat × Float := (0, 0)
   for k in [0:reps] do
     let a ← IO.monoNanosNow
     let x ← IO.lazyPure fun _ => f k
     let b ← IO.monoNanosNow
     melhor := if k == 0 then b - a else min melhor (b - a)
-    if k + 1 == reps then r := resumo x
+    gasto := gasto + (b - a)
+    if k + 1 == reps || gasto > 8000000000 then r := resumo x; break   -- o que passa de 8 s não se repete
   IO.println s!"{nome};{melhor.toFloat / 1e6};{r.1};{r.2}"
   (← IO.getStdout).flush
 
