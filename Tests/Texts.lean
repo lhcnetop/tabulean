@@ -408,6 +408,58 @@ def repeated : IO Bool := do
 #print axioms Kern2.once
 #print axioms Column.get_once
 
+/-! ## Hash dos textos
+
+O hash do `group_by` já perdeu os bits do que vinha antes dos últimos bytes: milhões de textos tinham 256 hashes, e o resultado saía certo,
+mas pelo caminho lento. Aqui se contam os hashes; o tempo não entra. -/
+
+/-- Quantos dos textos repetem o hash de outro, nos 64 bits, e se as metades de 32 bits quase não repetem. -/
+def hashStats (xs : Array String) : Nat × Bool := Id.run do
+  let xs := (Std.HashSet.ofList xs.toList).toArray
+  let hs := xs.map Utf8.hashStr
+  let distinct (f : UInt64 → UInt64) : Nat := (hs.foldl (fun (s : Std.HashSet UInt64) h => s.insert (f h)) {}).size
+  -- em 32 bits, 60 mil hashes ao acaso repetem em média 0,4 vez
+  let half := xs.size - distinct (· >>> 32) ≤ 6 && xs.size - distinct (· &&& 0xFFFFFFFF) ≤ 6
+  return (xs.size - distinct id, half)
+
+def digits (len n : Nat) : String :=
+  let d := toString n
+  String.ofList (List.replicate (len - d.length) '0') ++ d
+
+def hashes : IO Bool := do
+  let n := 4000
+  let word (i : Nat) (salt : UInt64) (len : Nat) : String := Id.run do
+    let mut r : Rnd := ⟨(UInt64.ofNat i + 1) * 0x9E3779B97F4A7C15 ^^^ salt⟩
+    let mut l := []
+    for _ in [0:len] do
+      let (k, r') := r.next 26
+      r := r'
+      l := Char.ofNat (97 + k) :: l
+    return String.ofList l
+  let mut ok := true
+  let sets : List (String × (Nat → Nat → String)) := [
+    ("números em sequência", fun len i => digits len i),
+    ("números espalhados", fun len i => digits len (i * 7919 * 104729 % 10 ^ len)),
+    ("letras sorteadas", fun len i => word i 5 len),
+    ("só o começo muda", fun len i => word i 7 (min len 5) ++ String.ofList (List.replicate (len - 5) 'x')),
+    ("só o meio muda", fun len i => let k := (len - 5) / 2; String.ofList (List.replicate k 'x') ++ word i 9 (min len 5) ++ String.ofList (List.replicate (len - 5 - k) 'y')),
+    ("só o fim muda", fun len i => String.ofList (List.replicate (len - 5) 'x') ++ word i 11 (min len 5))]
+  for (nm, f) in sets do
+    let mut bad := []
+    for len in [0:65] do
+      let (rep, half) := hashStats ((Array.range n).map (f len))
+      if rep != 0 || !half then bad := (len, rep) :: bad
+    ok := (← check s!"hash, {nm}, de 0 a 64 bytes: nenhum repetido {if bad.isEmpty then "" else toString bad.reverse}" bad.isEmpty) && ok
+  -- como os dados em que o defeito apareceu
+  let mail (i : Nat) := s!"{word (i % 997) 1 (3 + i % 5)}.{word (i % 1009) 2 (4 + i % 7)}{i % 9999}@{word (i % 31) 3 (6 + i % 3)}.example.com"
+  let url (i : Nat) := s!"https://www.loja.example/produtos/{word (i % 40) 4 6}/{word (i % 1999) 5 (4 + i % 9)}/{10000000 + i * 4481}?ref={word i 6 6}"
+  for (nm, f) in [("e-mails", mail), ("URLs", url), ("de 0 a 1999 bytes zero", fun i => String.ofList (List.replicate (i % 2000) '\x00'))] do
+    let (rep, half) := hashStats ((Array.range 60000).map f)
+    ok := (← check s!"hash, {nm}: {rep} repetidos; as metades quase não repetem: {half}" (rep == 0 && half)) && ok
+  return ok
+
+#print axioms Utf8.hashAt_tail_inj
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
   ok := (← balance) && ok
@@ -418,5 +470,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← limits) && ok
   ok := (← utf8) && ok
   ok := (← repeated) && ok
+  ok := (← hashes) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

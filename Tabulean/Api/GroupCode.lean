@@ -318,13 +318,13 @@ variable {n : Nat}
 
 /-- Hash dos bytes da linha `i`. Só depende deles (`textHash_congr`). -/
 @[inline] def textHash (s : StrBuf n) (i : Fin n) : UInt64 :=
-  if h : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size then Utf8.hashAt s.data (s.start i) (s.stop i) h.2 (s.stop_lt i) else 0
+  if h : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size then Utf8.hashAt s.data (s.start i) (s.stop i) h.1 h.2 (s.stop_lt i) else 0
 
 theorem textHash_congr (s : StrBuf n) (i j : Fin n) (hi : s.start i ≤ s.stop i ∧ s.stop i ≤ s.data.size)
     (hj : s.start j ≤ s.stop j ∧ s.stop j ≤ s.data.size) (h : s.slice i = s.slice j) : textHash s i = textHash s j := by
   unfold textHash
   rw [dif_pos hi, dif_pos hj]
-  exact Utf8.hashAt_congr _ _ _ _ _ _ _ _ _ _ hi.1 hj.1 h
+  exact Utf8.hashAt_congr _ _ _ _ _ _ hi.1 hj.1 _ _ _ _ h
 
 /-- Junta a coluna ao hash das linhas. -/
 def addHash (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) : Buf UInt64 n :=
