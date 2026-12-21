@@ -40,6 +40,29 @@ theorem Prim.eachNext_eq {β : Type} (p : Prim) (hp : p ≠ .utf8) (s : p.layout
     (f : ((k : USize) → k.toNat < m → Ordering) → β) : p.eachNext s v d l lo m h f = p.withNext s v d l lo m h f := by
   cases p <;> first | rfl | exact absurd rfl hp
 
+/-- A mesma chave, com o texto sem dicionário: assim ele é desfeito uma vez só, e não a cada bloco de linhas. -/
+def SortCol.plain (k : SortCol n) : SortCol n :=
+  match k.t, k.col with
+  | .utf8, c => { t := .utf8, col := ⟨StrBuf.toPlain c.data, c.valid⟩, descending := k.descending, nullsLast := k.nullsLast }
+  | _, _ => k
+
+theorem SortCol.cmp_plain (k : SortCol n) : k.plain.cmp = k.cmp := by
+  obtain ⟨⟨s, v⟩, d, l⟩ := k
+  rename_i t
+  cases t with
+  | utf8 =>
+    funext i j
+    have g : ∀ i, Column.get (t := .utf8) ⟨StrBuf.toPlain s, v⟩ i = Column.get (t := .utf8) ⟨s, v⟩ i := fun i => by
+      rw [Column.get_eq_validAt, Column.get_eq_validAt]
+      exact congrArg (fun x : String => if (⟨s, v⟩ : Column .utf8 n).validAt i then some x else none) (StrBuf.load_toPlain s i)
+    rw [cmp_eq, cmp_eq]
+    show cmpOpt .utf8 d l _ _ = cmpOpt .utf8 d l _ _
+    exact congr (congrArg _ (g i)) (g j)
+  | _ => rfl
+
+theorem SortCol.map_plain (ks : List (SortCol n)) : (ks.map plain).map (·.cmp) = ks.map (·.cmp) := by
+  rw [List.map_map]; exact List.map_congr_left fun k _ => k.cmp_plain
+
 /-- Aplica `f` à comparação das linhas `lo + k` e `lo + k + 1`: pelos códigos (`code`) ou, em textos, pelos bytes se `cl`. -/
 @[inline] def SortCol.withNext {β : Type} (k : SortCol n) (cl : Bool) (lo m : Nat) (h : lo + m < n)
     (f : ((k : USize) → k.toNat < m → Ordering) → β) : β :=

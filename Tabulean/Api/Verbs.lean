@@ -257,7 +257,7 @@ theorem toRows_sortMerge (df : DataFrame σ) (ks : List (SortKey σ)) :
 (`Api/SortSkip.lean`). Se a conferência falhar, por exemplo em texto com bytes fora de UTF-8, usa o merge
 sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
-  let cs := ks.map fun k => k.col df
+  let cs := (ks.map fun k => k.col df).map SortCol.plain
   let T := if df.nrows < 65536 then 1 else threads
   if inOrder cs T then df else
   match sortPerm cs T with
@@ -270,9 +270,9 @@ def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : Da
 theorem toRows_sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) :
     (df.sort ks threads).toRows = df.toRows.mergeSort (SortKey.leRows ks) := by
   unfold sort
-  have e : lexCmp ((ks.map fun k => k.col df).map (·.cmp)) = fun i j => SortKey.cmpRows ks (df.row i) (df.row j) := by
-    funext i j; rw [List.map_map]; exact SortKey.lexCmp_cols ks df i j
-  have : Std.TransCmp (lexCmp ((ks.map fun k => k.col df).map (·.cmp))) := by
+  have e : lexCmp (((ks.map fun k => k.col df).map SortCol.plain).map (·.cmp)) = fun i j => SortKey.cmpRows ks (df.row i) (df.row j) := by
+    funext i j; rw [SortCol.map_plain, List.map_map]; exact SortKey.lexCmp_cols ks df i j
+  have : Std.TransCmp (lexCmp (((ks.map fun k => k.col df).map SortCol.plain).map (·.cmp))) := by
     rw [e]
     exact { eq_swap := Std.OrientedCmp.eq_swap (cmp := SortKey.cmpRows ks)
             isLE_trans := Std.TransCmp.isLE_trans (cmp := SortKey.cmpRows ks) }

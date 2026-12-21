@@ -12,7 +12,7 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 ### Changed
 
 - **Breaking:** `parquet_schema%` and the Python package now give Parquet `INT(8)` and `INT(16)` columns, signed or not, their own types (`int8`, `int16`, `uint8`, `uint16`) instead of `int32`. `Parquet.read` still accepts `int32` in the schema for them. ([#195](https://github.com/lhcnetop/tabulean/pull/195))
-- **Breaking, internal layout:** `StrBuf`, the storage of a text column, is now a type with two forms, `plain` (the Arrow buffers, in the new `TextBuf`) and `boxed`, instead of a structure with an optional field. `StrBuf.load` and every theorem about rows are the same. Code that read `c.data.offsets` or `c.data.data` now goes through `StrBuf.text? c.data`. The hypothesis `TextOK` of `read_write_all` is stated on those buffers, and no longer asks for the length of the boxed array.
+- **Breaking, internal layout:** `StrBuf`, the storage of a text column, is now a type with three forms, `plain` (the Arrow buffers, in the new `TextBuf`), `dict` (see below) and `boxed`, instead of a structure with an optional field. `StrBuf.load` and every theorem about rows are the same. Code that read `c.data.offsets` or `c.data.data` now goes through `StrBuf.text? c.data`. The hypothesis `TextOK` of `read_write_all` is stated on those buffers, and no longer asks for the length of the boxed array.
 
 ### Deprecated
 
@@ -111,6 +111,7 @@ An early package in [`python/`](python/README.md), with the names of polars and 
 - Concurrency, in a step-by-step model with shared memory and any scheduler: task graphs in which each task writes only its own result, and reads another's only after waiting for it, have no data race, and every schedule ends in the same state (`Conc.Graph.not_race`, `Conc.Graph.spec`). The Lean runtime is trusted, not proved. ([#123](https://github.com/lhcnetop/tabulean/pull/123))
 - The graphs that model the parallel shapes of the library end, whatever the schedule, with the value of the library function, which is the one-thread value (`parCombine_yields`, `lanes_yields`, `gatherT_yields`, `forkJoin_yields`, `twoPhase_yields`, `pages_yields`). That the code divides the work and waits as its graph does was checked by reading, not proved. ([#124](https://github.com/lhcnetop/tabulean/pull/124))
 - In a cost model with a free processor for each task, `parCombine` is strictly faster than one thread when creating, starting and awaiting the tasks, plus the blocks of the busiest task, cost less than all the blocks (`Conc.faster`, `Conc.faster_const`). The minimum gain (`gain`, `speedup`) and the limits (`serial_le`, `speedup_le`) are stated too. Memory bandwidth is not in the model, and measured gains are smaller. ([#125](https://github.com/lhcnetop/tabulean/pull/125))
+- A dictionary form for text columns, `StrBuf.dict`: one 32-bit code per row and the distinct texts. Nothing in the library creates it yet; every operation accepts it, copying the text first. Proved: turning it into plain text changes no row (`StrBuf.load_toPlain`), choosing rows is choosing codes (`Column.get_gather_dict`), a function of the text can be computed once per text (`Column.get_map_dict`), and with distinct texts equal codes mean equal texts (`Column.get_eq_iff_dict`).
 
 ### Verification and studies
 
