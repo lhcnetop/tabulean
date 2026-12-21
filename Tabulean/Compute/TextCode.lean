@@ -19,7 +19,7 @@ def codeNat (b : ByteArray) (p : Nat) : Nat → Nat
   | 0 => 0
   | l + 1 => (Utf8.byteAt b p).toNat + 1 + 256 * codeNat b (p + 1) l
 
-theorem codeNat_inj (b : ByteArray) : ∀ (l m p q : Nat), codeNat b p l = codeNat b q m → l = m ∧ ∀ i, i < l → Utf8.byteAt b (p + i) = Utf8.byteAt b (q + i) := by
+theorem codeNat_inj (a b : ByteArray) : ∀ (l m p q : Nat), codeNat a p l = codeNat b q m → l = m ∧ ∀ i, i < l → Utf8.byteAt a (p + i) = Utf8.byteAt b (q + i) := by
   intro l
   induction l with
   | zero =>
@@ -33,7 +33,7 @@ theorem codeNat_inj (b : ByteArray) : ∀ (l m p q : Nat), codeNat b p l = codeN
     | zero => simp only [codeNat] at h; omega
     | succ m =>
       simp only [codeNat] at h
-      have h1 := (Utf8.byteAt b p).toNat_lt
+      have h1 := (Utf8.byteAt a p).toNat_lt
       have h2 := (Utf8.byteAt b q).toNat_lt
       obtain ⟨e, hb⟩ := ih m (p + 1) (q + 1) (by omega)
       refine ⟨by omega, fun i hi => ?_⟩
@@ -41,7 +41,7 @@ theorem codeNat_inj (b : ByteArray) : ∀ (l m p q : Nat), codeNat b p l = codeN
       | zero => exact UInt8.toNat_inj.mp (by simp only [Nat.add_zero]; omega)
       | succ i => have := hb i (by omega); rwa [Nat.add_assoc, Nat.add_assoc, Nat.add_comm 1 i] at this
 
-theorem codeNat_congr (b : ByteArray) : ∀ (l p q : Nat), (∀ i, i < l → Utf8.byteAt b (p + i) = Utf8.byteAt b (q + i)) → codeNat b p l = codeNat b q l := by
+theorem codeNat_congr (a b : ByteArray) : ∀ (l p q : Nat), (∀ i, i < l → Utf8.byteAt a (p + i) = Utf8.byteAt b (q + i)) → codeNat a p l = codeNat b q l := by
   intro l
   induction l with
   | zero => intro p q _; rfl
@@ -49,7 +49,7 @@ theorem codeNat_congr (b : ByteArray) : ∀ (l p q : Nat), (∀ i, i < l → Utf
     intro p q h
     simp only [codeNat]
     rw [ih (p + 1) (q + 1) (fun i hi => by have := h (i + 1) (by omega); rwa [Nat.add_assoc, Nat.add_assoc, Nat.add_comm 1 i]),
-      show Utf8.byteAt b p = Utf8.byteAt b q from h 0 (by omega)]
+      show Utf8.byteAt a p = Utf8.byteAt b q from h 0 (by omega)]
 
 theorem codeNat_lt (b : ByteArray) (l p : Nat) : codeNat b p l < 2 * 256 ^ l := by
   have key : ∀ (l p : Nat), 255 * codeNat b p l + 256 ≤ 256 * 256 ^ l := by
@@ -198,7 +198,7 @@ theorem code_load {s : StrBuf n} (hs : s.clean = true) {i j : Fin n} (oi : s.row
   rw [hb]
   constructor
   · intro h
-    obtain ⟨hl, hc⟩ := codeNat_inj _ _ _ _ _ h
+    obtain ⟨hl, hc⟩ := codeNat_inj _ _ _ _ _ _ h
     apply ByteArray.ext_getElem
     · simp only [ByteArray.size_extract]; omega
     · intro k hk hk'
@@ -213,7 +213,7 @@ theorem code_load {s : StrBuf n} (hs : s.clean = true) {i j : Fin n} (oi : s.row
       have := congrArg ByteArray.size h
       simp only [ByteArray.size_extract] at this; omega
     rw [hl]
-    refine codeNat_congr _ _ _ _ fun k hk => ?_
+    refine codeNat_congr _ _ _ _ _ fun k hk => ?_
     have h1 : k < (s.data.extract (s.start i) (s.stop i)).size := by rw [ByteArray.size_extract]; omega
     have h2 : k < (s.data.extract (s.start j) (s.stop j)).size := by rw [ByteArray.size_extract]; omega
     have : (s.data.extract (s.start i) (s.stop i))[k] = (s.data.extract (s.start j) (s.stop j))[k] := by congr 1

@@ -408,6 +408,97 @@ def repeated : IO Bool := do
 #print axioms Kern2.once
 #print axioms Column.get_once
 
+/-! ## Hash dos textos
+
+O hash do `group_by` já perdeu os bits do que vinha antes dos últimos bytes: milhões de textos tinham 256 hashes, e o resultado saía certo,
+mas pelo caminho lento. Aqui se contam os hashes; o tempo não entra. -/
+
+/-- Quantos dos textos repetem o hash de outro, nos 64 bits, e se as metades de 32 bits quase não repetem. -/
+def hashStats (xs : Array String) : Nat × Bool := Id.run do
+  let xs := (Std.HashSet.ofList xs.toList).toArray
+  let hs := xs.map Utf8.hashStr
+  let distinct (f : UInt64 → UInt64) : Nat := (hs.foldl (fun (s : Std.HashSet UInt64) h => s.insert (f h)) {}).size
+  -- em 32 bits, 60 mil hashes ao acaso repetem em média 0,4 vez
+  let half := xs.size - distinct (· >>> 32) ≤ 6 && xs.size - distinct (· &&& 0xFFFFFFFF) ≤ 6
+  return (xs.size - distinct id, half)
+
+def digits (len n : Nat) : String :=
+  let d := toString n
+  String.ofList (List.replicate (len - d.length) '0') ++ d
+
+def hashes : IO Bool := do
+  let n := 4000
+  let word (i : Nat) (salt : UInt64) (len : Nat) : String := Id.run do
+    let mut r : Rnd := ⟨(UInt64.ofNat i + 1) * 0x9E3779B97F4A7C15 ^^^ salt⟩
+    let mut l := []
+    for _ in [0:len] do
+      let (k, r') := r.next 26
+      r := r'
+      l := Char.ofNat (97 + k) :: l
+    return String.ofList l
+  let mut ok := true
+  let sets : List (String × (Nat → Nat → String)) := [
+    ("números em sequência", fun len i => digits len i),
+    ("números espalhados", fun len i => digits len (i * 7919 * 104729 % 10 ^ len)),
+    ("letras sorteadas", fun len i => word i 5 len),
+    ("só o começo muda", fun len i => word i 7 (min len 5) ++ String.ofList (List.replicate (len - 5) 'x')),
+    ("só o meio muda", fun len i => let k := (len - 5) / 2; String.ofList (List.replicate k 'x') ++ word i 9 (min len 5) ++ String.ofList (List.replicate (len - 5 - k) 'y')),
+    ("só o fim muda", fun len i => String.ofList (List.replicate (len - 5) 'x') ++ word i 11 (min len 5))]
+  for (nm, f) in sets do
+    let mut bad := []
+    for len in [0:65] do
+      let (rep, half) := hashStats ((Array.range n).map (f len))
+      if rep != 0 || !half then bad := (len, rep) :: bad
+    ok := (← check s!"hash, {nm}, de 0 a 64 bytes: nenhum repetido {if bad.isEmpty then "" else toString bad.reverse}" bad.isEmpty) && ok
+  -- como os dados em que o defeito apareceu
+  let mail (i : Nat) := s!"{word (i % 997) 1 (3 + i % 5)}.{word (i % 1009) 2 (4 + i % 7)}{i % 9999}@{word (i % 31) 3 (6 + i % 3)}.example.com"
+  let url (i : Nat) := s!"https://www.loja.example/produtos/{word (i % 40) 4 6}/{word (i % 1999) 5 (4 + i % 9)}/{10000000 + i * 4481}?ref={word i 6 6}"
+  for (nm, f) in [("e-mails", mail), ("URLs", url), ("de 0 a 1999 bytes zero", fun i => String.ofList (List.replicate (i % 2000) '\x00'))] do
+    let (rep, half) := hashStats ((Array.range 60000).map f)
+    ok := (← check s!"hash, {nm}: {rep} repetidos; as metades quase não repetem: {half}" (rep == 0 && half)) && ok
+  return ok
+
+/-- Pares de textos diferentes de 16 bytes com o mesmo hash, feitos de propósito: o segundo bloco desfaz a diferença que o primeiro deixou. -/
+def twins (n : Nat) : List (String × String) := Id.run do
+  let word (i : Nat) : ByteArray := (digits 8 i).toUTF8
+  let w64 (b : ByteArray) : UInt64 := (List.range 8).foldr (fun j x => x * 256 + (b.get! j).toUInt64) 0
+  let st (b : ByteArray) : UInt64 := Chain.mix (0x9E3779B97F4A7C15 ^^^ w64 b)
+  let end1 := word 12345678
+  let mut out := []
+  let mut i := 0
+  while out.length < n && i < 1000000 do
+    let (a, b) := (word (2 * i), word (2 * i + 1))
+    let x := w64 end1 ^^^ st a ^^^ st b
+    let end2 := (List.range 8).foldl (fun (r : ByteArray) j => r.push (x >>> (8 * UInt64.ofNat j)).toUInt8) .empty
+    if x &&& 0x8080808080808080 == 0 then  -- só ASCII, para o texto ser UTF-8 válido
+      if let (some s, some t) := (String.fromUTF8? (a ++ end1), String.fromUTF8? (b ++ end2)) then out := (s, t) :: out
+    i := i + 1
+  return out
+
+/-- Hashes repetidos não levam o `group_by` ao caminho lento: os números de grupo saem com a outra semente. -/
+def collisions : IO Bool := do
+  let ts := twins 300
+  let mut ok ← check "textos diferentes com o mesmo hash" (ts.length == 300 && ts.all fun (a, b) => a != b && Utf8.hashStr a == Utf8.hashStr b)
+  let ps := (ts ++ ts.take 100).toArray.flatMap fun (a, b) => #[(a, b), (b, a)]
+  let df := frame ps 7
+  -- o nulo entra no hash como este número: as duas primeiras linhas têm o mesmo hash
+  let nul : DataFrame [("s", .utf8), ("k", .int64)] := ofRows _ ((List.range 600).map fun i =>
+    (some "um texto de mais de 7 bytes", if i % 3 == 0 then none else some (if i % 3 == 1 then KeyView.nullCode.toInt64 else Int64.ofNat i), ()))
+  let try1 {σ κ ρ : Schema} [SAppend κ [("n", .int64)] ρ] (nm : String) (g : GroupBy σ κ) (T : Nat) : IO Bool := do
+    let as : Aggs σ [("n", .int64)] := aggs![n := len]
+    let a ← check s!"hashes repetidos, {nm}, T={T}: a primeira semente falha" (g.keyCols.gidWith 0 g.df.small T).isNone
+    let b ← check s!"hashes repetidos, {nm}, T={T}: há números de grupo" (g.keyCols.gidCol g.df.small T).isSome
+    let c ← check s!"hashes repetidos, {nm}, T={T}: agg" ((g.agg as T).toRows == g.aggRows as)
+    return a && b && c
+  for T in [1, 16] do
+    ok := (← try1 "uma chave" (df.groupBy ["a"]) T) && ok
+    ok := (← try1 "duas chaves" (df.groupBy ["a", "b"]) T) && ok
+    ok := (← try1 "nulo e número" (nul.groupBy ["s", "k"]) T) && ok
+  return ok
+
+#print axioms Cols.gidCol
+#print axioms Utf8.hashAt_tail_inj
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← levenshtein
   ok := (← balance) && ok
@@ -418,5 +509,7 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← limits) && ok
   ok := (← utf8) && ok
   ok := (← repeated) && ok
+  ok := (← hashes) && ok
+  ok := (← collisions) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1
