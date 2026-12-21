@@ -21,6 +21,10 @@ theorem TextWF.plain {n : Nat} {b : TextBuf n} {v : Option (Bitmap n)} (h : (∀
     ∀ i : Fin n, (⟨.plain b, v⟩ : Column .utf8 n).validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8) :
     TextWF (⟨.plain b, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e; exact h⟩
 
+/-- Saber mais dos bytes não muda nada. -/
+theorem TextWF.withFacts {n : Nat} {b : TextBuf n} {v : Option (Bitmap n)} (h : TextWF (⟨.plain b, v⟩ : Column .utf8 n)) (f : TextFacts b.data) :
+    TextWF (⟨.plain (b.withFacts f), v⟩ : Column .utf8 n) := .plain (h.arrow b rfl)
+
 theorem TextWF.boxed {n : Nat} (a : Array String) (v : Option (Bitmap n)) : TextWF (⟨.boxed a, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e⟩
 
 /-- Os textos que `build` junta. -/

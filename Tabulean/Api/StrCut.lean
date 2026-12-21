@@ -223,7 +223,7 @@ que pode usar o começo `q` já achado. `a` diz se o buffer é todo ASCII. -/
 structure Cut (f : List Char → List Char) where
   lo : (d : ByteArray) → (a : Bool) → (p e : Nat) → e ≤ d.size → e < 2 ^ 32 → Nat
   hi : (d : ByteArray) → (a : Bool) → (p e : Nat) → e ≤ d.size → e < 2 ^ 32 → (q : Nat) → Nat
-  ok : ∀ (d : ByteArray) (a : Bool) (p e : Nat) (he : e ≤ d.size) (hs : e < 2 ^ 32) (l : List Char), p ≤ e → (a = true → asciiAll d = true) →
+  ok : ∀ (d : ByteArray) (a : Bool) (p e : Nat) (he : e ≤ d.size) (hs : e < 2 ^ 32) (l : List Char), p ≤ e → (a = true → Ascii d) →
     bs d p e = enc l → let q := lo d a p e he hs; q ≤ e ∧ hi d a p e he hs q ≤ e ∧ bs d q (hi d a p e he hs q) = enc (f l)
 
 namespace Cut
@@ -411,7 +411,7 @@ theorem size_enc (p : String) : (enc p.toList).length = p.toByteArray.size := by
         exact ⟨Nat.le_refl _, h⟩ }
 
 /-- `c` caracteres no texto. -/
-theorem count_len {d : ByteArray} {a : Bool} (ha : a = true → asciiAll d = true) {p e : Nat} {he hs} (hp : p ≤ e) {l : List Char}
+theorem count_len {d : ByteArray} {a : Bool} (ha : a = true → Ascii d) {p e : Nat} {he hs} (hp : p ≤ e) {l : List Char}
     (h : bs d p e = enc l) : count d a p e he hs = l.length := by rw [count_eq ha hp, h, ← length_eq]
 
 @[inline] def head (n : Int) : Cut (headList n) where

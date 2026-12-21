@@ -77,12 +77,104 @@ theorem allFin_spec (n : Nat) (p : Fin n → Bool) (k : Nat) (h : allFin n p k =
   | case3 k hk =>
     intro i hi; exact absurd (Nat.lt_of_le_of_lt hi i.isLt) hk
 
+/-! ### Bytes todos em ASCII, e o que se sabe dos bytes -/
+
+theorem ascii_valid (l : List UInt8) (h : ∀ x ∈ l, x < 0x80) : l.toByteArray.IsValidUTF8 := by
+  induction l with
+  | nil => exact ByteArray.isValidUTF8_empty
+  | cons x l ih =>
+    have hx : ∀ k : Fin 128, String.utf8EncodeChar (Char.ofNat k.val) = [UInt8.ofNat k.val] := by decide +kernel
+    have hx := hx ⟨x.toNat, by have := UInt8.lt_iff_toNat_lt.mp (h x (by simp)); simpa using this⟩
+    have h1 : [x].toByteArray.IsValidUTF8 := by
+      have := Char.isValidUTF8_toByteArray_utf8EncodeChar (c := Char.ofNat x.toNat)
+      rwa [hx, show UInt8.ofNat x.toNat = x from UInt8.ofNat_toNat] at this
+    have := h1.append (ih fun y hy => h y (by simp [hy]))
+    rwa [← List.toByteArray_append] at this
+
+/-- Todo byte é ASCII. -/
+def Ascii (d : ByteArray) : Prop := ∀ j (h : j < d.size), d[j] < 0x80
+
+theorem Ascii.valid {d : ByteArray} (h : Ascii d) : d.IsValidUTF8 := by
+  have hl := ascii_valid d.data.toList (fun x hx => by
+    obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
+    exact h j (by simpa using hj))
+  have e : d.data.toList.toByteArray = d := by apply ByteArray.ext; simp
+  rwa [e] at hl
+
+theorem Ascii.empty : Ascii .empty := fun _ h => absurd h (Nat.not_lt_zero _)
+
+theorem Ascii.extract {d : ByteArray} (h : Ascii d) (p q : Nat) : Ascii (d.extract p q) := fun j hj => by
+  rw [ByteArray.getElem_extract]; exact h ..
+
+theorem Ascii.append {a b : ByteArray} (ha : Ascii a) (hb : Ascii b) : Ascii (a ++ b) := fun j hj => by
+  have hm : (a ++ b)[j] ∈ a.data.toList ++ b.data.toList := by
+    have : (a ++ b)[j] ∈ (a ++ b).data.toList := Array.mem_toList_iff.mpr (Array.getElem_mem (xs := (a ++ b).data) hj)
+    rwa [ByteArray.data_append, Array.toList_append] at this
+  have key : ∀ {d : ByteArray}, Ascii d → ∀ x ∈ d.data.toList, x < 0x80 := fun h x hx => by
+    obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
+    exact h i (by simpa using hi)
+  exact (List.mem_append.1 hm).elim (key ha _) (key hb _)
+
+/-- A posição `p` está entre dois caracteres (ou no fim)? -/
+@[inline] def edge (b : ByteArray) (p : Nat) : Bool :=
+  if h : p < b.size then decide (b[p].IsUTF8FirstByte) else true
+
+/-- Num buffer válido, o trecho entre duas bordas é válido. -/
+theorem extract_valid {b : ByteArray} (hv : b.IsValidUTF8) {p q : Nat} (h : p ≤ q) (hq : q ≤ b.size)
+    (e1 : edge b p = true) (e2 : edge b q = true) : (b.extract p q).IsValidUTF8 := by
+  let s : String := ⟨b, hv⟩
+  have key : ∀ r, r ≤ b.size → edge b r = true → String.Pos.Raw.IsValid s ⟨r⟩ := by
+    intro r hr he
+    rw [String.Pos.Raw.isValid_iff_isUTF8FirstByte]
+    unfold edge at he
+    split at he
+    · rename_i hlt
+      exact .inr ⟨hlt, of_decide_eq_true he⟩
+    · exact .inl (String.Pos.Raw.ext (show r = b.size by omega))
+  exact (String.Pos.Raw.isValidUTF8_extract_iff (s := s) ⟨p⟩ ⟨q⟩ h hq).mpr (.inr ⟨key p (by omega) e1, key q hq e2⟩)
+
 end Utf8
 
-/-- Offsets e bytes no layout Arrow. -/
+/-- **O que já se conferiu dos bytes `d`, com a prova.** Quem lê ou copia o texto guarda aqui o que sabe, e as funções de
+texto não conferem de novo. `unknown` é sempre permitido: elas conferem na hora. -/
+inductive TextFacts (d : ByteArray) where
+  | unknown
+  | utf8 (h : d.IsValidUTF8)
+  | ascii (h : Utf8.Ascii d)
+
+namespace TextFacts
+variable {a b : ByteArray}
+
+/-- O mesmo, para bytes iguais. -/
+@[inline] def cast (h : a = b) : TextFacts a → TextFacts b
+  | .unknown => .unknown
+  | .utf8 k => .utf8 (h ▸ k)
+  | .ascii k => .ascii (h ▸ k)
+
+/-- O que se sabe de `a` colado em `b`. -/
+def append : TextFacts a → TextFacts b → TextFacts (a ++ b)
+  | .ascii x, .ascii y => .ascii (x.append y)
+  | .ascii x, .utf8 y => .utf8 (x.valid.append y)
+  | .utf8 x, .ascii y => .utf8 (x.append y.valid)
+  | .utf8 x, .utf8 y => .utf8 (x.append y)
+  | _, _ => .unknown
+
+/-- O que se sabe de um trecho: em ASCII, qualquer um serve; em UTF-8, o que começa e termina entre caracteres. -/
+def extract (f : TextFacts a) (p q : Nat) : TextFacts (a.extract p q) :=
+  match f with
+  | .unknown => .unknown
+  | .ascii h => .ascii (h.extract p q)
+  | .utf8 h =>
+    if k : p ≤ q ∧ q ≤ a.size ∧ Utf8.edge a p = true ∧ Utf8.edge a q = true then .utf8 (Utf8.extract_valid h k.1 k.2.1 k.2.2.1 k.2.2.2)
+    else .unknown
+
+end TextFacts
+
+/-- Offsets e bytes no layout Arrow, e o que já se sabe dos bytes. -/
 structure TextBuf (n : Nat) where
   offsets : Buf UInt32 (n + 1)
   data : ByteArray
+  facts : TextFacts data := .unknown
 
 namespace TextBuf
 variable {n : Nat}
@@ -91,6 +183,15 @@ variable {n : Nat}
 @[inline] def stop (s : TextBuf n) (i : Fin n) : Nat := (s.offsets.get ⟨i.val + 1, by omega⟩).toNat
 
 @[inline] def load (s : TextBuf n) (i : Fin n) : String := Utf8.decode s.data (s.start i) (s.stop i)
+
+/-- O mesmo texto, sabendo mais dos bytes. -/
+@[inline] def withFacts (s : TextBuf n) (f : TextFacts s.data) : TextBuf n := { s with facts := f }
+
+theorem load_withFacts (s : TextBuf n) (f : TextFacts s.data) (i : Fin n) : (s.withFacts f).load i = s.load i := rfl
+
+/-- Se os bytes `d` são ASCII, os de `s` também são: guarda isso. -/
+@[inline] def carry {d : ByteArray} (s : TextBuf n) (f : TextFacts d) (h : Utf8.Ascii d → Utf8.Ascii s.data) : TextBuf n :=
+  s.withFacts (match f with | .ascii ha => .ascii (h ha) | _ => .unknown)
 
 /-- Offsets por somas prefixadas + bytes concatenados; `none` se não couber em int32. -/
 def build? (n : Nat) (f : Fin n → String) : Option (TextBuf n) :=

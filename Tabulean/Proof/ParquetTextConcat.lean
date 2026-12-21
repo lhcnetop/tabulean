@@ -140,8 +140,8 @@ theorem inOrder_of {n : Nat} {c : Column .utf8 n} (h : TextWF c) {b : TextBuf n}
 
 theorem slOk_wf {m : Nat} {s : Cat.StrSt} {l : List ByteArray} (hw : SlOk m s l)
     (hc : s.pos = m ∧ s.offs.size = (m + 1) * Word.width UInt32 ∧ s.offs.size < USize.size) (v : Option (Bitmap m))
-    (hu : ∀ i : Fin m, (⟨.plain ⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data⟩, v⟩ : Column .utf8 m).validAt i = true → ∀ x, l[i.val]? = some x → x.IsValidUTF8) :
-    TextWF (⟨.plain ⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data⟩, v⟩ : Column .utf8 m) := by
+    (hu : ∀ i : Fin m, (⟨.plain ⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data, .unknown⟩, v⟩ : Column .utf8 m).validAt i = true → ∀ x, l[i.val]? = some x → x.IsValidUTF8) :
+    TextWF (⟨.plain ⟨⟨s.offs, hc.2.1, hc.2.2⟩, s.data, .unknown⟩, v⟩ : Column .utf8 m) := by
   have hU := usize_big
   obtain ⟨z1, z2, z3, -, z5, z6⟩ := hw
   have hl : l.length = m := z3.trans hc.1
@@ -162,6 +162,7 @@ theorem catText_wf {ps : Tabulean.Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < 
   have hU := usize_big
   unfold Cat.catText? at h
   simp only [Cat.foldFree_eq] at h
+  unfold Cat.strDone at h
   generalize min (_ : Nat) _ = cap at h
   have hw := strFold_sl hm ps ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity cap, 0⟩ [] hp
     (.inr ⟨Buf.size_replicate _ _, by simp [Cat.size_emptyCap], rfl, Nat.zero_le _, by
@@ -178,6 +179,12 @@ theorem catText_wf {ps : Tabulean.Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < 
   · have := hc.2.1.symm.trans hw
     exact absurd this (Nat.ne_of_gt (Nat.mul_pos (Nat.succ_pos m) (by decide)))
   · exact slOk_wf hw hc v hu
+
+theorem catF_wf {ps : Tabulean.Pieces TextBuf} {m : Nat} (hm : (m + 1) * 4 < USize.size) (hp : ∀ p ∈ ps, InOrder p.2) {b : TextBuf m} (h : Cat.catF? ps m = some b)
+    (v : Option (Bitmap m)) (hu : ∀ i : Fin m, (⟨.plain b, v⟩ : Column .utf8 m).validAt i = true →
+      ∀ x, (ps.flatMap fun p => List.ofFn (bytesAt p.2))[i.val]? = some x → x.IsValidUTF8) : TextWF (⟨.plain b, v⟩ : Column .utf8 m) := by
+  obtain ⟨r, f, hr, rfl⟩ := Cat.catF?_eq h
+  exact (catText_wf hm hp hr v hu).withFacts f
 
 /-- As linhas de uma peça, em bytes; vazias fora do layout Arrow. -/
 def pieceBytes {n : Nat} (s : StrBuf n) : List ByteArray :=
@@ -260,7 +267,7 @@ theorem textWF_cat? {ps : Tabulean.Pieces (Column .utf8)} {m : Nat} (h : m * 8 <
   have fin : ∀ v : Option (Bitmap m), (∀ i : Fin m, (⟨.plain r, v⟩ : Column .utf8 m).validAt i = true →
       ∀ x, (ps.flatMap fun p => pieceBytes p.2.data)[i.val]? = some x → (ps.flatMap fun p => List.ofFn p.2.validAt)[i.val]? = some true) →
       TextWF (⟨.plain r, v⟩ : Column .utf8 m) := fun v hv =>
-    catText_wf (by omega) ho hr v fun i hi x hx => by
+    catF_wf (by omega) ho hr v fun i hi x hx => by
       rw [hby] at hx
       exact pieces_utf8 hp (hv i hi x hx) hx
   split at hc

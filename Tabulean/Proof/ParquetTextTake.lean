@@ -15,11 +15,14 @@ theorem slices_wf {m : Nat} {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 <
     (hu : ∀ j, (⟨.plain r, v⟩ : Column .utf8 m).validAt j = true → (d.extract (lo j) (hi j)).IsValidUTF8) : TextWF (⟨.plain r, v⟩ : Column .utf8 m) := by
   have hU := usize_big
   unfold TextBuf.slices? at e
-  simp only [Slices.bytes_eq] at e
+  simp only at e
   split at e
   case isFalse => cases e
   rename_i hb
   cases e
+  have hD := Slices.bytes_eq d lo hi T
+  generalize Slices.bytes d lo hi T = D at *
+  subst hD
   generalize hw : (fun j => d.extract (lo j) (hi j)) = w at *
   have hle : ∀ k, k ≤ m → (Slices.cat w k).size ≤ (Slices.cat w m).size := fun k hk => Slices.size_cat_le w k hk
   have hg := Slices.get_ends w (fun j => min (hi j) d.size - lo j) (fun j => by subst hw; exact ByteArray.size_extract.symm) h
@@ -58,7 +61,7 @@ theorem take_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (idx : Fin m �
   · rename_i b hb
     split
     · rename_i r e
-      refine slices_wf e v fun j hj => ?_
+      refine (slices_wf e v fun j hj => ?_).withFacts _
       by_cases k : ok j = true
       · rw [ite_eq_left k, ite_eq_left k]; exact (hc.arrow b hb).2.2.2.2 (idx j) (hv _ j hj)
       · rw [ite_eq_right k, ite_eq_right k, show b.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
@@ -129,7 +132,7 @@ theorem lookBase_wf_of {n m : Nat} {c : Column .utf8 n} (span : TextBuf n → Fi
     split
     · rename_i r e
       rw [TextBuf.slicesF?_eq] at e
-      refine slices_wf e _ fun j hj => ?_
+      refine (slices_wf e _ fun j hj => ?_).withFacts _
       rw [hs]
       refine hc b hb j ?_
       cases v with

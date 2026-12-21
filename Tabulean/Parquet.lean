@@ -7,6 +7,7 @@ import Tabulean.IO.Kernels
 import Tabulean.IO.Delta
 import Tabulean.IO.Split
 import Tabulean.IO.Narrow
+import Tabulean.Compute.TextFacts
 
 /-! Leitor Parquet (colunas planas): footer Thrift, páginas V1/V2, PLAIN e
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
@@ -577,7 +578,7 @@ where
     else throw "buffer de 64 bits com tamanho errado"
   | .str =>
     if hv : c.offs.size = (n + 1) * 4 ∧ c.offs.size < USize.size then
-      pure (.plain { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals })
+      pure (.plain { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals, facts := .scan c.vals 8 })
     else throw "offsets utf8 com tamanho errado"
 
 def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) := do

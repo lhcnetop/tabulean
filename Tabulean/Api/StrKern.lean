@@ -18,17 +18,28 @@ variable {n : Nat}
 
 /-- `some true`: só ASCII; `some false`: UTF-8 válido; `none`: nenhum dos dois. -/
 def mode (s : TextBuf n) : Option Bool :=
-  if Utf8.asciiAll s.data then some true else if s.clean then some false else none
+  match s.facts with
+  | .ascii _ => some true
+  | .utf8 _ => some false
+  | .unknown => if Utf8.asciiAll s.data then some true else if Utf8.valid s.data then some false else none
 
 theorem mode_spec {s : TextBuf n} {a : Bool} (h : s.mode = some a) :
-    s.clean = true ∧ (a = true → Utf8.asciiAll s.data = true) := by
+    s.clean = true ∧ (a = true → Utf8.Ascii s.data) := by
   unfold mode at h
-  split at h
-  · rename_i k
-    exact ⟨Utf8.valid_of_ascii k, fun _ => k⟩
-  · split at h
-    · rename_i k; cases h; exact ⟨k, fun h => by cases h⟩
-    · cases h
+  unfold clean
+  cases hf : s.facts with
+  | ascii k => exact ⟨rfl, fun _ => k⟩
+  | utf8 k => rw [hf] at h; cases h; exact ⟨rfl, fun h => by cases h⟩
+  | unknown =>
+    rw [hf] at h
+    dsimp only at h ⊢
+    split at h
+    · rename_i k
+      have k := Utf8.asciiAll_spec k
+      exact ⟨Utf8.valid_of_utf8 k.valid, fun _ => k⟩
+    · split at h
+      · rename_i k; cases h; exact ⟨k, fun h => by cases h⟩
+      · cases h
 
 /-- **Os bytes da linha são os dos caracteres do texto.** -/
 theorem enc_load {s : TextBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
@@ -43,7 +54,7 @@ end TextBuf
 @[inline] def Kern1.text {u : DType} (f : String → u.Val)
     (row : {n : Nat} → (s : TextBuf n) → Bool → (i : Fin n) → s.rowOk i = true → u.Val)
     (hrow : ∀ {n : Nat} (s : TextBuf n) (a : Bool) (i : Fin n) (h : s.rowOk i = true), s.clean = true →
-      (a = true → Utf8.asciiAll s.data = true) → row s a i h = f (s.load i)) :
+      (a = true → Utf8.Ascii s.data) → row s a i h = f (s.load i)) :
     Kern1 (t := .utf8) (u := u) (fun x => some (f x)) where
   run {n} h c :=
     match StrBuf.text? c.data with
@@ -371,7 +382,7 @@ theorem load_case? (H : CaseOk g asc emit) (s r : TextBuf n) (h : n * 8 < USize.
         · simp only [bs, mapBytes_eq, List.map_take, List.map_drop]; rfl
         · rw [hx] at hx'
           obtain ⟨j, hj, rfl⟩ := mem_bs hx'
-          exact asciiAll_spec (ha rfl) j hj
+          exact ha rfl j hj
       · cases e
     · cases e
   · rename_i m

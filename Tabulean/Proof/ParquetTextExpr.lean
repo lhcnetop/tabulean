@@ -59,14 +59,14 @@ theorem colWF_slice {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (q
     have hw := view_wf hc (8 * q) len h _ hv
     show TextWF (⟨.plain (b.sub (8 * q) len h), _⟩ : Column .utf8 len)
     unfold TextBuf.sub
-    cases e : Cat.catText? [⟨len, b.view (8 * q) len h⟩] len with
+    cases e : Cat.catF? [⟨len, b.view (8 * q) len h⟩] len with
     | none => exact hw
     | some r =>
       have hm : (len + 1) * 4 < USize.size := by
         have h1 : b.offsets.bytes.size = (n + 1) * 4 := b.offsets.size_eq
         have := b.offsets.lt_usize
         omega
-      refine catText_wf hm (fun p hp => ?_) e _ fun i hi x hx => ?_
+      refine catF_wf hm (fun p hp => ?_) e _ fun i hi x hx => ?_
       · rw [List.mem_singleton.1 hp]; exact inOrder_of hw rfl
       · simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at hx
         rw [List.getElem?_eq_getElem (by simp)] at hx
@@ -94,7 +94,7 @@ theorem takeF_wf {n m : Nat} {c : Column .utf8 n} (hc : TextWF c) (span : TextBu
     split
     · rename_i r e
       rw [TextBuf.slicesF?_eq] at e
-      refine slices_wf e v fun j hj => ?_
+      refine (slices_wf e v fun j hj => ?_).withFacts _
       rcases hs b j with k | k <;> rw [k]
       · exact (hc.arrow b hb).2.2.2.2 (idx j) (hv _ j hj)
       · rw [show b.data.extract 0 0 = .empty from ByteArray.size_eq_zero_iff.1 (by simp)]
@@ -156,7 +156,7 @@ theorem valid_of_bs {b : ByteArray} {p e : Nat} {l : List Char} (h : Utf8.bs b p
   rw [hx]; exact ByteArray.isValidUTF8_utf8Encode
 
 /-- `skip` para entre caracteres. -/
-theorem skip_enc {b : ByteArray} {a : Bool} (ha : a = true → Utf8.asciiAll b = true) {p e : Nat} {he hs} (k : Nat) (hp : p ≤ e) {l : List Char}
+theorem skip_enc {b : ByteArray} {a : Bool} (ha : a = true → Utf8.Ascii b) {p e : Nat} {he hs} (k : Nat) (hp : p ≤ e) {l : List Char}
     (hl : Utf8.bs b p e = Utf8.enc l) : p ≤ Utf8.skip b a p e he hs k ∧ Utf8.skip b a p e he hs k ≤ e ∧
       Utf8.bs b p (Utf8.skip b a p e he hs k) = Utf8.enc (l.take k) ∧ Utf8.bs b (Utf8.skip b a p e he hs k) e = Utf8.enc (l.drop k) := by
   obtain ⟨h1, h2, h3⟩ := Utf8.skip_spec ha (he := he) (hs := hs) k hp
@@ -269,7 +269,7 @@ theorem case_wf {g : Char → List Char} {asc : UInt8 → UInt8} {emit : ByteArr
       · simp only [Utf8.bs, StrKern.mapBytes_eq, List.map_take, List.map_drop]; rfl
       · rw [hx] at hx'
         obtain ⟨j, hj, rfl⟩ := Utf8.mem_bs hx'
-        exact Utf8.asciiAll_spec (ha rfl) j hj
+        exact ha rfl j hj
   · rename_i m
     have hc := (TextBuf.mode_spec m).1
     split at e

@@ -131,7 +131,7 @@ se decide 8 bytes por vez. -/
 @[inline] def lenU (d : ByteArray) (asc : Bool) (p e : USize) (he : e.toNat ≤ d.size) : USize :=
   if asc || asciiGo d p e he (e - p).toNat then e - p else (countU d p e he 0).toUSize
 
-theorem lenU_ok {d : ByteArray} {asc : Bool} (ha : asc = true → asciiAll d = true) {p e : USize} {l : List Char} (h : Span d p e l)
+theorem lenU_ok {d : ByteArray} {asc : Bool} (ha : asc = true → Ascii d) {p e : USize} {l : List Char} (h : Span d p e l)
     (hs : d.size < 2 ^ 32) : (lenU d asc p e h.size).toNat = l.length := by
   have hb := length_bs (p := p.toNat) h.size
   have hle := h.le
@@ -162,7 +162,7 @@ structure RowAt (d : ByteArray) (asc : Bool) (p e : USize) : Prop where
   size : e.toNat ≤ d.size
   edge : Utf8.edge d e.toNat = true
   small : d.size < 2 ^ 30
-  ascii : asc = true → asciiAll d = true
+  ascii : asc = true → Ascii d
 
 /-- `lev`, sem o começo comum: o menor vai nas linhas da tabela. -/
 @[inline] def orderU (a b : ByteArray) (p pe q qe m n : USize) (ha : pe.toNat ≤ a.size) (hb : qe.toNat ≤ b.size) (k : UInt64)
@@ -203,7 +203,7 @@ theorem fits_ok {e n : USize} (h : fits e n = true) : n.toNat ≤ e.toNat ∧ n.
   rw [show (1073741824 : USize).toNat = 1073741824 from toNat_ofNat_lt (small _ (by decide))] at h2
   exact ⟨h1, small _ (by omega)⟩
 
-theorem fits_of {d : ByteArray} {asc : Bool} {p e : USize} {l : List Char} (hs : d.size < 2 ^ 30) (ha : asc = true → asciiAll d = true) (s : Span d p e l) :
+theorem fits_of {d : ByteArray} {asc : Bool} {p e : USize} {l : List Char} (hs : d.size < 2 ^ 30) (ha : asc = true → Ascii d) (s : Span d p e l) :
     fits e (lenU d asc p e s.size) = true := by
   have h1 := lenU_ok ha s (by omega)
   have h2 := s.length_le
