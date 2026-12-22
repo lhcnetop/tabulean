@@ -608,14 +608,14 @@ theorem asmFold_utf8 {n tot : Nat} {an : Bool} (hn : n * 8 < USize.size) (ht : t
       (fun a x hx => ha a x (by simp [hx])) (asmStep_utf8 hn ht h (hf f (by simp)) (hu f (by simp)) (by omega) (by omega) hs)
 
 theorem mkColumn_data {n : Nat} {c : ColBufs} {col : Column .utf8 n} (h : mkColumn .utf8 n c = .ok col) :
-    col.data.offsets.bytes = c.offs ∧ col.data.data = c.vals ∧ col.data.boxed = none := by
-  have key : ∀ s : StrBuf n, mkStore .utf8 n c = .ok s → s.offsets.bytes = c.offs ∧ s.data = c.vals ∧ s.boxed = none := by
+    ∃ b : TextBuf n, col.data = .plain b ∧ b.offsets.bytes = c.offs ∧ b.data = c.vals := by
+  have key : ∀ s : StrBuf n, mkStore .utf8 n c = .ok s → ∃ b : TextBuf n, s = .plain b ∧ b.offsets.bytes = c.offs ∧ b.data = c.vals := by
     intro s hs
     have hs : mkStore.go n c .str = .ok s := hs
     unfold mkStore.go at hs
     dsimp only at hs
     split at hs
-    · cases hs; exact ⟨rfl, rfl, rfl⟩
+    · cases hs; exact ⟨_, rfl, rfl, rfl⟩
     · cases hs
   unfold mkColumn at h
   cases hs : mkStore .utf8 n c with
@@ -643,7 +643,8 @@ theorem assembleStr_wf {n : Nat} (hn : n * 8 < USize.size) {fs : List Frag} (hf 
   rename_i ht
   have ht : flens fs < 2 ^ 31 := by omega
   cases hc
-  obtain ⟨m1, m2, m3⟩ := mkColumn_data hm
+  obtain ⟨cd, cv⟩ := col
+  obtain ⟨b, rfl, m1, m2⟩ := mkColumn_data hm
   dsimp only at m1 m2
   have ha : fs.any (·.nulls > 0) = false → ∀ f ∈ fs, f.nulls = 0 := fun a f hx => by
     have := List.any_eq_false.1 a f hx
@@ -658,9 +659,9 @@ theorem assembleStr_wf {n : Nat} (hn : n * 8 < USize.size) {fs : List Frag} (hf 
   have hr : s.2.1 = n := by simp only [asmInit] at hr; omega
   obtain ⟨_, h2, h3, _, h5, h6, _, _⟩ := h
   rw [hr] at h5 h6 hR
-  refine ⟨fun _ => ?_, fun a e => by rw [m3] at e; cases e⟩
-  have hst : ∀ i : Fin n, col.data.start i = offAt s.2.2.2.1 i.val ∧ col.data.stop i = offAt s.2.2.2.1 (i.val + 1) := by
-    intro i; simp only [StrBuf.start, StrBuf.stop, buf32_rd, offAt, Nat.mul_comm 4, m1, and_self]
+  refine .plain ?_
+  have hst : ∀ i : Fin n, b.start i = offAt s.2.2.2.1 i.val ∧ b.stop i = offAt s.2.2.2.1 (i.val + 1) := by
+    intro i; simp only [TextBuf.start, TextBuf.stop, buf32_rd, offAt, Nat.mul_comm 4, m1, and_self]
   rw [m1, m2]
   refine ⟨fun i hi => (h6 i hi).1, by omega, by omega, by omega, fun i _ => ?_⟩
   rw [(hst i).1, (hst i).2]

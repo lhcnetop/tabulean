@@ -12,14 +12,14 @@ colisão custa uma comparação, nunca o resultado. -/
 namespace Tabulean
 
 /-- Os textos distintos de uma coluna: uma linha de cada um, e o número do texto de cada linha. -/
-structure Distinct {n : Nat} (s : StrBuf n) where
+structure Distinct {n : Nat} (s : TextBuf n) where
   rows : Array (Fin n)
   id : Array Nat
   size : id.size = n
   ok : ∀ j : Fin n, ∃ h : id[j.val]'(size ▸ j.isLt) < rows.size, s.load (rows[id[j.val]'(size ▸ j.isLt)]'h) = s.load j
 
 namespace Distinct
-variable {n : Nat} {s : StrBuf n}
+variable {n : Nat} {s : TextBuf n}
 
 /-- Procura o texto da linha `i` a partir da casa `p`. Dá o número dele ou, se é novo, `rows.size` mais a casa vazia.
 
@@ -33,7 +33,7 @@ def probe (hc : s.clean = true) (i : Fin n) (rows : Array (Fin n)) (tab : ByteAr
     else
       let k := w.toUInt32.toNat - 1
       if hk : (w >>> 32 == h >>> 32) = true ∧ k < rows.size then
-        if e : s.eqRow s i (rows[k]'hk.2) = true then ⟨k, fun _ => by rw [StrBuf.eqRow_eq hc hc] at e; exact beq_iff_eq.mp e⟩
+        if e : s.eqRow s i (rows[k]'hk.2) = true then ⟨k, fun _ => by rw [TextBuf.eqRow_eq hc hc] at e; exact beq_iff_eq.mp e⟩
         else probe hc i rows tab mask h f ((p + 1) &&& mask)
       else probe hc i rows tab mask h f ((p + 1) &&& mask)
 
@@ -72,12 +72,12 @@ def go (hc : s.clean = true) (cap : Nat) (mask : USize) (i : Nat) (rows : Array 
 termination_by n - i
 
 /-- Os textos têm em média 64 bytes ou mais? -/
-def isLong (s : StrBuf n) : Bool :=
+def isLong (s : TextBuf n) : Bool :=
   if h : 0 < n then n * 64 ≤ s.stop ⟨n - 1, by omega⟩ - s.start ⟨0, h⟩ else false
 
 /-- Até quantos textos distintos vale a pena. A conta é pelo tamanho dos textos: achar os distintos custa pouco perto de uma comparação de
 textos longos. Neles o limite é `long` oitavos das linhas, menor para as funções mais rápidas. `len` é o número de linhas do bloco. -/
-def cap (s : StrBuf n) (long len : Nat) : Nat := if isLong s then len * long / 8 else len / 8
+def cap (s : TextBuf n) (long len : Nat) : Nat := if isLong s then len * long / 8 else len / 8
 
 /-- A casa do hash `h`, ou uma vazia. -/
 def slotOf (tab : ByteArray) (mask : USize) (h : UInt64) : Nat → USize → USize
@@ -87,7 +87,7 @@ def slotOf (tab : ByteArray) (mask : USize) (h : UInt64) : Nat → USize → USi
     if w == 0 || w == h then p else slotOf tab mask h f ((p + 1) &&& mask)
 
 /-- Quantas das linhas sorteadas `0, …, k - 1` repetem o hash de outra; `r` é a conta até aqui e `r2`, a conta quando faltavam `half`. -/
-def repeatsGo (s : StrBuf n) (step half : Nat) (mask : USize) : Nat → ByteArray → Nat → Nat → Nat × Nat
+def repeatsGo (s : TextBuf n) (step half : Nat) (mask : USize) : Nat → ByteArray → Nat → Nat → Nat × Nat
   | 0, _, r, r2 => (r, r2)
   | k + 1, tab, r, r2 =>
     let r2 := if k + 1 = half then r else r2
@@ -100,7 +100,7 @@ def repeatsGo (s : StrBuf n) (step half : Nat) (mask : USize) : Nat → ByteArra
 
 /-- Quantos textos de uma amostra de `m` linhas repetem outro da amostra, e quantos na primeira metade dela. As linhas são uma de cada
 `n / m`, em lugar sorteado: assim uma coluna que repete em ciclos não engana a conta. -/
-def repeats (s : StrBuf n) (m : Nat) : Nat × Nat :=
+def repeats (s : TextBuf n) (m : Nat) : Nat × Nat :=
   let M := (2 * m).nextPowerOfTwo
   repeatsGo s (n / m) (m / 2) (USize.ofNat (M - 1)) m (Raw.zeros64 M) 0 0
 
@@ -118,7 +118,7 @@ def guess (m r : Nat) : Float :=
 /-- A amostra de `m` linhas diz que um bloco de `len` tem poucos distintos para o limite `c`? Se a estimativa cresce da metade da amostra
 para ela inteira, há muitos textos raros, como em nomes de pessoas, e o crescimento é levado até `len`. Amostra pequena não diz nada, e a
 resposta é sim. Isto só muda o tempo, não o resultado. -/
-def few (s : StrBuf n) (m len c : Nat) : Bool :=
+def few (s : TextBuf n) (m len c : Nat) : Bool :=
   if m < 64 then true
   else
     let (r, r2) := repeats s m
@@ -129,13 +129,13 @@ def few (s : StrBuf n) (m len c : Nat) : Bool :=
       d * Float.pow g (Float.log2 (len.toFloat / m.toFloat)) ≤ 1.25 * c.toFloat
 
 /-- Valem blocos de `len` linhas? -/
-def worth (s : StrBuf n) (long len : Nat) : Bool :=
+def worth (s : TextBuf n) (long len : Nat) : Bool :=
   let len := min len n
   let c := cap s long len
   c != 0 && few s (min (if isLong s then 1024 else 4096) (n / 16)) len c
 
 /-- Os textos distintos, se forem poucos (`cap`, com folga de metade). -/
-def find (s : StrBuf n) (long : Nat := 6) : Option (Distinct s) :=
+def find (s : TextBuf n) (long : Nat := 6) : Option (Distinct s) :=
   let c := cap s long n
   if c = 0 then none
   else if !few s (n / 16) n c then none
@@ -154,7 +154,10 @@ variable {n : Nat} {v : DType}
 /-- `R` nos textos distintos de `c`, e o resultado copiado para cada linha. `none`: não vale a pena. -/
 @[inline] def once (c : Column .utf8 n) (long : Nat) (h : n * 8 < USize.size) (R : {m : Nat} → m * 8 < USize.size → Column .utf8 m → Column v m) :
     Option (Column v n) :=
-  match Distinct.find (n := n) c.data long with
+  match StrBuf.text? c.data with
+  | none => none
+  | some s =>
+  match Distinct.find s long with
   | none => none
   | some d =>
     if hd : d.rows.size * 8 < USize.size then
@@ -169,7 +172,10 @@ theorem get_once {c : Column .utf8 n} {long : Nat} {h : n * 8 < USize.size} {R :
   unfold once at e
   split at e
   · cases e
-  · rename_i d _
+  · rename_i s hs
+    split at e
+    · cases e
+    rename_i d _
     split at e
     · rename_i hd
       cases e
@@ -178,7 +184,7 @@ theorem get_once {c : Column .utf8 n} {long : Nat} {h : n * 8 < USize.size} {R :
       rw [hR, Column.get_takeIx] at key
       have e1 : ∀ j : Fin n, (Column.mk (t := .utf8) c.data none).get j = some (StrBuf.load c.data j) := fun j => Column.get_eq_vget _ j
       rw [e1] at key
-      have e2 := (d.ok i).2
+      have e2 := (StrBuf.load_text? hs _).symm.trans ((d.ok i).2.trans (StrBuf.load_text? hs i))
       simp only [e2] at key
       rw [Column.get_eq_vget] at key
       rw [Column.get_eq_vget, Column.get_eq_vget c]
@@ -225,6 +231,8 @@ def Kern2.once {v : DType} {f : String → String → Option v.Val} (K : Kern2 (
       | none => rw [Option.getD_none, hR]; cases c.get i <;> rfl
       | some o => rw [Option.getD_some, Column.get_once _ hR e]; cases c.get i <;> rfl
     · exact K.ok h _ _ i
-  wide c len := Distinct.worth c.data long len
+  wide c len := match StrBuf.text? c.data with
+    | some s => Distinct.worth s long len
+    | none => false
 
 end Tabulean

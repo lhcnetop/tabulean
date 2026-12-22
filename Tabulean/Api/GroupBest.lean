@@ -49,15 +49,15 @@ theorem betF32_eq (s : Buf UInt32 n) (mx : Bool) : betF32 s mx = betAt .float32 
   · exact Float32Key.okey_gt _ _
 
 /-- `betAt` de textos, pelos bytes. -/
-@[inline] def betText (s : StrBuf n) (mx : Bool) (i j : Fin n) : Bool :=
+@[inline] def betText (s : TextBuf n) (mx : Bool) (i j : Fin n) : Bool :=
   if mx then s.cmpRow s i j == .lt else s.cmpRow s j i == .lt
 
-theorem betText_eq {s : StrBuf n} (hs : s.clean = true) (mx : Bool) : betText s mx = betAt .utf8 s mx := by
+theorem betText_eq {d : StrBuf n} {s : TextBuf n} (hd : d.text? = some s) (hs : s.clean = true) (mx : Bool) : betText s mx = betAt .utf8 d mx := by
   have key : ∀ x y : String, (compare x y == .lt) = decide (x < y) := fun x y => by
     rw [Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq, Std.compare_eq_lt]
   funext i j
   unfold betText betAt
-  rw [StrBuf.cmpRow_eq hs hs, StrBuf.cmpRow_eq hs hs, key, key]
+  rw [TextBuf.cmpRow_eq hs hs, TextBuf.cmpRow_eq hs hs, key, key, StrBuf.load_text? hd, StrBuf.load_text? hd]
   cases mx <;> rfl
 
 /-- `f` com a validade e a comparação da coluna. Um ramo para cada laço que importa. -/
@@ -66,8 +66,10 @@ theorem betText_eq {s : StrBuf n} (hs : s.clean = true) (mx : Bool) : betText s 
   match t, v with
   | .float32, ⟨s, none⟩ => f (fun _ => true) (fun i j => betF32 s mx i j)
   | .float32, ⟨s, some b⟩ => f (fun i => b.get i) (fun i j => betF32 s mx i j)
-  | .utf8, ⟨s, none⟩ => if StrBuf.clean s then f (fun _ => true) (fun i j => betText s mx i j) else geral ()
-  | .utf8, ⟨s, some b⟩ => if StrBuf.clean s then f (fun i => b.get i) (fun i j => betText s mx i j) else geral ()
+  | .utf8, ⟨d, v⟩ => match StrBuf.text? d, v with
+    | some s, none => if s.clean then f (fun _ => true) (fun i j => betText s mx i j) else geral ()
+    | some s, some b => if s.clean then f (fun i => b.get i) (fun i j => betText s mx i j) else geral ()
+    | none, _ => geral ()
   | _, _ => geral ()
 
 theorem Column.withBest_eq {β : Type} (v : Column t n) (mx : Bool) (f : (Fin n → Bool) → (Fin n → Fin n → Bool) → β) :
@@ -79,11 +81,17 @@ theorem Column.withBest_eq {β : Type} (v : Column t n) (mx : Bool) (f : (Fin n 
     · exact congrArg (f _) (betF32_eq s mx)
     · exact congrArg (f _) (betF32_eq s mx)
   | utf8 =>
-    cases b <;>
-    · simp only [Column.withBest]
+    simp only [Column.withBest]
+    split
+    · rename_i t ht
       split
-      · rename_i h; rw [betText_eq h]; rfl
+      · rename_i h; rw [betText_eq ht h]; rfl
       · rfl
+    · rename_i t b ht
+      split
+      · rename_i h; rw [betText_eq ht h]; rfl
+      · rfl
+    · rfl
   | _ => rfl
 
 theorem bestStep_val (v : Column t n) (hn : n < 2 ^ 31) (mx : Bool) (a : UInt32) (i : Fin n)

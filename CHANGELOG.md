@@ -12,6 +12,7 @@ Tabulean is in the `0.x` series: a minor version may break code, and the entry s
 ### Changed
 
 - **Breaking:** `parquet_schema%` and the Python package now give Parquet `INT(8)` and `INT(16)` columns, signed or not, their own types (`int8`, `int16`, `uint8`, `uint16`) instead of `int32`. `Parquet.read` still accepts `int32` in the schema for them. ([#195](https://github.com/lhcnetop/tabulean/pull/195))
+- **Breaking, internal layout:** `StrBuf`, the storage of a text column, is now a type with two forms, `plain` (the Arrow buffers, in the new `TextBuf`) and `boxed`, instead of a structure with an optional field. `StrBuf.load` and every theorem about rows are the same. Code that read `c.data.offsets` or `c.data.data` now goes through `StrBuf.text? c.data`. The hypothesis `TextOK` of `read_write_all` is stated on those buffers, and no longer asks for the length of the boxed array.
 
 ### Deprecated
 

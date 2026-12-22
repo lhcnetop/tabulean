@@ -12,17 +12,17 @@ open IO.K IO.Snappy
 
 /-- Offsets e bytes gravados de uma coluna de texto. -/
 def textBufs {n : Nat} (s : StrBuf n) : ByteArray × ByteArray :=
-  match s.boxed with
-  | some a => boxedToArrow a
-  | none => (s.offsets.bytes, s.data)
+  match s.text? with
+  | some b => (b.offsets.bytes, b.data)
+  | none => boxedToArrow (Array.ofFn s.load)
 
 /-- O que a ida e volta supõe de uma coluna de texto: offsets em ordem e dentro dos dados, UTF-8 válido nas linhas não nulas,
-menos de 2 GiB de texto na coluna e no máximo 512 MiB em cada página de linhas. Na forma `boxed`, os offsets são do escritor. -/
+menos de 2 GiB de texto na coluna e no máximo 512 MiB em cada página de linhas. Fora do layout Arrow (`boxed`), os offsets são do escritor. -/
 structure TextOK (o : WriteOpts) {n : Nat} (c : Column .utf8 n) : Prop where
-  arrow : c.data.boxed = none → (∀ i < n, offAt c.data.offsets.bytes i ≤ offAt c.data.offsets.bytes (i + 1)) ∧
-    offAt c.data.offsets.bytes n ≤ c.data.data.size ∧ c.data.data.size < USize.size ∧ offAt c.data.offsets.bytes n < 2 ^ 31 ∧
-    ∀ i : Fin n, c.validAt i = true → (c.data.data.extract (c.data.start i) (c.data.stop i)).IsValidUTF8
-  boxed : ∀ a, c.data.boxed = some a → a.size = n ∧ (joined (a.toList.map (·.toUTF8))).size < 2 ^ 31
+  arrow : ∀ b, StrBuf.text? c.data = some b → (∀ i < n, offAt b.offsets.bytes i ≤ offAt b.offsets.bytes (i + 1)) ∧
+    offAt b.offsets.bytes n ≤ b.data.size ∧ b.data.size < USize.size ∧ offAt b.offsets.bytes n < 2 ^ 31 ∧
+    ∀ i : Fin n, c.validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8
+  boxed : StrBuf.text? c.data = none → (joined ((List.ofFn (StrBuf.load c.data)).map (·.toUTF8))).size < 2 ^ 31
   page : PageText o (textBufs c.data).1 n
 
 theorem boxed_spec (a : Array String) (hn : a.size * 8 + 64 < USize.size) (hl : (joined (a.toList.map (·.toUTF8))).size < 2 ^ 31) :
@@ -93,28 +93,35 @@ theorem texts_rawOf {o : WriteOpts} {n : Nat} (nm : String) (c : Column .utf8 n)
   have hva : (rawOf nm c).vals = .str (textBufs c.data).1 (textBufs c.data).2 := by
     unfold rawOf textBufs
     dsimp only
-    cases c.data.boxed <;> rfl
-  cases hb : c.data.boxed with
-  | none =>
-    have hbu : textBufs c.data = (c.data.offsets.bytes, c.data.data) := by unfold textBufs; rw [hb]
-    obtain ⟨a1, a2, a3, a4, a5⟩ := h.arrow hb
+    cases StrBuf.text? c.data <;> rfl
+  cases hb : StrBuf.text? c.data with
+  | some b =>
+    have hbu : textBufs c.data = (b.offsets.bytes, b.data) := by unfold textBufs; rw [hb]
+    obtain ⟨a1, a2, a3, a4, a5⟩ := h.arrow b hb
     rw [hbu] at hva ⊢
-    have hsz : c.data.offsets.bytes.size = 4 * (n + 1) := c.data.offsets.size_eq.trans (Nat.mul_comm _ _)
-    have hok : OffsOK c.data.offsets.bytes c.data.data n := ⟨hsz, a1, a2, a3, a4, hn⟩
-    have hst : ∀ i : Fin n, c.data.start i = offAt c.data.offsets.bytes i.val ∧ c.data.stop i = offAt c.data.offsets.bytes (i.val + 1) := by
+    have hsz : b.offsets.bytes.size = 4 * (n + 1) := b.offsets.size_eq.trans (Nat.mul_comm _ _)
+    have hok : OffsOK b.offsets.bytes b.data n := ⟨hsz, a1, a2, a3, a4, hn⟩
+    have hst : ∀ i : Fin n, b.start i = offAt b.offsets.bytes i.val ∧ b.stop i = offAt b.offsets.bytes (i.val + 1) := by
       intro i
-      simp only [StrBuf.start, StrBuf.stop, buf32_rd, offAt, Nat.mul_comm 4, and_self]
+      simp only [TextBuf.start, TextBuf.stop, buf32_rd, offAt, Nat.mul_comm 4, and_self]
     refine ⟨⟨rfl, hv, hva, hok, fun i hi hvi => ?_⟩, fun i => ?_⟩
     · have := a5 ⟨i, hi⟩ (by rw [← vbit_rawOf nm c]; exact hvi)
       rw [(hst _).1, (hst _).2] at this; exact this
     · have := hok.le n (Nat.le_refl _) (i.val + 1) (by omega)
-      rw [slice_str (a1 i.val i.isLt) (by show _ ≤ c.data.data.size; omega)]
-      simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, StrBuf.load, hb, StrBuf.loadArrow, (hst i).1, (hst i).2]
-  | some a =>
-    have hbu : textBufs c.data = boxedToArrow a := by unfold textBufs; rw [hb]
-    obtain ⟨b1, b2⟩ := h.boxed a hb
+      rw [slice_str (a1 i.val i.isLt) (by show _ ≤ b.data.size; omega)]
+      show _ = StrBuf.load c.data i
+      rw [← StrBuf.load_text? hb]
+      simp only [TextBuf.load, (hst i).1, (hst i).2]
+  | none =>
+    generalize ha : Array.ofFn (StrBuf.load c.data) = a
+    have hbt : textBufs c.data = boxedToArrow a := by unfold textBufs; rw [hb, ha]
+    have b1 : a.size = n := by rw [← ha]; simp
+    have hl : ∀ i (h : i < a.size), a[i] = StrBuf.load c.data ⟨i, b1 ▸ h⟩ := by subst ha; intro i h; simp
+    have b2 := h.boxed hb
+    rw [show List.ofFn (StrBuf.load c.data) = a.toList by rw [← ha]; simp] at b2
+    clear ha
     subst b1
-    rw [hbu] at hva ⊢
+    rw [hbt] at hva ⊢
     obtain ⟨s1, s2, s3⟩ := boxed_spec a hn b2
     have ht : ∀ L : List ByteArray, txt (L.map some) = joined L := fun L => by unfold txt; rw [somes_map]
     have hsl : ∀ i (hi : i < a.size), slice (boxedToArrow a).1 (boxedToArrow a).2 i = a[i].toUTF8 := fun i hi =>
@@ -126,8 +133,7 @@ theorem texts_rawOf {o : WriteOpts} {n : Nat} (nm : String) (c : Column .utf8 n)
     · rw [s3 i (by omega), s3 (i + 1) (by omega), List.take_succ_eq_append_getElem (by simpa using hi), joined_append, ByteArray.size_append]; omega
     · rw [hsl i hi]; exact a[i].isValidUTF8
     · rw [hsl i.val i.isLt, strOf_utf8]
-      simp only [DType.load, DType.splitMap, DType.ofRaw, Layout.load, StrBuf.load, hb]
-      simp [Array.getD]
+      exact hl i.val i.isLt
 
 /-! ## Uma coluna de texto -/
 

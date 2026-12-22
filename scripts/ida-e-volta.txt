@@ -35,18 +35,17 @@ Tabulean.Parquet.ColOK : Tabulean.Parquet.WriteOpts → (t : Tabulean.DType) →
 Tabulean.Parquet.TextOK : Tabulean.Parquet.WriteOpts → {n : Nat} → Tabulean.Column Tabulean.DType.utf8 n → Prop
   campos [arrow, boxed, page]
   Tabulean.Parquet.TextOK.mk : ∀ {o : Tabulean.Parquet.WriteOpts} {n : Nat} {c : Tabulean.Column Tabulean.DType.utf8 n},
-  (c.data.boxed = none →
-      (∀ (i : Nat),
-          i < n → Tabulean.Parquet.offAt c.data.offsets.bytes i ≤ Tabulean.Parquet.offAt c.data.offsets.bytes (i + 1)) ∧
-        Tabulean.Parquet.offAt c.data.offsets.bytes n ≤ c.data.data.size ∧
-          c.data.data.size < USize.size ∧
-            Tabulean.Parquet.offAt c.data.offsets.bytes n < 2 ^ 31 ∧
-              ∀ (i : Fin n),
-                c.validAt i = true →
-                  (c.data.data.extract (Tabulean.StrBuf.start c.data i) (Tabulean.StrBuf.stop c.data i)).IsValidUTF8) →
-    (∀ (a : Array String),
-        c.data.boxed = some a →
-          a.size = n ∧ (Tabulean.Parquet.joined (List.map (fun x => x.toUTF8) a.toList)).size < 2 ^ 31) →
+  (∀ (b : Tabulean.TextBuf n),
+      Tabulean.StrBuf.text? c.data = some b →
+        (∀ (i : Nat),
+            i < n → Tabulean.Parquet.offAt b.offsets.bytes i ≤ Tabulean.Parquet.offAt b.offsets.bytes (i + 1)) ∧
+          Tabulean.Parquet.offAt b.offsets.bytes n ≤ b.data.size ∧
+            b.data.size < USize.size ∧
+              Tabulean.Parquet.offAt b.offsets.bytes n < 2 ^ 31 ∧
+                ∀ (i : Fin n), c.validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8) →
+    (Tabulean.StrBuf.text? c.data = none →
+        (Tabulean.Parquet.joined (List.map (fun x => x.toUTF8) (List.ofFn (Tabulean.StrBuf.load c.data)))).size <
+          2 ^ 31) →
       Tabulean.Parquet.PageText o (Tabulean.Parquet.textBufs c.data).fst n → Tabulean.Parquet.TextOK o c
 
 Tabulean.Parquet.PageText : Tabulean.Parquet.WriteOpts → ByteArray → Nat → Prop

@@ -158,12 +158,12 @@ theorem cmp_of_key_eq (d : ByteArray) (p pe q qe : Nat) (hp : pe ≤ d.size) (hq
 
 variable {n : Nat}
 
-theorem cmpRow_go {s : StrBuf n} {i j : Fin n} (hi : s.rowOk i = true) (hj : s.rowOk j = true) :
-    s.cmpRow s i j = Utf8.cmpGo s.data s.data (s.start i) (s.stop i) (s.start j) (s.stop j) (StrBuf.rowOk_iff hi).2.1 (StrBuf.rowOk_iff hj).2.1 := by
-  unfold StrBuf.cmpRow
+theorem cmpRow_go {s : TextBuf n} {i j : Fin n} (hi : s.rowOk i = true) (hj : s.rowOk j = true) :
+    s.cmpRow s i j = Utf8.cmpGo s.data s.data (s.start i) (s.stop i) (s.start j) (s.stop j) (TextBuf.rowOk_iff hi).2.1 (TextBuf.rowOk_iff hj).2.1 := by
+  unfold TextBuf.cmpRow
   rw [dite_eq_left ⟨hi, hj⟩, Utf8.cmpFast_eq, Utf8.cmpGo_eq]
 
-theorem cmpRow_swap {s : StrBuf n} {i j : Fin n} (hi : s.rowOk i = true) (hj : s.rowOk j = true) : s.cmpRow s i j = (s.cmpRow s j i).swap := by
+theorem cmpRow_swap {s : TextBuf n} {i j : Fin n} (hi : s.rowOk i = true) (hj : s.rowOk j = true) : s.cmpRow s i j = (s.cmpRow s j i).swap := by
   rw [cmpRow_go hi hj, cmpRow_go hj hi, Utf8.cmpGo_eq, Utf8.cmpGo_eq]
   exact Std.OrientedOrd.eq_swap
 
@@ -171,7 +171,7 @@ theorem cmpRow_swap {s : StrBuf n} {i j : Fin n} (hi : s.rowOk i = true) (hj : s
 @[inline] def desiste : UInt32 := 0xFFFFFFFF
 
 /-- O que o laço sabe da melhor linha até agora: a chave e o tamanho dela. -/
-def Sabe (s : StrBuf n) (valid : Fin n → Bool) (a : UInt32) (ka : UInt64) (la : USize) : Prop :=
+def Sabe (s : TextBuf n) (valid : Fin n → Bool) (a : UInt32) (ka : UInt64) (la : USize) : Prop :=
   a = 0 ∨ ∃ r : Fin n, a = r.val.toUInt32 + 1 ∧ valid r = true ∧ s.rowOk r = true ∧ la.toNat = s.stop r - s.start r ∧
     ∀ j (_ : j < 8), dig ka j = if h : j < s.stop r - s.start r ∧ s.stop r ≤ s.data.size then (s.data[s.start r + j]'(by omega)).toNat else 0
 
@@ -182,7 +182,7 @@ def Sabe (s : StrBuf n) (valid : Fin n → Bool) (a : UInt32) (ka : UInt64) (la 
 @[inline] def empate (d : ByteArray) (mx : Bool) (pr qr p q : USize) (h1 : qr.toNat ≤ d.size) (h2 : q.toNat ≤ d.size) : Bool :=
   if mx then Utf8.cmpW d d pr qr p q h1 h2 (qr - pr).toNat == .lt else Utf8.cmpW d d p q pr qr h2 h1 (q - p).toNat == .lt
 
-theorem empate_eq {s : StrBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = true) (hi : s.rowOk i = true) {pr qr p q : USize}
+theorem empate_eq {s : TextBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = true) (hi : s.rowOk i = true) {pr qr p q : USize}
     (e1 : pr.toNat = s.start r) (e2 : qr.toNat = s.stop r) (e3 : p.toNat = s.start i) (e4 : q.toNat = s.stop i) (h1 h2) :
     empate s.data mx pr qr p q h1 h2 = betText s mx r i := by
   unfold empate betText
@@ -190,7 +190,7 @@ theorem empate_eq {s : StrBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = tru
   simp only [e1, e2, e3, e4]
 
 /-- A melhor linha de `[k, hi)`, a partir de `a`, cuja chave é `ka` e o tamanho `la`. Só empates precisam olhar a melhor linha. -/
-@[specialize] def go (s : StrBuf n) (valid : (k : USize) → k.toNat < n → Bool) (mx : Bool) (pior : UInt64 → UInt64 → Bool) (dU : USize)
+@[specialize] def go (s : TextBuf n) (valid : (k : USize) → k.toNat < n → Bool) (mx : Bool) (pior : UInt64 → UInt64 → Bool) (dU : USize)
     (hd : dU.toNat = s.data.size) (h8 : 8 ≤ dU.toNat) (hi : USize) (hh : hi.toNat ≤ n) (k : USize) (a : UInt32) (ka : UInt64) (la : USize) : UInt32 :=
   if h : k < hi then
     have h' := USize.lt_iff_toNat_lt.mp h
@@ -228,13 +228,13 @@ theorem empate_eq {s : StrBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = tru
 termination_by hi.toNat - k.toNat
 decreasing_by all_goals omega
 
-theorem bet_key {s : StrBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = true) (hi : s.rowOk i = true) {kr ki : UInt64}
+theorem bet_key {s : TextBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = true) (hi : s.rowOk i = true) {kr ki : UInt64}
     (h1 : ∀ j (_ : j < 8), dig kr j = if h : j < s.stop r - s.start r ∧ s.stop r ≤ s.data.size then (s.data[s.start r + j]'(by omega)).toNat else 0)
     (h2 : ∀ j (_ : j < 8), dig ki j = if h : j < s.stop i - s.start i ∧ s.stop i ≤ s.data.size then (s.data[s.start i + j]'(by omega)).toNat else 0) :
     (piorDe mx ki kr = true → betText s mx r i = false) ∧ (piorDe mx kr ki = true → betText s mx r i = true) ∧
       (kr = ki → s.stop i - s.start i = s.stop r - s.start r → s.stop i - s.start i ≤ 8 → betText s mx r i = false) := by
-  obtain ⟨r1, r2, _, _⟩ := StrBuf.rowOk_iff hr
-  obtain ⟨i1, i2, _, _⟩ := StrBuf.rowOk_iff hi
+  obtain ⟨r1, r2, _, _⟩ := TextBuf.rowOk_iff hr
+  obtain ⟨i1, i2, _, _⟩ := TextBuf.rowOk_iff hi
   have cut : ∀ (v : Fin n) (hv : s.stop v ≤ s.data.size) (u : UInt64),
       (∀ j (_ : j < 8), dig u j = if h : j < s.stop v - s.start v ∧ s.stop v ≤ s.data.size then (s.data[s.start v + j]'(by omega)).toNat else 0) →
       ∀ j (_ : j < 8), dig u j = if h : j < s.stop v - s.start v then (s.data[s.start v + j]'(Nat.lt_of_lt_of_le (Nat.add_lt_of_lt_sub' h) hv)).toNat else 0 := by
@@ -265,7 +265,7 @@ theorem bet_key {s : StrBuf n} {mx : Bool} {r i : Fin n} (hr : s.rowOk r = true)
     rw [this] at sw'
     cases mx <;> simp [betText, this, sw']
 
-theorem go_eq (s : StrBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat < n → Bool) (vv : Fin n → Bool) (hv : ∀ k h, valid k h = vv ⟨k.toNat, h⟩)
+theorem go_eq (s : TextBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat < n → Bool) (vv : Fin n → Bool) (hv : ∀ k h, valid k h = vv ⟨k.toNat, h⟩)
     (mx : Bool) (dU : USize) (hd) (h8) (hi : USize) (hh) (k : USize) (a : UInt32) (ka : UInt64) (la : USize) (hs : Sabe s vv a ka la) :
     go s valid mx (fun x y => piorDe mx x y) dU hd h8 hi hh k a ka la = desiste ∨
       go s valid mx (fun x y => piorDe mx x y) dU hd h8 hi hh k a ka la = foldR (bestStep vv (betText s mx)) k.toNat hi.toNat a := by
@@ -302,10 +302,10 @@ theorem go_eq (s : StrBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat 
           have hp2 := USize.le_iff_toNat_le.mp hp.2.1
           have es : (offU s k (by omega)).toNat = s.start ⟨k.toNat, hk⟩ := offU_eq ..
           have et : (offU s (k + 1) (by omega)).toNat = s.stop ⟨k.toNat, hk⟩ := by
-            rw [offU_eq]; unfold StrBuf.stop; simp only [e]
+            rw [offU_eq]; unfold TextBuf.stop; simp only [e]
           have hok : s.rowOk ⟨k.toNat, hk⟩ = true := by
             rw [edgeU_eq, edgeU_eq, es, et, Bool.and_eq_true] at hed
-            simp only [StrBuf.rowOk, hed.1, hed.2, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
+            simp only [TextBuf.rowOk, hed.1, hed.2, Bool.and_true, Bool.and_eq_true, decide_eq_true_eq]
             omega
           have el : (offU s (k + 1) (by omega) - offU s k (by omega)).toNat = s.stop ⟨k.toNat, hk⟩ - s.start ⟨k.toNat, hk⟩ := by
             rw [USize.toNat_sub_of_le _ _ hp.1, es, et]
@@ -355,8 +355,8 @@ theorem go_eq (s : StrBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat 
                       rw [usize_toNat_add_lt _ _ (by rw [er]; simp; omega), er]; simp
                     split
                     · rename_i hq
-                      rw [empate_eq (r := r) (i := ⟨k.toNat, hk⟩) hr2 hok (by rw [offU_eq]; unfold StrBuf.start; simp only [er])
-                        (by rw [offU_eq]; unfold StrBuf.stop; simp only [er1]) es et]
+                      rw [empate_eq (r := r) (i := ⟨k.toNat, hk⟩) hr2 hok (by rw [offU_eq]; unfold TextBuf.start; simp only [er])
+                        (by rw [offU_eq]; unfold TextBuf.stop; simp only [er1]) es et]
                       split
                       · rename_i hb; exact pass _ _ _ (by rw [st, hb, ek]; rfl) novo
                       · rename_i hb; exact pass _ _ _ (by rw [st, Bool.eq_false_iff.mpr hb]; rfl) velho
@@ -398,15 +398,15 @@ theorem asciiT_spec {d : ByteArray} {h : d.size < 2 ^ 32} {T : Nat} (ha : asciiT
   · rw [toNat_ofNat_lt (by omega)]
     unfold bloco; show j < min ((j / 262144 + 1) * 262144) d.size; omega
 
-/-- `StrBuf.clean`, com o teste de ASCII em paralelo. -/
-def cleanT (s : StrBuf n) (T : Nat) : Bool :=
-  s.boxed.isNone && ((if h : s.data.size < 2 ^ 32 then asciiT s.data h T else false) || Utf8.validate s.data)
+/-- `TextBuf.clean`, com o teste de ASCII em paralelo. -/
+def cleanT (s : TextBuf n) (T : Nat) : Bool :=
+  (if h : s.data.size < 2 ^ 32 then asciiT s.data h T else false) || Utf8.validate s.data
 
-theorem clean_of_cleanT {s : StrBuf n} {T : Nat} (h : cleanT s T = true) : s.clean = true := by
+theorem clean_of_cleanT {s : TextBuf n} {T : Nat} (h : cleanT s T = true) : s.clean = true := by
   unfold cleanT at h
-  rw [Bool.and_eq_true, Bool.or_eq_true] at h
+  rw [Bool.or_eq_true] at h
   have v : s.data.validateUTF8 = true := by
-    rcases h.2 with h | h
+    rcases h with h | h
     · split at h
       · have hl := Utf8.ascii_valid s.data.data.toList (fun x hx => by
           obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
@@ -416,8 +416,8 @@ theorem clean_of_cleanT {s : StrBuf n} {T : Nat} (h : cleanT s T = true) : s.cle
         exact ByteArray.validateUTF8_eq_true_iff.mpr hl
       · cases h
     · rwa [Utf8.validate_eq] at h
-  unfold StrBuf.clean Utf8.valid
-  rw [h.1, Utf8.validate_eq, v]
+  unfold TextBuf.clean Utf8.valid
+  rw [Utf8.validate_eq, v]
   split <;> simp
 
 /-! ## A coluna toda -/
@@ -431,14 +431,14 @@ theorem foldR_min {β : Type} (f : β → Fin n → β) (lo hi : Nat) (a : β) :
     · rw [foldR_stop f lo n a (by omega), foldR_stop f lo hi a (by omega)]
 
 /-- Um bloco: o laço das chaves e, se ele desistir, o que compara os textos. -/
-@[inline] def faixa (s : StrBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat < n → Bool) (vv : Fin n → Bool) (mx : Bool)
+@[inline] def faixa (s : TextBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat < n → Bool) (vv : Fin n → Bool) (mx : Bool)
     (pior : UInt64 → UInt64 → Bool) (h : 8 ≤ s.data.size ∧ s.data.size < 2 ^ 32) (b : Nat) : UInt32 :=
   have big := USize.le_size
   let a := go s valid mx pior (USize.ofNat s.data.size) (toNat_ofNat_lt (by omega)) (by rw [toNat_ofNat_lt (by omega)]; exact h.1)
     (KeyMax.fim n b) (by rw [KeyMax.fim_toNat hn]; omega) (USize.ofNat (b * blockSize)) 0 0 0
   if a = desiste then bestRange vv (fun i j => betText s mx i j) (b * blockSize) ((b + 1) * blockSize) else a
 
-theorem faixa_eq (s : StrBuf n) (hn) (valid : (k : USize) → k.toNat < n → Bool) (vv : Fin n → Bool) (hv : ∀ k h, valid k h = vv ⟨k.toNat, h⟩)
+theorem faixa_eq (s : TextBuf n) (hn) (valid : (k : USize) → k.toNat < n → Bool) (vv : Fin n → Bool) (hv : ∀ k h, valid k h = vv ⟨k.toNat, h⟩)
     (mx : Bool) (h) (b : Fin (nBlocks n)) : faixa s hn valid vv mx (fun x y => piorDe mx x y) h b.val =
       bestRange vv (betText s mx) (b.val * blockSize) ((b.val + 1) * blockSize) := by
   unfold faixa
@@ -455,17 +455,20 @@ end TextBest
 /-- `Column.bestRow`; no texto, quase toda linha é decidida pelos 8 primeiros bytes. Um laço para cada caso. -/
 def Column.bestRowT {t : DType} {n : Nat} (v : Column t n) (mx : Bool) (T : Nat) : UInt32 :=
   match t, v with
-  | .utf8, ⟨s, b⟩ =>
+  | .utf8, ⟨d, b⟩ =>
+    match StrBuf.text? d with
+    | none => Column.bestRow (t := .utf8) ⟨d, b⟩ mx T
+    | some s =>
     if h : n < 2 ^ 31 ∧ 8 ≤ s.data.size ∧ s.data.size < 2 ^ 32 then
       if TextBest.cleanT s T then
-        let junta := fun (f : Nat → UInt32) => parCombine (nBlocks n) (fun b => f b.val) (fun a b' => Column.mergeBest (t := .utf8) ⟨s, b⟩ mx a b') 0 T
+        let junta := fun (f : Nat → UInt32) => parCombine (nBlocks n) (fun b => f b.val) (fun a b' => Column.mergeBest (t := .utf8) ⟨d, b⟩ mx a b') 0 T
         match b, mx with
         | none, true => junta fun k => TextBest.faixa s h.1 (fun _ _ => true) (fun _ => true) true (fun x y => TextBest.piorDe true x y) h.2 k
         | none, false => junta fun k => TextBest.faixa s h.1 (fun _ _ => true) (fun _ => true) false (fun x y => TextBest.piorDe false x y) h.2 k
         | some m, true => junta fun k => TextBest.faixa s h.1 (fun k hk => m.get ⟨k.toNat, hk⟩) (fun i => m.get i) true (fun x y => TextBest.piorDe true x y) h.2 k
         | some m, false => junta fun k => TextBest.faixa s h.1 (fun k hk => m.get ⟨k.toNat, hk⟩) (fun i => m.get i) false (fun x y => TextBest.piorDe false x y) h.2 k
-      else Column.bestRow (t := .utf8) ⟨s, b⟩ mx T
-    else Column.bestRow (t := .utf8) ⟨s, b⟩ mx T
+      else Column.bestRow (t := .utf8) ⟨d, b⟩ mx T
+    else Column.bestRow (t := .utf8) ⟨d, b⟩ mx T
   | _, v => v.bestRow mx T
 
 theorem Column.bestRowT_eq {t : DType} {n : Nat} (v : Column t n) (hn : n < 2 ^ 31) (mx : Bool) (T : Nat) :
@@ -473,33 +476,36 @@ theorem Column.bestRowT_eq {t : DType} {n : Nat} (v : Column t n) (hn : n < 2 ^ 
   have velho := v.bestRow_eq hn mx T
   cases t with
   | utf8 =>
-    obtain ⟨s, b⟩ := v
-    have key : ∀ (h : 8 ≤ s.data.size ∧ s.data.size < 2 ^ 32) (valid : (k : USize) → k.toNat < n → Bool), s.clean = true →
+    obtain ⟨d, b⟩ := v
+    have key : ∀ (s : TextBuf n) (_ : StrBuf.text? d = some s) (h : 8 ≤ s.data.size ∧ s.data.size < 2 ^ 32) (valid : (k : USize) → k.toNat < n → Bool), s.clean = true →
         (∀ k h, valid k h = vget b ⟨k.toNat, h⟩) →
-        bestVal (t := .utf8) ⟨s, b⟩ (parCombine (nBlocks n) (fun k => TextBest.faixa s hn valid (vget b) mx (fun x y => TextBest.piorDe mx x y) h k.val)
-          (fun a b' => Column.mergeBest (t := .utf8) ⟨s, b⟩ mx a b') 0 T) =
-        GAgg.best (betterOf .utf8 mx) none ((List.finRange n).filterMap (Column.get (t := .utf8) ⟨s, b⟩)) := by
-      intro h valid hc hv
+        bestVal (t := .utf8) ⟨d, b⟩ (parCombine (nBlocks n) (fun k => TextBest.faixa s hn valid (vget b) mx (fun x y => TextBest.piorDe mx x y) h k.val)
+          (fun a b' => Column.mergeBest (t := .utf8) ⟨d, b⟩ mx a b') 0 T) =
+        GAgg.best (betterOf .utf8 mx) none ((List.finRange n).filterMap (Column.get (t := .utf8) ⟨d, b⟩)) := by
+      intro s hs h valid hc hv
       have e : (fun k : Fin (nBlocks n) => TextBest.faixa s hn valid (vget b) mx (fun x y => TextBest.piorDe mx x y) h k.val) =
-          fun k => bestRange (Column.validAt (t := .utf8) ⟨s, b⟩) (betAt .utf8 s mx) (k.val * blockSize) ((k.val + 1) * blockSize) := by
+          fun k => bestRange (Column.validAt (t := .utf8) ⟨d, b⟩) (betAt .utf8 d mx) (k.val * blockSize) ((k.val + 1) * blockSize) := by
         funext k
-        rw [TextBest.faixa_eq s hn valid _ hv, betText_eq hc]; rfl
+        rw [TextBest.faixa_eq s hn valid _ hv, betText_eq hs hc]; rfl
       rw [e, parCombine_eq]
       simp only [bestRange, Column.mergeBest]
       rw [foldR_blocks _ 0 blockSize (nBlocks n) (nBlocks_cover n) _ (fun acc lo hi => by
           rw [foldR_seg, foldR_seg]
-          exact bestMerge_foldl hn _ (betAt .utf8 s mx) (fun _ _ => betterOf_asymm .utf8 mx) (fun _ _ _ => betterOf_trans_false .utf8 mx) acc _),
+          exact bestMerge_foldl hn _ (betAt .utf8 d mx) (fun _ _ => betterOf_asymm .utf8 mx) (fun _ _ _ => betterOf_trans_false .utf8 mx) acc _),
         foldR_full]
-      exact bestVal_foldl (t := .utf8) ⟨s, b⟩ hn mx _
+      exact bestVal_foldl (t := .utf8) ⟨d, b⟩ hn mx _
     simp only [Column.bestRowT]
     split
-    · rename_i h
-      split
-      · rename_i hc
-        have hc := TextBest.clean_of_cleanT hc
-        cases b <;> cases mx <;> exact key h.2 _ hc fun _ _ => rfl
-      · exact velho
     · exact velho
+    · rename_i s hs
+      split
+      · rename_i h
+        split
+        · rename_i hc
+          have hc := TextBest.clean_of_cleanT hc
+          cases b <;> cases mx <;> exact key s hs h.2 _ hc fun _ _ => rfl
+        · exact velho
+      · exact velho
   | _ => exact velho
 
 end Tabulean

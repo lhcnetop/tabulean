@@ -159,10 +159,10 @@ def texto : IO Bool := do
     String.ofList ((List.range 1025).map fun k => Char.ofNat (i.val * 1025 + k))) (by have := USize.le_size; omega)
   let dt : DataFrame [("s", .utf8)] := { nrows := 1087, cols := .cons "s" todos .nil, small := by have := USize.le_size; omega }
   ok := (← check "toLowercase em todos os caracteres, pelos bytes"
-    ((StrKern.lower? todos.data (by have := USize.le_size; omega)).isSome &&
+    (((StrBuf.text? todos.data).bind (StrKern.lower? · (by have := USize.le_size; omega))).isSome &&
       (dt.select sel![m := (col "s").str.toLowercase]).toRows.map (·.1) == dt.toRows.map (·.1.map fun x : String => x.map lowerChar))) && ok
   ok := (← check "toUppercase em todos os caracteres, pelos bytes"
-    ((StrKern.upper? todos.data (by have := USize.le_size; omega)).isSome &&
+    (((StrBuf.text? todos.data).bind (StrKern.upper? · (by have := USize.le_size; omega))).isSome &&
       (dt.select sel![m := (col "s").str.toUppercase]).toRows.map (·.1) ==
         dt.toRows.map (·.1.map fun x : String => String.ofList (x.toList.flatMap upperChars)))) && ok
   ok := (← checkCol "str.contains é literal" (ds.select sel![b := (col "s").str.contains "a.c"])
@@ -700,7 +700,7 @@ def janelasRoll : IO Bool := do
 def brutos (n : Nat) (h : n * 8 < USize.size) : StrBuf n :=
   let b := (List.range (2 * n + 8)).foldl (fun (b : ByteArray) k =>
     b.push ((#[0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xFF, 0xF0, 0x9F, 0x98, 0x80, 0x80, 0xED, 0xA0] : Array UInt8)[(k * k + k / 7) % 14]!)) .empty
-  { offsets := Buf.ofFn (n + 1) (fun j => UInt32.ofNat (2 * j.val + (if j.val % 3 == 1 then 2 else 0))) (StrBuf.offs_small n h), data := b }
+  .plain { offsets := Buf.ofFn (n + 1) (fun j => UInt32.ofNat (2 * j.val + (if j.val % 3 == 1 then 2 else 0))) (TextBuf.offs_small n h), data := b }
 
 def dtop : DataFrame [("i", .int64), ("a", .int64), ("f", .float64), ("s", .utf8)] :=
   { nrows := 9, small := by frame_small,

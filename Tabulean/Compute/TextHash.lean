@@ -4,7 +4,7 @@ import Tabulean.Compute.Chain
 
 /-! # Hash e igualdade de textos pelos bytes
 
-`StrBuf.hashRow` dá o hash de uma linha lendo o buffer, 8 bytes por vez, sem criar a `String`. Junto com `cmpRow`, deixa procurar textos
+`TextBuf.hashRow` dá o hash de uma linha lendo o buffer, 8 bytes por vez, sem criar a `String`. Junto com `cmpRow`, deixa procurar textos
 de uma coluna em outra sem alocar.
 
 Cada bloco de 8 bytes entra no hash e é misturado (`Chain.mix`). Os até 7 bytes que sobram entram como um número que também guarda quantos
@@ -185,15 +185,15 @@ def hashStr (x : String) : UInt64 :=
 
 end Utf8
 
-namespace StrBuf
+namespace TextBuf
 variable {n m : Nat}
 
 /-- Hash do texto da linha `i`. -/
-@[inline] def hashRow (s : StrBuf n) (i : Fin n) : UInt64 :=
+@[inline] def hashRow (s : TextBuf n) (i : Fin n) : UInt64 :=
   if h : s.rowOk i = true then Utf8.hashAt s.data (s.start i) (s.stop i) (rowOk_iff h).1 (rowOk_iff h).2.1 (s.stop_lt i) else Utf8.hashStr (s.load i)
 
 /-- Num buffer válido, `hashRow` só depende do texto. -/
-theorem hashRow_eq {s : StrBuf n} (hc : s.clean = true) (i : Fin n) : s.hashRow i = Utf8.hashStr (s.load i) := by
+theorem hashRow_eq {s : TextBuf n} (hc : s.clean = true) (i : Fin n) : s.hashRow i = Utf8.hashStr (s.load i) := by
   unfold hashRow
   split
   · rename_i h
@@ -209,14 +209,14 @@ theorem hashRow_eq {s : StrBuf n} (hc : s.clean = true) (i : Fin n) : s.hashRow 
   · rfl
 
 /-- O texto da linha `i` de `a` é o da linha `j` de `b`? -/
-@[inline] def eqRow (a : StrBuf n) (b : StrBuf m) (i : Fin n) (j : Fin m) : Bool :=
+@[inline] def eqRow (a : TextBuf n) (b : TextBuf m) (i : Fin n) (j : Fin m) : Bool :=
   if h : a.rowOk i = true ∧ b.rowOk j = true then
     a.stop i - a.start i == b.stop j - b.start j &&
       Utf8.cmpFast a.data b.data (a.start i) (a.stop i) (b.start j) (b.stop j) (rowOk_iff h.1).2.1 (rowOk_iff h.2).2.1
         (a.start_lt i) (a.stop_lt i) (b.start_lt j) (b.stop_lt j) == .eq
   else b.load j == a.load i
 
-theorem eqRow_eq {a : StrBuf n} {b : StrBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m) :
+theorem eqRow_eq {a : TextBuf n} {b : TextBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m) :
     a.eqRow b i j = (b.load j == a.load i) := by
   unfold eqRow
   split
@@ -235,10 +235,10 @@ theorem eqRow_eq {a : StrBuf n} {b : StrBuf m} (ha : a.clean = true) (hb : b.cle
       omega
   · rfl
 
-theorem hashRow_congr {a : StrBuf n} {b : StrBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m)
+theorem hashRow_congr {a : TextBuf n} {b : TextBuf m} (ha : a.clean = true) (hb : b.clean = true) (i : Fin n) (j : Fin m)
     (h : a.eqRow b i j = true) : b.hashRow j = a.hashRow i := by
   rw [eqRow_eq ha hb] at h
   rw [hashRow_eq ha, hashRow_eq hb, beq_iff_eq.mp h]
 
-end StrBuf
+end TextBuf
 end Tabulean

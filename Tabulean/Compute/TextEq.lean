@@ -264,16 +264,14 @@ theorem lossyGo_exact (b : ByteArray) (stop i : Nat) (acc : String) (hs : stop �
 
 end Utf8
 
-namespace StrBuf
+namespace TextBuf
 variable {n : Nat}
 
 /-- **Comparar com um literal sem U+FFFD é comparar os bytes**, com texto válido ou não. -/
-theorem load_beq {s : StrBuf n} (hb : s.boxed = none) {y : String} (hy : Utf8.fffd ∉ y.toList) {i : Fin n} (h : s.stop i ≤ s.data.size) :
+theorem load_beq {s : TextBuf n} {y : String} (hy : Utf8.fffd ∉ y.toList) {i : Fin n} (h : s.stop i ≤ s.data.size) :
     (s.load i == y) = decide (s.data.extract (s.start i) (s.stop i) = y.toByteArray) := by
   rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff]
-  have e : s.load i = Utf8.decode s.data (s.start i) (s.stop i) := by unfold load; rw [hb]; rfl
-  rw [e]
-  unfold Utf8.decode String.fromUTF8?
+  unfold load Utf8.decode String.fromUTF8?
   by_cases hv : (s.data.extract (s.start i) (s.stop i)).IsValidUTF8
   · rw [dite_eq_left hv]
     exact ⟨fun h => h ▸ rfl, fun h => String.toByteArray_inj.mp h⟩
@@ -292,8 +290,7 @@ theorem load_beq {s : StrBuf n} (hb : s.boxed = none) {y : String} (hy : Utf8.ff
 
 /-- O que `textEqLitK` confere uma vez por bloco. `yb` são os bytes do literal com pelo menos 8 de folga, `w` a primeira
 palavra deles, e `sh` quanto deslocar para jogar fora os bytes de `w` que passam do fim do literal. -/
-structure LitOk (s : StrBuf n) (y : String) (yb : ByteArray) (yn sz sz8 : USize) (w sh : UInt64) : Prop where
-  boxed : s.boxed = none
+structure LitOk (s : TextBuf n) (y : String) (yb : ByteArray) (yn sz sz8 : USize) (w sh : UInt64) : Prop where
   lit : Utf8.fffd ∉ y.toList
   bytes : yb.extract 0 yn.toNat = y.toByteArray
   pos : 0 < yn.toNat
@@ -305,7 +302,7 @@ structure LitOk (s : StrBuf n) (y : String) (yb : ByteArray) (yn sz sz8 : USize)
 
 /-- A linha `i` é o texto `y`? O comprimento e a primeira palavra entram numa conta só, sem desvio; quase toda linha
 diferente para nela. O resto dos bytes só é lido nas que passam. -/
-@[inline] def eqLit {s : StrBuf n} {y : String} {yb : ByteArray} {yn sz sz8 : USize} {w sh : UInt64} (H : LitOk s y yb yn sz sz8 w sh)
+@[inline] def eqLit {s : TextBuf n} {y : String} {yb : ByteArray} {yn sz sz8 : USize} {w sh : UInt64} (H : LitOk s y yb yn sz sz8 w sh)
     (i : Fin n) : Bool :=
   let p := (s.offsets.get ⟨i.val, by omega⟩).toUSize
   let e := (s.offsets.get ⟨i.val + 1, by omega⟩).toUSize
@@ -316,7 +313,7 @@ diferente para nela. O resto dos bytes só é lido nas que passam. -/
     else false
   else s.load i == y
 
-theorem eqLit_eq {s : StrBuf n} {y : String} {yb : ByteArray} {yn sz sz8 : USize} {w sh : UInt64} (H : LitOk s y yb yn sz sz8 w sh)
+theorem eqLit_eq {s : TextBuf n} {y : String} {yb : ByteArray} {yn sz sz8 : USize} {w sh : UInt64} (H : LitOk s y yb yn sz sz8 w sh)
     (i : Fin n) : eqLit H i = (s.load i == y) := by
   unfold eqLit
   simp only
@@ -334,7 +331,7 @@ theorem eqLit_eq {s : StrBuf n} {y : String} {yb : ByteArray} {yn sz sz8 : USize
     have hz8 := H.sz8
     have hyb := H.room
     have hsz : (yb.extract 0 yn.toNat).size = yn.toNat := by rw [ByteArray.size_extract]; omega
-    rw [load_beq H.boxed H.lit (by rw [← ee, ← hz]; exact h3)]
+    rw [load_beq H.lit (by rw [← ee, ← hz]; exact h3)]
     split
     · rw [Utf8.eqW_eq, Utf8.cmpGo_eq, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff]
       simp only [ep, ee, z0, H.bytes]
@@ -367,39 +364,44 @@ theorem eqLit_eq {s : StrBuf n} {y : String} {yb : ByteArray} {yn sz sz8 : USize
   · rfl
 
 /-- `LitOk`, testado. -/
-def litOk? (s : StrBuf n) (y : String) (yb : ByteArray) (yn sz sz8 : USize) (w sh : UInt64) : Decidable (LitOk s y yb yn sz sz8 w sh) :=
+def litOk? (s : TextBuf n) (y : String) (yb : ByteArray) (yn sz sz8 : USize) (w sh : UInt64) : Decidable (LitOk s y yb yn sz sz8 w sh) :=
   if h : yn.toNat + 8 ≤ yb.size then
-    decidable_of_iff (s.boxed.isNone = true ∧ Utf8.fffd ∉ y.toList ∧ yb.extract 0 yn.toNat = y.toByteArray ∧ 0 < yn.toNat ∧ sz.toNat = s.data.size ∧
+    decidable_of_iff (Utf8.fffd ∉ y.toList ∧ yb.extract 0 yn.toNat = y.toByteArray ∧ 0 < yn.toNat ∧ sz.toNat = s.data.size ∧
         sz8.toNat + 8 = s.data.size ∧ w = yb.ugetUInt64LE 0 (by rw [show (0 : USize).toNat = 0 by simp]; omega) ∧ sh = UInt64.ofNat (64 - 8 * min yn.toNat 8))
-      ⟨fun ⟨a, b, c, d, e, f, g, i⟩ => ⟨Option.isNone_iff_eq_none.mp a, b, c, d, h, e, f, g, i⟩,
-        fun ⟨a, b, c, d, _, e, f, g, i⟩ => ⟨Option.isNone_iff_eq_none.mpr a, b, c, d, e, f, g, i⟩⟩
+      ⟨fun ⟨b, c, d, e, f, g, i⟩ => ⟨b, c, d, h, e, f, g, i⟩,
+        fun ⟨b, c, d, _, e, f, g, i⟩ => ⟨b, c, d, e, f, g, i⟩⟩
   else isFalse fun H => h H.room
 
-end StrBuf
+end TextBuf
 
-/-- A coluna `c` contra o texto `y`. `none` se não vale a pena (`StrBuf.LitOk`). -/
+/-- A coluna `c` contra o texto `y`. `none` se não vale a pena (`TextBuf.LitOk`). -/
 def litCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) (y : String) : Option (Column .bool n) :=
-  let s : StrBuf n := c.data
-  let yb := String.toByteArray y ++ ByteArray.replicate 8 0
-  let yn := USize.ofNat (String.toByteArray y).size
-  let sz := USize.ofNat s.data.size
-  let sz8 := USize.ofNat (s.data.size - 8)
-  let w := Raw.rd64 yb 0
-  let sh := UInt64.ofNat (64 - 8 * min yn.toNat 8)
-  match StrBuf.litOk? s y yb yn sz sz8 w sh with
-  | isTrue H => some { data := Bitmap.ofFnB n (fun i => StrBuf.eqLit H i) h, valid := c.valid }
-  | isFalse _ => none
+  match StrBuf.text? c.data with
+  | none => none
+  | some s =>
+    let yb := String.toByteArray y ++ ByteArray.replicate 8 0
+    let yn := USize.ofNat (String.toByteArray y).size
+    let sz := USize.ofNat s.data.size
+    let sz8 := USize.ofNat (s.data.size - 8)
+    let w := Raw.rd64 yb 0
+    let sh := UInt64.ofNat (64 - 8 * min yn.toNat 8)
+    match TextBuf.litOk? s y yb yn sz sz8 w sh with
+    | isTrue H => some { data := Bitmap.ofFnB n (fun i => TextBuf.eqLit H i) h, valid := c.valid }
+    | isFalse _ => none
 
 theorem get_litCol {n : Nat} (h : n * 8 < USize.size) (c : Column .utf8 n) (y : String) {o : Column .bool n} (e : litCol h c y = some o)
     (i : Fin n) : o.get i = (c.get i).map fun x => ((x : String) == y) := by
   unfold litCol at e
-  simp only at e
   split at e
   · cases e
-    rw [get_bool, Column.get_eq_vget]
-    simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn, StrBuf.eqLit_eq]
-    cases vget c.valid i <;> rfl
-  · cases e
+  · rename_i s hs
+    simp only at e
+    split at e
+    · cases e
+      rw [get_bool, Column.get_eq_vget]
+      simp only [Bitmap.ofFnB_eq, Bitmap.get_ofFn, TextBuf.eqLit_eq, StrBuf.load_text? hs]
+      cases vget c.valid i <;> rfl
+    · cases e
 
 /-- Trecho de uma coluna de texto, com os bytes do original. -/
 def viewCol {n N : Nat} (a : Column .utf8 N) (q : Nat) (ha : 8 * q + n ≤ N) : Column .utf8 n :=

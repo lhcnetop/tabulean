@@ -11,10 +11,17 @@ open IO.K IO.Snappy
 
 /-- Uma coluna de texto bem formada: offsets em ordem e dentro dos dados, menos de 2 GiB, UTF-8 válido nas linhas não nulas. -/
 structure TextWF {n : Nat} (c : Column .utf8 n) : Prop where
-  arrow : c.data.boxed = none → (∀ i < n, offAt c.data.offsets.bytes i ≤ offAt c.data.offsets.bytes (i + 1)) ∧
-    offAt c.data.offsets.bytes n ≤ c.data.data.size ∧ c.data.data.size < USize.size ∧ offAt c.data.offsets.bytes n < 2 ^ 31 ∧
-    ∀ i : Fin n, c.validAt i = true → (c.data.data.extract (c.data.start i) (c.data.stop i)).IsValidUTF8
-  boxed : ∀ a, c.data.boxed = some a → a.size = n
+  arrow : ∀ b, StrBuf.text? c.data = some b → (∀ i < n, offAt b.offsets.bytes i ≤ offAt b.offsets.bytes (i + 1)) ∧
+    offAt b.offsets.bytes n ≤ b.data.size ∧ b.data.size < USize.size ∧ offAt b.offsets.bytes n < 2 ^ 31 ∧
+    ∀ i : Fin n, c.validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8
+
+/-- Para uma coluna no layout Arrow, basta olhar os buffers dela. -/
+theorem TextWF.plain {n : Nat} {b : TextBuf n} {v : Option (Bitmap n)} (h : (∀ i < n, offAt b.offsets.bytes i ≤ offAt b.offsets.bytes (i + 1)) ∧
+    offAt b.offsets.bytes n ≤ b.data.size ∧ b.data.size < USize.size ∧ offAt b.offsets.bytes n < 2 ^ 31 ∧
+    ∀ i : Fin n, (⟨.plain b, v⟩ : Column .utf8 n).validAt i = true → (b.data.extract (b.start i) (b.stop i)).IsValidUTF8) :
+    TextWF (⟨.plain b, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e; exact h⟩
+
+theorem TextWF.boxed {n : Nat} (a : Array String) (v : Option (Bitmap n)) : TextWF (⟨.boxed a, v⟩ : Column .utf8 n) := ⟨fun _ e => by cases e⟩
 
 /-- Os textos que `build` junta. -/
 def utf8s {n : Nat} (f : Fin n → String) : List ByteArray := (List.ofFn f).map (·.toUTF8)
@@ -86,11 +93,11 @@ theorem total_fold {n : Nat} (f : Fin n → String) : (List.finRange n).foldl (f
     | cons x L ih => intro a; rw [List.foldl_cons, ih]; simp [joined, ByteArray.size_append]; omega
   rw [key, Nat.zero_add]; unfold utf8s; congr 2; apply List.ext_getElem (by simp); intro i _ _; simp
 
-/-- O que `arrow?` devolve tem os textos em sequência, com os offsets certos. -/
-theorem arrow_spec {n : Nat} {f : Fin n → String} (h : n * 8 < USize.size) {s : StrBuf n} (hs : StrBuf.arrow? n f = some s) :
+/-- O que `TextBuf.build?` devolve tem os textos em sequência, com os offsets certos. -/
+theorem arrow_spec {n : Nat} {f : Fin n → String} (h : n * 8 < USize.size) {s : TextBuf n} (hs : TextBuf.build? n f = some s) :
     s.data = joined (utf8s f) ∧ (joined (utf8s f)).size < 2 ^ 31 ∧ ∀ i ≤ n, offAt s.offsets.bytes i = (joined ((utf8s f).take i)).size := by
   have hU := usize_big
-  unfold StrBuf.arrow? at hs
+  unfold TextBuf.build? at hs
   rw [total_fold] at hs
   dsimp only at hs
   by_cases c : (joined (utf8s f)).size ≥ 2 ^ 31
@@ -124,10 +131,9 @@ theorem extract_mid (A B C : ByteArray) : (A ++ B ++ C).extract A.size (A.size +
 theorem textWF_build {n : Nat} (f : Fin n → String) (h : n * 8 < USize.size) (v : Option (Bitmap n)) :
     TextWF (⟨StrBuf.build n f h, v⟩ : Column .utf8 n) := by
   have hU := usize_big
-  have bx : TextWF (⟨{ offsets := Buf.ofFn (n + 1) (fun _ => 0) (StrBuf.offs_small n h), data := .empty, boxed := some (Array.ofFn f) }, v⟩ : Column .utf8 n) :=
-    ⟨fun e => (nomatch e), fun a e => by cases e; simp⟩
+  have bx : TextWF (⟨.boxed (Array.ofFn f), v⟩ : Column .utf8 n) := .boxed ..
   unfold StrBuf.build
-  cases hs : StrBuf.arrow? n f with
+  cases hs : TextBuf.build? n f with
   | none => exact bx
   | some s =>
     dsimp only
@@ -135,16 +141,16 @@ theorem textWF_build {n : Nat} (f : Fin n → String) (h : n * 8 < USize.size) (
     · obtain ⟨s1, s2, s3⟩ := arrow_spec h hs
       have hl : (utf8s f).length = n := by simp [utf8s]
       have hst : ∀ i : Fin n, s.start i = offAt s.offsets.bytes i.val ∧ s.stop i = offAt s.offsets.bytes (i.val + 1) := by
-        intro i; simp only [StrBuf.start, StrBuf.stop, buf32_rd, offAt, Nat.mul_comm 4, and_self]
+        intro i; simp only [TextBuf.start, TextBuf.stop, buf32_rd, offAt, Nat.mul_comm 4, and_self]
       have hstep : ∀ i (hi : i < n), joined ((utf8s f).take (i + 1)) = joined ((utf8s f).take i) ++ (f ⟨i, hi⟩).toUTF8 := fun i hi => by
         rw [List.take_succ_eq_append_getElem (by omega), joined_append]; simp [joined, utf8s]
       have hlast := s3 n (Nat.le_refl _)
       rw [List.take_of_length_le (by omega)] at hlast
-      refine ⟨fun _ => ⟨fun i hi => ?_, ?_, ?_, ?_, fun i _ => ?_⟩, fun a e => by cases e⟩
-      · dsimp only; rw [s3 i (by omega), s3 (i + 1) (by omega), hstep i hi, ByteArray.size_append]; omega
-      · dsimp only; rw [hlast, s1]; exact Nat.le_refl _
-      · dsimp only; rw [s1]; omega
-      · dsimp only; rw [hlast]; exact s2
+      refine .plain ⟨fun i hi => ?_, ?_, ?_, ?_, fun i _ => ?_⟩
+      · rw [s3 i (by omega), s3 (i + 1) (by omega), hstep i hi, ByteArray.size_append]; omega
+      · rw [hlast, s1]; exact Nat.le_refl _
+      · rw [s1]; omega
+      · rw [hlast]; exact s2
       · show (s.data.extract (s.start i) (s.stop i)).IsValidUTF8
         have hi := i.isLt
         have e : s.data = joined ((utf8s f).take i.val) ++ (f i).toUTF8 ++ joined ((utf8s f).drop (i.val + 1)) := by
@@ -175,9 +181,9 @@ theorem colWF_gather {t : DType} {n m : Nat} (c : Column t n) (idx : Fin m → F
 
 /-- Bytes de texto de uma coluna, pelos offsets. -/
 def textSize {n : Nat} (c : Column .utf8 n) : Nat :=
-  match c.data.boxed with
-  | some a => (joined (a.toList.map (·.toUTF8))).size
-  | none => offAt c.data.offsets.bytes n
+  match StrBuf.text? c.data with
+  | some b => offAt b.offsets.bytes n
+  | none => (joined ((List.ofFn (StrBuf.load c.data)).map (·.toUTF8))).size
 
 theorem sum_utf8 : ∀ L : List String, (joined (L.map (·.toUTF8))).size = (L.map (·.utf8ByteSize)).sum
   | [] => rfl
@@ -187,10 +193,11 @@ theorem sum_utf8 : ∀ L : List String, (joined (L.map (·.toUTF8))).size = (L.m
 theorem textSize_build {n : Nat} (f : Fin n → String) (h : n * 8 < USize.size) (v : Option (Bitmap n)) :
     textSize (⟨StrBuf.build n f h, v⟩ : Column .utf8 n) = ((List.ofFn f).map (·.utf8ByteSize)).sum := by
   rw [← sum_utf8]
-  have bx : textSize (⟨{ offsets := Buf.ofFn (n + 1) (fun _ => 0) (StrBuf.offs_small n h), data := .empty, boxed := some (Array.ofFn f) }, v⟩ : Column .utf8 n) =
-      (joined ((List.ofFn f).map (·.toUTF8))).size := by unfold textSize; simp
+  have bx : textSize (⟨.boxed (Array.ofFn f), v⟩ : Column .utf8 n) = (joined ((List.ofFn f).map (·.toUTF8))).size := by
+    show (joined ((List.ofFn (StrBuf.load (n := n) (.boxed (Array.ofFn f)))).map (·.toUTF8))).size = _
+    congr 4; funext i; simp [StrBuf.load, Array.getD]
   unfold StrBuf.build
-  cases hs : StrBuf.arrow? n f with
+  cases hs : TextBuf.build? n f with
   | none => exact bx
   | some s =>
     dsimp only
@@ -202,24 +209,24 @@ theorem textSize_build {n : Nat} (f : Fin n → String) (h : n * 8 < USize.size)
 
 /-- Uma coluna bem formada com até 512 MiB de texto cumpre tudo o que a ida e volta pede. -/
 theorem TextWF.ok {n : Nat} {c : Column .utf8 n} (h : TextWF c) (hn : n * 8 + 64 < USize.size) (hs : textSize c ≤ 2 ^ 29) (o : WriteOpts) : TextOK o c := by
-  cases hb : c.data.boxed with
-  | none =>
-    obtain ⟨a1, a2, a3, a4, a5⟩ := h.arrow hb
-    have hs' : offAt c.data.offsets.bytes n ≤ 2 ^ 29 := by unfold textSize at hs; rw [hb] at hs; exact hs
-    have hok : OffsOK c.data.offsets.bytes c.data.data n := ⟨c.data.offsets.size_eq.trans (Nat.mul_comm _ _), a1, a2, a3, a4, hn⟩
-    refine ⟨h.arrow, fun a e => (by rw [hb] at e; cases e), fun s e _ he _ => ?_⟩
-    have hbu : (textBufs c.data).1 = c.data.offsets.bytes := by unfold textBufs; rw [hb]
+  cases hb : StrBuf.text? c.data with
+  | some b =>
+    obtain ⟨a1, a2, a3, a4, a5⟩ := h.arrow b hb
+    have hs' : offAt b.offsets.bytes n ≤ 2 ^ 29 := by unfold textSize at hs; rw [hb] at hs; exact hs
+    have hok : OffsOK b.offsets.bytes b.data n := ⟨b.offsets.size_eq.trans (Nat.mul_comm _ _), a1, a2, a3, a4, hn⟩
+    refine ⟨h.arrow, fun e => (by rw [hb] at e; cases e), fun s e _ he _ => ?_⟩
+    have hbu : (textBufs c.data).1 = b.offsets.bytes := by unfold textBufs; rw [hb]
     have := hok.le n (Nat.le_refl _) e he
     rw [hbu]; omega
-  | some a =>
-    have ha := h.boxed a hb
-    have hs' : (joined (a.toList.map (·.toUTF8))).size ≤ 2 ^ 29 := by unfold textSize at hs; rw [hb] at hs; exact hs
-    refine ⟨h.arrow, fun a' e => ?_, fun s e _ he _ => ?_⟩
-    · rw [hb] at e; cases e; exact ⟨ha, by omega⟩
-    · have hbu : (textBufs c.data).1 = (boxedToArrow a).1 := by unfold textBufs; rw [hb]
-      have := (boxed_spec a (by rw [ha]; exact hn) (by omega)).2.2 e (by omega)
-      have := joined_take_le (a.toList.map (·.toUTF8)) e
-      rw [hbu]; omega
+  | none =>
+    have hs' : (joined ((List.ofFn (StrBuf.load c.data)).map (·.toUTF8))).size ≤ 2 ^ 29 := by unfold textSize at hs; rw [hb] at hs; exact hs
+    refine ⟨h.arrow, fun _ => by omega, fun s e _ he _ => ?_⟩
+    have hbu : (textBufs c.data).1 = (boxedToArrow (Array.ofFn (StrBuf.load c.data))).1 := by unfold textBufs; rw [hb]
+    have ht : (Array.ofFn (StrBuf.load c.data)).toList = List.ofFn (StrBuf.load c.data) := by simp
+    have := (boxed_spec (Array.ofFn (StrBuf.load c.data)) (by simpa using hn) (by rw [ht]; omega)).2.2 e (by simpa using he)
+    have := joined_take_le ((List.ofFn (StrBuf.load c.data)).map (·.toUTF8)) e
+    rw [ht] at *
+    rw [hbu]; omega
 
 /-- Até 512 MiB de texto em cada coluna de texto. -/
 def TextFits : (t : DType) → (n : Nat) → Column t n → Prop

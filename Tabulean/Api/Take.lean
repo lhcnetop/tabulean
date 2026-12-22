@@ -8,7 +8,7 @@ import Tabulean.Proof.FloatKey
 `Cols.takeIx cs ix` monta as linhas `ix[0], ix[1], …` de `cs`, uma coluna por tarefa. É o
 `Cols.gather` de sempre (`Cols.row_takeIx`), com duas diferenças:
 
-* **Texto é copiado em bytes** (`StrBuf.slices`), sem criar uma `String` por linha. Vale também
+* **Texto é copiado em bytes** (`TextBuf.slices?`), sem criar uma `String` por linha. Vale também
   para texto com UTF-8 inválido: cada trecho decodifica para o mesmo valor (`Utf8.decode_extract`).
 * Se `ix` é `0, 1, …, n-1`, **a coluna sai sem cópia** (`Cols.takeAll`).
 
@@ -181,14 +181,14 @@ theorem endsGo_spec (w : Fin m → ByteArray) (len : Fin m → Nat) (hl : ∀ j,
 @[inline] def ends (len : Fin m → Nat) (h : m * 8 < USize.size) : Buf UInt32 (m + 1) :=
   let r := endsGo len (USize.ofNat m) (toNat_ofNat_lt (by omega)) 0 0
     (Word.write (ByteArray.replicate ((m + 1) * Word.width UInt32) 0) 0 (0 : UInt32)) (by rw [Word.size_write, Buf.size_replicate])
-    (by rw [Word.size_write, Buf.size_replicate]; exact StrBuf.offs_small m h)
-  ⟨r.1, r.2, by rw [r.2]; exact StrBuf.offs_small m h⟩
+    (by rw [Word.size_write, Buf.size_replicate]; exact TextBuf.offs_small m h)
+  ⟨r.1, r.2, by rw [r.2]; exact TextBuf.offs_small m h⟩
 
 theorem get_ends (w : Fin m → ByteArray) (len : Fin m → Nat) (hl : ∀ j, len j = (w j).size) (h) (j : Fin (m + 1)) :
     (ends len h).get j = UInt32.ofNat (cat w j.val).size := by
   have := endsGo_spec w len hl (USize.ofNat m) (toNat_ofNat_lt (by omega)) 0 0
     (Word.write (ByteArray.replicate ((m + 1) * Word.width UInt32) 0) 0 (0 : UInt32)) (by rw [Word.size_write, Buf.size_replicate])
-    (by rw [Word.size_write, Buf.size_replicate]; exact StrBuf.offs_small m h) (by simp)
+    (by rw [Word.size_write, Buf.size_replicate]; exact TextBuf.offs_small m h) (by simp)
     (by simp [cat, foldR_stop_of_ge]) j.val (by omega)
   refine this.trans ?_
   split
@@ -196,22 +196,22 @@ theorem get_ends (w : Fin m → ByteArray) (len : Fin m → Nat) (hl : ∀ j, le
     have h0 : j.val = 0 := by simpa using h0
     rw [h0, show cat w 0 = .empty from foldR_stop_of_ge _ _ _ _ (Nat.le_refl _)]
     exact Word.read_write_self _ _ _ (by rw [Buf.size_replicate]; exact Nat.mul_le_mul_right _ (by omega))
-      (by rw [Buf.size_replicate]; exact StrBuf.offs_small m h)
+      (by rw [Buf.size_replicate]; exact TextBuf.offs_small m h)
   · rfl
 
 end Slices
 
-namespace StrBuf
-variable {n m : Nat}
+namespace TextBuf
+variable {m : Nat}
 
 /-- Coluna com os textos `d[lo j, hi j)`, copiados em bytes. `none` se não couber em posições `int32`. -/
-@[specialize] def slices? (d : ByteArray) (lo hi : Fin m → Nat) (h : m * 8 < USize.size) (T : Nat) : Option (StrBuf m) :=
+@[specialize] def slices? (d : ByteArray) (lo hi : Fin m → Nat) (h : m * 8 < USize.size) (T : Nat) : Option (TextBuf m) :=
   let b := Slices.bytes d lo hi T
   if b.size < 2 ^ 31 then
     some { offsets := Slices.ends (fun j => min (hi j) d.size - lo j) h, data := b }
   else none
 
-theorem load_slices? {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : StrBuf m}
+theorem load_slices? {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : TextBuf m}
     (e : slices? d lo hi h T = some r) (j : Fin m) : r.load j = Utf8.decode d (lo j) (hi j) := by
   unfold slices? at e
   simp only [Slices.bytes_eq] at e
@@ -227,14 +227,19 @@ theorem load_slices? {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.
       Utf8.decode_extract, Slices.extract_cat, ← Utf8.decode_extract]
   · cases e
 
+end TextBuf
+
+namespace StrBuf
+variable {n m : Nat}
+
 /-- Os textos `idx j`. Onde `ok j` é falso, o valor não importa. -/
 @[specialize] def take (s : StrBuf n) (idx : Fin m → Fin n) (ok : Fin m → Bool) (h : m * 8 < USize.size) (T : Nat) : StrBuf m :=
   let aVoltas := fun (_ : Unit) => build m (fun j => s.load (idx j)) h
-  match s.boxed with
-  | some _ => aVoltas ()
-  | none =>
-    match slices? s.data (fun j => if ok j then s.start (idx j) else 0) (fun j => if ok j then s.stop (idx j) else 0) h T with
-    | some r => r
+  match s.text? with
+  | none => aVoltas ()
+  | some s =>
+    match TextBuf.slices? s.data (fun j => if ok j then s.start (idx j) else 0) (fun j => if ok j then s.stop (idx j) else 0) h T with
+    | some r => .plain r
     | none => aVoltas ()
 
 theorem load_take (s : StrBuf n) (idx : Fin m → Fin n) (ok : Fin m → Bool) (h : m * 8 < USize.size) (T : Nat) (j : Fin m)
@@ -243,11 +248,12 @@ theorem load_take (s : StrBuf n) (idx : Fin m → Fin n) (ok : Fin m → Bool) (
   simp only
   split
   · exact load_build _ _ h j
-  · rename_i hb
+  · rename_i b hb
     split
     · rename_i r e
-      rw [load_slices? e j, hj]
-      simp only [ite_true, load, hb, loadArrow]
+      rw [← load_text? hb]
+      show r.load j = _
+      rw [TextBuf.load_slices? e j, hj]; rfl
     · exact load_build _ _ h j
 
 end StrBuf

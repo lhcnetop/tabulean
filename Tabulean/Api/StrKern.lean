@@ -6,64 +6,68 @@ import Tabulean.Compute.TextCase
 /-! # `.str` por coluna
 
 Cada função de `.str` tem aqui a versão por coluna (`Kern1`), que lê os bytes da linha no buffer.
-Há três casos, decididos uma vez por coluna (`StrBuf.mode`):
+Há três casos, decididos uma vez por coluna (`TextBuf.mode`):
 * buffer todo em ASCII: um byte é um caractere, e não é preciso procurar as bordas;
 * UTF-8 válido: os caracteres são contados pelos bytes iniciais;
-* o resto (bytes inválidos ou forma `boxed`): valor a valor, com a função sobre `String`. -/
+* o resto (bytes inválidos, ou textos fora do layout Arrow): valor a valor, com a função sobre `String`. -/
 
 namespace Tabulean
 
-namespace StrBuf
+namespace TextBuf
 variable {n : Nat}
 
 /-- `some true`: só ASCII; `some false`: UTF-8 válido; `none`: nenhum dos dois. -/
-def mode (s : StrBuf n) : Option Bool :=
-  if s.boxed.isNone && Utf8.asciiAll s.data then some true else if s.clean then some false else none
+def mode (s : TextBuf n) : Option Bool :=
+  if Utf8.asciiAll s.data then some true else if s.clean then some false else none
 
-theorem mode_spec {s : StrBuf n} {a : Bool} (h : s.mode = some a) :
+theorem mode_spec {s : TextBuf n} {a : Bool} (h : s.mode = some a) :
     s.clean = true ∧ (a = true → Utf8.asciiAll s.data = true) := by
   unfold mode at h
   split at h
   · rename_i k
-    have k := Bool.and_eq_true_iff.mp k
-    exact ⟨by unfold clean; rw [k.1, Utf8.valid_of_ascii k.2]; rfl, fun _ => k.2⟩
+    exact ⟨Utf8.valid_of_ascii k, fun _ => k⟩
   · split at h
     · rename_i k; cases h; exact ⟨k, fun h => by cases h⟩
     · cases h
 
 /-- **Os bytes da linha são os dos caracteres do texto.** -/
-theorem enc_load {s : StrBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
+theorem enc_load {s : TextBuf n} (hc : s.clean = true) {i : Fin n} (h : s.rowOk i = true) :
     Utf8.enc (s.load i).toList = Utf8.bs s.data (s.start i) (s.stop i) := by
   rw [Utf8.enc_toList, toByteArray_load hc h, Utf8.bs_extract]
 
-end StrBuf
+end TextBuf
 
 /-! ## Resultado que não é texto: linha a linha -/
 
 /-- Função `f` de um texto, dada por `row` nas linhas boas de um buffer bom. -/
 @[inline] def Kern1.text {u : DType} (f : String → u.Val)
-    (row : {n : Nat} → (s : StrBuf n) → Bool → (i : Fin n) → s.rowOk i = true → u.Val)
-    (hrow : ∀ {n : Nat} (s : StrBuf n) (a : Bool) (i : Fin n) (h : s.rowOk i = true), s.clean = true →
+    (row : {n : Nat} → (s : TextBuf n) → Bool → (i : Fin n) → s.rowOk i = true → u.Val)
+    (hrow : ∀ {n : Nat} (s : TextBuf n) (a : Bool) (i : Fin n) (h : s.rowOk i = true), s.clean = true →
       (a = true → Utf8.asciiAll s.data = true) → row s a i h = f (s.load i)) :
     Kern1 (t := .utf8) (u := u) (fun x => some (f x)) where
   run {n} h c :=
-    let s : StrBuf n := c.data
-    match s.mode with
-    | some a => { data := u.build n (fun i => if k : s.rowOk i = true then row s a i k else f (s.load i)) h, valid := c.valid }
+    match StrBuf.text? c.data with
+    | some s =>
+      match s.mode with
+      | some a => { data := u.build n (fun i => if k : s.rowOk i = true then row s a i k else f (s.load i)) h, valid := c.valid }
+      | none => (Kern1.total (t := .utf8) (u := u) f).run h c
     | none => (Kern1.total (t := .utf8) (u := u) f).run h c
   ok {n} h c i := by
-    simp only
     split
-    · rename_i a e
-      have m := StrBuf.mode_spec e
-      rw [Column.get_eq_vget, Column.get_eq_vget]
-      simp only [DType.load_build, u.canon_id]
-      have : (if k : StrBuf.rowOk c.data i = true then row c.data a i k else f (StrBuf.load c.data i)) = f (DType.load .utf8 c.data i) := by
-        split
-        · exact hrow _ _ _ _ m.1 m.2
-        · rfl
-      rw [this]
-      cases vget c.valid i <;> rfl
+    · rename_i s hs
+      split
+      · rename_i a e
+        have m := TextBuf.mode_spec e
+        rw [Column.get_eq_vget, Column.get_eq_vget]
+        simp only [DType.load_build, u.canon_id]
+        have : (if k : s.rowOk i = true then row s a i k else f (s.load i)) = f (DType.load .utf8 c.data i) := by
+          rw [show DType.load .utf8 c.data i = s.load i from (StrBuf.load_text? hs i).symm]
+          split
+          · exact hrow _ _ _ _ m.1 m.2
+          · rfl
+        rw [this]
+        cases vget c.valid i <;> rfl
+      · exact Kern1.ok _ h c i
     · exact Kern1.ok _ h c i
 
 namespace StrKern
@@ -72,29 +76,29 @@ open Utf8
 def lenBytes : Kern1 (t := .utf8) (u := .int64) (fun x => some (Int64.ofNat (x : String).utf8ByteSize)) :=
   .text (u := .int64) (fun x => Int64.ofNat x.utf8ByteSize) (fun s _ i _ => Int64.ofNat (s.stop i - s.start i)) (by
     intro n s a i h hc _
-    obtain ⟨_, h2, _⟩ := StrBuf.rowOk_iff h
+    obtain ⟨_, h2, _⟩ := TextBuf.rowOk_iff h
     congr 1
-    rw [← String.size_toByteArray, StrBuf.toByteArray_load hc h, ByteArray.size_extract]; omega)
+    rw [← String.size_toByteArray, TextBuf.toByteArray_load hc h, ByteArray.size_extract]; omega)
 
 def lenChars : Kern1 (t := .utf8) (u := .int64) (fun x => some (Int64.ofNat (x : String).length)) :=
   .text (u := .int64) (fun x => Int64.ofNat x.length)
-    (fun s a i h => Int64.ofNat (count s.data a (s.start i) (s.stop i) (StrBuf.rowOk_iff h).2.1 (s.stop_lt i))) (by
+    (fun s a i h => Int64.ofNat (count s.data a (s.start i) (s.stop i) (TextBuf.rowOk_iff h).2.1 (s.stop_lt i))) (by
     intro n s a i h hc ha
-    rw [count_eq ha (StrBuf.rowOk_iff h).1, ← StrBuf.enc_load hc h, ← length_eq, String.length_toList])
+    rw [count_eq ha (TextBuf.rowOk_iff h).1, ← TextBuf.enc_load hc h, ← length_eq, String.length_toList])
 
 /-- O texto começa com os bytes `pb`? -/
-@[inline] def startsRow {n : Nat} (pb : ByteArray) (s : StrBuf n) (i : Fin n) (h : s.rowOk i = true) : Bool :=
+@[inline] def startsRow {n : Nat} (pb : ByteArray) (s : TextBuf n) (i : Fin n) (h : s.rowOk i = true) : Bool :=
   if k : s.start i + pb.size ≤ s.stop i then
-    eqAt s.data pb (s.start i) (Nat.le_trans k (StrBuf.rowOk_iff h).2.1) (Nat.lt_of_le_of_lt k (s.stop_lt i))
+    eqAt s.data pb (s.start i) (Nat.le_trans k (TextBuf.rowOk_iff h).2.1) (Nat.lt_of_le_of_lt k (s.stop_lt i))
   else false
 
 def startsWith (p : String) : Kern1 (t := .utf8) (u := .bool) (fun x => some ((x : String).startsWith p)) :=
   let pb := p.toByteArray
   .text (u := .bool) (fun x => x.startsWith p) (fun s _ i h => startsRow pb s i h) (by
     intro n s a i h hc _
-    obtain ⟨_, h2, _⟩ := StrBuf.rowOk_iff h
+    obtain ⟨_, h2, _⟩ := TextBuf.rowOk_iff h
     have hl := length_bs (p := s.start i) h2
-    rw [Bool.eq_iff_iff, String.startsWith_string_iff, ← enc_prefix, StrBuf.enc_load hc h, enc_toList]
+    rw [Bool.eq_iff_iff, String.startsWith_string_iff, ← enc_prefix, TextBuf.enc_load hc h, enc_toList]
     have hp : p.toByteArray.data.toList.length = p.toByteArray.size := by simp
     unfold startsRow
     split
@@ -105,9 +109,9 @@ def startsWith (p : String) : Kern1 (t := .utf8) (u := .bool) (fun x => some ((x
       exact ⟨fun h => (by cases h), fun h => (by have := h.length_le; omega)⟩)
 
 /-- O texto termina com os bytes `pb`? -/
-@[inline] def endsRow {n : Nat} (pb : ByteArray) (s : StrBuf n) (i : Fin n) (h : s.rowOk i = true) : Bool :=
+@[inline] def endsRow {n : Nat} (pb : ByteArray) (s : TextBuf n) (i : Fin n) (h : s.rowOk i = true) : Bool :=
   if k : s.start i + pb.size ≤ s.stop i then
-    have h2 := (StrBuf.rowOk_iff h).2.1
+    have h2 := (TextBuf.rowOk_iff h).2.1
     have h3 := s.stop_lt i
     eqAt s.data pb (s.stop i - pb.size) (by omega) (by omega)
   else false
@@ -116,12 +120,12 @@ def endsWith (p : String) : Kern1 (t := .utf8) (u := .bool) (fun x => some ((x :
   let pb := p.toByteArray
   .text (u := .bool) (fun x => x.endsWith p) (fun s _ i h => endsRow pb s i h) (by
     intro n s a i h hc _
-    obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff h
+    obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff h
     have hl := length_bs (p := s.start i) h2
     have hs : (s.load i).endsWith p = true ↔ p.toList <:+ (s.load i).toList := by
       have := String.Slice.endsWith_string_iff (pat := p) (s := (s.load i).toSlice)
       rwa [String.copy_toSlice] at this
-    rw [Bool.eq_iff_iff, hs, ← enc_suffix, StrBuf.enc_load hc h, enc_toList]
+    rw [Bool.eq_iff_iff, hs, ← enc_suffix, TextBuf.enc_load hc h, enc_toList]
     have hp : p.toByteArray.data.toList.length = p.toByteArray.size := by simp
     unfold endsRow
     split
@@ -134,9 +138,9 @@ def endsWith (p : String) : Kern1 (t := .utf8) (u := .bool) (fun x => some ((x :
       exact ⟨fun h => (by cases h), fun h => (by have := h.length_le; omega)⟩)
 
 /-- Os bytes `pb`, com `0 < pb.size`, aparecem no texto? -/
-@[inline] def containsRow {n : Nat} (pb : ByteArray) (f : UInt8) (hpb : 0 < pb.size) (s : StrBuf n) (i : Fin n) (h : s.rowOk i = true) : Bool :=
+@[inline] def containsRow {n : Nat} (pb : ByteArray) (f : UInt8) (hpb : 0 < pb.size) (s : TextBuf n) (i : Fin n) (h : s.rowOk i = true) : Bool :=
   if k : s.start i + pb.size ≤ s.stop i then
-    have h2 := (StrBuf.rowOk_iff h).2.1
+    have h2 := (TextBuf.rowOk_iff h).2.1
     have h3 := s.stop_lt i
     have big := USize.le_size
     have e : (USize.ofNat (s.stop i - pb.size + 1)).toNat = s.stop i - pb.size + 1 := toNat_ofNat_lt (by omega)
@@ -149,9 +153,9 @@ def contains (p : String) : Kern1 (t := .utf8) (u := .bool) (fun x => some ((x :
     let f := pb[0]
     .text (u := .bool) (fun x => x.contains p) (fun s _ i h => containsRow pb f hpb s i h) (by
       intro n s a i h hc _
-      obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff h
+      obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff h
       have hl := length_bs (p := s.start i) h2
-      rw [Bool.eq_iff_iff, String.contains_string_iff, ← enc_infix, StrBuf.enc_load hc h, enc_toList]
+      rw [Bool.eq_iff_iff, String.contains_string_iff, ← enc_infix, TextBuf.enc_load hc h, enc_toList]
       have hp : p.toByteArray.data.toList.length = p.toByteArray.size := by simp
       have big := USize.le_size
       have h3 := s.stop_lt i
@@ -184,19 +188,21 @@ end StrKern
 /-! ## Resultado em texto: a coluna inteira -/
 
 /-- Função `f` de um texto, dada por `fast`, que monta a coluna nova quando pode. -/
-@[inline] def Kern1.textCol (f : String → String) (fast : {n : Nat} → StrBuf n → n * 8 < USize.size → Option (StrBuf n))
-    (hf : ∀ {n : Nat} (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n), fast s h = some r → r.load i = f (s.load i)) :
+@[inline] def Kern1.textCol (f : String → String) (fast : {n : Nat} → TextBuf n → n * 8 < USize.size → Option (TextBuf n))
+    (hf : ∀ {n : Nat} (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n), fast s h = some r → r.load i = f (s.load i)) :
     Kern1 (t := .utf8) (u := .utf8) (fun x => some (f x)) where
   run {n} h c :=
-    match fast (n := n) c.data h with
-    | some r => { data := r, valid := c.valid }
+    match (StrBuf.text? c.data).bind (fast · h) with
+    | some r => { data := .plain r, valid := c.valid }
     | none => (Kern1.total (t := .utf8) (u := .utf8) f).run h c
   ok {n} h c i := by
     split
     · rename_i r e
+      obtain ⟨s, hs, e⟩ := Option.bind_eq_some_iff.mp e
       rw [Column.get_eq_vget, Column.get_eq_vget]
-      have : DType.load .utf8 (n := n) r i = f (DType.load .utf8 c.data i) := hf c.data r h i e
-      show (if vget c.valid i then some (DType.load .utf8 (n := n) r i) else none) = _
+      have : DType.load .utf8 (n := n) (.plain r) i = f (DType.load .utf8 c.data i) :=
+        (hf s r h i e).trans (congrArg f (StrBuf.load_text? hs i))
+      show (if vget c.valid i then some (DType.load .utf8 (n := n) (.plain r) i) else none) = _
       rw [this]
       cases vget c.valid i <;> rfl
     · exact Kern1.ok _ h c i
@@ -235,23 +241,23 @@ open Utf8
 variable {n : Nat}
 
 /-- Todas as linhas são boas? -/
-@[inline] def allOk (s : StrBuf n) : Bool := allFin n s.rowOk 0
+@[inline] def allOk (s : TextBuf n) : Bool := allFin n s.rowOk 0
 
-theorem allOk_spec {s : StrBuf n} (h : allOk s = true) (i : Fin n) : s.rowOk i = true := allFin_spec _ _ 0 h i (Nat.zero_le _)
+theorem allOk_spec {s : TextBuf n} (h : allOk s = true) (i : Fin n) : s.rowOk i = true := allFin_spec _ _ 0 h i (Nat.zero_le _)
 
 /-! ### `slice` -/
 
 /-- O primeiro caractere do trecho, contado do começo do texto (pode ser negativo). -/
-@[inline] def from? (s : StrBuf n) (a : Bool) (offset : Int) (i : Fin n) (h : s.stop i ≤ s.data.size) : Int :=
+@[inline] def from? (s : TextBuf n) (a : Bool) (offset : Int) (i : Fin n) (h : s.stop i ≤ s.data.size) : Int :=
   if offset < 0 then (count s.data a (s.start i) (s.stop i) h (s.stop_lt i) : Nat) + offset else offset
 
 /-- `slice` por coluna: acha o começo e o fim de cada trecho e copia os bytes. -/
-def slice? (offset : Int) (length : Option Nat) (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) :=
+def slice? (offset : Int) (length : Option Nat) (s : TextBuf n) (h : n * 8 < USize.size) : Option (TextBuf n) :=
   match s.mode with
   | none => none
   | some a =>
     if k : allOk s = true then
-      have ok := fun i => (StrBuf.rowOk_iff (allOk_spec k i)).2.1
+      have ok := fun i => (TextBuf.rowOk_iff (allOk_spec k i)).2.1
       have h4 : n * Word.width UInt32 < USize.size := by show n * 4 < _; omega
       let lo : Buf UInt32 n := Buf.ofFn n (fun i =>
         UInt32.ofNat (skip s.data a (s.start i) (s.stop i) (ok i) (s.stop_lt i) (from? s a offset i (ok i)).toNat)) h4
@@ -260,23 +266,23 @@ def slice? (offset : Int) (length : Option Nat) (s : StrBuf n) (h : n * 8 < USiz
         | some m =>
           let f := from? s a offset i (ok i)
           UInt32.ofNat (skip s.data a (lo.get i).toNat (s.stop i) (ok i) (s.stop_lt i) ((f + m).toNat - f.toNat))) h4
-      StrBuf.slices? s.data (fun i => (lo.get i).toNat) (fun i => (hi.get i).toNat) h 1
+      TextBuf.slices? s.data (fun i => (lo.get i).toNat) (fun i => (hi.get i).toNat) h 1
     else none
 
-theorem load_slice? (offset : Int) (length : Option Nat) (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n)
+theorem load_slice? (offset : Int) (length : Option Nat) (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n)
     (e : slice? offset length s h = some r) : r.load i = StrExpr.sliceStr offset length (s.load i) := by
   unfold slice? at e
   split at e
   · cases e
   · rename_i a m
-    obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
+    obtain ⟨hc, ha⟩ := TextBuf.mode_spec m
     split at e
     · rename_i k
       have hi := allOk_spec k i
-      obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hi
+      obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hi
       have h3 := s.stop_lt i
-      have hx := StrBuf.enc_load hc hi
-      rw [StrBuf.load_slices? e i, StrExpr.sliceStr_eq]
+      have hx := TextBuf.enc_load hc hi
+      rw [TextBuf.load_slices? e i, StrExpr.sliceStr_eq]
       apply decode_of_bs
       have hf : from? s a offset i h2 = if offset < 0 then ((s.load i).toList.length : Int) + offset else offset := by
         unfold from?
@@ -331,7 +337,7 @@ theorem mapBytes_eq (asc : UInt8 → UInt8) (d : ByteArray) (h : d.size < 2 ^ 32
     exact this
 
 /-- Troca de caracteres por coluna. Toda em ASCII, as posições não mudam; em UTF-8, cada linha é reescrita. -/
-@[inline] def case? (asc : UInt8 → UInt8) (emit : ByteArray → Char → ByteArray) (s : StrBuf n) (hn : n * 8 < USize.size) : Option (StrBuf n) :=
+@[inline] def case? (asc : UInt8 → UInt8) (emit : ByteArray → Char → ByteArray) (s : TextBuf n) (hn : n * 8 < USize.size) : Option (TextBuf n) :=
   match s.mode with
   | none => none
   | some true =>
@@ -340,26 +346,26 @@ theorem mapBytes_eq (asc : UInt8 → UInt8) (d : ByteArray) (h : d.size < 2 ^ 32
     else none
   | some false =>
     if hk : allOk s = true then
-      StrBuf.put? (fun i a =>
+      TextBuf.put? (fun i a =>
         caseGo asc emit s.data (USize.ofNat (s.stop i)) (by
           have big := USize.le_size
-          have h2 := (StrBuf.rowOk_iff (allOk_spec hk i)).2.1
+          have h2 := (TextBuf.rowOk_iff (allOk_spec hk i)).2.1
           have h3 := s.stop_lt i
           rw [toNat_ofNat_lt (by omega)]; exact h2) (USize.ofNat (s.start i)) a) hn
     else none
 
-theorem load_case? (H : CaseOk g asc emit) (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : case? asc emit s h = some r) :
+theorem load_case? (H : CaseOk g asc emit) (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : case? asc emit s h = some r) :
     r.load i = String.ofList ((s.load i).toList.flatMap g) := by
   unfold case? at e
   split at e
   · cases e
   · rename_i m
-    obtain ⟨hc, ha⟩ := StrBuf.mode_spec m
+    obtain ⟨hc, ha⟩ := TextBuf.mode_spec m
     split at e
     · split at e
       · rename_i hs k
         cases e
-        have hx := StrBuf.enc_load hc (allOk_spec k i)
+        have hx := TextBuf.enc_load hc (allOk_spec k i)
         refine decode_of_bs (l := (s.load i).toList.flatMap g) ?_
         rw [enc_flatMap_ascii H _ (fun x hx' => ?_), hx]
         · simp only [bs, mapBytes_eq, List.map_take, List.map_drop]; rfl
@@ -369,26 +375,26 @@ theorem load_case? (H : CaseOk g asc emit) (s r : StrBuf n) (h : n * 8 < USize.s
       · cases e
     · cases e
   · rename_i m
-    have hc := (StrBuf.mode_spec m).1
+    have hc := (TextBuf.mode_spec m).1
     split at e
     · rename_i hk
-      refine StrBuf.load_put?_enc (fun i => (s.load i).toList.flatMap g) (fun j a => ?_) e i
+      refine TextBuf.load_put?_enc (fun i => (s.load i).toList.flatMap g) (fun j a => ?_) e i
       have hj := allOk_spec hk j
-      obtain ⟨h1, h2, _⟩ := StrBuf.rowOk_iff hj
+      obtain ⟨h1, h2, _⟩ := TextBuf.rowOk_iff hj
       have h3 := s.stop_lt j
       have big := USize.le_size
-      rw [toList_caseGo H, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← StrBuf.enc_load hc hj, caseL_enc H]
+      rw [toList_caseGo H, toNat_ofNat_lt (by omega), toNat_ofNat_lt (by omega), ← TextBuf.enc_load hc hj, caseL_enc H]
     · cases e
 
 end Case
 
-def lower? (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) := case? lowerByte putLower s h
+def lower? (s : TextBuf n) (h : n * 8 < USize.size) : Option (TextBuf n) := case? lowerByte putLower s h
 
-theorem load_lower? (s r : StrBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : lower? s h = some r) :
+theorem load_lower? (s r : TextBuf n) (h : n * 8 < USize.size) (i : Fin n) (e : lower? s h = some r) :
     r.load i = (s.load i).map lowerChar := by
   rw [load_case? lower_ok s r h i e, ← String.toList_inj, String.toList_ofList, String.toList_map, List.map_eq_flatMap]
 
-def upper? (s : StrBuf n) (h : n * 8 < USize.size) : Option (StrBuf n) := case? upperByte putUpper s h
+def upper? (s : TextBuf n) (h : n * 8 < USize.size) : Option (TextBuf n) := case? upperByte putUpper s h
 
 /-- `.str.to_uppercase()` por coluna. -/
 def toUppercase : Kern1 (t := .utf8) (u := .utf8) (fun x => some (String.ofList ((x : String).toList.flatMap upperChars))) :=
