@@ -7,6 +7,7 @@ import Tabulean.IO.Kernels
 import Tabulean.IO.Delta
 import Tabulean.IO.Split
 import Tabulean.IO.Narrow
+import Tabulean.Proof.TextPages
 
 /-! Leitor Parquet (colunas planas): footer Thrift, páginas V1/V2, PLAIN e
 (PLAIN|RLE)_DICTIONARY, RLE para booleanos, níveis de definição → bitmap de validade,
@@ -336,10 +337,39 @@ structure Dict where
   vals : ByteArray       -- larguras fixas: n*w bytes; utf8: bytes
   offs : ByteArray       -- utf8: (n+1) offsets u32
   n : Nat
+  /-- O que já se conferiu dos textos. -/
+  facts : DictFacts offs vals n := .unknown
 
 /-- Valida UTF-8: o buffer inteiro é válido e os inícios de valor são fronteiras (`bad` = falso). -/
 def checkUtf8 (data : ByteArray) (bad : Bool) : Except String Unit :=
   if bad || !data.validateUTF8 then .error "BYTE_ARRAY com UTF-8 inválido" else .ok ()
+
+theorem checkUtf8_ok {b : ByteArray} {bad : Bool} {u : Unit} (h : checkUtf8 b bad = .ok u) : bad = false ∧ b.IsValidUTF8 := by
+  unfold checkUtf8 at h
+  split at h
+  · cases h
+  · rename_i c
+    simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Bool.not_eq_false'] at c
+    exact ⟨c.1, ByteArray.validateUTF8_eq_true_iff.1 c.2⟩
+
+/-- `checkUtf8`, com a prova do que ele conferiu. -/
+def checkedUtf8 (data : ByteArray) (bad : Bool) : Except String (PLift data.IsValidUTF8) :=
+  match h : checkUtf8 data bad with
+  | .error e => .error e
+  | .ok _ => .ok ⟨(checkUtf8_ok h).2⟩
+
+theorem checkedUtf8_ok {b : ByteArray} {bad : Bool} {u : PLift b.IsValidUTF8} (h : checkedUtf8 b bad = .ok u) : checkUtf8 b bad = .ok () := by
+  unfold checkedUtf8 at h
+  split at h
+  · cases h
+  · assumption
+
+theorem checkedUtf8_eq {b : ByteArray} {bad : Bool} (h : checkUtf8 b bad = .ok ()) : ∃ hv, checkedUtf8 b bad = .ok ⟨hv⟩ := by
+  refine ⟨(checkUtf8_ok h).2, ?_⟩
+  unfold checkedUtf8
+  split
+  · rename_i e; rw [h] at e; cases e
+  · rfl
 
 /-- Offsets de texto têm 32 bits: com mais bytes que isso eles dariam a volta, e as linhas sairiam trocadas. -/
 def checkStrTotal (tot : Nat) : Except String Unit :=
@@ -385,8 +415,8 @@ def decodeDict (t : DType) (bs : ByteArray) (codec : Nat) (dp : DictPage) : Exce
     -- dicionário; sem a folga, dicionários pequenos caíam na leitura byte a byte em toda linha.
     -- o último valor curto, copiado em palavra inteira, deixa na folga bytes de depois da página
     let data := wr64 data tot 0
-    checkUtf8 data bad
-    pure { vals := data, offs, n := dp.n }
+    let hv ← checkedUtf8 data bad
+    pure { vals := data, offs, n := dp.n, facts := .of offs data dp.n hv.down }
   else
     let w := width t
     if w == 0 then throw "dicionário para tipo não suportado"
@@ -494,8 +524,14 @@ structure Frag where
   offs : ByteArray      -- (nv+1) offsets em `vals`
   valid : ByteArray     -- bitmap de nv bits; vazio = sem nulos
   nulls : Nat
+  /-- O que já se conferiu dos textos. -/
+  facts : TextFacts vals := .unknown
 
-def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : Except String Frag := do
+/-- Um fragmento de que ainda nada se anotou. -/
+abbrev Frag.raw (nv : Nat) (vals offs valid : ByteArray) (nulls : Nat) : Frag := { nv, vals, offs, valid, nulls }
+
+/-- Uma página de texto, conferida; o que se conferiu fica escrito em `decodeStrPage`. -/
+def decodeStrRaw (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : Except String Frag := do
   let nv := pg.nv
   checkStrCount nv
   let (valid, pres) ← if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
@@ -511,7 +547,7 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     checkStrTotal tot
     let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
     checkUtf8 data bad
-    pure { nv, vals := data, offs, valid, nulls }
+    pure (.raw nv data offs valid nulls)
   | 2 | 8 =>
     let some d := dict | throw "página de dicionário ausente"
     let bw := (gb vb vs).toNat
@@ -521,14 +557,253 @@ def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageB
     let tot ← IO.K.dictTotF runs d.offs d.n.toUInt64 idx pres
     checkStrTotal tot
     let (offs, data) := IO.K.dictStrsF runs d.offs d.vals idx valid dense nv tot
-    pure { nv, vals := data, offs, valid, nulls }
+    pure (.raw nv data offs valid nulls)
   | 6 | 7 =>
     let (lens, data) ← IO.K.deltaText (pg.enc == 7) vb vs ve pres
     checkStrTotal data.size
     let offs := IO.K.lenOffs lens valid dense 0 0 0 empty nv
     checkTextRows offs data nv
-    pure { nv, vals := data, offs, valid, nulls }
+    pure (.raw nv data offs valid nulls)
   | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
+
+/-! ## O que a leitura de uma página já conferiu
+
+Os bytes de uma página aceita são UTF-8 válido (`decodeStrRaw_utf8`), ou são cópias de valores do dicionário (`decodeStrRaw_dict`). Com isso `decodeStrPage` anota o que se
+sabe do texto sem ler os bytes de novo para validar. Uma linha nula não tem bytes, então não atrapalha. -/
+
+section
+open Tabulean.IO.K Tabulean.IO.Snappy
+
+/-- Os níveis de uma página. -/
+def pageLevels (optional : Bool) (pb : PageBuf) (nv : Nat) : Except String (ByteArray × Nat) :=
+  if optional then IO.K.defLevels pb.lb pb.ls pb.le nv else pure (.empty, nv)
+
+theorem pageLevels_le {optional : Bool} {pb : PageBuf} {nv : Nat} {pv : ByteArray} {pres : Nat}
+    (h : pageLevels optional pb nv = .ok (pv, pres)) : pres ≤ nv ∧ pv.size ≤ (nv + 7) / 8 := by
+  unfold pageLevels at h
+  cases optional
+  · cases h; exact ⟨Nat.le_refl _, by simp⟩
+  · simp only [↓reduceIte] at h
+    unfold IO.K.defLevels at h
+    simp only [bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · cases h
+    · cases h
+      refine ⟨?_, by simp; omega⟩
+      rw [popcount_eq]; exact cnt_le ..
+
+theorem levels_cnt {opt : Bool} {pb : PageBuf} {nv : Nat} {pv : ByteArray} {pres : Nat} (h : pageLevels opt pb nv = .ok (pv, pres)) :
+    pres = if nv - pres = 0 then nv else cnt (bitAt pv) 0 nv := by
+  have hle := (pageLevels_le h).1
+  unfold pageLevels at h
+  cases opt
+  · cases h; simp
+  · simp only [↓reduceIte] at h
+    unfold IO.K.defLevels at h
+    simp only [bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · cases h
+    · cases h; rw [popcount_eq] at hle ⊢; split <;> omega
+
+theorem checkStrCount_ok {n : Nat} {u : Unit} (h : checkStrCount n = .ok u) : n < 2 ^ 31 ∧ n * 8 < USize.size := by
+  unfold checkStrCount at h; split at h
+  · cases h
+  · omega
+
+theorem checkStrTotal_ok {n : Nat} {u : Unit} (h : checkStrTotal n = .ok u) : n < 2 ^ 31 := by
+  unfold checkStrTotal at h; split at h
+  · cases h
+  · omega
+
+/-- Uma página aceita por `checkTextRows` tem offsets crescentes, que vão de 0 ao fim dos dados, e nenhum cai no meio de um caractere. -/
+theorem checkTextRows_ok {offs data : ByteArray} {n : Nat} {u : Unit} (hn : n * 8 < USize.size) (hT : data.size < 2 ^ 31)
+    (h : checkTextRows offs data n = .ok u) : OffsTo offs n n data.size ∧
+      (∀ j ≤ n, offAt offs j < data.size → (gb data (offAt offs j) &&& 0xC0 == 0x80) = false) ∧ checkUtf8 data false = .ok u := by
+  unfold checkTextRows at h
+  split at h
+  · rename_i c
+    obtain ⟨c1, c2, c3, c4⟩ := c
+    have e : data.size.toUInt32.toNat = data.size := by simp; omega
+    obtain ⟨m, l, g⟩ := textRows_spec hn c2 n 0 (by omega) (by rw [Nat.mul_zero, c3]; exact c4)
+    rw [e] at l g
+    refine ⟨⟨c1, by unfold offAt; rw [Nat.mul_zero, c3]; rfl, fun i j hij => ?_, l⟩, fun j hj => g j (Nat.zero_le _) hj, h⟩
+    induction hij with
+    | refl => intro _; exact Nat.le_refl _
+    | step _ ih => intro hj; exact Nat.le_trans (ih (by omega)) (m _ (Nat.zero_le _) hj)
+  · cases h
+
+/-- `decodeStrRaw` depois dos níveis. -/
+def strTail (dict : Option Dict) (pg : Page) (pb : PageBuf) (valid : ByteArray) (pres : Nat) : Except String Frag := do
+  let nv := pg.nv
+  let nulls := nv - pres
+  let valid := if nulls == 0 then .empty else valid
+  let dense := nulls == 0
+  let (vb, vs, ve) := (pb.vb, pb.vs, pb.ve)
+  let empty := ByteArray.replicate (4 * (nv + 1)) 0
+  match pg.enc with
+  | 0 =>
+    checkStrRange vb vs ve
+    let tot ← IO.K.plainStrTotal vb ve.toUInt64 vs.toUInt64 0 pres
+    checkStrTotal tot
+    let (offs, data, bad) := IO.K.plainStrs vb valid dense vs.toUSize 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) false nv
+    checkUtf8 data bad
+    pure (.raw nv data offs valid nulls)
+  | 2 | 8 =>
+    let some d := dict | throw "página de dicionário ausente"
+    let idx ← IO.K.indices vb (vs + 1) ve (gb vb vs).toNat pres
+    let tot ← IO.K.dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres
+    checkStrTotal tot
+    let (offs, data) := IO.K.dictStrs d.offs d.vals idx valid dense 0 0 nv.toUSize 0 empty (ByteArray.replicate tot 0) nv
+    pure (.raw nv data offs valid nulls)
+  | 6 | 7 =>
+    let t ← deltaText (pg.enc == 7) vb vs ve pres
+    checkStrTotal t.2.size
+    let offs := lenOffs t.1 valid dense 0 0 0 empty nv
+    checkTextRows offs t.2 nv
+    pure (.raw nv t.2 offs valid nulls)
+  | e => throw s!"encoding {e} não suportada para BYTE_ARRAY"
+
+theorem decodeStrRaw_eq (opt : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : decodeStrRaw opt dict pg pb = (do
+    checkStrCount pg.nv
+    let l ← pageLevels opt pb pg.nv
+    strTail dict pg pb l.1 l.2) := by
+  unfold decodeStrRaw pageLevels
+  simp only [dictTotF_eq, dictStrsF_eq]
+  cases opt <;> rfl
+
+/-- Um dicionário de textos bem formado. -/
+abbrev StrDict (d : Dict) : Prop := DictOffs d.offs d.n
+
+/-- Os bytes de uma página que não é de dicionário são UTF-8 válido. -/
+theorem decodeStrRaw_utf8 {opt : Bool} {dict : Option Dict} {pg : Page} {pb : PageBuf} {f : Frag} (he : ¬ (pg.enc = 2 ∨ pg.enc = 8))
+    (h : decodeStrRaw opt dict pg pb = .ok f) : f.vals.IsValidUTF8 := by
+  rw [decodeStrRaw_eq] at h
+  cases hc : checkStrCount pg.nv with
+  | error e => rw [hc] at h; cases h
+  | ok u =>
+  cases hl : pageLevels opt pb pg.nv with
+  | error e => rw [hc, hl] at h; cases h
+  | ok l =>
+  rw [hc, hl] at h
+  replace h : strTail dict pg pb l.1 l.2 = .ok f := h
+  unfold strTail at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  split at h
+  · split at h
+    · cases h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    rename_i hu
+    cases h; exact (checkUtf8_ok hu).2
+  · rename_i e; exact absurd (.inl e) he
+  · rename_i e; exact absurd (.inr e) he
+  · split at h
+    · cases h
+    split at h
+    · cases h
+    rename_i hc2
+    split at h
+    · cases h
+    rename_i hc3
+    cases h; exact (checkUtf8_ok (checkTextRows_ok (checkStrCount_ok hc).2 (checkStrTotal_ok hc2) hc3).2.2).2
+  · split at h
+    · cases h
+    split at h
+    · cases h
+    rename_i hc2
+    split at h
+    · cases h
+    rename_i hc3
+    cases h; exact (checkUtf8_ok (checkTextRows_ok (checkStrCount_ok hc).2 (checkStrTotal_ok hc2) hc3).2.2).2
+  · cases h
+
+/-- O que vale em cada valor do dicionário vale nos bytes de uma página que o usa. -/
+theorem decodeStrRaw_dict {P : ByteArray → Prop} (hP : Joins P) {opt : Bool} {d : Dict} {pg : Page} {pb : PageBuf} {f : Frag} (hd : StrDict d)
+    (hE : Entries P d.offs d.vals d.n) (he : pg.enc = 2 ∨ pg.enc = 8) (h : decodeStrRaw opt (some d) pg pb = .ok f) : P f.vals := by
+  have hU := usize_big
+  rw [decodeStrRaw_eq] at h
+  cases hc : checkStrCount pg.nv with
+  | error e => rw [hc] at h; cases h
+  | ok u =>
+  cases hl : pageLevels opt pb pg.nv with
+  | error e => rw [hc, hl] at h; cases h
+  | ok l =>
+  rw [hc, hl] at h
+  replace h : strTail (some d) pg pb l.1 l.2 = .ok f := h
+  obtain ⟨c1, c2⟩ := checkStrCount_ok hc
+  obtain ⟨pv, pres⟩ := l
+  unfold strTail at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  obtain ⟨l1, l2⟩ := pageLevels_le hl
+  have l3 := levels_cnt hl
+  have hpv : (pg.nv - pres == 0) = true ∨ (if (pg.nv - pres == 0) = true then ByteArray.empty else pv).size < USize.size := by
+    by_cases c : (pg.nv - pres == 0) = true
+    · exact .inl c
+    · rw [ite_eq_right c]; right; omega
+  have hK : pres = if (pg.nv - pres == 0) = true then pg.nv else cnt (bitAt (if (pg.nv - pres == 0) = true then ByteArray.empty else pv)) 0 pg.nv := by
+    by_cases c : pg.nv - pres = 0
+    · simp only [c, beq_self_eq_true, ↓reduceIte] at l3 ⊢; exact l3
+    · have c' : (pg.nv - pres == 0) = false := by simpa using c
+      simp only [c, c', Bool.false_eq_true, ↓reduceIte] at l3 ⊢; exact l3
+  obtain ⟨d1, d2, E, d3⟩ := hd
+  have key : ∀ {idx : ByteArray} {T : Nat}, dictStrTotal d.offs d.n.toUInt64 idx 0 0 pres = .ok T → T < 2 ^ 31 →
+      P (dictStrs d.offs d.vals idx (if (pg.nv - pres == 0) = true then ByteArray.empty else pv) (pg.nv - pres == 0) 0 0 pg.nv.toUSize 0
+        (ByteArray.replicate (4 * (pg.nv + 1)) 0) (ByteArray.replicate T 0) pg.nv).2 := fun {idx T} hT ht =>
+    (dictStrs_offs (vals := d.vals) c2 ht d2 d1 d3 hpv pg.nv 0 pres 0 0 0 _ (ByteArray.replicate T 0) (by omega) hK rfl (by omega)
+      (offsTo_zeros pg.nv) (Buf.size_replicate ..) hT).2.2 P hP hE (by
+        rw [show (ByteArray.replicate T 0).extract 0 0 = .empty from ByteArray.extract_eq_empty_iff.mpr (by omega)]; exact hP.empty)
+  split at h
+  · rename_i e; omega
+  case h_2 | h_3 =>
+    split at h
+    · cases h
+    split at h
+    · cases h
+    rename_i hT
+    split at h
+    · cases h
+    rename_i hc2
+    cases h; exact key hT (checkStrTotal_ok hc2)
+  · rename_i e; omega
+  · rename_i e; omega
+  · cases h
+
+end
+
+/-- O que se sabe dos bytes de uma página aceita. -/
+def pageFacts {opt : Bool} {dict : Option Dict} {pg : Page} {pb : PageBuf} {f : Frag} (h : decodeStrRaw opt dict pg pb = .ok f) : TextFacts f.vals :=
+  if he : pg.enc = 2 ∨ pg.enc = 8 then
+    match dict, h with
+    | none, _ => .unknown
+    | some d, h => match d.facts with
+      | .unknown => .unknown
+      | .utf8 hd e => .utf8 (decodeStrRaw_dict joins_utf8 hd e he h)
+      | .ascii hd e => .ascii (decodeStrRaw_dict joins_ascii hd e he h)
+  else .ofValid f.vals (decodeStrRaw_utf8 he h)
+
+/-- Uma página de texto, com o que se sabe dos bytes dela. -/
+def decodeStrPage (optional : Bool) (dict : Option Dict) (pg : Page) (pb : PageBuf) : Except String Frag :=
+  match h : decodeStrRaw optional dict pg pb with
+  | .error e => .error e
+  | .ok f => .ok { f with facts := pageFacts h }
+
+theorem decodeStrPage_raw {opt : Bool} {dict : Option Dict} {pg : Page} {pb : PageBuf} {f : Frag} (h : decodeStrPage opt dict pg pb = .ok f) :
+    ∃ g c, decodeStrRaw opt dict pg pb = .ok g ∧ f = { g with facts := c } := by
+  unfold decodeStrPage at h
+  split at h
+  · cases h
+  · cases h; exact ⟨_, _, by assumption, rfl⟩
+
+theorem decodeStrPage_of {opt : Bool} {dict : Option Dict} {pg : Page} {pb : PageBuf} {g : Frag} (h : decodeStrRaw opt dict pg pb = .ok g) :
+    ∃ c, decodeStrPage opt dict pg pb = .ok { g with facts := c } := by
+  unfold decodeStrPage
+  split
+  · rename_i e; rw [h] at e; cases e
+  · rename_i e; rw [h] at e; cases e; exact ⟨_, rfl⟩
 
 /-! ## Montagem da coluna -/
 
@@ -536,6 +811,66 @@ structure ColBufs where
   vals : ByteArray
   offs : ByteArray
   valid : Option ByteArray
+  /-- O que já se conferiu dos textos. -/
+  facts : TextFacts vals := .unknown
+
+/-- Bytes de um fragmento. -/
+def flen (f : Frag) : Nat := (rd32 f.offs (4 * f.nv)).toNat
+def flens (fs : List Frag) : Nat := (fs.map flen).sum
+
+/-- Os bytes dos fragmentos, um depois do outro, a partir da posição `base` de `data`. -/
+def joinData : List Frag → Nat → ByteArray → ByteArray
+  | [], _, data => data
+  | f :: fs, base, data => joinData fs (base + flen f) (f.vals.copySlice 0 data base (flen f) false)
+
+theorem joinData_all {P : ByteArray → Prop} (hP : Joins P) : ∀ (fs : List Frag) (base : Nat) (data : ByteArray), base + flens fs = data.size →
+    (∀ f ∈ fs, flen f = f.vals.size ∧ P f.vals) → P (data.extract 0 base) → P (joinData fs base data) := by
+  intro fs
+  induction fs with
+  | nil => intro b d hz _ h; rwa [show b = d.size by simpa [flens] using hz, ByteArray.extract_zero_size] at h
+  | cons f fs ih =>
+    intro b d hz hf h
+    obtain ⟨f1, f2⟩ := hf f (by simp)
+    simp only [flens, List.map_cons, List.sum_cons] at hz
+    obtain ⟨c1, c2⟩ := copySlice_any f.vals d 0 b (flen f) false (by omega)
+    refine ih _ _ (by rw [c1]; simp only [flens]; omega) (fun x hx => hf x (by simp [hx])) ?_
+    have e : (f.vals.copySlice 0 d b (flen f) false).extract 0 (b + flen f) = d.extract 0 b ++ f.vals := by
+      have z : (d.extract 0 b).size = b := by simp; omega
+      apply IO.Snappy.ext_gb
+      · rw [ByteArray.size_append, z, ByteArray.size_extract, c1]; omega
+      · intro i
+        rw [gb_append, z, gb_extract' d, gb_extract', c2]
+        simp only [Nat.zero_add]
+        by_cases k1 : i < b
+        · rw [ite_eq_left (by omega), ite_eq_right (by omega), ite_eq_left k1, ite_eq_left k1]
+        · rw [ite_eq_right (c := i < b) k1]
+          by_cases k2 : i < b + flen f
+          · rw [ite_eq_left k2, ite_eq_left (by omega)]
+          · rw [ite_eq_right k2, gb_ge (by omega)]
+    rw [e]
+    exact hP.append h f2
+
+/-- O fato da coluna: o mais fraco dos fatos das páginas. -/
+def joinFacts (fs : List Frag) (tot : Nat) : TextFacts (joinData fs 0 (ByteArray.replicate tot 0)) :=
+  if h : flens fs = tot ∧ fs.all (fun f => flen f == f.vals.size) = true then
+    have hz : 0 + flens fs = (ByteArray.replicate tot 0).size := by rw [Buf.size_replicate]; omega
+    have hs : ∀ f ∈ fs, flen f = f.vals.size := fun f hf => by simpa using List.all_eq_true.1 h.2 f hf
+    have h0 : (ByteArray.replicate tot 0).extract 0 0 = .empty := ByteArray.extract_eq_empty_iff.mpr (by omega)
+    if ha : fs.all (fun f => f.facts matches .ascii _) = true then
+      .ascii (joinData_all joins_ascii fs 0 _ hz (fun f hf => ⟨hs f hf, by
+        have := List.all_eq_true.1 ha f hf
+        split at this
+        · assumption
+        · cases this⟩) (h0 ▸ joins_ascii.empty))
+    else if hu : fs.all (fun f => !(f.facts matches .unknown)) = true then
+      .utf8 (joinData_all joins_utf8 fs 0 _ hz (fun f hf => ⟨hs f hf, by
+        have := List.all_eq_true.1 hu f hf
+        cases hc : f.facts with
+        | unknown => rw [hc] at this; cases this
+        | utf8 h => exact h
+        | ascii h => exact h.valid⟩) (h0 ▸ joins_utf8.empty))
+    else .unknown
+  else .unknown
 
 def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
   let anyNull := frags.any (·.nulls > 0)
@@ -543,18 +878,16 @@ def assembleStr (n : Nat) (frags : List Frag) : Except String ColBufs := do
   let mut row := 0
   let tot := frags.foldl (fun a f => a + (rd32 f.offs (4 * f.nv)).toNat) 0
   if tot ≥ 2 ^ 31 then throw "coluna utf8 com mais de 2 GiB (offsets int32)"
-  let mut data := ByteArray.replicate tot 0
   let mut offs := ByteArray.replicate (4 * (n + 1)) 0
   let mut base := 0
   for f in frags do
     let len := (rd32 f.offs (4 * f.nv)).toNat
-    data := f.vals.copySlice 0 data base len false
     offs := IO.K.shiftOffsF f.offs offs row base.toUInt32 (f.nv + 1)
     if anyNull then
       valid := if f.nulls == 0 then IO.K.setRange valid row (row + f.nv) else IO.K.orBits f.valid 0 valid row f.nv
     base := base + len
     row := row + f.nv
-  pure { vals := data, offs, valid := if anyNull then some valid else none }
+  pure { vals := joinData frags 0 (ByteArray.replicate tot 0), offs, valid := if anyNull then some valid else none, facts := joinFacts frags tot }
 
 /-- O Parquet guarda inteiros de 8 e 16 bits em palavras de 32 bits: a página é lida assim, e a coluna fica com a largura do tipo. -/
 def mkStore (t : DType) (n : Nat) (c : ColBufs) : Except String (t.Store n) := go t.layout
@@ -577,7 +910,7 @@ where
     else throw "buffer de 64 bits com tamanho errado"
   | .str =>
     if hv : c.offs.size = (n + 1) * 4 ∧ c.offs.size < USize.size then
-      pure (.plain { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals })
+      pure (.plain { offsets := ⟨c.offs, hv.1, hv.2⟩, data := c.vals, facts := c.facts.orScan 8 })
     else throw "offsets utf8 com tamanho errado"
 
 def mkColumn (t : DType) (n : Nat) (c : ColBufs) : Except String (Column t n) := do

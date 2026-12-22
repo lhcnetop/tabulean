@@ -297,18 +297,12 @@ def asciiAll (b : ByteArray) : Bool :=
     asciiGo b 0 (USize.ofNat b.size) (by rw [toNat_ofNat_lt (by omega)]; exact Nat.le_refl _) (b.size / 8 + 9)
   else false
 
-theorem asciiAll_spec {b : ByteArray} (h : asciiAll b = true) (j : Nat) (hj : j < b.size) : b[j] < 0x80 := by
+theorem asciiAll_spec {b : ByteArray} (h : asciiAll b = true) : Ascii b := by
+  intro j hj
   unfold asciiAll at h
   split at h
   · have big := USize.le_size
     exact asciiGo_spec _ _ _ _ _ h j (by simp) (by rw [toNat_ofNat_lt (by omega)]; exact hj)
-  · cases h
-
-theorem valid_of_ascii {b : ByteArray} (h : asciiAll b = true) : valid b = true := by
-  unfold asciiAll at h
-  unfold valid
-  split at h
-  · rename_i hs; rw [dite_eq_left hs]; exact Bool.or_eq_true_iff.mpr (.inl h)
   · cases h
 
 theorem mem_bs {b : ByteArray} {p e : Nat} {x : UInt8} (h : x ∈ bs b p e) : ∃ j, ∃ hj : j < b.size, b[j] = x := by
@@ -321,9 +315,9 @@ theorem first_of_lt {x : UInt8} (h : x < 0x80) : first x = true := by
   have := key ⟨x.toNat, x.toNat_lt⟩
   rw [UInt8.ofNat_toNat] at this; exact this h
 
-theorem first_bs {b : ByteArray} (h : asciiAll b = true) {p e : Nat} {x : UInt8} (hx : x ∈ bs b p e) : first x = true := by
+theorem first_bs {b : ByteArray} (h : Ascii b) {p e : Nat} {x : UInt8} (hx : x ∈ bs b p e) : first x = true := by
   obtain ⟨j, hj, rfl⟩ := mem_bs hx
-  exact first_of_lt (asciiAll_spec h j hj)
+  exact first_of_lt (h j hj)
 
 theorem advL_ascii (l : List UInt8) (k : Nat) (h : ∀ x ∈ l, first x = true) : advL l k = l.drop k := by
   induction l generalizing k with
@@ -343,7 +337,7 @@ theorem advL_ascii (l : List UInt8) (k : Nat) (h : ∀ x ∈ l, first x = true) 
     have big := USize.le_size
     (countU b (USize.ofNat p) (USize.ofNat e) (by rw [toNat_ofNat_lt (by omega)]; exact he) 0).toNat
 
-theorem count_eq {b : ByteArray} {a : Bool} (ha : a = true → asciiAll b = true) {p e : Nat} {he hs} (hp : p ≤ e) :
+theorem count_eq {b : ByteArray} {a : Bool} (ha : a = true → Ascii b) {p e : Nat} {he hs} (hp : p ≤ e) :
     count b a p e he hs = (bs b p e).countP first := by
   have big := USize.le_size
   have hl := length_bs (p := p) he
@@ -362,7 +356,7 @@ theorem count_eq {b : ByteArray} {a : Bool} (ha : a = true → asciiAll b = true
     have big := USize.le_size
     (advU b (USize.ofNat p) (USize.ofNat e) (by rw [toNat_ofNat_lt (by omega)]; exact he) k).toNat
 
-theorem skip_spec {b : ByteArray} {a : Bool} (ha : a = true → asciiAll b = true) {p e : Nat} {he hs} (k : Nat) (hp : p ≤ e) :
+theorem skip_spec {b : ByteArray} {a : Bool} (ha : a = true → Ascii b) {p e : Nat} {he hs} (k : Nat) (hp : p ≤ e) :
     p ≤ skip b a p e he hs k ∧ skip b a p e he hs k ≤ e ∧ bs b (skip b a p e he hs k) e = advL (bs b p e) k := by
   have big := USize.le_size
   unfold skip

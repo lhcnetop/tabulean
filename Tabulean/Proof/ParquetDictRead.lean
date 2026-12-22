@@ -146,7 +146,8 @@ theorem decodeDict_head {o : WriteOpts} {t : DType} {d : E.DictOut} {w : Nat} (h
   have hf := fullWidth_0 ht b g
   unfold decodeDict
   simp only [hb, d1, hun, ht, hw0]
-  simp only [bind, Except.bind, pure, Except.pure, hf, g, hx, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_and]
+  simp only [bind, Except.bind, pure, Except.pure, hf, g, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_and]
+  exact congrArg (fun v => Except.ok (Dict.mk v .empty d.n .unknown)) (ht ▸ hx)
 
 /-! ## Passos -/
 
@@ -216,7 +217,7 @@ theorem dictVals_spec {d : E.DictOut} {k m tot : Nat} (hn : d.n ≤ 2 ^ 26) (ht 
 theorem decodeStep_dict {o : WriteOpts} {c : RawCol} {n w a b s e : Nat} {src bs : ByteArray} (hF : Fixed c n w src) (hL : ReadLimits o n bs)
     (hab : b - a < 2 ^ 32) (hb : b ≤ n) {d : E.DictOut} (hD : DictOK (vbit c.valid) w src (o.maxDictBytes / w) a b d)
     (pre suf : ByteArray) (has : a ≤ s) (h8 : s % 8 = 0) (hse : s < e) (hen : e ≤ b) (hpe : e ≤ s + max 8 (o.pageRows / 8 * 8))
-    (hbs : bs = pre ++ (dictPage o c d a s e).bytes ++ suf) {j : Job} {offs : ByteArray} (hd : j.1.get = .ok (some ⟨d.vals, offs, d.n⟩))
+    (hbs : bs = pre ++ (dictPage o c d a s e).bytes ++ suf) {j : Job} {offs : ByteArray} (hd : j.1.get = .ok (some ⟨d.vals, offs, d.n, .unknown⟩))
     (hp : j.2.1 = dataRec o (e - s) (e - s - E.countValid c.valid s e) 8 (E.defLevels c.valid s e (E.countValid c.valid s e))
       (dictVals d (cnt (vbit c.valid) a (s - a)) (E.countValid c.valid s e)) pre.size s)
     (ht : j.2.2.get = pageBuf true bs o.codec.id j.2.1) {st : ColState} (hG : Got (vbit c.valid) src n w s st) :
@@ -263,7 +264,7 @@ theorem decodeStep_dict {o : WriteOpts} {c : RawCol} {n w a b s e : Nat} {src bs
   rw [Nat.add_comm 1, Nat.add_comm (dictVals _ _ _).size, ← x4] at hR
   obtain ⟨st', g1, g2⟩ := decodeInto_dict (t := c.t) (p := vbit c.valid) (src := src) (pv := pv) (n := n) (bw := E.bitWidth d.n)
     (X := fun j => (rd32 d.idx (4 * (cnt (vbit c.valid) a (s - a) + j))).toNat) hF.width hF.pos hse (by omega) h8 hrows (by have := hP.2; omega)
-    j.2.1 pb st ⟨d.vals, offs, d.n⟩ henc hnv x2 (by omega) k1 k2 (by omega) (by have := x8 0 v3; rw [Nat.add_zero] at this; rw [this, v2]) x6 hR
+    j.2.1 pb st ⟨d.vals, offs, d.n, .unknown⟩ henc hnv x2 (by omega) k1 k2 (by omega) (by have := x8 0 v3; rw [Nat.add_zero] at this; rw [this, v2]) x6 hR
     (fun j hj => by have := hD.idx (cnt (vbit c.valid) a (s - a) + j) (by omega); exact ⟨by omega, this⟩) (by dsimp only; omega) (by dsimp only; omega)
     (fun i h1 h2 h3 k hk => by
       have := hD.rows i (by omega) (by omega) h3 k hk

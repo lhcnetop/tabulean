@@ -101,7 +101,7 @@ def rowsOk (ascii : Bool) (offs data : ByteArray) (i : USize) (prev : UInt32) : 
 
 /-- O texto inteiro é UTF-8, e as posições crescem de 0 até o fim sem cair no meio de um caractere. -/
 def checkText (offs data : ByteArray) (n : Nat) : Except String Unit :=
-  let ascii := if h : data.size < 2 ^ 32 then TextBest.asciiT data h 8 else false
+  let ascii := if h : data.size < 2 ^ 32 then Utf8.asciiT data h 8 else false
   if !ascii && !data.validateUTF8 then bad "the text is not valid UTF-8"
   else
     let rows (p : Nat × Nat) : Bool := rowsOk ascii offs data (p.1 + 1).toUSize (rd32 offs (4 * p.1)) (p.2 - p.1)
@@ -234,7 +234,7 @@ where
   go : (l : Layout) → Except String (l.Store n)
   | .w8 => if h : b.size = n * 1 ∧ b.size < USize.size then .ok ⟨b, h.1, h.2⟩ else bad "wrong size"
   | .w16 => if h : b.size = n * 2 ∧ b.size < USize.size then .ok ⟨b, h.1, h.2⟩ else bad "wrong size"
-  | l => Parquet.mkStore.go n ⟨b, .empty, none⟩ l
+  | l => Parquet.mkStore.go n ⟨b, .empty, none, .unknown⟩ l
 
 def fixedColumn (t : DType) (n : Nat) (b : ByteArray) (valid : Option ByteArray) : Except String (Column t n) := do
   let data ← fixedStore t n b
@@ -263,7 +263,7 @@ def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
     fixedColumn c.type n b valid
   | "bits" =>
     if c.type ≠ .bool then bad s!"layout bits does not hold {typeName c.type}"
-    Parquet.mkColumn c.type n ⟨← joinBits n (parts.map fun p => (p.rows, p.bit, some (p.bufs.getD 0 empty))), empty, valid⟩
+    Parquet.mkColumn c.type n ⟨← joinBits n (parts.map fun p => (p.rows, p.bit, some (p.bufs.getD 0 empty))), empty, valid, .unknown⟩
   | l =>
     if !isText then bad s!"layout {l} does not hold {typeName c.type}"
     let (offs, data) ← match l with
@@ -271,7 +271,7 @@ def build (n : Nat) (c : Col) : Except String (Column c.type n) := do
       | "large_text" => text true n parts c.values
       | "view" => views n parts valid
       | _ => bad s!"unknown layout {l}"
-    Parquet.mkColumn c.type n ⟨data, offs, valid⟩
+    Parquet.mkColumn c.type n ⟨data, offs, valid, .unknown⟩
 
 def get (j : Json) (k : String) : Res Json :=
   match j.get? k with

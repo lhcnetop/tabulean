@@ -23,7 +23,7 @@ structure TextSide (n : Nat) where
   asc : Bool
   len : USize
   small : data.size < 2 ^ 30
-  ascii : asc = true → asciiAll data = true
+  ascii : asc = true → Ascii data
   ofTxt : lit = true → data = txt.toByteArray ∧ len = USize.ofNat txt.toByteArray.size
   ofCol' : lit = false → data = col.data ∧ col.clean = true
 
@@ -39,10 +39,10 @@ variable {n : Nat}
   t.lit || (decide (t.start i ≤ t.stop i) && decide ((t.stop i).toNat ≤ t.data.size) &&
     (t.asc || (edge t.data (t.start i).toNat && edge t.data (t.stop i).toNat)))
 
-theorem edge_ascii {d : ByteArray} (h : asciiAll d = true) (p : Nat) : edge d p = true := by
+theorem edge_ascii {d : ByteArray} (h : Ascii d) (p : Nat) : edge d p = true := by
   unfold edge
   split
-  · rename_i hp; exact first_of_lt (asciiAll_spec h p hp)
+  · rename_i hp; exact first_of_lt (h p hp)
   · rfl
 
 theorem row (t : TextSide n) (i : Fin n) (h : t.ok i = true) :
@@ -107,7 +107,7 @@ theorem load_ofCol {s : StrBuf n} {t : TextSide n} (h : ofCol s = some t) (i : F
   | some s =>
   if hs : y.toByteArray.size < 2 ^ 30 then
     some { lit := true, txt := y, col := s, data := y.toByteArray, asc := asciiAll y.toByteArray, len := USize.ofNat y.toByteArray.size, small := hs
-           ascii := id, ofTxt := fun _ => ⟨rfl, rfl⟩, ofCol' := fun h => by cases h }
+           ascii := asciiAll_spec, ofTxt := fun _ => ⟨rfl, rfl⟩, ofCol' := fun h => by cases h }
   else none
 
 theorem load_ofLit {s : StrBuf n} {y : String} {t : TextSide n} (h : ofLit s y = some t) (i : Fin n) : t.load i = y := by

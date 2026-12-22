@@ -18,7 +18,9 @@ structure AsciiIn (s : TextBuf n) (lo hi : USize) : Prop where
 /-- `AsciiIn`, testado 8 bytes por vez. -/
 def asciiIn? (s : TextBuf n) (lo hi : USize) : Option (PLift (AsciiIn s lo hi)) :=
   if h : hi.toNat ≤ s.data.size then
-    if hk : Utf8.asciiGo s.data lo hi h (s.data.size / 8 + 9) = true then
+    match s.facts with
+    | .ascii k => some ⟨⟨h, fun j _ h2 => k j (by omega)⟩⟩
+    | _ => if hk : Utf8.asciiGo s.data lo hi h (s.data.size / 8 + 9) = true then
       some ⟨⟨h, fun j h1 h2 => Utf8.asciiGo_spec _ _ _ h _ hk j h1 h2⟩⟩
     else none
   else none

@@ -270,6 +270,26 @@ theorem forIn_jobs {t : DType} {opt : Bool} {bs : ByteArray} {par : Bool} : ∀ 
     show forIn (ch.pages.toList.map (jobOf t opt bs par ch B) ++ jobsOf t opt bs par cs) st _ = _
     exact pages _ st
 
+theorem decodeStrPage_shift (opt : Bool) (d : Option Dict) (p : Page) (B : Nat) (pb : PageBuf) :
+    decodeStrPage opt d (p.shift B) pb = decodeStrPage opt d p pb := by
+  have key : ∀ (f : Frag) (h1 : decodeStrRaw opt d (p.shift B) pb = .ok f) (h2 : decodeStrRaw opt d p pb = .ok f), pageFacts h1 = pageFacts h2 := by
+    intro f h1 h2
+    unfold pageFacts
+    cases d <;> rfl
+  cases hr : decodeStrRaw opt d p pb with
+  | error e =>
+    have hr' : decodeStrRaw opt d (p.shift B) pb = .error e := hr
+    unfold decodeStrPage
+    split <;> rename_i h1 <;> rw [hr'] at h1 <;> cases h1
+    split <;> rename_i h2 <;> rw [hr] at h2 <;> cases h2
+    rfl
+  | ok f =>
+    have hr' : decodeStrRaw opt d (p.shift B) pb = .ok f := hr
+    unfold decodeStrPage
+    split <;> rename_i h1 <;> rw [hr'] at h1 <;> cases h1
+    split <;> rename_i h2 <;> rw [hr] at h2 <;> cases h2
+    rw [key]
+
 theorem forIn_frags {t : DType} {opt : Bool} {bs : ByteArray} {par : Bool} : ∀ (cs : List (Nat × Chunk)) (fs : Array Frag),
     forIn (jobsOf t opt bs par cs) fs (fun j fs => do
       let d ← j.1.get
@@ -303,7 +323,7 @@ theorem forIn_frags {t : DType} {opt : Bool} {bs : ByteArray} {par : Bool} : ∀
         unfold fragPages
         have e1 : (jobOf t opt bs par ch B p).1.get = dictOf t bs ch := dictTask_get ..
         have e2 : (jobOf t opt bs par ch B p).2.2.get = pageBuf opt bs ch.codec p := spawnIf_get ..
-        have e3 : ∀ d pb, decodeStrPage opt d (jobOf t opt bs par ch B p).2.1 pb = decodeStrPage opt d p pb := fun _ _ => rfl
+        have e3 : ∀ d pb, decodeStrPage opt d (jobOf t opt bs par ch B p).2.1 pb = decodeStrPage opt d p pb := fun _ _ => decodeStrPage_shift ..
         simp only [e1, e2, e3]
         cases hd : dictOf t bs ch with
         | error e => rfl

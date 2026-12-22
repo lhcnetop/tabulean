@@ -220,7 +220,21 @@ theorem decodeDict_str {o : WriteOpts} {d : E.DictOut} {vs : List ByteArray} (hv
     intro k hk
     rw [ht] at hk ⊢
     rw [gw, ite_eq_right (by omega), hf.gb hk]
-  refine ⟨{ vals := wr64 da (joined vs).size 0, offs := of, n := d.n }, ?_, hn, ?_, fun j hj => ?_⟩
+  have hu8 : checkUtf8 (wr64 da (joined vs).size 0) false = .ok () := by
+    rw [hw, checkUtf8_eq (by
+      intro v h
+      rcases List.mem_append.1 h with h | h
+      · exact hu v h
+      · rw [List.mem_singleton.1 h]; exact zeros_utf8)]
+  obtain ⟨hv8, hc8⟩ := checkedUtf8_eq hu8
+  have fin : ∀ (x : ByteArray × ByteArray × Bool) (k : Nat), x = (of, da, false) → k = vs.length →
+      Except.bind (checkedUtf8 (wr64 x.2.1 (joined vs).size 0) false) (fun v =>
+        (.ok { vals := wr64 x.2.1 (joined vs).size 0, offs := x.1, n := k, facts := .of _ _ _ v.down } : Except String Dict)) =
+      .ok { vals := wr64 da (joined vs).size 0, offs := of, n := vs.length, facts := .of _ _ _ hv8 } := by
+    rintro _ _ rfl rfl
+    dsimp only
+    rw [hc8]; rfl
+  refine ⟨{ vals := wr64 da (joined vs).size 0, offs := of, n := vs.length, facts := .of _ _ _ hv8 }, ?_, rfl, ?_, fun j hj => ?_⟩
   · unfold decodeDict
     rw [Nat.zero_add] at hT
     have hT' : plainStrTotal b (p + d.vals.size).toUInt64 p.toUInt64 0 vs.length = .ok (joined vs).size := hT
@@ -231,13 +245,10 @@ theorem decodeDict_str {o : WriteOpts} {d : E.DictOut} {vs : List ByteArray} (hv
     simp only [hb, d1, hn]
     simp only [bind, Except.bind, pure, Except.pure, checkStrCount_eq (show vs.length < 2 ^ 31 by omega) (by omega), hcr, hT',
       checkStrTotal_eq (show (joined vs).size < 2 ^ 31 by omega), r1', Bool.false_eq_true, ↓reduceIte, bne_self_eq_false, Bool.false_and, beq_self_eq_true]
-    rw [hw, checkUtf8_eq (by
-      intro v h
-      rcases List.mem_append.1 h with h | h
-      · exact hu v h
-      · rw [List.mem_singleton.1 h]; exact zeros_utf8)]
+    refine fin (plainStrs b .empty true p.toUSize 0 d.n.toUSize 0 (ByteArray.replicate (4 * (d.n + 1)) 0)
+      (ByteArray.replicate ((joined vs).size + 8) 0) false d.n) _ ?_ hn
+    rw [hn]; exact r1'
   · dsimp only
-    rw [hn]
     have hof := r2.offs
     rw [List.length_map] at hof
     refine ⟨⟨r2.size, by rw [hof 0 (by omega)]; rfl, fun i j h1 h2 => ?_, by rw [hof _ (Nat.le_refl _), List.take_of_length_le (by simp), ht]⟩,

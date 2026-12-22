@@ -214,17 +214,32 @@ variable {m : Nat}
 theorem load_slices? {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : TextBuf m}
     (e : slices? d lo hi h T = some r) (j : Fin m) : r.load j = Utf8.decode d (lo j) (hi j) := by
   unfold slices? at e
-  simp only [Slices.bytes_eq] at e
+  simp only at e
   split at e
   · rename_i hb
     cases e
+    rw [Slices.bytes_eq] at hb
     have hs : ∀ k, k ≤ m → (Slices.cat (fun j => d.extract (lo j) (hi j)) k).size < 2 ^ 32 := fun k hk => by
       have := Slices.size_cat_le (fun j => d.extract (lo j) (hi j)) k hk; omega
-    show Utf8.decode _ (UInt32.toNat _) (UInt32.toNat _) = _
-    rw [Slices.get_ends (fun j => d.extract (lo j) (hi j)) _ (fun j => ByteArray.size_extract.symm),
+    show Utf8.decode (Slices.bytes d lo hi T) (UInt32.toNat _) (UInt32.toNat _) = _
+    rw [Slices.bytes_eq, Slices.get_ends (fun j => d.extract (lo j) (hi j)) _ (fun j => ByteArray.size_extract.symm),
       Slices.get_ends (fun j => d.extract (lo j) (hi j)) _ (fun j => ByteArray.size_extract.symm),
       UInt32.toNat_ofNat_of_lt' (hs _ (by omega)), UInt32.toNat_ofNat_of_lt' (hs _ (by simp; omega)),
       Utf8.decode_extract, Slices.extract_cat, ← Utf8.decode_extract]
+  · cases e
+
+/-- Trechos de bytes ASCII são ASCII. -/
+theorem ascii_slices {d : ByteArray} {lo hi : Fin m → Nat} {h : m * 8 < USize.size} {T : Nat} {r : TextBuf m}
+    (e : slices? d lo hi h T = some r) (ha : Utf8.Ascii d) : Utf8.Ascii r.data := by
+  have key : ∀ k ≤ m, Utf8.Ascii (Slices.cat (fun j => d.extract (lo j) (hi j)) k) := by
+    intro k
+    induction k with
+    | zero => intro _; rw [show Slices.cat _ 0 = .empty from foldR_stop_of_ge _ _ _ _ (Nat.le_refl _)]; exact .empty
+    | succ k ih => intro hk; rw [Slices.cat_succ _ k hk]; exact (ih (by omega)).append (ha.extract _ _)
+  unfold slices? at e
+  simp only at e
+  split at e
+  · cases e; dsimp only; rw [Slices.bytes_eq]; exact key m (Nat.le_refl _)
   · cases e
 
 end TextBuf
@@ -238,8 +253,8 @@ variable {n m : Nat}
   match s.text? with
   | none => aVoltas ()
   | some s =>
-    match TextBuf.slices? s.data (fun j => if ok j then s.start (idx j) else 0) (fun j => if ok j then s.stop (idx j) else 0) h T with
-    | some r => .plain r
+    match hs : TextBuf.slices? s.data (fun j => if ok j then s.start (idx j) else 0) (fun j => if ok j then s.stop (idx j) else 0) h T with
+    | some r => .plain (r.carry s.facts (TextBuf.ascii_slices hs))
     | none => aVoltas ()
 
 theorem load_take (s : StrBuf n) (idx : Fin m → Fin n) (ok : Fin m → Bool) (h : m * 8 < USize.size) (T : Nat) (j : Fin m)

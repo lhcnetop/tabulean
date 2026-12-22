@@ -116,10 +116,6 @@ theorem shiftOffs_spec {src : ByteArray} {n d B m : Nat} (hn : n * 8 < USize.siz
 
 /-! ## O estado do laço -/
 
-/-- Bytes de um fragmento. -/
-def flen (f : Frag) : Nat := (rd32 f.offs (4 * f.nv)).toNat
-def flens (fs : List Frag) : Nat := (fs.map flen).sum
-
 /-- O valor da linha `i` de um fragmento. -/
 def fragGet (f : Frag) (i : Nat) : Option String :=
   if f.nulls = 0 ∨ bitAt f.valid i = true then some (Utf8.decode f.vals (offAt f.offs i) (offAt f.offs (i + 1))) else none

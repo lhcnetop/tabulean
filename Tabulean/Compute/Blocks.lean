@@ -72,6 +72,7 @@ theorem Bitmap.get_slice {n : Nat} (b : Bitmap n) (q len : Nat) (h : 8 * q + len
 def TextBuf.view {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) : TextBuf len where
   offsets := s.offsets.slice lo (len + 1) (by omega)
   data := s.data
+  facts := s.facts
 
 theorem TextBuf.load_view {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
     (s.view lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
@@ -81,20 +82,20 @@ theorem TextBuf.load_view {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len
 /-- O trecho com os próprios bytes. Assim, o que se faz com o texto inteiro (`TextBuf.clean`) custa o
 tamanho do trecho. -/
 def TextBuf.sub {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) : TextBuf len :=
-  (Cat.catText? [⟨len, s.view lo len h⟩] len).getD (s.view lo len h)
+  (Cat.catF? [⟨len, s.view lo len h⟩] len).getD (s.view lo len h)
 
 theorem TextBuf.load_sub {n : Nat} (s : TextBuf n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
     (s.sub lo len h).load i = s.load ⟨lo + i.val, by omega⟩ := by
   rw [← load_view s lo len h i]
   unfold sub
-  cases hc : Cat.catText? [⟨len, s.view lo len h⟩] len with
+  cases hc : Cat.catF? [⟨len, s.view lo len h⟩] len with
   | none => rfl
   | some b =>
     have hm : (len + 1) * 4 < USize.size := by
       have h1 : s.offsets.bytes.size = (n + 1) * 4 := s.offsets.size_eq
       have := s.offsets.lt_usize
       omega
-    have e := Cat.strL_catText? hm hc
+    have e := Cat.strL_catF? hm hc
     simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, Cat.strL] at e
     exact ofFn_fun e i
 

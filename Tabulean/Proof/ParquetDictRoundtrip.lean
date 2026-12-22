@@ -130,7 +130,7 @@ theorem chunk_steps {o : WriteOpts} {c : RawCol} {n w : Nat} {src bs : ByteArray
                                                usize := d.vals.size, n := d.n, enc := 0 } := ⟨_, rfl⟩
     have hbs2 : bs = (pre ++ (headPage o d).bytes) ++ pagesBytes (dictPages o c d a b) ++ suf := by
       rw [hbs]; simp [pagesBytes, joined, ByteArray.append_assoc]
-    have hdict : ∀ pg, (chunkJob c.t par bs { codec := o.codec.id, dict := some dp, pages := #[] } pg).1.get = .ok (some ⟨d.vals, .empty, d.n⟩) := by
+    have hdict : ∀ pg, (chunkJob c.t par bs { codec := o.codec.id, dict := some dp, pages := #[] } pg).1.get = .ok (some ⟨d.vals, .empty, d.n, .unknown⟩) := by
       intro pg
       refine (spawnIf_get _ _).trans ?_
       have e : bs = pre ++ (headPage o d).bytes ++ (pagesBytes (dictPages o c d a b) ++ suf) := by

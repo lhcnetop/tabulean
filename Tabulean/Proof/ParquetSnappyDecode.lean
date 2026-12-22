@@ -12,35 +12,7 @@ open Tabulean.Parquet Tabulean.IO.K
 
 /-! ## Índices `USize` sem estouro -/
 
-theorem ofN_add {a b : Nat} (h : a + b < USize.size) : a.toUSize + b.toUSize = (a + b).toUSize := by
-  apply USize.toNat_inj.1
-  rw [usize_toNat_add_lt _ _ (by rw [toUSize_toNat (by omega), toUSize_toNat (by omega)]; exact h), toUSize_toNat (by omega),
-    toUSize_toNat (by omega), toUSize_toNat h]
-
-theorem ofN_sub {a b : Nat} (h : b ≤ a) (ha : a < USize.size) : a.toUSize - b.toUSize = (a - b).toUSize := by
-  apply USize.toNat_inj.1
-  rw [USize.toNat_sub_of_le _ _ (by rw [USize.le_iff_toNat_le, toUSize_toNat (by omega), toUSize_toNat ha]; exact h), toUSize_toNat ha,
-    toUSize_toNat (by omega), toUSize_toNat (by omega)]
-
-theorem ofN_lt {a b : Nat} (ha : a < USize.size) (hb : b < USize.size) : a.toUSize < b.toUSize ↔ a < b := by
-  rw [USize.lt_iff_toNat_lt, toUSize_toNat ha, toUSize_toNat hb]
-
-theorem ofN_le {a b : Nat} (ha : a < USize.size) (hb : b < USize.size) : a.toUSize ≤ b.toUSize ↔ a ≤ b := by
-  rw [USize.le_iff_toNat_le, toUSize_toNat ha, toUSize_toNat hb]
-
-theorem ofN_beq {a b : Nat} (ha : a < USize.size) (hb : b < USize.size) : (a.toUSize == b.toUSize) = (a == b) := by
-  rw [Bool.eq_iff_iff]; simp only [beq_iff_eq]
-  rw [← USize.toNat_inj, toUSize_toNat ha, toUSize_toNat hb]
-
 /-! ## Copiar dentro da saída -/
-
-/-- Os `k` primeiros bytes de `out` são os de `s`. -/
-def Good (s out : ByteArray) (k : Nat) : Prop := ∀ i < k, gb out i = gb s i
-
-theorem size_wr64' (a : ByteArray) (i : USize) (v : UInt64) : (wru64 a i v).size = a.size := by
-  unfold wru64; split
-  · exact W64.size_uset ..
-  · rfl
 
 /-- Byte `t` de `s` a distância `off` se repete em `[o + lo, o + len)`. -/
 def Per (s : ByteArray) (o off lo len : Nat) : Prop := ∀ m, lo ≤ m → m < len → gb s (o + m) = gb s (o + m - off)
@@ -323,12 +295,6 @@ theorem lit_spec {s src out : ByteArray} {q o ln : Nat} (hs : src.size < USize.s
     split
     · rw [data _ (by omega)]; congr 1; omega
     · exact hG i (by omega)
-
-theorem good_all {s out : ByteArray} (hz : out.size = s.size) (h : Good s out s.size) : out = s := by
-  apply ByteArray.ext_getElem hz
-  intro i h1 h2
-  have := h i h2
-  rwa [gb_lt h1, gb_lt h2] at this
 
 /-- O que `loop` faz com o cabeçalho de um literal: tamanho e posição dos dados. -/
 def litHead (l : USize) (v : UInt32) (p : USize) : USize × USize :=

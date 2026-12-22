@@ -1,5 +1,6 @@
 import Tabulean.Api.GroupBest
 import Tabulean.Compute.TextIx
+import Tabulean.Compute.TextFacts
 
 /-! # `min` e `max` de texto na coluna toda
 
@@ -367,58 +368,34 @@ theorem go_eq (s : TextBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat
 
 /-! ## Validação do texto em paralelo -/
 
-/-- Bytes por bloco da validação. -/
-def bloco : Nat := 262144
-
-/-- Todo byte é ASCII? Em blocos, com até `T` tarefas. -/
-def asciiT (d : ByteArray) (h : d.size < 2 ^ 32) (T : Nat) : Bool :=
-  parCombine ((d.size + bloco - 1) / bloco) (fun b =>
-    Utf8.asciiGo d (USize.ofNat (b.val * bloco)) (USize.ofNat (min ((b.val + 1) * bloco) d.size))
-      (by have := USize.le_size; rw [toNat_ofNat_lt (by omega)]; omega) (bloco / 8 + 9)) (fun a b => a && b) true T
-
-theorem asciiT_spec {d : ByteArray} {h : d.size < 2 ^ 32} {T : Nat} (ha : asciiT d h T = true) (j : Nat) (hj : j < d.size) : d[j] < 0x80 := by
-  have big := USize.le_size
-  unfold asciiT at ha
-  rw [parCombine_eq, foldR_full] at ha
-  have all : ∀ (l : List (Fin ((d.size + bloco - 1) / bloco))) (f : Fin ((d.size + bloco - 1) / bloco) → Bool) (a : Bool),
-      l.foldl (fun a b => a && f b) a = true → a = true ∧ ∀ b ∈ l, f b = true := by
-    intro l f
-    induction l with
-    | nil => intro a h; exact ⟨h, fun _ h => by cases h⟩
-    | cons x l ih =>
-      intro a h
-      obtain ⟨h1, h2⟩ := ih _ h
-      rw [Bool.and_eq_true] at h1
-      exact ⟨h1.1, fun b hb => by rcases List.mem_cons.1 hb with rfl | hb; exact h1.2; exact h2 b hb⟩
-  have hb : j / bloco < (d.size + bloco - 1) / bloco := by unfold bloco; omega
-  have k := (all _ _ _ ha).2 ⟨j / bloco, hb⟩ (List.mem_finRange _)
-  refine Utf8.asciiGo_spec d _ _ _ _ k j ?_ ?_
-  · rw [toNat_ofNat_lt (by unfold bloco; show j / 262144 * 262144 < _; omega)]
-    unfold bloco; show j / 262144 * 262144 ≤ j; omega
-  · rw [toNat_ofNat_lt (by omega)]
-    unfold bloco; show j < min ((j / 262144 + 1) * 262144) d.size; omega
-
-/-- `TextBuf.clean`, com o teste de ASCII em paralelo. -/
+/-- `TextBuf.clean`, com até `T` tarefas. -/
 def cleanT (s : TextBuf n) (T : Nat) : Bool :=
-  (if h : s.data.size < 2 ^ 32 then asciiT s.data h T else false) || Utf8.validate s.data
+  match s.facts with
+  | .unknown => match TextFacts.scan s.data T with
+    | .unknown => if s.data.size < 2 ^ 32 then false else s.clean
+    | _ => true
+  | _ => true
 
 theorem clean_of_cleanT {s : TextBuf n} {T : Nat} (h : cleanT s T = true) : s.clean = true := by
   unfold cleanT at h
-  rw [Bool.or_eq_true] at h
-  have v : s.data.validateUTF8 = true := by
-    rcases h with h | h
+  cases hf : s.facts with
+  | utf8 k => unfold TextBuf.clean; rw [hf]
+  | ascii k => unfold TextBuf.clean; rw [hf]
+  | unknown =>
+    rw [hf] at h
+    dsimp only at h
+    split at h
     · split at h
-      · have hl := Utf8.ascii_valid s.data.data.toList (fun x hx => by
-          obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
-          exact asciiT_spec h j (by simpa using hj))
-        have e2 : s.data.data.toList.toByteArray = s.data := by apply ByteArray.ext; simp
-        rw [e2] at hl
-        exact ByteArray.validateUTF8_eq_true_iff.mpr hl
       · cases h
-    · rwa [Utf8.validate_eq] at h
-  unfold TextBuf.clean Utf8.valid
-  rw [Utf8.validate_eq, v]
-  split <;> simp
+      · exact h
+    · rename_i hn
+      unfold TextBuf.clean
+      rw [hf]
+      refine Utf8.valid_of_utf8 ?_
+      cases hs : TextFacts.scan s.data T with
+      | unknown => exact absurd hs hn
+      | utf8 k => exact k
+      | ascii k => exact k.valid
 
 /-! ## A coluna toda -/
 

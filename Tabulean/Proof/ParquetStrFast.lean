@@ -1,5 +1,4 @@
 import Tabulean.Proof.ParquetStrOffs
-import Tabulean.Proof.ParquetDictRead
 
 /-! # Textos: os laços de 16 linhas
 
