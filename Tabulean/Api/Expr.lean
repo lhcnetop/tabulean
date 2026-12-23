@@ -1282,7 +1282,7 @@ theorem evalM_eq_map_canon {t : DType} (e : Expr σ t) (r : Row σ) (h : ∀ x :
 def _root_.Tabulean.Column.textBytes : {t : DType} → {n : Nat} → Column t n → Nat → Nat
   | .utf8, n, c, i => match (c.data : StrBuf n) with
     | .plain b => (b.offsets.get ⟨min i n, by omega⟩).toNat
-    | .boxed _ => 0
+    | .dict .. | .boxed _ => 0
   | _, _, _, _ => 0
 
 /-- Os bytes de texto que a expressão lê nas linhas anteriores à linha `i`. -/

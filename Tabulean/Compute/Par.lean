@@ -117,4 +117,13 @@ theorem parCombine_eq {β : Type} {γ : Type u} (nb : Nat) (r : Fin nb → β) (
     simp only [cut]
     rw [Nat.mul_div_cancel_left _ (by omega)]
 
+/-- Tamanho do bloco ("morsel") das operações paralelas. -/
+def blockSize : Nat := 65536
+
+/-- Número de blocos para `n` linhas. -/
+@[inline] def nBlocks (n : Nat) : Nat := (n + blockSize - 1) / blockSize
+
+theorem nBlocks_cover (n : Nat) : n ≤ nBlocks n * blockSize := by
+  unfold nBlocks blockSize; omega
+
 end Tabulean

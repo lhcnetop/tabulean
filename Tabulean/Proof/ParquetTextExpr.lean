@@ -50,6 +50,15 @@ theorem colWF_slice {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (q
   show TextWF (⟨StrBuf.sub cd (8 * q) len h, _⟩ : Column .utf8 len)
   cases cd with
   | boxed a => exact .boxed ..
+  | dict codes vals u =>
+    refine TextWF.ofDict (codes.slice (8 * q) len h) vals u _ fun i hi hk => ?_
+    have hv : (⟨.dict codes vals u, cv⟩ : Column .utf8 n).validAt ⟨8 * q + i.val, by omega⟩ = true := by
+      cases cv with
+      | none => rfl
+      | some b => simpa [Column.validAt, Bitmap.get_slice] using hi
+    have e := Buf.get_slice codes (8 * q) len h i
+    have := hc.dict ⟨8 * q + i.val, by omega⟩ hv (e ▸ hk)
+    simp only [e]; exact this
   | plain b =>
     have hv : ∀ (d : StrBuf len) (j : Fin len), (⟨d, cv.map fun v => v.slice q len h⟩ : Column .utf8 len).validAt j = true →
         (⟨.plain b, cv⟩ : Column .utf8 n).validAt ⟨8 * q + j.val, by omega⟩ = true := fun d j hj => by

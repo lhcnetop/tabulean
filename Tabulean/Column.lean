@@ -1,5 +1,5 @@
 import Tabulean.Bitmap
-import Tabulean.Utf8
+import Tabulean.StrBuf
 import Tabulean.Timestamp
 import Tabulean.Decimal
 
@@ -451,6 +451,39 @@ theorem maskAt_eq (c : Column .bool n) (i : Fin n) : c.maskAt i = (c.get i == so
     (c.gather idx h).get i = c.get (idx i) := by
   cases c with
   | mk data valid => cases valid <;> simp [gather, get]
+
+/-! ### Colunas com dicionário -/
+
+section Dict
+variable {d : Nat}
+
+/-- Escolher linhas de uma coluna com dicionário: os códigos mudam, os textos ficam. -/
+theorem get_gather_dict {m : Nat} (codes : Buf UInt32 n) (vals : TextBuf d) (u) (v : Option (Bitmap n)) (idx : Fin m → Fin n) (h h') (j : Fin m) :
+    (⟨.dict (codes.gather idx h) vals u, v.map (·.gather idx h')⟩ : Column .utf8 m).get j = (⟨.dict codes vals u, v⟩ : Column .utf8 n).get (idx j) := by
+  have e : DType.load .utf8 (StrBuf.dict (codes.gather idx h) vals u) j = DType.load .utf8 (StrBuf.dict codes vals u) (idx j) :=
+    StrBuf.load_dict_gather codes vals u idx h j
+  cases v <;> simp [get, e]
+
+/-- Uma função do texto, calculada uma vez por texto do dicionário. -/
+theorem get_map_dict (f : String → String) (codes : Buf UInt32 n) (vals vals' : TextBuf d) (u u') (v : Option (Bitmap n))
+    (hv : ∀ k, vals'.load k = f (vals.load k)) (i : Fin n)
+    (h : (⟨.dict codes vals u, v⟩ : Column .utf8 n).validAt i = true → (codes.get i).toNat < d) :
+    (⟨.dict codes vals' u', v⟩ : Column .utf8 n).get i = ((⟨.dict codes vals u, v⟩ : Column .utf8 n).get i).map f := by
+  rw [get_eq_validAt, get_eq_validAt]
+  by_cases hi : (⟨.dict codes vals u, v⟩ : Column .utf8 n).validAt i = true
+  · rw [if_pos hi, if_pos (show (⟨.dict codes vals' u', v⟩ : Column .utf8 n).validAt i = true from hi)]
+    exact congrArg some (StrBuf.load_dict_map f codes vals vals' u u' hv i (h hi))
+  · rw [if_neg hi, if_neg (show ¬ (⟨.dict codes vals' u', v⟩ : Column .utf8 n).validAt i = true from hi)]; rfl
+
+/-- Duas linhas não nulas têm o mesmo texto se, e só se, têm o mesmo código. -/
+theorem get_eq_iff_dict (codes : Buf UInt32 n) (vals : TextBuf d) (u : PLift vals.AllDistinct) (v : Option (Bitmap n)) (i j : Fin n)
+    (vi : (⟨.dict codes vals (some u), v⟩ : Column .utf8 n).validAt i = true) (vj : (⟨.dict codes vals (some u), v⟩ : Column .utf8 n).validAt j = true)
+    (hi : (codes.get i).toNat < d) (hj : (codes.get j).toNat < d) :
+    (⟨.dict codes vals (some u), v⟩ : Column .utf8 n).get i = (⟨.dict codes vals (some u), v⟩ : Column .utf8 n).get j ↔ codes.get i = codes.get j := by
+  rw [get_eq_validAt, get_eq_validAt, if_pos vi, if_pos vj, Option.some_inj]
+  exact StrBuf.load_dict_eq_iff codes vals u i j hi hj
+
+end Dict
 
 /-- Constrói a partir de uma função de valores possivelmente nulos. -/
 def ofFn (n : Nat) (f : Fin n → Option t.Val) (h : n * 8 < USize.size) : Column t n :=
