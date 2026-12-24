@@ -1,6 +1,7 @@
 import Tabulean.Api.Core
 import Tabulean.Proof.Float32Key
 import Tabulean.Proof.Float64Key
+import Tabulean.Compute.BitTest
 import Tabulean.Compute.TextEq
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Blocks
@@ -978,44 +979,44 @@ def CmpOp.run (op : CmpOp) (t : DType) (a b : t.Val) : Bool :=
 /-- `<` por coluna, com um laço por tipo. -/
 def DType.ltK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (t.ordLt a b))
   | .bool => .test (t := .bool) (u := .bool) fun a b => !a && b
-  | .int32 => .test (t := .int32) (u := .int32) fun a b => decide (a < b)
-  | .int8 => .test (t := .int8) (u := .int8) fun a b => decide (a < b)
-  | .int16 => .test (t := .int16) (u := .int16) fun a b => decide (a < b)
-  | .uint8 => .test (t := .uint8) (u := .uint8) fun a b => decide (a < b)
-  | .uint16 => .test (t := .uint16) (u := .uint16) fun a b => decide (a < b)
-  | .uint32 => .test (t := .uint32) (u := .uint32) fun a b => decide (a < b)
-  | .uint64 => .test (t := .uint64) (u := .uint64) fun a b => decide (a < b)
-  | .int64 => .test (t := .int64) (u := .int64) fun a b => decide (a < b)
-  | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatLt a b
-  | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Lt a b
+  | .int32 => .testIx (t := .int32) fun a b => decide (a < b)
+  | .int8 => .testIx (t := .int8) fun a b => decide (a < b)
+  | .int16 => .testIx (t := .int16) fun a b => decide (a < b)
+  | .uint8 => .testIx (t := .uint8) fun a b => decide (a < b)
+  | .uint16 => .testIx (t := .uint16) fun a b => decide (a < b)
+  | .uint32 => .testIx (t := .uint32) fun a b => decide (a < b)
+  | .uint64 => .testIx (t := .uint64) fun a b => decide (a < b)
+  | .int64 => .testIx (t := .int64) fun a b => decide (a < b)
+  | .float64 => .test64 (fun a b => decide (a < b)) DType.floatLt Float64Key.okey_lt
+  | .float32 => .test32 (fun a b => decide (a < b)) DType.float32Lt Float32Key.okey_lt
   | .utf8 => textLtK
-  | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => decide (a < b)
-  | .date => .test (t := .date) (u := .date) fun a b => decide (a < b)
-  | .timestampMs => .test (t := .timestampMs) (u := .timestampMs) fun a b => decide (a < b)
-  | .timestampNs => .test (t := .timestampNs) (u := .timestampNs) fun a b => decide (a < b)
-  | .time => .test (t := .time) (u := .time) fun a b => decide (a < b)
-  | .decimal p s ok => .test (t := .decimal p s ok) (u := .decimal p s ok) fun a b => decide (a < b)
+  | .timestamp => .testIx (t := .timestamp) fun a b => decide (a < b)
+  | .date => .testIx (t := .date) fun a b => decide (a < b)
+  | .timestampMs => .testIx (t := .timestampMs) fun a b => decide (a < b)
+  | .timestampNs => .testIx (t := .timestampNs) fun a b => decide (a < b)
+  | .time => .testIx (t := .time) fun a b => decide (a < b)
+  | .decimal p s ok => .testIx (t := .decimal p s ok) fun a b => decide (a < b)
 
 /-- `==` por coluna, com um laço por tipo. -/
 def DType.eqK : (t : DType) → Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (a == b))
   | .bool => .test (t := .bool) (u := .bool) fun a b => a == b
-  | .int32 => .test (t := .int32) (u := .int32) fun a b => a == b
-  | .int8 => .test (t := .int8) (u := .int8) fun a b => a == b
-  | .int16 => .test (t := .int16) (u := .int16) fun a b => a == b
-  | .uint8 => .test (t := .uint8) (u := .uint8) fun a b => a == b
-  | .uint16 => .test (t := .uint16) (u := .uint16) fun a b => a == b
-  | .uint32 => .test (t := .uint32) (u := .uint32) fun a b => a == b
-  | .uint64 => .test (t := .uint64) (u := .uint64) fun a b => a == b
-  | .int64 => .test (t := .int64) (u := .int64) fun a b => a == b
-  | .float64 => .test (t := .float64) (u := .float64) fun a b => DType.floatEq a b
-  | .float32 => .test (t := .float32) (u := .float32) fun a b => DType.float32Eq a b
+  | .int32 => .testIx (t := .int32) fun a b => a == b
+  | .int8 => .testIx (t := .int8) fun a b => a == b
+  | .int16 => .testIx (t := .int16) fun a b => a == b
+  | .uint8 => .testIx (t := .uint8) fun a b => a == b
+  | .uint16 => .testIx (t := .uint16) fun a b => a == b
+  | .uint32 => .testIx (t := .uint32) fun a b => a == b
+  | .uint64 => .testIx (t := .uint64) fun a b => a == b
+  | .int64 => .testIx (t := .int64) fun a b => a == b
+  | .float64 => .test64 (fun a b => a == b) DType.floatEq Float64Key.okey_eq
+  | .float32 => .test32 (fun a b => a == b) DType.float32Eq Float32Key.okey_eq
   | .utf8 => textEqColsK
-  | .timestamp => .test (t := .timestamp) (u := .timestamp) fun a b => a == b
-  | .date => .test (t := .date) (u := .date) fun a b => a == b
-  | .timestampMs => .test (t := .timestampMs) (u := .timestampMs) fun a b => a == b
-  | .timestampNs => .test (t := .timestampNs) (u := .timestampNs) fun a b => a == b
-  | .time => .test (t := .time) (u := .time) fun a b => a == b
-  | .decimal p s ok => .test (t := .decimal p s ok) (u := .decimal p s ok) fun a b => a == b
+  | .timestamp => .testIx (t := .timestamp) fun a b => a == b
+  | .date => .testIx (t := .date) fun a b => a == b
+  | .timestampMs => .testIx (t := .timestampMs) fun a b => a == b
+  | .timestampNs => .testIx (t := .timestampNs) fun a b => a == b
+  | .time => .testIx (t := .time) fun a b => a == b
+  | .decimal p s ok => .testIx (t := .decimal p s ok) fun a b => a == b
 
 /-- A comparação por coluna. As outras quatro saem de `<` e `==` trocando os lados e negando. -/
 def CmpOp.kern (op : CmpOp) (t : DType) : Kern2 (t := t) (u := t) (v := .bool) (fun a b => some (op.run t a b)) :=
@@ -1498,7 +1499,7 @@ def clip [OrdT t] (a : Expr σ t) (lo hi : t.Val) : Expr σ t :=
 @[inline] def floatK (f : Float → Float) : Kern1 (t := .float64) (u := .float64) (fun x => some (f x)) :=
   .total (t := .float64) (u := .float64) f
 def isNanK : Kern1 (t := .float64) (u := .bool) (fun x => some (Float.isNaN x)) :=
-  (Kern1.total (t := .float64) (u := .bool) (fun x => Float.isNaN x)).tagged .isNaN
+  (Kern1.test64 nanB Float.isNaN nanB_eq).tagged .isNaN
 def sqrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "sqrt" (fun x => some (Float.sqrt x)) (floatK Float.sqrt) a
 def log (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "log" (fun x => some (Float.log x)) (floatK Float.log) a
 def exp (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "exp" (fun x => some (Float.exp x)) (floatK Float.exp) a

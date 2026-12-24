@@ -817,34 +817,36 @@ theorem sel64_eq (c : Bool) (a b : UInt64) : sel64 c.toUInt64 a b = if c then a 
   · show b ^^^ ((a ^^^ b) &&& (-1 : UInt64)) = a
     rw [UInt64.and_neg_one, UInt64.xor_comm a b, ← UInt64.xor_assoc, UInt64.xor_self, UInt64.zero_xor]
 
-/-- `bestW` de `rolling_max` sem salto. -/
-@[inline] def maxW (a b : UInt64) : UInt64 :=
-  let x := Float.ofBits a
-  let y := Float.ofBits b
-  sel64 ((y == y).toUInt64 &&& (!(decide (x ≤ y))).toUInt64) a b
+/-! O melhor de dois `float64` ou `float32`, comparando as chaves `okey` em vez dos valores: ler um `Float` é uma chamada de função.
+No máximo o `NaN` tem a maior chave; no mínimo tem a menor, e por isso ganha de todos. No empate fica `b`, como em `RollLaw.best`. -/
 
-/-- `bestW` de `rolling_min` sem salto. -/
-@[inline] def minW (a b : UInt64) : UInt64 :=
-  let x := Float.ofBits a
-  let y := Float.ofBits b
-  sel64 ((y == y).toUInt64 &&& (!(decide (y ≤ x))).toUInt64) a b
+@[inline] def maxB (a b : UInt64) : UInt64 := if decide (Float64Key.okey 0xFFFFFFFFFFFFFFFF b < Float64Key.okey 0xFFFFFFFFFFFFFFFF a) then a else b
+@[inline] def minB (a b : UInt64) : UInt64 := if decide (Float64Key.okey 0 a < Float64Key.okey 0 b) then a else b
+@[inline] def maxB32 (a b : UInt32) : UInt32 := if decide (Float32Key.okey 0xFFFFFFFF b < Float32Key.okey 0xFFFFFFFF a) then a else b
+@[inline] def minB32 (a b : UInt32) : UInt32 := if decide (Float32Key.okey 0 a < Float32Key.okey 0 b) then a else b
 
-theorem and_toUInt64 (a b : Bool) : a.toUInt64 &&& b.toUInt64 = (a && b).toUInt64 := by cases a <;> cases b <;> rfl
+theorem dec_maxB (a b : UInt64) : Float.ofBits (maxB a b) = RollLaw.best (OrdT.rollMax (t := .float64)) (Float.ofBits a) (Float.ofBits b) := by
+  rw [← dec_bestW Float.ofBits]; unfold maxB; rw [Float64Key.okey_lt]; rfl
+
+theorem dec_minB (a b : UInt64) : Float.ofBits (minB a b) = RollLaw.best (OrdT.rollMin (t := .float64)) (Float.ofBits a) (Float.ofBits b) := by
+  rw [← dec_bestW Float.ofBits]; unfold minB; rw [Float64Key.okey_gt]; rfl
+
+theorem dec_maxB32 (a b : UInt32) : Float32.ofBits (maxB32 a b) = RollLaw.best (OrdT.rollMax (t := .float32)) (Float32.ofBits a) (Float32.ofBits b) := by
+  rw [← dec_bestW Float32.ofBits]; unfold maxB32; rw [Float32Key.okey_lt]; rfl
+
+theorem dec_minB32 (a b : UInt32) : Float32.ofBits (minB32 a b) = RollLaw.best (OrdT.rollMin (t := .float32)) (Float32.ofBits a) (Float32.ofBits b) := by
+  rw [← dec_bestW Float32.ofBits]; unfold minB32; rw [Float32Key.okey_gt]; rfl
+
+/-- `maxB` sem salto. -/
+@[inline] def maxW (a b : UInt64) : UInt64 := sel64 (decide (Float64Key.okey 0xFFFFFFFFFFFFFFFF b < Float64Key.okey 0xFFFFFFFFFFFFFFFF a)).toUInt64 a b
+/-- `minB` sem salto. -/
+@[inline] def minW (a b : UInt64) : UInt64 := sel64 (decide (Float64Key.okey 0 a < Float64Key.okey 0 b)).toUInt64 a b
 
 theorem dec_maxW (a b : UInt64) : Float.ofBits (maxW a b) = RollLaw.best (OrdT.rollMax (t := .float64)) (Float.ofBits a) (Float.ofBits b) := by
-  rw [← dec_bestW Float.ofBits]
-  unfold maxW; simp only [and_toUInt64, sel64_eq]; rfl
+  rw [← dec_maxB]; unfold maxW maxB; rw [sel64_eq]
 
 theorem dec_minW (a b : UInt64) : Float.ofBits (minW a b) = RollLaw.best (OrdT.rollMin (t := .float64)) (Float.ofBits a) (Float.ofBits b) := by
-  rw [← dec_bestW Float.ofBits]
-  unfold minW; simp only [and_toUInt64, sel64_eq]
-  have e : ((Float.ofBits b == Float.ofBits b) && !(decide (Float.ofBits b ≤ Float.ofBits a))) = OrdT.rollMin (t := .float64) (Float.ofBits b) (Float.ofBits a) := by
-    show _ = (!(Float.ofBits b).isNaN && ((Float.ofBits a).isNaN || (Float.ofBits a == Float.ofBits a && !(decide (Float.ofBits b ≤ Float.ofBits a)))))
-    rw [DType.float_beq_self, DType.float_beq_self]
-    cases ha : (Float.ofBits a).isNaN
-    · simp
-    · simp [DType.not_le_nan (.inr ha)]
-  rw [e]; rfl
+  rw [← dec_minB]; unfold minW minB; rw [sel64_eq]
 
 end WinKern
 
@@ -988,14 +990,14 @@ def RollK.minKInt32 (w m : Nat) : WinKern (t := .int32) (u := .int32) (fun vs =>
   .rollBestK .int32 (WinKern.bestW (WinKern.RollRep.dec .int32) (OrdT.rollMin (t := .int32))) (WinKern.bestW (WinKern.RollRep.dec .int32) (OrdT.rollMin (t := .int32))) 0x7FFFFFFF (0 : Int32) RollLaw.minI32 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
 instance : RollBestT .int32 := ⟨RollK.maxKInt32, RollK.minKInt32⟩
 def RollK.maxKFloat64 (w m : Nat) : WinKern (t := .float64) (u := .float64) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
-  .rollBestK .float64 (WinKern.bestW (WinKern.RollRep.dec .float64) (OrdT.rollMax (t := .float64))) WinKern.maxW 0xFFF0000000000000 (0 : Float) RollLaw.maxF (WinKern.dec_bestW _ _) WinKern.dec_maxW w m
+  .rollBestK .float64 WinKern.maxB WinKern.maxW 0xFFF0000000000000 (0 : Float) RollLaw.maxF WinKern.dec_maxB WinKern.dec_maxW w m
 def RollK.minKFloat64 (w m : Nat) : WinKern (t := .float64) (u := .float64) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
-  .rollBestK .float64 (WinKern.bestW (WinKern.RollRep.dec .float64) (OrdT.rollMin (t := .float64))) WinKern.minW 0x7FF0000000000000 (0 : Float) RollLaw.minF (WinKern.dec_bestW _ _) WinKern.dec_minW w m
+  .rollBestK .float64 WinKern.minB WinKern.minW 0x7FF0000000000000 (0 : Float) RollLaw.minF WinKern.dec_minB WinKern.dec_minW w m
 instance : RollBestT .float64 := ⟨RollK.maxKFloat64, RollK.minKFloat64⟩
 def RollK.maxKFloat32 (w m : Nat) : WinKern (t := .float32) (u := .float32) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
-  .rollBestK .float32 (WinKern.bestW (WinKern.RollRep.dec .float32) (OrdT.rollMax (t := .float32))) (WinKern.bestW (WinKern.RollRep.dec .float32) (OrdT.rollMax (t := .float32))) 0xFF800000 (0 : Float32) RollLaw.maxF32 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+  .rollBestK .float32 WinKern.maxB32 WinKern.maxB32 0xFF800000 (0 : Float32) RollLaw.maxF32 WinKern.dec_maxB32 WinKern.dec_maxB32 w m
 def RollK.minKFloat32 (w m : Nat) : WinKern (t := .float32) (u := .float32) (fun vs => rollList (rollBest OrdT.rollMin) w m (vs.map (·.1))) :=
-  .rollBestK .float32 (WinKern.bestW (WinKern.RollRep.dec .float32) (OrdT.rollMin (t := .float32))) (WinKern.bestW (WinKern.RollRep.dec .float32) (OrdT.rollMin (t := .float32))) 0x7F800000 (0 : Float32) RollLaw.minF32 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m
+  .rollBestK .float32 WinKern.minB32 WinKern.minB32 0x7F800000 (0 : Float32) RollLaw.minF32 WinKern.dec_minB32 WinKern.dec_minB32 w m
 instance : RollBestT .float32 := ⟨RollK.maxKFloat32, RollK.minKFloat32⟩
 def RollK.maxKInt8 (w m : Nat) : WinKern (t := .int8) (u := .int8) (fun vs => rollList (rollBest OrdT.rollMax) w m (vs.map (·.1))) :=
   .rollBestK .int8 (WinKern.bestW (WinKern.RollRep.dec .int8) (OrdT.rollMax (t := .int8))) (WinKern.bestW (WinKern.RollRep.dec .int8) (OrdT.rollMax (t := .int8))) 0x80 (0 : Int8) RollLaw.maxInt8 (WinKern.dec_bestW _ _) (WinKern.dec_bestW _ _) w m

@@ -48,7 +48,11 @@ theorem fBetter_of_nan {mx : Bool} {m x : Float} (hm : m.isNaN = true) (hx : x.i
   · exact floatLt_nan_right hx hm
   · show floatLtMax m x = true; rw [floatLtMax_eq, hm, hx]; rfl
 
-theorem betterF_eq (mx : Bool) (a b : UInt64) : betterF mx a b = fBetter mx (Float.ofBits a) (Float.ofBits b) := rfl
+/-- **Comparar as chaves é comparar os valores.** -/
+theorem betterF_eq (mx : Bool) (a b : UInt64) : betterF mx a b = fBetter mx (Float.ofBits a) (Float.ofBits b) := by
+  cases mx
+  · exact Float64Key.okey_lt b a
+  · exact (Float64Key.okey_gt a b).trans (floatLtMax_eq _ _).symm
 
 /-- Escolher o melhor valor é associativo. -/
 theorem pickF_assoc (mx : Bool) (a b c : UInt64) : pickF mx a (pickF mx b c) = pickF mx (pickF mx a b) c := by
@@ -69,7 +73,7 @@ theorem pickF_ones (mx : Bool) (a : UInt64) : pickF mx a (~~~0) = a := by
   unfold pickF
   cases h : betterF mx a (~~~0) with
   | false => rfl
-  | true => have := fBetter_nan h; rw [nan_ones] at this; cases this
+  | true => have := fBetter_nan ((betterF_eq ..).symm.trans h); rw [nan_ones] at this; cases this
 
 theorem extF_add (mx : Bool) (p : Op.St) (x : UInt64) : (Op.extF mx).add p x = (~~~(pickF mx (~~~p.1) x), p.2 + 1) := by
   cases mx <;> rfl

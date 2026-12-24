@@ -393,13 +393,13 @@ theorem melhor_semNaN (mx : Bool) (s x : UInt64) : ~~~(pickF mx (~~~s) x) = melh
     unfold pickF
     cases h : betterF mx (~~~s) x with
     | false => simp
-    | true => have := fBetter_nan h; rw [hx] at this; cases this
+    | true => have := fBetter_nan ((betterF_eq ..).symm.trans h); rw [hx] at this; cases this
   | false =>
     rw [ite_eq_right (by simp)]
     by_cases hs : s = 0
     · rw [hs, zero_melhor]
       unfold pickF
-      rw [show betterF mx (~~~0) x = true from fBetter_of_nan nan_ones hx]; rfl
+      rw [show betterF mx (~~~0) x = true from (betterF_eq ..).trans (fBetter_of_nan nan_ones hx)]; rfl
     · have hx0 : ~~~x ≠ 0 := fun e => by
         have : x = ~~~0 := by rw [← e, UInt64.not_not]
         rw [this, nan_ones] at hx; cases hx

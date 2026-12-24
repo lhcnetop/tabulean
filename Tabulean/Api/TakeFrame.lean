@@ -86,18 +86,18 @@ theorem toRows_takeArr (df : DataFrame σ) (a : Array (Fin df.nrows)) (h) (T : N
   congr 1; funext j
   exact Cols.row_takeIx ..
 
-/-- As linhas em que `p` vale: seleção em blocos e cópia, com até `T` tarefas. Com mais de uma, os índices
-vão num buffer de 32 bits (`selBuf?`). Se todas as linhas ficam, nada é copiado. -/
+/-- As linhas em que `p` vale: seleção em blocos e cópia, com até `T` tarefas. Os índices vão num
+buffer de 32 bits (`selBuf?`), ou num `Array` se a tabela não couber neles. Se todas as linhas ficam, nada é copiado. -/
 @[inline] def filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) : DataFrame σ :=
   let seq : Unit → DataFrame σ := fun _ =>
     let a := selIdxT df.nrows p T
     have h : a.size * 8 < USize.size := by
       rw [show a = _ from selIdxT_eq ..]; have := selIdx_size_le df.nrows p; have := df.small; omega
     df.takeArr a h T
-  if hn : 1 < T ∧ 0 < df.nrows then
+  if hn : 0 < df.nrows then
     match selBuf? df.nrows p T with
     | some ⟨m, b⟩ =>
-      if h : m < df.nrows then df.takeFn (selAt hn.2 b) (by have := df.small; omega) T else seq ()
+      if h : m < df.nrows then df.takeFn (selAt hn b) (by have := df.small; omega) T else seq ()
     | none => seq ()
   else seq ()
 
@@ -113,7 +113,7 @@ theorem toRows_filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Na
     split
     · rename_i m b hb
       split
-      · rw [toRows_takeFn, selBuf?_spec hn.2 hb, filterIdx, toRows_take, ofFn_getElem_map]
+      · rw [toRows_takeFn, selBuf?_spec hn hb, filterIdx, toRows_take, ofFn_getElem_map]
       · exact hs _
     · exact hs _
   · exact hs _

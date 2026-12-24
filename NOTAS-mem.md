@@ -262,8 +262,11 @@ Medição **provisória** (13/dez/2026, outras compilações na mesma máquina; 
 | `sum` de `int32` (com nulos) | 125 mil | 230 | 50 | 33 |
 | `sum` de `float64` (com nulos) | 265 | 7,6 | 7,7 | 1,1 |
 
-`Float.toBits` é uma chamada de função no C gerado (`Float.ofBits`, não): por isso a soma de
-`float64` recebe os bits do buffer, sem passar por `Float`. Com a ida e volta ela custava 25% a mais.
+`Float.toBits` e `Float.ofBits` são, as duas, chamadas de função no C gerado (`LEAN_EXPORT` em
+`lean.h`). A `ofBits` custa uns 2 ciclos por valor e a `toBits`, que troca todo `NaN` pelo canônico, uns 5;
+as duas impedem o compilador de juntar valores. Por isso a soma de `float64` recebe os bits do buffer e só
+os lê com `ofBits`; com a ida e volta ela custava 25% a mais. Comparações, máximo e mínimo não chamam
+nenhuma das duas: comparam a chave inteira `okey` (`Proof/Float64Key.lean`, `Compute/BitTest.lean`).
 
 ## Expressões por coluna (provado)
 
@@ -275,6 +278,8 @@ da árvore tem um laço próprio (`Compute/VecOps.lean`), e `get_evalCol` contin
 * Sem nulos na entrada, a saída também não tem bitmap de validade.
 * Um literal `Float` escrito dentro do laço é recalculado a cada linha (8 µs). Os limites do `cast` de
   `float64` para `int64` são constantes com nome por isso.
+* Uma função recebida como argumento e usada duas vezes no laço não é aberta: cada linha a chama com os argumentos
+  em caixa (45 vezes mais lento). Passe-a como instância de classe (`KeyRd`, em `Compute/BitTest.lean`).
 * A instância precisa dizer o tipo (`Kern2.total (t := .float64) …`), senão o laço não é especializado.
 
 **Em blocos.** `Expr.evalColT` corta as colunas usadas em blocos de 65536 linhas, avalia cada bloco numa

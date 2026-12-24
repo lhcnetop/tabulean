@@ -57,14 +57,14 @@ def cbrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u :
 def sign [SignT t] (a : Expr σ t) : Expr σ t := .mapK "sign" (fun x => some (SignT.sign x)) SignT.signK a
 /-- `is_finite()`: nem infinito nem `NaN`. -/
 def isFinite (a : Expr σ .float64) : Expr σ .bool :=
-  .mapK (t := .float64) (u := .bool) "is_finite" (fun x => some (Float.isFinite x)) (.total (t := .float64) (u := .bool) (fun x => Float.isFinite x)) a
+  .mapK (t := .float64) (u := .bool) "is_finite" (fun x => some (Float.isFinite x)) (.test64 finB Float.isFinite finB_eq) a
 /-- `is_infinite()`: infinito, de qualquer sinal. -/
 def isInfinite (a : Expr σ .float64) : Expr σ .bool :=
-  .mapK (t := .float64) (u := .bool) "is_infinite" (fun x => some (Float.isInf x)) (.total (t := .float64) (u := .bool) (fun x => Float.isInf x)) a
+  .mapK (t := .float64) (u := .bool) "is_infinite" (fun x => some (Float.isInf x)) (.test64 infB Float.isInf infB_eq) a
 /-- `is_not_nan()`. -/
 def isNotNan (a : Expr σ .float64) : Expr σ .bool :=
   .mapK (t := .float64) (u := .bool) "is_not_nan" (fun x => some (!Float.isNaN x))
-    ((Kern1.total (t := .float64) (u := .bool) (fun x => !Float.isNaN x)).tagged .isNotNaN) a
+    ((Kern1.test64 (fun b => !nanB b) (fun x => !Float.isNaN x) (fun b => by rw [nanB_eq])).tagged .isNotNaN) a
 /-- `fill_nan(value)`: troca `NaN` por `v`. Nulo continua nulo. -/
 def fillNan (a : Expr σ .float64) (v : Float) : Expr σ .float64 :=
   .mapK (t := .float64) (u := .float64) s!"fill_nan[{v}]" (fun x => some (if Float.isNaN x then v else x))

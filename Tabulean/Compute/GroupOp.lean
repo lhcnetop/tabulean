@@ -1,5 +1,5 @@
 import Tabulean.Compute.Agg
-import Tabulean.Proof.FloatOrder
+import Tabulean.Proof.Float64Key
 
 /-! # O que o kernel `groupAgg` acumula em cada grupo
 
@@ -32,9 +32,11 @@ inductive Op where
   | maxF
   deriving DecidableEq
 
-/-- `b` é estritamente melhor que `a`: maior se `mx`, senão menor. `NaN` é o pior valor nos dois casos. -/
+/-- `b` é estritamente melhor que `a`: maior se `mx`, senão menor. `NaN` é o pior valor nos dois casos.
+A comparação é nas chaves `okey`, com `NaN` embaixo de todos no máximo e em cima no mínimo (`betterF_eq`, em `Proof/GroupOp.lean`). -/
 @[inline] def betterF (mx : Bool) (a b : UInt64) : Bool :=
-  if mx then DType.floatLtMax (Float.ofBits a) (Float.ofBits b) else DType.floatLt (Float.ofBits b) (Float.ofBits a)
+  if mx then decide (Float64Key.okey 0 a < Float64Key.okey 0 b)
+  else decide (Float64Key.okey 0xFFFFFFFFFFFFFFFF b < Float64Key.okey 0xFFFFFFFFFFFFFFFF a)
 
 /-- O melhor entre `a` (anterior) e `b`; fica `a` em caso de empate. -/
 @[inline] def pickF (mx : Bool) (a b : UInt64) : UInt64 := if betterF mx a b then b else a
