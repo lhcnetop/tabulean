@@ -4,7 +4,9 @@
 
 Quanto de memória cada consulta de [desempenho.md](desempenho.md), [H2O](desempenho-h2o.md), [TPC-H](desempenho-tpch.md) e [Parquet](desempenho-parquet.md) usa. **Os números são provisórios**: uma execução de cada.
 
-**No total, o Tabulean costuma ocupar menos que o polars.** O pico do processo, na mediana das consultas:
+**Os números desta página são contra o polars no modo eager**, e ainda não foram refeitos contra o melhor modo. O lazy e o streaming podem gastar menos memória; nenhuma comparação daqui vale contra eles. Desde 23/12/2026, `--memoria` roda os três modos e compara com o de menor pico, escrito ao lado do número.
+
+**No total, o Tabulean costuma ocupar menos que o polars eager.** O pico do processo, na mediana das consultas:
 
 | Dados | 1 thread | 16 threads |
 |---|---:|---:|
@@ -283,7 +285,7 @@ python -I scripts/bench.py run taxi_2023_01_snappy.parquet --memoria --conjunto 
 python -I scripts/bench.py run --dados calibra --memoria
 ```
 
-As opções são as mesmas da medição de tempo, e as duas nunca rodam juntas. Tudo leva cerca de 18 minutos: H2O 4, SF1 1 e meio, SF10 8, Parquet 1 e táxi 4 e meio.
+As opções são as mesmas da medição de tempo, e as duas nunca rodam juntas. Com o polars só em eager, tudo levava cerca de 18 minutos; com os três modos, leva mais, e não foi medido. Eram: H2O 4, SF1 1 e meio, SF10 8, Parquet 1 e táxi 4 e meio.
 
 - **Um processo por consulta.** Ele carrega os dados e espera. Outro processo, que mede, lê a memória de antes, manda fazer a consulta uma vez e lê a memória sem pausa até o resultado ficar pronto. Entradas e resultado continuam vivos até o fim.
 - **O que conta é a memória residente** (`WorkingSetSize` no Windows, `VmRSS` no Linux), dos dois lados. A memória reservada e nunca escrita não entra. O próprio programa entra: cerca de 38 MB no Tabulean e 49 no polars.
