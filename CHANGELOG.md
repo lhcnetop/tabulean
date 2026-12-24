@@ -63,7 +63,7 @@ An early package in [`python/`](python/README.md), with the names of polars and 
 
 #### Performance
 
-"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time, and `docs/desempenho.md` has a new table of 60 operations against polars, with the times of 0.1.0 in the last column. With one thread, `filterE` with `isIn` is 5% to 6% slower than in 0.1.0.
+"Faster" compares with 0.1.0. The numbers are provisional, measured one change at a time. With one thread, `filterE` with `isIn` is 5% to 6% slower than in 0.1.0.
 
 - Text columns remember what is known of their bytes: that they are ASCII, or valid UTF-8, with the proof (`TextFacts`). Reading a Parquet file already checks each page and each dictionary, and the column's fact is proved from those checks; the text functions, comparisons, `groupBy`, `join` and `sort` no longer check the bytes again. `filter` and `take` keep the fact for ASCII text only. With one thread, on 5 million rows, `str.lenChars` takes 20% to 30% less time and `str.contains` 5% to 20% less. Reading takes the same time, or up to 4% more when almost every text is distinct.
 - `rank` and `rankAverage` with `over` sort each group of partitions by itself, in pieces that fit in the cache: about 3 times faster on 3 million rows, with 1 and with 16 threads. `rank_f` and `rankAverage_f` did not change. ([#116](https://github.com/lhcnetop/tabulean/pull/116))
@@ -120,9 +120,10 @@ An early package in [`python/`](python/README.md), with the names of polars and 
 - `docs/gpu.md` studies whether a GPU would help, with measurements (`scripts/gpu/medir.py`, `gpu-perfil`) and a cost model proved in `Tests/GpuCusto.lean`. The answer is not now: the library does not use the GPU, and the study is not part of it. ([#126](https://github.com/lhcnetop/tabulean/pull/126))
 - `scripts/bench.py` groups its queries by dataset and tag. `--conjunto rapido` runs at least one query of each family in about 25 seconds, and `--etiqueta` adds those with a given tag. ([#157](https://github.com/lhcnetop/tabulean/pull/157))
 - New benchmarks against polars: the H2O db-benchmark with 10 and 100 million rows ([#158](https://github.com/lhcnetop/tabulean/pull/158)), reading and writing synthetic Parquet files ([#159](https://github.com/lhcnetop/tabulean/pull/159)), and 20 of the 22 TPC-H queries, with a list of what the API lacks for the others ([#160](https://github.com/lhcnetop/tabulean/pull/160)). They show gaps that the taxi data did not, above all in grouping by several keys with many groups.
-- `scripts/bench.py run … --memoria` measures the memory of each query against polars, and `docs/desempenho-memoria.md` has the results. In total, Tabulean usually takes about as much as polars or less; some group-bys with many groups take much more on top of the data. ([#179](https://github.com/lhcnetop/tabulean/pull/179))
+- `scripts/bench.py run … --memoria` measures the memory of each query against polars, and `docs/desempenho-memoria.md` has the results, against eager polars. In total, Tabulean usually takes about as much as eager polars or less; some group-bys with many groups take much more on top of the data. ([#179](https://github.com/lhcnetop/tabulean/pull/179))
 - In CI, the long `execucao` test runs in four parallel parts, and `verificacao` passes only if all four do. `scripts/check.sh` without options runs it whole, as before. ([#201](https://github.com/lhcnetop/tabulean/pull/201))
 - `docs/ineficiencias.md` explains, by cause, where the extra time against polars goes in the H2O and TPC-H queries. ([#188](https://github.com/lhcnetop/tabulean/pull/188))
+- `scripts/bench.py` compares the fastest public mode of Tabulean with the fastest mode of polars: eager, lazy or streaming. Before, it used eager polars only, so earlier tables claimed too many wins. All the tables of times were measured again, except H2O with 100 million rows: Tabulean is faster in 14 of 78 operations on taxi data with 16 threads, and in none of the H2O and TPC-H queries.
 
 ## 0.1.0 (2026-12-14)
 

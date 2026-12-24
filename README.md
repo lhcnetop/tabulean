@@ -112,17 +112,16 @@ There is no `sorry`, `native_decide`, `implemented_by` or `unsafe` in the librar
 
 ## Known limitations
 
-- **Many API operations are slower than polars.** These are times of `main` on 2026-12-14, after version 0.1.0, on 3 million rows with 16 threads, from the [full table](docs/desempenho.md) of 60 operations. The table also has the times of 0.1.0:
-  - As fast or faster: `groupBy` with one integer key, `valueCounts`, `sort`, `rank` (also over groups), `topK`, `concat`, `join` on two keys, writing Parquet, `rollingSum`, `cumMax`, `forwardFill`, `min` and `max` of text on a whole dataframe, `quantile` per group, `unique` and `nUnique` of integers in a small range (`nUnique` also per group and over groups), `cumSum` and `shift` over groups, the `.dt` functions, and most `.str` functions, such as `contains`, `replaceAll`, `toLowercase` and `toUppercase`.
-  - Up to twice as long: reading Parquet, `filterE` on numbers, `agg` on a whole dataframe, `groupBy` with one text key or with two integer keys in a small range, `std` per group, `unpivot`, `clip`, `round`, `crossJoin`, `semiJoin`, `join` with a small table, `median` over groups, and `rollingMax` over 100 rows.
-  - 2 to 4 times as long: `withColumns` with simple arithmetic, text filters, `diff`, and `rollingMax` over 7 rows.
-  - 4 to 6 times as long: `abs` and `ceil`.
-  - `shift` without `over` takes 3 ms, against 0.2 ms in polars.
-- **Other datasets show larger gaps.** With 16 threads, against polars in eager mode, from a single run:
-  - [H2O db-benchmark](docs/desempenho-h2o.md), 10 million rows: grouping by several keys with almost as many groups as rows takes 4 to 80 times as long, the mean of three `int32` columns by one key 3 to 17 times, and joins 3 to 6 times.
-  - [TPC-H](docs/desempenho-tpch.md), 20 of the 22 queries, after converting `DECIMAL` and `DATE` columns: 1 to 13 times as long.
-  - [Synthetic Parquet files](docs/desempenho-parquet.md): reading takes 0.8 to 3.3 times as long, and writing 0.4 to 3.6 times.
-- **With one thread, the gap is often larger:** 10 to 17 times for simple arithmetic in `withColumns`, `ceil`, and `rollingMax` over 7 rows, and 7 to 9 times for `abs`, `round`, and `rollingMax` over 100 rows. Computing expressions in parallel blocks also has a cost there: with `LEAN_NUM_THREADS=1`, simple arithmetic took 5% to 15% longer than in a single pass when that was measured. `(threads := 1)` avoids it.
+- **Most API operations are slower than polars.** The comparison is between the fastest public mode of each side: eager, lazy or streaming in polars; eager, lazy plan or `Parquet.readWhere` here. Tables from before 2026-12-23 compared with eager polars only, and claimed more wins. On 3 million rows, from the [full table](docs/desempenho.md) of 78 operations measured on 2026-12-23, the median operation takes 1.6 times as long as in polars with 16 threads, and 2.2 times with one thread. With 16 threads:
+  - Faster, in 14 of the 78: `min` and `max` of text on a whole dataframe, `valueCounts`, `dt.hour`, `dt.second`, `cumSum` and `nUnique` over groups, `abs(a - b) <= 30`, writing Parquet, and the top 10 groups by total. In five of them the difference is under 10%: `sort` by a number, `join` on two keys, `quantile` per group, `totalDays` and `rollingSum` over 7 rows.
+  - 3 to 7 times as long: `filterE` followed by a sum or a mean, `forwardFill`, filtering while reading a file, `std` per group, `min` and `max` of text per group, and `str.head` on text with accents.
+  - `concat` and `shift` without `over` copy the data, and polars does not: 20 ms and 1 ms, against less than 0.1 ms.
+- **Other datasets show larger gaps,** also against the fastest mode of polars, with 16 threads:
+  - [H2O db-benchmark](docs/desempenho-h2o.md), 10 million rows: slower in all 35 queries, 1.4 to 10 times as long.
+  - [TPC-H](docs/desempenho-tpch.md), 20 of the 22 queries, after converting `DECIMAL` and `DATE` columns: slower in all, 1.2 to 8 times as long.
+  - [Synthetic Parquet files](docs/desempenho-parquet.md): reading takes 0.8 to 3.8 times as long, writing 0.4 to 3.4 times, and queries that start from a file with 300 row groups 5 to 9 times.
+- **With one thread, the gap is usually larger:** 10 to 15 times for `rollingMax` over 7 rows, `forwardFill`, `ceil`, `sum` and `mean` on a whole dataframe, comparing two `float64` columns, and `filterE` followed by a sum or a mean. Computing expressions in parallel blocks also has a cost there: with `LEAN_NUM_THREADS=1`, simple arithmetic took 5% to 15% longer than in a single pass when that was measured. `(threads := 1)` avoids it.
+- **The lazy plan rarely makes a query faster.** It has no `join`, `topK`, windows, `unique` or aggregation of a whole dataframe, and on data in memory it runs the same steps as the eager methods. `sort` and `head` in a plan sort everything: use `topK`. It helps when it skips row groups of a Parquet file, or groups while reading a large one.
 - There are no regular expressions, CSV files or `pivot`. The [list of what is missing](docs/interfaces.md#o-que-falta-do-polars) is in Portuguese.
 - Nested columns, INT96, codecs other than Snappy, GZIP and ZSTD, and page CRC checks are not supported. Writing has no GZIP.
 - **Some Parquet types are refused, with an error that names the column and its type:** decimals with more than 18 digits and times in milliseconds. The other columns of the same file can still be read. A Parquet `DATE` (`date32`) is read as `date`.
@@ -153,7 +152,7 @@ bash scripts/check.sh --sem-taxi        # what CI runs
 
 Without `--sem-taxi`, it also uses NYC TLC yellow taxi files from the folder in `BENCH_DATA` (not included here).
 
-`scripts/bench.py` times the public API against polars, with 1 and 16 threads. The table for the current `main`, with the times of 0.1.0 in the last column, is in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
+`scripts/bench.py` times every public mode of the API against polars in eager, lazy and streaming mode, with 1 and 16 threads, and compares the fastest of each side. The results are in [docs/desempenho.md](docs/desempenho.md) (in Portuguese).
 
 On Linux and macOS, `lake check` replays all proofs in a separate process. CI runs it on every pull request.
 

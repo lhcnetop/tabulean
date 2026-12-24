@@ -157,7 +157,7 @@ medir `sort_*`, `groupby_*` e `join_*` pela API (`sort`, `groupBy`, `joinWith`);
 | map_x | 26.13 | - | 17.02 | 9.32 | 11.21 | 9.65 | ok |
 | zip_xy | 50.76 | - | 6.53 | 6.45 | 7.68 | 6.68 | ok |
 
-Leitura rápida: em 10M, groupBy 1t já é mais rápido que polars 1t (82 vs 144 ms) e join
+Leitura rápida (contra o polars no modo eager; o lazy e o streaming não foram medidos aqui): em 10M, groupBy 1t já é mais rápido que polars 1t (82 vs 144 ms) e join
 inner 1t empata (389 vs 458 ms); sort radix fica entre polars e pyarrow (1,4× polars);
 agregações escalares paralelas ficam a 1–2× de polars (exceto `count`, que é bit a bit;
 polars usa a contagem de nulos guardada). Pontos fracos: filtro (4–5× polars; o gather de 7

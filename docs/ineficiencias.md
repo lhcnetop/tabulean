@@ -2,6 +2,8 @@
 
 Este documento separa por **causa**, e não por consulta, o tempo que o Tabulean gasta a mais que o polars no H2O e no TPC-H.
 
+**As comparações daqui são de 16/12/2026, contra o polars no modo eager.** Contra o melhor modo dele, a distância é outra: veja [desempenho.md](desempenho.md), [H2O](desempenho-h2o.md) e [TPC-H](desempenho-tpch.md).
+
 **Resumo.** Três causas explicam a maior parte:
 
 1. **O `group_by` agrupa de novo o que já estava agrupado.** Cada agregação refaz a tabela de grupos inteira.

@@ -17,7 +17,8 @@ A API começou como **especificação executável**. Já foram ligados a caminho
 
 `filterE`, `select` e `withColumns` avaliam cada expressão por coluna, em blocos paralelos (`get_evalColT`), que leem as colunas de entrada sem copiá-las. `isIn`, `abs`, `clip` e `round` também têm um laço por tipo. As funções de `.str` leem os bytes, e as de `.dt` usam inteiros de 64 bits.
 
-**O que falta**, do mais lento para o menos em relação ao polars. É a medição da `main` em 14/12/2026, com 3 milhões de linhas e 16 threads ([tabela](desempenho.md)):
+**O que falta**, do mais lento para o menos em relação ao polars. É a medição da `main` em 14/12/2026, com 3 milhões de linhas e 16 threads, **contra o polars no modo eager**. Contra o melhor modo dele, a distância é maior: veja a [tabela atual](desempenho.md).
+
 - `shift` sem `over`: 13 vezes, mas são 2,9 ms contra 0,2;
 - `abs` e `ceil`: quase cinco vezes;
 - `diff`: de três a quatro vezes;

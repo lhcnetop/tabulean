@@ -17,7 +17,8 @@ a configuração de fábrica: o que o processo ocupa na prática, sem separar o 
 1. carrega os dados, escreve `pronto;NOME;PID` e espera uma linha na entrada;
 2. faz a consulta uma vez, escreve `fim;NOME;LINHAS;SOMA` com o resultado ainda vivo e espera outra linha;
 3. solta o resultado e termina.
-Cada processo mede uma consulta só: o que uma deixa no alocador mudaria a seguinte.
+Cada processo mede uma consulta só: o que uma deixa no alocador mudaria a seguinte. No polars, também um modo só, o de
+`API_BENCH_MODO` (veja `bench_modos.py`).
 
 **O pico** é o maior valor visto entre `pronto` e `fim`, lido sem pausa. O sistema operacional também guarda o pico de
 cada processo, que não perde nada, mas no Windows ele não volta atrás: se a consulta passar do pico da carga, vale o do
@@ -199,7 +200,7 @@ def polars(pasta, tam, pedidas):
     casos = {"cal_fica": lambda: lambda: bloco(400), "cal_temp": lambda: lambda: dois(300, 200), "cal_lixo": lixo,
              "cal_curto": lambda: lambda: dois(20, 10)}
     for q in pedidas:
-        yield q, casos[q](), lambda x: (x.len() * 8, 0)
+        yield q, {"eager": casos[q]()}, lambda x: (x.len() * 8, 0)
 
 
 if __name__ == "__main__":

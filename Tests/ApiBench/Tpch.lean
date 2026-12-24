@@ -4,7 +4,11 @@ open Tabulean DataFrame
 /-! As consultas do TPC-H que a API expressa, sobre os arquivos de `scripts/gen_tpch.py`:
 `api-bench tpch PASTA sf1 [reps]`. Faltam a 13 e a 16 (veja `docs/desempenho-tpch.md`).
 
-Cada uma começa escolhendo as colunas que usa, como faz o lado do polars em `scripts/bench_tpch.py`. -/
+Só a q1 e a q6 têm o modo `lazy`: o plano não tem `join`, e as outras usam `join`. `tpch_scan_q1` e `tpch_scan_q6` são as mesmas,
+a partir do arquivo de `lineitem`, na memória.
+
+Cada uma começa escolhendo as colunas que usa. A ordem dos `join` é a mais rápida das que medimos aqui; a do polars, em
+`scripts/bench_tpch.py`, pode ser outra. -/
 
 namespace Tpch
 
@@ -46,25 +50,35 @@ def escalar {nm : String} (df : DataFrame [(nm, .float64)]) : Float :=
   | [(some x, ())] => x
   | _ => 0
 
-def q1 (t : Tabelas) :=
-  ((t.lineitem.filterE (col "l_shipdate" <=. lit (Timestamp.datetime 1998 9 2))).groupBy ["l_returnflag", "l_linestatus"]).agg
-    aggs![sum_qty := (col "l_quantity").sum, sum_base_price := (col "l_extendedprice").sum,
+/-- As colunas usadas pela q1 e pela q6, para ler só elas do arquivo. -/
+abbrev L1 : Schema := [("l_returnflag", .utf8), ("l_linestatus", .utf8), ("l_quantity", .float64), ("l_extendedprice", .float64),
+  ("l_discount", .float64), ("l_tax", .float64), ("l_shipdate", .timestamp)]
+abbrev L6 : Schema := [("l_shipdate", .timestamp), ("l_discount", .float64), ("l_quantity", .float64), ("l_extendedprice", .float64)]
+
+def q1Filtro : Expr L1 .bool := col "l_shipdate" <=. lit (Timestamp.datetime 1998 9 2)
+
+def q1Contas := (aggs![sum_qty := (col "l_quantity").sum, sum_base_price := (col "l_extendedprice").sum,
       sum_disc_price := (col "l_extendedprice" * (lit 1.0 - col "l_discount")).sum,
       sum_charge := (col "l_extendedprice" * (lit 1.0 - col "l_discount") * (lit 1.0 + col "l_tax")).sum,
       avg_qty := (col "l_quantity").mean, avg_price := (col "l_extendedprice").mean, avg_disc := (col "l_discount").mean,
-      count_order := len]
-  |>.sort [asc (col "l_returnflag"), asc (col "l_linestatus")]
+      count_order := len] : Aggs L1 _)
+
+def q1 (l : DataFrame L1) :=
+  (((l.filterE q1Filtro).groupBy ["l_returnflag", "l_linestatus"]).agg q1Contas).sort [asc (col "l_returnflag"), asc (col "l_linestatus")]
+
+def q1Plano {S : Schema → Type} (p : PlanOf S L1) :=
+  (((p.filter q1Filtro).groupBy ["l_returnflag", "l_linestatus"]).agg q1Contas).sort [asc (col "l_returnflag"), asc (col "l_linestatus")]
 
 def q2 (t : Tabelas) :=
   let europa := (t.region.filterE (col "r_name" ==. lit "EUROPE")).join t.nation (leftRight "r_regionkey" "n_regionkey")
   let forn := (europa.selectCols ["n_nationkey", "n_name"]).join t.supplier (leftRight "n_nationkey" "s_nationkey")
-  let pecas := (t.part.filterE (col "p_size" ==. 15 &&& (col "p_type").str.endsWith "BRASS")).selectCols ["p_partkey", "p_mfgr"]
+  let pecas := ((t.part.selectCols ["p_partkey", "p_mfgr", "p_type", "p_size"]).filterE (col "p_size" ==. 15 &&& (col "p_type").str.endsWith "BRASS")).selectCols ["p_partkey", "p_mfgr"]
   let ofertas := (pecas.join (t.partsupp.selectCols ["ps_partkey", "ps_suppkey", "ps_supplycost"]) (leftRight "p_partkey" "ps_partkey")).join
     forn (leftRight "ps_suppkey" "s_suppkey")
   let minimos := (ofertas.groupBy ["p_partkey"]).agg aggs![ps_supplycost := (col "ps_supplycost").min]
   ((ofertas.semiJoin minimos ["p_partkey", "ps_supplycost"]).selectCols
-    ["s_acctbal", "s_name", "n_name", "p_partkey", "p_mfgr", "s_address", "s_phone", "s_comment"]).sort
-    [desc (col "s_acctbal"), asc (col "n_name"), asc (col "s_name"), asc (col "p_partkey")] |>.head' 100
+    ["s_acctbal", "s_name", "n_name", "p_partkey", "p_mfgr", "s_address", "s_phone", "s_comment"]).topK 100
+    [key (col "s_acctbal"), key (col "n_name") (reverse := true), key (col "s_name") (reverse := true), key (col "p_partkey") (reverse := true)]
 
 def q3 (t : Tabelas) :=
   let clientes := (t.customer.filterE (col "c_mktsegment" ==. lit "BUILDING")).selectCols ["c_custkey"]
@@ -76,7 +90,7 @@ def q3 (t : Tabelas) :=
   ((j.groupBy ["l_orderkey", "o_orderdate", "o_shippriority"]).agg
     aggs![revenue := (col "l_extendedprice" * (lit 1.0 - col "l_discount")).sum]).selectCols
     ["l_orderkey", "revenue", "o_orderdate", "o_shippriority"]
-  |>.sort [desc (col "revenue"), asc (col "o_orderdate")] |>.head' 10
+  |>.topK 10 [key (col "revenue"), key (col "o_orderdate") (reverse := true)]
 
 def q4 (t : Tabelas) :=
   let pedidos := (t.orders.selectCols ["o_orderkey", "o_orderdate", "o_orderpriority"]).filterE
@@ -100,11 +114,21 @@ def q5 (t : Tabelas) :=
     aggs![revenue := (col "l_extendedprice" * (lit 1.0 - col "l_discount")).sum]
   |>.sort [desc (col "revenue")]
 
-def q6 (t : Tabelas) :=
-  ((t.lineitem.selectCols ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"]).filterE
-    (col "l_shipdate" >=. lit (Timestamp.datetime 1994 1 1) &&& col "l_shipdate" <. lit (Timestamp.datetime 1995 1 1)
-      &&& col "l_discount" >=. 0.05 &&& col "l_discount" <=. 0.07 &&& col "l_quantity" <. 24.0)).agg
-    aggs![revenue := (col "l_extendedprice" * col "l_discount").sum]
+def q6Filtro : Expr L6 .bool :=
+  col "l_shipdate" >=. lit (Timestamp.datetime 1994 1 1) &&& col "l_shipdate" <. lit (Timestamp.datetime 1995 1 1)
+    &&& col "l_discount" >=. 0.05 &&& col "l_discount" <=. 0.07 &&& col "l_quantity" <. 24.0
+
+def q6Soma (d : DataFrame L6) := d.agg aggs![revenue := (col "l_extendedprice" * col "l_discount").sum]
+def q6 (l : DataFrame L6) := q6Soma (l.filterE q6Filtro)
+
+/-- A q6 numa passada só, com o kernel `cntSumWhere`. Não é API: serve de teto. As colunas não têm nulos. -/
+def q6Teto (t : Tabelas) (T : Nat) : CntSum :=
+  let dia := t.lineitem.col "l_shipdate"; let desc := t.lineitem.col "l_discount"
+  let qtd := t.lineitem.col "l_quantity"; let preco := t.lineitem.col "l_extendedprice"
+  let a := Timestamp.datetime 1994 1 1; let b := Timestamp.datetime 1995 1 1
+  cntSumWhere (fun i => a.micros ≤ (DType.load .timestamp dia.data i).micros && (DType.load .timestamp dia.data i).micros < b.micros
+      && 0.05 ≤ DType.load .float64 desc.data i && DType.load .float64 desc.data i ≤ 0.07 && DType.load .float64 qtd.data i < 24)
+    (fun i => DType.load .float64 preco.data i * DType.load .float64 desc.data i) T
 
 def q7 (t : Tabelas) :=
   let paises := (t.nation.selectCols ["n_nationkey", "n_name"]).filterE ((col "n_name").isIn ["FRANCE", "GERMANY"])
@@ -130,7 +154,7 @@ def q8 (t : Tabelas) :=
   let pedidos := ((t.orders.selectCols ["o_orderkey", "o_custkey", "o_orderdate"]).filterE
     (col "o_orderdate" >=. lit (Timestamp.datetime 1995 1 1) &&& col "o_orderdate" <=. lit (Timestamp.datetime 1996 12 31))).semiJoin
     clientes (leftRight "o_custkey" "c_custkey")
-  let pecas := (t.part.filterE (col "p_type" ==. lit "ECONOMY ANODIZED STEEL")).selectCols ["p_partkey"]
+  let pecas := ((t.part.selectCols ["p_partkey", "p_type"]).filterE (col "p_type" ==. lit "ECONOMY ANODIZED STEEL")).selectCols ["p_partkey"]
   let itens := (t.lineitem.selectCols ["l_orderkey", "l_partkey", "l_suppkey", "l_extendedprice", "l_discount"]).semiJoin
     pecas (leftRight "l_partkey" "p_partkey")
   let forn := ((t.supplier.selectCols ["s_suppkey", "s_nationkey"]).join t.nation (leftRight "s_nationkey" "n_nationkey")).selectCols
@@ -145,12 +169,12 @@ def q9 (t : Tabelas) :=
   let pecas := ((t.part.selectCols ["p_partkey", "p_name"]).filterE ((col "p_name").str.contains "green")).selectCols ["p_partkey"]
   let itens := (t.lineitem.selectCols ["l_orderkey", "l_partkey", "l_suppkey", "l_quantity", "l_extendedprice", "l_discount"]).semiJoin
     pecas (leftRight "l_partkey" "p_partkey")
-  let custo := itens.join (t.partsupp.selectCols ["ps_partkey", "ps_suppkey", "ps_supplycost"])
-    (leftRight ["l_partkey", "l_suppkey"] ["ps_partkey", "ps_suppkey"])
+  let ofertas := (t.partsupp.selectCols ["ps_partkey", "ps_suppkey", "ps_supplycost"]).semiJoin pecas (leftRight "ps_partkey" "p_partkey")
+  let custo := itens.join ofertas (leftRight ["l_partkey", "l_suppkey"] ["ps_partkey", "ps_suppkey"])
   let forn := ((t.supplier.selectCols ["s_suppkey", "s_nationkey"]).join t.nation (leftRight "s_nationkey" "n_nationkey")).selectCols
     ["s_suppkey", "n_name"]
-  let j := (custo.join forn (leftRight "l_suppkey" "s_suppkey")).join (t.orders.selectCols ["o_orderkey", "o_orderdate"])
-    (leftRight "l_orderkey" "o_orderkey")
+  let j := (t.orders.selectCols ["o_orderkey", "o_orderdate"]).join (custo.join forn (leftRight "l_suppkey" "s_suppkey"))
+    (leftRight "o_orderkey" "l_orderkey")
   ((j.select sel![nation := col "n_name", o_year := (col "o_orderdate").dt.year,
       amount := col "l_extendedprice" * (lit 1.0 - col "l_discount") - col "ps_supplycost" * col "l_quantity"]).groupBy
     ["nation", "o_year"]).agg aggs![sum_profit := (col "amount").sum]
@@ -162,11 +186,12 @@ def q10 (t : Tabelas) :=
     ["o_orderkey", "o_custkey"]
   let itens := ((t.lineitem.selectCols ["l_orderkey", "l_extendedprice", "l_discount", "l_returnflag"]).filterE
     (col "l_returnflag" ==. lit "R")).join pedidos (leftRight "l_orderkey" "o_orderkey")
-  let j := (itens.join t.customer (leftRight "o_custkey" "c_custkey")).join t.nation (leftRight "c_nationkey" "n_nationkey")
+  let clientes := t.customer.selectCols ["c_custkey", "c_name", "c_address", "c_nationkey", "c_phone", "c_acctbal", "c_comment"]
+  let j := (itens.join clientes (leftRight "o_custkey" "c_custkey")).join t.nation (leftRight "c_nationkey" "n_nationkey")
   ((j.groupBy ["o_custkey", "c_name", "c_acctbal", "c_phone", "n_name", "c_address", "c_comment"]).agg
     aggs![revenue := (col "l_extendedprice" * (lit 1.0 - col "l_discount")).sum]).select
     sel![c_custkey := col "o_custkey", col "c_name", col "revenue", col "c_acctbal", col "n_name", col "c_address", col "c_phone", col "c_comment"]
-  |>.sort [desc (col "revenue")] |>.head' 20
+  |>.topK 20 [key (col "revenue")]
 
 def q11 (t : Tabelas) (escala : Float) :=
   let forn := ((t.supplier.selectCols ["s_suppkey", "s_nationkey"]).join (t.nation.filterE (col "n_name" ==. lit "GERMANY"))
@@ -188,9 +213,9 @@ def q12 (t : Tabelas) :=
   |>.sort [asc (col "l_shipmode")]
 
 def q14 (t : Tabelas) :=
-  let itens := ((t.lineitem.selectCols ["l_partkey", "l_extendedprice", "l_discount", "l_shipdate"]).filterE
-    (col "l_shipdate" >=. lit (Timestamp.datetime 1995 9 1) &&& col "l_shipdate" <. lit (Timestamp.datetime 1995 10 1))).join
-    (t.part.selectCols ["p_partkey", "p_type"]) (leftRight "l_partkey" "p_partkey")
+  let vendas := (t.lineitem.selectCols ["l_partkey", "l_extendedprice", "l_discount", "l_shipdate"]).filterE
+    (col "l_shipdate" >=. lit (Timestamp.datetime 1995 9 1) &&& col "l_shipdate" <. lit (Timestamp.datetime 1995 10 1))
+  let itens := (t.part.selectCols ["p_partkey", "p_type"]).join vendas (leftRight "p_partkey" "l_partkey")
   let v := itens.select sel![promo := (col "p_type").str.startsWith "PROMO",
     volume := col "l_extendedprice" * (lit 1.0 - col "l_discount")]
   (v.agg aggs![p := (when (col "promo") then col "volume" otherwise lit 0.0).sum, total := (col "volume").sum]).select
@@ -205,7 +230,7 @@ def q15 (t : Tabelas) :=
     (receita.filterE (col "total_revenue" ==. lit maior)) (leftRight "s_suppkey" "l_suppkey")).sort [asc (col "s_suppkey")]
 
 def q17 (t : Tabelas) :=
-  let pecas := (t.part.filterE (col "p_brand" ==. lit "Brand#23" &&& col "p_container" ==. lit "MED BOX")).selectCols ["p_partkey"]
+  let pecas := ((t.part.selectCols ["p_partkey", "p_brand", "p_container"]).filterE (col "p_brand" ==. lit "Brand#23" &&& col "p_container" ==. lit "MED BOX")).selectCols ["p_partkey"]
   let itens := (t.lineitem.selectCols ["l_partkey", "l_quantity", "l_extendedprice"]).semiJoin pecas (leftRight "l_partkey" "p_partkey")
   let medias := (itens.groupBy ["l_partkey"]).agg aggs![media := (col "l_quantity").mean]
   (((itens.join medias "l_partkey").filterE (col "l_quantity" <. lit 0.2 * col "media")).agg aggs![s := (col "l_extendedprice").sum]).select
@@ -217,8 +242,8 @@ def q18 (t : Tabelas) :=
   let pedidos := (t.orders.selectCols ["o_orderkey", "o_custkey", "o_orderdate", "o_totalprice"]).join
     grandes (leftRight "o_orderkey" "l_orderkey")
   ((pedidos.join (t.customer.selectCols ["c_custkey", "c_name"]) (leftRight "o_custkey" "c_custkey")).select
-    sel![col "c_name", c_custkey := col "o_custkey", col "o_orderkey", col "o_orderdate", col "o_totalprice", col "sum_quantity"]).sort
-    [desc (col "o_totalprice"), asc (col "o_orderdate")] |>.head' 100
+    sel![col "c_name", c_custkey := col "o_custkey", col "o_orderkey", col "o_orderdate", col "o_totalprice", col "sum_quantity"]).topK 100
+    [key (col "o_totalprice"), key (col "o_orderdate") (reverse := true)]
 
 def q19 (t : Tabelas) :=
   let itens := (t.lineitem.selectCols ["l_partkey", "l_quantity", "l_extendedprice", "l_discount", "l_shipinstruct", "l_shipmode"]).filterE
@@ -242,7 +267,7 @@ def q20 (t : Tabelas) :=
     vendas (leftRight ["ps_partkey", "ps_suppkey"] ["l_partkey", "l_suppkey"])).filterE
     ((col "ps_availqty").cast .float64 >. lit 0.5 * col "qtd")).selectCols ["ps_suppkey"]
   let canada := t.nation.filterE (col "n_name" ==. lit "CANADA")
-  (((t.supplier.semiJoin canada (leftRight "s_nationkey" "n_nationkey")).semiJoin sobra (leftRight "s_suppkey" "ps_suppkey")).selectCols
+  ((((t.supplier.selectCols ["s_suppkey", "s_name", "s_address", "s_nationkey"]).semiJoin canada (leftRight "s_nationkey" "n_nationkey")).semiJoin sobra (leftRight "s_suppkey" "ps_suppkey")).selectCols
     ["s_name", "s_address"]).sort [asc (col "s_name")]
 
 def q21 (t : Tabelas) :=
@@ -256,7 +281,7 @@ def q21 (t : Tabelas) :=
   let j := (atrasos.join (forn.selectCols ["s_suppkey", "s_name"]) (leftRight "l_suppkey" "s_suppkey")).semiJoin falhos
     (leftRight "l_orderkey" "o_orderkey")
   (((j.semiJoin varios "l_orderkey").semiJoin so_um "l_orderkey").groupBy ["s_name"]).agg aggs![numwait := len]
-  |>.sort [desc (col "numwait"), asc (col "s_name")] |>.head' 100
+  |>.topK 100 [key (col "numwait"), key (col "s_name") (reverse := true)]
 
 def q22 (t : Tabelas) :=
   let c := ((t.customer.selectCols ["c_custkey", "c_phone", "c_acctbal"]).select
@@ -277,12 +302,16 @@ def main (args : List String) : IO UInt32 := do
     supplier := ← Parquet.read _ (arq "supplier"), customer := ← Parquet.read _ (arq "customer")
     part := ← Parquet.read _ (arq "part"), partsupp := ← Parquet.read _ (arq "partsupp")
     orders := ← Parquet.read _ (arq "orders"), lineitem := ← Parquet.read _ (arq "lineitem") }
-  medirDF "tpch_q1" reps (fun _ => q1 t) (somaF "sum_charge")
+  medirModosDF "tpch_q1" reps [("eager", fun _ => q1 (t.lineitem.selectCols ["l_returnflag", "l_linestatus", "l_quantity", "l_extendedprice", "l_discount", "l_tax", "l_shipdate"])),
+    ("lazy", fun _ => (q1Plano (t.lineitem.selectCols ["l_returnflag", "l_linestatus", "l_quantity", "l_extendedprice", "l_discount", "l_tax", "l_shipdate"]).lazy).run)] (somaF "sum_charge")
   medirDF "tpch_q2" reps (fun _ => q2 t) (somaF "s_acctbal")
   medirDF "tpch_q3" reps (fun _ => q3 t) (somaF "revenue")
   medirDF "tpch_q4" reps (fun _ => q4 t) (somaI "order_count")
   medirDF "tpch_q5" reps (fun _ => q5 t) (somaF "revenue")
-  medirDF "tpch_q6" reps (fun _ => q6 t) (somaF "revenue")
+  -- o plano não tem `agg` do frame todo: a soma vem depois dele
+  medirModosDF "tpch_q6" reps [("eager", fun _ => q6 (t.lineitem.selectCols ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"])),
+    ("lazy", fun _ => q6Soma ((t.lineitem.selectCols ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"]).lazy.filter q6Filtro).run)] (somaF "revenue")
+  medirTeto "tpch_q6" reps (fun _ => q6Teto t 16) (fun r => (1, r.sum))
   medirDF "tpch_q7" reps (fun _ => q7 t) (somaF "revenue")
   medirDF "tpch_q8" reps (fun _ => q8 t) (somaF "mkt_share")
   medirDF "tpch_q9" reps (fun _ => q9 t) (somaF "sum_profit")
@@ -297,6 +326,10 @@ def main (args : List String) : IO UInt32 := do
   medirDF "tpch_q20" reps (fun _ => q20 t) (fun d => (d.nrows, 0))
   medirDF "tpch_q21" reps (fun _ => q21 t) (somaI "numwait")
   medirDF "tpch_q22" reps (fun _ => q22 t) (somaF "totacctbal")
+  if (← pedida "tpch_scan_q1") || (← pedida "tpch_scan_q6") then
+    let bs ← IO.FS.readBinFile (arq "lineitem")
+    lidoDF "tpch_scan_q1" reps (doArquivo bs (some q1Filtro.mayPass) q1 q1Plano id) (somaF "sum_charge")
+    lidoDF "tpch_scan_q6" reps (doArquivo bs (some q6Filtro.mayPass) q6 (·.filter q6Filtro) q6Soma) (somaF "revenue")
   return 0
 
 end Tpch

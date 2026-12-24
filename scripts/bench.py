@@ -1,5 +1,8 @@
 """Compara os tempos da API do Tabulean com os do polars e grava a tabela em Markdown.
 
+A razão é o nosso **melhor modo público** ÷ o **melhor modo do polars**. Cada consulta dele roda em eager, lazy e streaming; cada uma
+nossa, em eager e, quando o plano serve, em lazy e `readWhere`. A regra do que entra no tempo está em `bench_modos.py`.
+
   lake build api-bench
   python -I scripts/bench.py run VIAGENS.parquet [--saida docs/desempenho.md] [--reps 5] [--threads 1 16]
                                  [--rodadas 2] [--nota "texto sobre a medição"] [--antes ANTIGA.md --versao v0.1]
@@ -8,6 +11,7 @@
   python -I scripts/bench.py run PASTA --dados h2o [--tamanho 1e7] [as mesmas opções]
   python -I scripts/bench.py run PASTA --dados h2o --memoria [--saida docs/desempenho-memoria.md] [as mesmas opções]
   python -I scripts/bench.py confere PASTA --dados h2o [--tamanho 1e7] [--so k100_q1]
+  python -I scripts/bench.py explica PASTA --dados h2o --so k100_q1        mostra o plano do polars
   python -I scripts/bench.py listar [--dados taxi] [--conjunto rapido] [--etiqueta str]
 
 `--dados` escolhe o conjunto de dados, e as outras opções escolhem dentro dele. Cada consulta de `CONSULTAS` tem um
@@ -20,11 +24,13 @@ o nome em `--versao`.
 
 VIAGENS.parquet: um mês de "Yellow Taxi Trip Records" da NYC TLC com os códigos em int64, como o de
 janeiro de 2023. Cada combinação de motor e número de threads roda num processo próprio. O script
-para com erro se um resultado do Tabulean diferir do polars (linhas e soma de uma coluna). `confere` não mede:
-compara o resultado inteiro, linha a linha, com o do polars (todos os conjuntos, menos o de táxi).
+para com erro se um resultado do Tabulean ou de um dos modos do polars diferir dos outros (linhas e soma de uma coluna). `confere` não mede:
+compara o resultado inteiro, linha a linha, com o de cada modo do polars (todos os conjuntos, menos o de táxi). `--json` grava
+todas as medições.
 
 Com `--memoria`, mede a memória em vez do tempo, numa execução separada: cada consulta roda uma vez, num processo só
-dela, e vale a mediana das `--rodadas`. O método está em `bench_mem.py`, e `--dados calibra` (no lugar da pasta, `-`) o
+dela, e vale a mediana das `--rodadas`. Também aí o polars roda nos três modos, e a referência é o de menor pico; o Tabulean roda só no
+eager. O método está em `bench_mem.py`, e `--dados calibra` (no lugar da pasta, `-`) o
 confere com alocações de tamanho conhecido. A tabela da página fica entre `<!-- memoria DADOS TAMANHO -->` e `<!-- fim -->`.
 
 Fora do de táxi, `--saida` troca na página só a tabela entre `<!-- tabela DADOS TAMANHO -->` e `<!-- fim -->`.
@@ -51,6 +57,7 @@ import bench_h2o  # noqa: E402
 import bench_mem  # noqa: E402
 import bench_parquet  # noqa: E402
 import bench_tpch  # noqa: E402
+from bench_modos import MODOS, do_arquivo, gravacao, leitura, modos  # noqa: E402
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
 EXE = RAIZ / ".lake/build/bin" / ("api-bench.exe" if os.name == "nt" else "api-bench")
@@ -98,6 +105,12 @@ CONSULTAS = {
     "read_parquet": Consulta("Ler 10 colunas de Parquet (da memória)", "taxi", "io texto nulos", rapida=True),
     "write_parquet": Consulta("Gravar 10 colunas em Parquet, Snappy (na memória)", "taxi", "io texto nulos", rapida=True),
     "filter": Consulta("`filter` com duas condições", "taxi", "filtro", rapida=True),
+    "scan_filter": Consulta("Do arquivo (na memória): `filter`, 3 das colunas", "taxi", "io filtro", rapida=True),
+    "scan_group_by": Consulta("Do arquivo (na memória): `group_by` de uma chave `int64`: `len`, `sum`, `mean`", "taxi", "io group_by"),
+    "filter_agg": Consulta("`filter` com duas condições, depois `len` e `sum`", "taxi", "filtro agregacao", rapida=True),
+    "filter_mean": Consulta("`filter`, depois `mean` de `a / b`", "taxi", "filtro agregacao"),
+    "filter_group_by": Consulta("`filter`, depois `group_by` de uma chave `int64`: `len`, `sum`", "taxi", "filtro group_by", rapida=True),
+    "group_by_top_10": Consulta("`group_by` de uma chave `int64` e os 10 maiores totais", "taxi", "group_by ordenacao"),
     "with_columns": Consulta("`with_columns` com uma expressão aritmética", "taxi", "aritmetica", rapida=True),
     "agg": Consulta("`sum` e `mean` no frame todo", "taxi", "agregacao", rapida=True),
     "group_by_int": Consulta("`group_by` de uma chave `int64`: `len`, `sum`, `mean`", "taxi", "group_by", rapida=True),
@@ -188,7 +201,8 @@ def listar(a):
         print(f"{q:22}{c.dados:8}{'rapido' if c.rapida else '':8}{c.etiquetas}")
 
 
-def motor_polars(trips, zonas, reps, so):
+def motor_polars(trips, zonas):
+    """Gera (nome, consulta em cada modo, resumo)."""
     import polars as pl
     c = pl.col
     bs = pathlib.Path(trips).read_bytes()
@@ -210,155 +224,216 @@ def motor_polars(trips, zonas, reps, so):
     origem_destino = df.select("PULocationID", "DOLocationID").join(nomes, on="PULocationID").join(
         nomes.select(DOLocationID="PULocationID", destino="zone"), on="DOLocationID").rechunk()
 
-    def grava():
-        pl_out = io.BytesIO()
-        df.write_parquet(pl_out, compression="snappy")
-        return pl_out
+    lidas = ["PULocationID", "trip_distance", "total_amount"]
 
-    def soma(nm):
-        return lambda d: (d.height, d[nm].sum())
+    def soma(nm):   # fora do tempo: a conversão evita que a soma de um inteiro pequeno dê a volta
+        return lambda d: (d.height, (d[nm].cast(pl.Int64) if d[nm].dtype.is_integer() else d[nm]).sum())
 
     def conta(nm, v):
         return lambda d: (d.height, (d[nm] == v).sum())
 
-    def conta_k(v):   # só as cem mil primeiras linhas, para o tempo ser o da consulta
+    def conta_k(v):   # só as cem mil primeiras linhas, como no Tabulean
         return lambda d: (d.height, (d["k"].head(100000) == v).sum())
 
     qs = {
-        "read_parquet": (lambda: pl.read_parquet(io.BytesIO(bs), columns=TRIPS), soma("total_amount")),
-        "write_parquet": (grava, lambda b: (df.height, 0)),
-        "filter": (lambda: df.filter((c("trip_distance") > 5.0) & (c("fare_amount") > 0.0)), soma("tip_amount")),
-        "with_columns": (lambda: df.with_columns(net=c("total_amount") - c("tip_amount") * 0.5), soma("net")),
-        "agg": (lambda: df.select(s=c("total_amount").sum(), m=c("trip_distance").mean()), soma("s")),
-        "group_by_int": (lambda: df.group_by("PULocationID").agg(
+        "read_parquet": (None, leitura(lambda: io.BytesIO(bs), columns=TRIPS), soma("total_amount")),
+        "write_parquet": (None, gravacao(df, compression="snappy"), lambda b: (df.height, 0)),
+        "filter": (df, lambda d: d.filter((c("trip_distance") > 5.0) & (c("fare_amount") > 0.0)), soma("tip_amount")),
+        "with_columns": (df, lambda d: d.with_columns(net=c("total_amount") - c("tip_amount") * 0.5), soma("net")),
+        "scan_filter": (None, do_arquivo(lambda: io.BytesIO(bs), lidas, lambda d: d.select(lidas).filter(c("trip_distance") > 20.0)),
+                        soma("total_amount")),
+        "scan_group_by": (None, do_arquivo(lambda: io.BytesIO(bs), lidas, lambda d: d.group_by("PULocationID").agg(
+            n=pl.len(), s=c("total_amount").sum(), m=c("trip_distance").mean())), soma("m")),
+        "filter_agg": (df, lambda d: d.select("trip_distance", "fare_amount", "tip_amount").filter(
+            (c("trip_distance") > 5.0) & (c("fare_amount") > 0.0)).select(n=pl.len(), s=c("tip_amount").sum()), soma("s")),
+        "filter_mean": (df, lambda d: d.select("fare_amount", "tip_amount").filter(c("fare_amount") > 0.0).select(
+            m=(c("tip_amount") / c("fare_amount")).mean()), soma("m")),
+        "filter_group_by": (df, lambda d: d.select("PULocationID", "trip_distance", "total_amount").filter(
+            c("trip_distance") > 5.0).group_by("PULocationID").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "group_by_top_10": (df, lambda d: d.group_by("PULocationID").agg(n=pl.len(), s=c("total_amount").sum()).top_k(10, by="s"), soma("s")),
+        "agg": (df, lambda d: d.select(s=c("total_amount").sum(), m=c("trip_distance").mean()), soma("s")),
+        "group_by_int": (df, lambda d: d.group_by("PULocationID").agg(
             n=pl.len(), s=c("total_amount").sum(), m=c("trip_distance").mean()), soma("m")),
-        "group_by_min_max": (lambda: df.group_by("PULocationID").agg(
+        "group_by_min_max": (df, lambda d: d.group_by("PULocationID").agg(
             mn=c("fare_amount").min(), mx=c("fare_amount").max()), soma("mx")),
-        "group_by_2_keys": (lambda: df.group_by("PULocationID", "DOLocationID").agg(
+        "group_by_2_keys": (df, lambda d: d.group_by("PULocationID", "DOLocationID").agg(
             n=pl.len(), s=c("total_amount").sum()), soma("s")),
-        "group_by_str": (lambda: df.group_by("store_and_fwd_flag").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
-        "group_by_nunique": (lambda: df.group_by("PULocationID").agg(k=c("DOLocationID").n_unique()), soma("k")),
-        "group_by_quantile": (lambda: df.group_by("PULocationID").agg(q=c("fare_amount").quantile(0.9)), soma("q")),
-        "group_by_std": (lambda: df.group_by("PULocationID").agg(d=c("fare_amount").std()), soma("d")),
-        "group_by_min_max_str": (lambda: df.group_by("PULocationID").agg(
+        "group_by_str": (df, lambda d: d.group_by("store_and_fwd_flag").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "group_by_nunique": (df, lambda d: d.group_by("PULocationID").agg(k=c("DOLocationID").n_unique()), soma("k")),
+        "group_by_quantile": (df, lambda d: d.group_by("PULocationID").agg(q=c("fare_amount").quantile(0.9)), soma("q")),
+        "group_by_std": (df, lambda d: d.group_by("PULocationID").agg(d=c("fare_amount").std()), soma("d")),
+        "group_by_min_max_str": (df, lambda d: d.group_by("PULocationID").agg(
             mn=c("store_and_fwd_flag").min(), mx=c("store_and_fwd_flag").max()), conta("mx", "Y")),
-        "agg_min_max_str": (lambda: por_nome.select(mn=c("zone").min(), mx=c("zone").max()), conta("mx", "Zone 265")),
-        "join_left": (lambda: df.join(z, on="PULocationID", how="left"), soma("borough")),
-        "join_text": (lambda: df.join(nomes, on="PULocationID", how="left"), soma("total_amount")),
-        "join_2_keys": (lambda: df.join(pares, on=["PULocationID", "DOLocationID"], how="left"), soma("n")),
-        "cross_join": (lambda: df.join(tres, how="cross"), soma("k")),
-        "unique": (lambda: df.select("PULocationID", "DOLocationID").unique(), soma("DOLocationID")),
-        "value_counts": (lambda: df["PULocationID"].value_counts(), soma("count")),
-        "sort": (lambda: df.sort("total_amount", descending=True), lambda d: (d.height, d["total_amount"].head(1000).sum())),
-        "sort_text": (lambda: por_nome.sort("zone"), lambda d: (d.height, d["PULocationID"].head(1000000).sum())),
-        "filter_text": (lambda: por_nome.filter(c("zone") == "Zone 132"), soma("total_amount")),
-        "concat": (lambda: pl.concat([df, df], rechunk=True), soma("total_amount")),
-        "str_len": (lambda: df.select(k=c("store_and_fwd_flag").str.len_chars()), soma("k")),
-        "str_contains": (lambda: por_nome.select(k=c("zone").str.contains("13", literal=True).cast(pl.Int64)), soma("k")),
-        "str_lower_acento": (lambda: regioes.select(k=c("regiao").str.to_lowercase()), conta("k", "região 132")),
-        "dt_hour": (lambda: df.select(h=c("tpep_pickup_datetime").dt.hour().cast(pl.Int64)), soma("h")),
-        "dt_truncate": (lambda: df.select(h=c("tpep_pickup_datetime").dt.truncate("1h")),
+        "agg_min_max_str": (por_nome, lambda d: d.select(mn=c("zone").min(), mx=c("zone").max()), conta("mx", "Zone 265")),
+        "join_left": ((df, z), lambda d, x: d.join(x, on="PULocationID", how="left"), soma("borough")),
+        "join_text": ((df, nomes), lambda d, x: d.join(x, on="PULocationID", how="left"), soma("total_amount")),
+        "join_2_keys": ((df, pares), lambda d, x: d.join(x, on=["PULocationID", "DOLocationID"], how="left"), soma("n")),
+        "cross_join": ((df, tres), lambda d, x: d.join(x, how="cross"), soma("k")),
+        "unique": (df, lambda d: d.select("PULocationID", "DOLocationID").unique(), soma("DOLocationID")),
+        "value_counts": (df, lambda d: d.group_by("PULocationID").agg(count=pl.len()), soma("count")),
+        "sort": (df, lambda d: d.sort("total_amount", descending=True), lambda d: (d.height, d["total_amount"].head(1000).sum())),
+        "sort_text": (por_nome, lambda d: d.sort("zone"), lambda d: (d.height, d["PULocationID"].head(1000000).sum())),
+        "filter_text": (por_nome, lambda d: d.filter(c("zone") == "Zone 132"), soma("total_amount")),
+        "concat": (df, lambda d: pl.concat([d, d]), soma("total_amount")),
+        "str_len": (df, lambda d: d.select(k=c("store_and_fwd_flag").str.len_chars()), soma("k")),
+        "str_contains": (por_nome, lambda d: d.select(k=c("zone").str.contains("13", literal=True)), soma("k")),
+        "str_lower_acento": (regioes, lambda d: d.select(k=c("regiao").str.to_lowercase()), conta("k", "região 132")),
+        "dt_hour": (df, lambda d: d.select(h=c("tpep_pickup_datetime").dt.hour()), soma("h")),
+        "dt_truncate": (df, lambda d: d.select(h=c("tpep_pickup_datetime").dt.truncate("1h")),
                         lambda d: (d.height, (d["h"] == datetime.datetime(2023, 1, 18, 18)).sum())),
-        "cum_sum_over": (lambda: df.with_columns(c=c("total_amount").cum_sum().over("PULocationID")), soma("c")),
-        "shift_over": (lambda: df.with_columns(c=c("total_amount").shift(1).over("PULocationID")), soma("c")),
-        "nunique_over": (lambda: df.with_columns(c=c("DOLocationID").n_unique().over("PULocationID").cast(pl.Int64)), soma("c")),
-        "median_over": (lambda: df.with_columns(c=c("fare_amount").median().over("PULocationID")), soma("c")),
-        "rank": (lambda: df.with_columns(c=c("total_amount").rank("min").cast(pl.Int64)), soma("c")),
-        "rank_over": (lambda: df.with_columns(c=c("total_amount").rank("min").over("PULocationID").cast(pl.Int64)), soma("c")),
-        "round": (lambda: df.select(k=c("trip_distance").round(1)), soma("k")),
-        "abs": (lambda: df.select(k=c("total_amount").abs()), soma("k")),
-        "clip": (lambda: df.select(k=c("total_amount").clip(0.0, 100.0)), soma("k")),
-        "ceil": (lambda: df.select(k=c("trip_distance").ceil()), soma("k")),
-        "filter_is_in": (lambda: df.filter(c("PULocationID").is_in([132, 138, 161, 162, 230, 237])), soma("tip_amount")),
-        "agg_min_max_f32": (lambda: f32.select(mn=c("x").min(), mx=c("x").max()),
+        "cum_sum_over": (df, lambda d: d.with_columns(c=c("total_amount").cum_sum().over("PULocationID")), soma("c")),
+        "shift_over": (df, lambda d: d.with_columns(c=c("total_amount").shift(1).over("PULocationID")), soma("c")),
+        "nunique_over": (df, lambda d: d.with_columns(c=c("DOLocationID").n_unique().over("PULocationID")), soma("c")),
+        "median_over": (df, lambda d: d.with_columns(c=c("fare_amount").median().over("PULocationID")), soma("c")),
+        "rank": (df, lambda d: d.with_columns(c=c("total_amount").rank("min")), soma("c")),
+        "rank_over": (df, lambda d: d.with_columns(c=c("total_amount").rank("min").over("PULocationID")), soma("c")),
+        "round": (df, lambda d: d.select(k=c("trip_distance").round(1)), soma("k")),
+        "abs": (df, lambda d: d.select(k=c("total_amount").abs()), soma("k")),
+        "clip": (df, lambda d: d.select(k=c("total_amount").clip(0.0, 100.0)), soma("k")),
+        "ceil": (df, lambda d: d.select(k=c("trip_distance").ceil()), soma("k")),
+        "filter_is_in": (df, lambda d: d.filter(c("PULocationID").is_in([132, 138, 161, 162, 230, 237])), soma("tip_amount")),
+        "agg_min_max_f32": (f32, lambda d: d.select(mn=c("x").min(), mx=c("x").max()),
                             lambda d: (d.height, float(d["mn"][0]) + float(d["mx"][0]))),
-        "top_k": (lambda: df.top_k(1000, by="total_amount"), soma("total_amount")),
-        "unpivot": (lambda: df.unpivot(["fare_amount", "tip_amount", "total_amount"], index="PULocationID"), soma("value")),
-        "semi_join": (lambda: df.join(seis, on="PULocationID", how="semi"), soma("tip_amount")),
-        "semi_join_nulls": (lambda: df.join(marcas, on="store_and_fwd_flag", how="semi", nulls_equal=True), soma("tip_amount")),
-        "str_upper": (lambda: por_nome.select(k=c("zone").str.to_uppercase()), conta_k("ZONE 132")),
-        "str_upper_acento": (lambda: minusculas.select(k=c("regiao").str.to_uppercase()), conta_k("REGIÃO 132")),
-        "str_replace_all": (lambda: por_nome.select(k=c("zone").str.replace_all("Zone", "Z", literal=True)), conta_k("Z 132")),
-        "str_strip": (lambda: por_nome.select(k=c("zone").str.strip_chars("Z2")), conta_k("one 13")),
-        "str_head_acento": (lambda: regioes.select(k=c("regiao").str.head(5)), conta_k("REGIÃ")),
-        "dt_second": (lambda: df.select(h=c("tpep_pickup_datetime").dt.second().cast(pl.Int64)), soma("h")),
-        "dt_ordinal_day": (lambda: df.select(h=c("tpep_pickup_datetime").dt.ordinal_day().cast(pl.Int64)), soma("h")),
-        "shift": (lambda: df.with_columns(c=c("total_amount").shift(1)), soma("c")),
-        "diff": (lambda: df.with_columns(c=c("PULocationID").diff()), soma("c")),
-        "cum_max": (lambda: df.with_columns(c=c("total_amount").cum_max()), soma("c")),
-        "forward_fill": (lambda: df.with_columns(c=c("passenger_count").forward_fill()), soma("c")),
-        "rolling_sum_7": (lambda: df.with_columns(c=c("total_amount").rolling_sum(7)), soma("c")),
-        "rolling_sum_100": (lambda: df.with_columns(c=c("total_amount").rolling_sum(100)), soma("c")),
-        "rolling_max_7": (lambda: df.with_columns(c=c("total_amount").rolling_max(7)), soma("c")),
-        "rolling_max_100": (lambda: df.with_columns(c=c("total_amount").rolling_max(100)), soma("c")),
-        "sub_2_cols": (lambda: df.select(k=c("PULocationID") - c("DOLocationID")), soma("k")),
-        "mod_2_cols": (lambda: df.select(k=c("PULocationID") % c("DOLocationID")), soma("k")),
-        "floordiv_2_cols": (lambda: df.select(k=c("PULocationID") // c("DOLocationID")), soma("k")),
-        "mod_const": (lambda: df.select(k=c("PULocationID") % 7), soma("k")),
-        "floordiv_const": (lambda: df.select(k=c("PULocationID") // 7), soma("k")),
-        "lt_2_cols": (lambda: df.select(k=c("PULocationID") < c("DOLocationID")), soma("k")),
-        "lt_2_cols_f64": (lambda: df.select(k=c("tip_amount") < c("trip_distance")), soma("k")),
-        "lt_2_cols_ts": (lambda: horas.select(k=c("tpep_pickup_datetime") < c("tpep_dropoff_datetime")), soma("k")),
-        "eq_2_cols_str": (lambda: origem_destino.select(k=c("zone") == c("destino")), soma("k")),
-        "abs_diff_le": (lambda: df.select(k=(c("PULocationID") - c("DOLocationID")).abs() <= 30), soma("k")),
-        "min_horizontal": (lambda: df.select(k=pl.min_horizontal("PULocationID", "DOLocationID")), soma("k")),
-        "total_days": (lambda: horas.select(k=(c("tpep_dropoff_datetime") - c("tpep_pickup_datetime")).dt.total_days()), soma("k")),
+        "top_k": (df, lambda d: d.top_k(1000, by="total_amount"), soma("total_amount")),
+        "unpivot": (df, lambda d: d.unpivot(["fare_amount", "tip_amount", "total_amount"], index="PULocationID"), soma("value")),
+        "semi_join": ((df, seis), lambda d, x: d.join(x, on="PULocationID", how="semi"), soma("tip_amount")),
+        "semi_join_nulls": ((df, marcas), lambda d, x: d.join(x, on="store_and_fwd_flag", how="semi", nulls_equal=True), soma("tip_amount")),
+        "str_upper": (por_nome, lambda d: d.select(k=c("zone").str.to_uppercase()), conta_k("ZONE 132")),
+        "str_upper_acento": (minusculas, lambda d: d.select(k=c("regiao").str.to_uppercase()), conta_k("REGIÃO 132")),
+        "str_replace_all": (por_nome, lambda d: d.select(k=c("zone").str.replace_all("Zone", "Z", literal=True)), conta_k("Z 132")),
+        "str_strip": (por_nome, lambda d: d.select(k=c("zone").str.strip_chars("Z2")), conta_k("one 13")),
+        "str_head_acento": (regioes, lambda d: d.select(k=c("regiao").str.head(5)), conta_k("REGIÃ")),
+        "dt_second": (df, lambda d: d.select(h=c("tpep_pickup_datetime").dt.second()), soma("h")),
+        "dt_ordinal_day": (df, lambda d: d.select(h=c("tpep_pickup_datetime").dt.ordinal_day()), soma("h")),
+        "shift": (df, lambda d: d.with_columns(c=c("total_amount").shift(1)), soma("c")),
+        "diff": (df, lambda d: d.with_columns(c=c("PULocationID").diff()), soma("c")),
+        "cum_max": (df, lambda d: d.with_columns(c=c("total_amount").cum_max()), soma("c")),
+        "forward_fill": (df, lambda d: d.with_columns(c=c("passenger_count").forward_fill()), soma("c")),
+        "rolling_sum_7": (df, lambda d: d.with_columns(c=c("total_amount").rolling_sum(7)), soma("c")),
+        "rolling_sum_100": (df, lambda d: d.with_columns(c=c("total_amount").rolling_sum(100)), soma("c")),
+        "rolling_max_7": (df, lambda d: d.with_columns(c=c("total_amount").rolling_max(7)), soma("c")),
+        "rolling_max_100": (df, lambda d: d.with_columns(c=c("total_amount").rolling_max(100)), soma("c")),
+        "sub_2_cols": (df, lambda d: d.select(k=c("PULocationID") - c("DOLocationID")), soma("k")),
+        "mod_2_cols": (df, lambda d: d.select(k=c("PULocationID") % c("DOLocationID")), soma("k")),
+        "floordiv_2_cols": (df, lambda d: d.select(k=c("PULocationID") // c("DOLocationID")), soma("k")),
+        "mod_const": (df, lambda d: d.select(k=c("PULocationID") % 7), soma("k")),
+        "floordiv_const": (df, lambda d: d.select(k=c("PULocationID") // 7), soma("k")),
+        "lt_2_cols": (df, lambda d: d.select(k=c("PULocationID") < c("DOLocationID")), soma("k")),
+        "lt_2_cols_f64": (df, lambda d: d.select(k=c("tip_amount") < c("trip_distance")), soma("k")),
+        "lt_2_cols_ts": (horas, lambda d: d.select(k=c("tpep_pickup_datetime") < c("tpep_dropoff_datetime")), soma("k")),
+        "eq_2_cols_str": (origem_destino, lambda d: d.select(k=c("zone") == c("destino")), soma("k")),
+        "abs_diff_le": (df, lambda d: d.select(k=(c("PULocationID") - c("DOLocationID")).abs() <= 30), soma("k")),
+        "min_horizontal": (df, lambda d: d.select(k=pl.min_horizontal("PULocationID", "DOLocationID")), soma("k")),
+        "total_days": (horas, lambda d: d.select(k=(c("tpep_dropoff_datetime") - c("tpep_pickup_datetime")).dt.total_days()), soma("k")),
     }
-    mede(((nome, f, resumo) for nome, (f, resumo) in qs.items()), reps, so)
+    for nome, (frames, f, resumo) in qs.items():
+        yield nome, f if frames is None else modos(f, *(frames if isinstance(frames, tuple) else (frames,))), resumo
 
 
 def mede(consultas, reps, so):
-    for nome, f, resumo in consultas:
+    """Mede cada modo do polars, alternando os três a cada repetição. O resumo fica fora do tempo, como no Tabulean."""
+    for nome, fs, resumo in consultas:
         if so and nome not in so:
             continue
         if os.environ.get("API_BENCH_MEM"):
-            bench_mem.faz(nome, f, resumo)
+            bench_mem.faz(nome, fs[os.environ["API_BENCH_MODO"]], resumo)
             continue
-        melhor, total = math.inf, 0.0
+        melhor, total, rs = dict.fromkeys(fs, math.inf), dict.fromkeys(fs, 0.0), {}
         for k in range(reps):
-            if k and total > 4:
-                break
-            a = time.perf_counter()
-            r = resumo(f())   # o resumo entra no tempo, como no Tabulean
-            t = time.perf_counter() - a
-            melhor, total = min(melhor, t), total + t
-        print(f"{nome};{melhor * 1e3};{r[0]};{r[1]}", flush=True)
+            for modo, f in fs.items():
+                if k and total[modo] > 4:
+                    continue
+                a = time.perf_counter()
+                x = f()
+                t = time.perf_counter() - a
+                rs[modo] = resumo(x)
+                del x
+                melhor[modo], total[modo] = min(melhor[modo], t), total[modo] + t
+        for modo, (n, s) in rs.items():
+            print(f"{nome};{modo};{melhor[modo] * 1e3};{n};{s}", flush=True)
 
 
-def roda(cmd, env):
+def roda(cmd, env, lado=""):
+    """(motor, consulta) -> (ms, linhas, soma). O motor é o lado, `tabulean` ou `polars`, e o modo: `polars lazy`."""
     p = subprocess.run(cmd, env={**os.environ, **env}, capture_output=True, text=True, encoding="utf8")
     if p.returncode:
         sys.exit(f"FALHOU: {cmd[0]}\n{p.stdout}\n{p.stderr}")
-    linhas = [li.split(";") for li in p.stdout.splitlines() if li.count(";") == 3]
-    return {q: (float(ms), int(n), float(s)) for q, ms, n, s in linhas}
+    linhas = [li.split(";") for li in p.stdout.splitlines() if li.count(";") == 4]
+    return {(f"{lado} {modo}", q): (float(ms), int(n), float(s)) for q, modo, ms, n, s in linhas}
 
 
 def num(ms):
-    return f"{ms:.0f}" if ms >= 10 else f"{ms:.1f}"
+    return f"{ms:.0f}" if ms >= 100 else f"{ms:.1f}" if ms >= 10 else f"{ms:.2f}"
 
 
 def linha(q, res, ths):
+    """De cada lado, o tempo de todos os modos, com o mais rápido na frente; a razão entre os mais rápidos; e o teto."""
     cel = []
     for t in ths:
-        a, b = res["tabulean", t][q][0], res["polars", t][q][0]
-        cel += [num(a), num(b), f"{a / b:.1f}×"]
+        lados = [sorted((r[q][0], motor.split()[1]) for (motor, u), r in res.items() if u == t and motor.startswith(lado) and q in r
+                        and motor != TETO) for lado in ("tabulean", "polars")]
+        cel += [", ".join([f"**{m} {num(ms)}**" if k == 0 else f"{m} {num(ms)}" for k, (ms, m) in enumerate(ms_)]) for ms_ in lados]
+        teto = res.get((TETO, t), {}).get(q)
+        cel += [f"{lados[0][0][0] / lados[1][0][0]:.2f}×", num(teto[0]) if teto else "-"]
     return f"| {CONSULTAS[q].descricao} | " + " | ".join(cel) + " |"
 
 
 def cabecalho(ths):
-    cab = [f"Tabulean, {t} thread{'s' * (t > 1)} | polars, {t} thread{'s' * (t > 1)} | razão" for t in ths]
-    return "| Operação | " + " | ".join(cab) + " |\n|---|" + "---:|" * (3 * len(ths))
+    cab = [f"Tabulean, {t} thread{'s' * (t > 1)} | polars, {t} thread{'s' * (t > 1)} | razão | teto" for t in ths]
+    return "| Operação | " + " | ".join(cab) + " |\n|---|" + "---|---|---:|---:|" * len(ths)
+
+
+TETO = "tabulean teto"
+COLUNAS = 4   # por número de threads
+
+
+def tempos(celula):
+    """modo -> ms, de uma célula da tabela."""
+    return {m: float(ms) for m, ms in (x.strip().strip("*").split() for x in celula.split(","))}
+
+
+def resumo_da_tabela(linhas, ths):
+    """As razões e as vitórias, tiradas das linhas da tabela: o nosso melhor modo, e só o nosso eager, contra o melhor polars e contra o
+    eager dele."""
+    saida = ["| Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |",
+             "|---:|---:|---:|---:|---:|---:|"]
+    for k, t in enumerate(ths):
+        pares = [[tempos(x) for x in li.split("|")[2 + COLUNAS * k:4 + COLUNAS * k]] for li in linhas]
+
+        def contra(nosso, dele):
+            return [nosso(x) / max(dele(y), 0.005) for x, y in pares]   # abaixo disso, a tabela mostra 0,00
+
+        def melhor(v):
+            return min(v.values())
+
+        def eager(v):
+            return v["eager"]
+
+        def mediana(rs):
+            return f"{statistics.median(rs):.2f}×"
+
+        def vitorias(rs):
+            return f"{sum(x < 1 for x in rs)} de {len(rs)}"
+        a, b, c = contra(melhor, melhor), contra(eager, melhor), contra(melhor, eager)
+        saida.append(f"| {t} | {mediana(a)} | {vitorias(a)} | {mediana(b)} | {mediana(c)} | {vitorias(c)} |")
+    return "\n".join(saida)
+
+
+def com_resumo(tabela, ths):
+    return f"{resumo_da_tabela(tabela.splitlines()[2:], ths)}\n\n{tabela}"
 
 
 def poe_antes(tabela, antiga, versao, ths):
     """Acrescenta a coluna com os tempos do Tabulean da tabela que está no texto `antiga`."""
     velhas = {c[1].strip(): c for c in (li.split("|") for li in antiga.split("\n") if li.startswith("| "))}
+    # colunas para cada número de threads: as páginas até 23/12/2026, só com o eager, e as de memória têm três
+    passo = COLUNAS if any(x.strip() == "teto" for x in velhas.get("Operação", [])) else 3
     cab, sep, *linhas = tabela.split("\n")
     saida = [f"{cab} Tabulean na {versao} ({' e '.join(map(str, ths))}) |", sep + "---:|"]
     for li in linhas:
         c = velhas.get(li.split("|")[1].strip())
-        # a tabela antiga tem as mesmas threads, três colunas para cada
-        saida.append(f"{li} {' e '.join(c[2 + 3 * k].strip() for k in range(len(ths))) if c else '-'} |")
+        # a tabela antiga tem as mesmas threads
+        saida.append(f"{li} {' e '.join(c[2 + passo * k].split(',')[0].strip(' *') for k in range(len(ths))) if c else '-'} |")
     return "\n".join(saida)
 
 
@@ -386,7 +461,10 @@ def troca_linhas(a, res, data):
     # a data de cada nova medição fica logo antes da tabela
     nota = f"Medidas de novo em {data}: {'; '.join(CONSULTAS[q].descricao for q in a.so)}.\n\n"
     antes = antes.replace(nota, "") + nota
-    arq.write_text(antes + cab + "\n" + "\n".join(ordem) + "\n\n" + depois, encoding="utf8", newline="\n")
+    # o resumo da tabela, logo antes dela, é refeito com as linhas novas
+    antes = antes[:inicio] + re.sub(r"\| Threads \|.*?\n\n", "", antes[inicio:], count=1, flags=re.S)
+    arq.write_text(antes + resumo_da_tabela(ordem, a.threads) + "\n\n" + cab + "\n" + "\n".join(ordem) + "\n\n" + depois,
+                   encoding="utf8", newline="\n")
 
 
 def troca_tabela(a, tabela, data):
@@ -400,7 +478,7 @@ def troca_tabela(a, tabela, data):
     depois = resto[resto.index("<!-- fim -->"):]
     nota = f" {a.nota}" if a.nota else ""
     cabeca = f"**{data}**, {{so}}, {{cpus}} processadores lógicos, Lean {{toolchain}}, polars {{polars}}.".format(**maquina())
-    arq.write_text(f"{antes}{marca}{cabeca}{nota}\n\n{tabela}\n\n{depois}", encoding="utf8", newline="\n")
+    arq.write_text(f"{antes}{marca}{cabeca}{nota}\n\n{com_resumo(tabela, a.threads)}\n\n{depois}", encoding="utf8", newline="\n")
 
 
 def tabela_vazia(a):
@@ -429,33 +507,60 @@ def argumentos(a, tmp):
     return [a.onde, zonas, f32], [a.onde, zonas]
 
 
+def do_polars_aqui(a, so):
+    """As consultas do polars, para rodar neste processo."""
+    if a.dados == "taxi":
+        with tempfile.TemporaryDirectory() as tmp:
+            yield from motor_polars(*argumentos(a, tmp)[1])
+    else:
+        yield from DADOS[a.dados][2].polars(a.onde, a.tamanho, so)
+
+
+def explica(a):
+    """Mostra o plano otimizado de cada consulta, no modo lazy e no streaming."""
+    so = escolhe(a)
+    for nome, fs, _ in do_polars_aqui(a, so):
+        for modo in ("lazy", "streaming"):
+            if nome in so:
+                plano = getattr(fs[modo], "explica", lambda: "(gravação: sem plano)")
+                print(f"## {nome}, {modo}\n\n{plano()}\n", flush=True)
+
+
 def confere(a):
-    """Compara linha a linha, sem medir, o resultado do Tabulean com o do polars."""
+    """Compara linha a linha, sem medir, o resultado do Tabulean com o de cada modo do polars."""
     import polars as pl
     from polars.testing import assert_frame_equal
     modulo, so = DADOS[a.dados][2], escolhe(a)
     with tempfile.TemporaryDirectory() as tmp:
-        for nome, f, _ in modulo.polars(a.onde, a.tamanho, so):
+        for nome, fs, _ in modulo.polars(a.onde, a.tamanho, so):
             if nome not in so:
                 continue
-            certo, ks, bytes_polars = f(), modulo.chaves(nome), None
-            if isinstance(certo, io.BytesIO):   # gravação: vale o que se lê de volta
-                bytes_polars = certo.tell()
-                certo.seek(0)
-                certo = pl.read_parquet(certo)
-            for t in a.threads:
-                roda([str(EXE), a.dados, a.onde, a.tamanho], {"LEAN_NUM_THREADS": str(t), "API_BENCH_SO": nome, "API_BENCH_GRAVA": tmp})
-                arq = pathlib.Path(tmp) / f"{nome}.parquet"
-                nosso = pl.read_parquet(arq, memory_map=False)
-                tamanhos = f"; {arq.stat().st_size} bytes, polars {bytes_polars}" if bytes_polars else ""
-                arq.unlink()
-                if nosso.columns != certo.columns:
-                    sys.exit(f"DIFERE: {nome}: colunas {nosso.columns} != polars {certo.columns}")
+            certos, ks, bytes_polars = {}, modulo.chaves(nome), []
+            for modo, f in fs.items():
+                certo = f()
+                if isinstance(certo, io.BytesIO):   # gravação: vale o que se lê de volta
+                    bytes_polars.append(certo.tell())
+                    certo.seek(0)
+                    certo = pl.read_parquet(certo)
                 # contagens são `int64` aqui e `UInt32` no polars
                 certo = certo.with_columns(pl.col(pl.UInt32).cast(pl.Int64))
-                assert_frame_equal(nosso.sort(ks) if ks else nosso, certo.sort(ks) if ks else certo,
-                                   rel_tol=1e-9, abs_tol=1e-9)
-                print(f"{nome}, {t} thread(s): {certo.height} linhas iguais{tamanhos}", flush=True)
+                certos[modo] = certo.sort(ks) if ks else certo
+            for t in a.threads:
+                roda([str(EXE), a.dados, a.onde, a.tamanho], {"LEAN_NUM_THREADS": str(t), "API_BENCH_SO": nome, "API_BENCH_GRAVA": tmp})
+                nossos = sorted(pathlib.Path(tmp).glob(f"{nome}.*.parquet"))
+                if not nossos:
+                    sys.exit(f"FALHOU: {nome}: o Tabulean não gravou nada")
+                for arq in nossos:
+                    nosso_modo = arq.suffixes[-2][1:]
+                    nosso = pl.read_parquet(arq, memory_map=False)
+                    tamanhos = f"; {arq.stat().st_size} bytes, polars {bytes_polars}" if bytes_polars else ""
+                    arq.unlink()
+                    nosso = nosso.sort(ks) if ks else nosso
+                    for modo, certo in certos.items():
+                        if nosso.columns != certo.columns:
+                            sys.exit(f"DIFERE: {nome}, {nosso_modo}, {modo}: colunas {nosso.columns} != polars {certo.columns}")
+                        assert_frame_equal(nosso, certo, rel_tol=1e-9, abs_tol=1e-9)
+                    print(f"{nome}, {t} thread(s), {nosso_modo}: {nosso.height} linhas iguais a {', '.join(certos)}{tamanhos}", flush=True)
 
 
 def mb(x):
@@ -477,10 +582,16 @@ def linha_memoria(q, res, ths, tabela):
     cel = []
     for t in ths:
         x, y = res["tabulean", t, q], res["polars", t, q]
+        modo = "" if CONSULTAS[q].dados == "calibra" else f" {res['modo', t, q]}"
         (xt, xd), (yt, yd) = [(m.pico if tabela == "pico" else m.depois, m.antes) for m in (x, y)]
-        cel += [f"{mb(xt)} (+{mb(max(0, xt - xd))})", f"{mb(yt)} (+{mb(max(0, yt - yd))})",
+        cel += [f"{mb(xt)} (+{mb(max(0, xt - xd))})", f"{mb(yt)} (+{mb(max(0, yt - yd))}){modo}",
                 f"{razao(xt, yt)} ({razao(xt - xd, yt - yd)})"]
     return f"| {CONSULTAS[q].descricao} | " + " | ".join(cel) + " |"
+
+
+def cabecalho_memoria(ths):
+    cab = [f"Tabulean, {t} thread{'s' * (t > 1)} | polars, {t} thread{'s' * (t > 1)} | razão" for t in ths]
+    return "| Operação | " + " | ".join(cab) + " |\n|---|" + "---:|" * (3 * len(ths))
 
 
 def e_leitura(q):
@@ -488,14 +599,16 @@ def e_leitura(q):
 
 
 def run_memoria(a):
-    """Mede a memória: um processo por consulta, motor e número de threads."""
+    """Mede a memória: um processo por consulta, motor e número de threads. O modo do polars também é um processo à parte."""
     consultas, medidas = escolhe(a), {}
+    os_modos = ["eager"] if a.dados == "calibra" else MODOS
     with tempfile.TemporaryDirectory() as tmp:
         nossos, do_polars = argumentos(a, tmp)
         for rodada in range(a.rodadas):
             for q in consultas:
                 for t in a.threads:
-                    for motor, cmd, env in comandos(a, nossos, do_polars, q, t):
+                    (nosso, cmd, env), (_, cmd_polars, env_polars) = comandos(a, nossos, do_polars, q, t)
+                    for motor, cmd, env in [(nosso, cmd, env)] + [(m, cmd_polars, {**env_polars, "API_BENCH_MODO": m}) for m in os_modos]:
                         nome, m = bench_mem.mede(cmd, env, devolve=a.alocador == "devolve")
                         if nome != q:
                             sys.exit(f"FALHOU: pedi {q}, e veio {nome}")
@@ -505,7 +618,7 @@ def run_memoria(a):
                               file=sys.stderr, flush=True)
     res = {}
     for (motor, t, q), ms in medidas.items():
-        certo = medidas["polars", a.threads[0], q][0]
+        certo = medidas["eager", a.threads[0], q][0]
         for m in ms:
             if a.dados != "calibra" and (m.linhas != certo.linhas or not math.isclose(m.soma, certo.soma, rel_tol=1e-9, abs_tol=1e-6)):
                 sys.exit(f"DIFERE: {q}, {motor} com {t} threads: {(m.linhas, m.soma)} != polars {(certo.linhas, certo.soma)}")
@@ -513,6 +626,10 @@ def run_memoria(a):
         extras = [m.pico - m.antes for m in ms]
         if max(extras) - min(extras) > max(RUIDO, 0.1 * statistics.median(extras)):
             print(f"variou: {q}, {motor}, {t} thread(s): +{', +'.join(map(mb, extras))} MB", file=sys.stderr)
+    for q in consultas:
+        for t in a.threads:   # a referência é o modo de menor pico
+            res["modo", t, q] = min(os_modos, key=lambda m: res[m, t, q].pico)
+            res["polars", t, q] = res[res["modo", t, q], t, q]
     if a.json:
         linhas = [{"consulta": q, "motor": motor, "threads": t, **m._asdict()} for (motor, t, q), ms in medidas.items() for m in ms]
         pathlib.Path(a.json).write_text(json.dumps(linhas, indent=0), encoding="utf8")
@@ -523,7 +640,7 @@ def run_memoria(a):
     antiga = pathlib.Path(a.antes).read_text(encoding="utf8").split(marca_memoria(a), 1)[-1].split("<!-- fim -->")[0] if a.antes else None
     for k, qs in grupos.items():
         if qs:
-            tabela = "\n".join([cabecalho(a.threads)] + [linha_memoria(q, res, a.threads, k) for q in qs])
+            tabela = "\n".join([cabecalho_memoria(a.threads)] + [linha_memoria(q, res, a.threads, k) for q in qs])
             if antiga is not None:
                 # a página tem as duas tabelas: a do fim vem depois de `FIM_DA_LEITURA`
                 parte = antiga.split(FIM_DA_LEITURA)[min(k == "fim", antiga.count(FIM_DA_LEITURA))]
@@ -546,7 +663,7 @@ def troca_memoria(a, novas, data):
         sys.exit(f"{arq}: falta {marca}")
     antes, resto = texto.split(marca, 1)
     velho, depois = resto.split("<!-- fim -->", 1)
-    cab = cabecalho(a.threads)
+    cab = cabecalho_memoria(a.threads)
     if velho.strip() and cab not in velho:
         sys.exit(f"{arq}: a tabela não tem as mesmas colunas (threads {a.threads})")
     partes = (velho.split(FIM_DA_LEITURA) + [""])[:2]
@@ -583,20 +700,23 @@ def run(a):
         for rodada in range(a.rodadas):
             for t in a.threads:
                 for motor, cmd, env in comandos(a, nossos, do_polars, so, t):
-                    for q, v in roda(cmd, env).items():
-                        medidas.setdefault((motor, t), {}).setdefault(q, []).append(v)
+                    for (m, q), v in roda(cmd, env, motor).items():
+                        medidas.setdefault((m, t), {}).setdefault(q, []).append(v)
                     print(f"rodada {rodada + 1}: {motor}, {t} thread(s): ok", file=sys.stderr)
-    n0s = {q: medidas["polars", a.threads[0]][q][0][1:] for q in consultas}
+    n0s = {q: medidas["polars eager", a.threads[0]][q][0][1:] for q in consultas}
     for (motor, t), r in medidas.items():
-        for q in consultas:
+        for q in r:   # nem todo modo do Tabulean serve a toda consulta
             n0, s0 = n0s[q]
             for _, n, s in r[q]:
                 if n != n0 or not math.isclose(s, s0, rel_tol=1e-9, abs_tol=1e-6):
-                    sys.exit(f"DIFERE: {q}, {motor} com {t} threads: {(n, s)} != polars {(n0, s0)}")
+                    sys.exit(f"DIFERE: {q}, {motor} com {t} threads: {(n, s)} != polars eager {(n0, s0)}")
             ms = [v[0] for v in r[q]]
             if max(ms) > 1.3 * min(ms):
                 print(f"variou: {q}, {motor}, {t} thread(s): {', '.join(num(x) for x in ms)} ms", file=sys.stderr)
             res.setdefault((motor, t), {})[q] = min(r[q])
+    if a.json:
+        tudo = [{"consulta": q, "motor": motor, "threads": t, "ms": [v[0] for v in r[q]]} for (motor, t), r in medidas.items() for q in r]
+        pathlib.Path(a.json).write_text(json.dumps(tudo, indent=0), encoding="utf8", newline="\n")
     data = datetime.date.today().strftime("%d/%m/%Y")
     if a.so:
         tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in a.so])
@@ -607,7 +727,7 @@ def run(a):
         else:
             if a.antes:
                 tabela = poe_antes(tabela, pathlib.Path(a.antes).read_text(encoding="utf8"), a.versao, a.threads)
-            print(tabela)
+            print(com_resumo(tabela, a.threads))
         return
     tabela = "\n".join([cabecalho(a.threads)] + [linha(q, res, a.threads) for q in todas])
     if a.antes:
@@ -616,34 +736,43 @@ def run(a):
         if a.saida:
             troca_tabela(a, tabela, data)
         else:
-            print(tabela)
+            print(com_resumo(tabela, a.threads))
         return
     linhas = pl.scan_parquet(a.onde).select(pl.len()).collect().item()
     texto = MODELO.format(
         data=data, linhas=f"{linhas:,}".replace(",", "."),
         **maquina(), nota=a.nota + "\n\n" if a.nota else "", reps=a.reps * a.rodadas,
-        tabela=tabela)
+        tabela=com_resumo(tabela, a.threads))
     if a.saida:
         pathlib.Path(a.saida).write_text(texto, encoding="utf8", newline="\n")
     else:
         print(texto)
 
 
-MODELO = """# Desempenho da API contra o polars
+MODELO = """# Desempenho da API contra o melhor polars
 
 <!-- Gerado por scripts/bench.py; não edite à mão. -->
 
 {nota}**{data}**, {so}, {cpus} processadores lógicos, Lean {toolchain}, polars {polars}. Dados: um mês de viagens de táxi da NYC TLC ({linhas} linhas, 10 colunas).
 
-Tempos em milissegundos, o melhor de até {reps} execuções. "Razão" é Tabulean ÷ polars: abaixo de 1, o Tabulean foi mais rápido.
+Tempos em milissegundos, o melhor de até {reps} execuções. Cada lado roda a consulta em todos os seus modos, e o mais rápido vem na frente, em **negrito**. A razão é o nosso mais rápido ÷ o mais rápido do polars: abaixo de 1, o Tabulean foi mais rápido.
+
+- **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat`, `topK` nem `agg` do frame todo.
+- **polars:** `eager`; `lazy`, o motor em memória; e `streaming`.
+- **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar.
+
+**Até 23/12/2026, esta página comparava só com o eager**, e isso exagerava as nossas vitórias. Os números antigos não se comparam com estes.
 
 {tabela}
 
 ## Como foi medido
 
-- Só a API pública dos dois lados, no modo imediato (sem plano lazy). Cada tempo inclui somar uma coluna do resultado, para forçar o cálculo.
+- Só a API pública dos dois lados, com os dados já na memória; a coluna do teto é a única exceção. Cada consulta do polars é escrita uma vez e roda como `DataFrame` (eager), num só plano com `collect(engine="in-memory")` (lazy) e com `collect(engine="streaming")`, que é o que `collect()` escolhe sozinho nesta versão. A leitura usa `read_parquet` e `scan_parquet`; a gravação, `write_parquet` e `sink_parquet`.
+- O tempo vai até o resultado inteiro estar pronto, com todas as linhas e colunas. A soma que o confere fica fora do tempo, dos dois lados, e fora do plano: dentro dele, o otimizador tiraria o `sort` e as colunas que a soma não usa.
+- O resultado do polars fica como ele o entrega. `shift` e `concat` não copiam nada: devolvem pedaços que apontam para os dados de entrada, e por isso levam centésimos de milissegundo.
+- Tempos abaixo de 1 ms dizem pouco: ali pesa o custo fixo de montar a consulta.
 - O Tabulean limita as threads com `LEAN_NUM_THREADS` e o polars com `POLARS_MAX_THREADS`. Cada combinação roda num processo próprio.
-- Todos os resultados conferem com os do polars: número de linhas e soma de uma coluna, com tolerância relativa de 1e-9. É uma conferência leve; a igualdade linha a linha está nos testes da API.
+- Todos os resultados conferem entre si, os de todos os modos do Tabulean e do polars: número de linhas e soma de uma coluna, com tolerância relativa de 1e-9. É uma conferência leve; a igualdade linha a linha está nos testes da API.
 - Os arquivos são lidos e gravados na memória: o disco não entra na conta.
 
 ## Como medir
@@ -657,11 +786,12 @@ lake build api-bench
 python -I scripts/bench.py run taxi_2023_01_snappy.parquet --conjunto rapido --etiqueta str --antes docs/desempenho.md --versao main
 ```
 
-O conjunto rápido leva cerca de 25 segundos, com 1 e com 16 threads, e o completo, cerca de 45 segundos. O resultado sai na tela; a última coluna traz os tempos desta página. Para comparar de verdade, meça as duas versões no mesmo dia, com o computador livre.
+O conjunto rápido leva cerca de 45 segundos, com 1 e com 16 threads, e o completo, um minuto e meio. O resultado sai na tela; a última coluna traz os tempos desta página. Para comparar de verdade, meça as duas versões no mesmo dia, com o computador livre.
 
 - `--saida docs/desempenho.md` troca na tabela só as linhas medidas.
 - `--so rank rank_over` mede só essas consultas. `--so`, `--conjunto` e `--etiqueta` se somam.
 - `--conjunto completo`, ou nenhuma dessas opções, mede tudo e, com `--saida`, reescreve esta página inteira, inclusive os textos. É para antes de uma versão.
+- `explica`, no lugar de `run`, mostra o plano do polars: confira o de toda consulta nova. As regras para escrever uma estão em `scripts/bench_modos.py`.
 - `--rodadas 3` mede três vezes, fica com o melhor tempo e avisa o que variou.
 - `--dados h2o` mede as consultas do H2O db-benchmark: a tabela e os comandos estão em [desempenho-h2o.md](desempenho-h2o.md).
 - `--dados parquet` mede a leitura e a gravação de arquivos sintéticos: veja [desempenho-parquet.md](desempenho-parquet.md).
@@ -675,13 +805,13 @@ if __name__ == "__main__":
         _, _, dados, onde, outro, reps, so = sys.argv
         so = [q for q in so.split(",") if q]
         if dados == "taxi":
-            motor_polars(onde, outro, int(reps), so)
+            mede(motor_polars(onde, outro), int(reps), so)
         else:
             todas = [q for q, c in CONSULTAS.items() if c.dados == dados]
             mede(DADOS[dados][2].polars(onde, outro, so or todas), int(reps), so)
     else:
         p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-        p.add_argument("cmd", choices=["run", "confere", "listar"])
+        p.add_argument("cmd", choices=["run", "confere", "explica", "listar"])
         p.add_argument("onde", nargs="?", help="VIAGENS.parquet ou a pasta dos dados")
         p.add_argument("--dados", choices=list(DADOS))
         p.add_argument("--tamanho", help="padrão: o primeiro de cada conjunto em DADOS")
@@ -695,7 +825,7 @@ if __name__ == "__main__":
         p.add_argument("--memoria", action="store_true", help="mede a memória em vez do tempo")
         p.add_argument("--alocador", choices=["devolve", "padrao"], default="devolve",
                        help="com --memoria: devolve a memória solta na hora (padrão) ou fica como de fábrica")
-        p.add_argument("--json", metavar="ARQUIVO", help="com --memoria, grava também cada medição")
+        p.add_argument("--json", metavar="ARQUIVO", help="grava também cada medição")
         p.add_argument("--nota", default="")
         p.add_argument("--antes", metavar="ANTIGA.md")
         p.add_argument("--versao", default="versão anterior")
@@ -707,12 +837,10 @@ if __name__ == "__main__":
             a.tamanho = a.tamanho or DADOS[a.dados][1][0]
             if a.dados == "calibra":
                 a.onde = a.onde or "-"
-            if a.json and not a.memoria:
-                p.error("--json: só com --memoria")
             if not a.onde or a.tamanho not in DADOS[a.dados][1]:
                 p.error("falta o arquivo de viagens ou a pasta dos dados, ou o tamanho não existe")
             if a.cmd == "confere" and a.dados in ("taxi", "calibra"):
                 p.error("confere: não há para este conjunto de dados")
             if a.dados == "calibra" and not a.memoria:
                 p.error("--dados calibra: só com --memoria")
-            (confere if a.cmd == "confere" else run_memoria if a.memoria else run)(a)
+            (explica if a.cmd == "explica" else confere if a.cmd == "confere" else run_memoria if a.memoria else run)(a)
