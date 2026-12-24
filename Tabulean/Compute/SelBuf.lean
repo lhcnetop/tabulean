@@ -1,5 +1,6 @@
 import Tabulean.Compute.Blocks
 import Tabulean.Compute.Filter
+import Tabulean.Compute.WholeAgg
 
 /-! # Linhas escolhidas, num buffer de 32 bits
 
@@ -14,9 +15,33 @@ set_option linter.deprecated false
 
 namespace Tabulean
 
-/-- Índice escolhido acrescentado ao rascunho `s.1`, que já tem `s.2` índices. -/
+/-- Índice escolhido acrescentado ao rascunho `s.1`, que já tem `s.2` índices. O índice é escrito sempre, e só conta se `p i`:
+assim não há salto, que num filtro o processador erra muito. -/
 @[inline] def selStep {n : Nat} (p : Fin n → Bool) (s : ByteArray × USize) (i : Fin n) : ByteArray × USize :=
-  if p i then (Raw.wr32 s.1 s.2 (UInt32.ofNat i.val), s.2 + 1) else s
+  (Raw.wr32 s.1 s.2 (UInt32.ofNat i.val), s.2 + (p i).toUSize)
+
+/-- O laço de `selStep`, com o rascunho e a conta em argumentos separados, para não alocar um par por linha. -/
+@[specialize] def selFill {n : Nat} (p : Fin n → Bool) (lo hi : USize) (hhi : hi.toNat ≤ n) (a : ByteArray) (c : USize) : ByteArray × USize :=
+  if h : lo < hi then
+    let i : Fin n := ⟨lo.toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi⟩
+    selFill p (lo + 1) hi hhi (Raw.wr32 a c lo.toUInt32) (c + (p i).toUSize)
+  else (a, c)
+termination_by hi.toNat - lo.toNat
+decreasing_by rw [usize_toNat_succ lo hi h]; have := USize.lt_iff_toNat_lt.mp h; omega
+
+theorem selFill_eq {n : Nat} (p : Fin n → Bool) (lo hi : USize) (hhi : hi.toNat ≤ n) (a : ByteArray) (c : USize) :
+    selFill p lo hi hhi a c = foldR (selStep p) lo.toNat hi.toNat (a, c) := by
+  induction q : hi.toNat - lo.toNat generalizing lo a c with
+  | zero =>
+    have h : ¬ lo < hi := fun h => by have := USize.lt_iff_toNat_lt.mp h; omega
+    rw [selFill, dite_eq_right h, foldR_stop_of_ge _ _ _ _ (by omega)]
+  | succ q ih =>
+    have h : lo < hi := by rw [USize.lt_iff_toNat_lt]; omega
+    have e : UInt32.ofNat lo.toNat = lo.toUInt32 := by
+      apply UInt32.toNat_inj.mp; simp
+    rw [selFill, dite_eq_left h, foldR_step _ lo.toNat _ _ (by omega) (by omega)]
+    simp only
+    rw [ih _ _ _ (by rw [usize_toNat_succ lo hi h]; omega), usize_toNat_succ lo hi h, selStep, e]
 
 /-- O rascunho guarda os índices `a`. -/
 structure SelOk {n : Nat} (s : ByteArray × USize) (a : Array (Fin n)) : Prop where
@@ -29,24 +54,30 @@ theorem small_block : blockSize * 4 < USize.size := by
 
 theorem selStep_ok {n : Nat} (p : Fin n → Bool) {s : ByteArray × USize} {a : Array (Fin n)} (i : Fin n)
     (h : SelOk s a) (hb : a.size < blockSize) : SelOk (selStep p s i) (if p i then a.push i else a) := by
+  have hs : s.1.size < USize.size := by rw [h.size]; exact small_block
+  have hw : (Raw.wr32 s.1 s.2 (UInt32.ofNat i.val)).size = blockSize * 4 := by rw [Raw.size_wr32]; exact h.size
+  have hold : ∀ j (hj : j < a.size), W32.read (Raw.wr32 s.1 s.2 (UInt32.ofNat i.val)) j = UInt32.ofNat a[j].val := fun j hj => by
+    rw [Raw.wr32_eq _ _ _ hs, h.len, W32.read_write_ne _ _ _ _ (by omega)]; exact h.vals j hj
   unfold selStep
-  split
-  · have hs : s.1.size < USize.size := by rw [h.size]; exact small_block
-    refine ⟨by simp only [Raw.size_wr32]; exact h.size, ?_, fun j hj => ?_⟩
+  cases p i with
+  | true =>
+    refine ⟨hw, ?_, fun j hj => ?_⟩
     · have := small_block
-      have h1 : (1 : USize).toNat = 1 := by simp
-      simp only [USize.toNat_add, h1, h.len, Array.size_push]
+      have h1 : (true.toUSize).toNat = 1 := by show (1 : USize).toNat = 1; simp
+      simp only [ite_true, USize.toNat_add, h1, h.len, Array.size_push]
       exact Nat.mod_eq_of_lt (by show _ < USize.size; omega)
-    · simp only [Array.size_push] at hj
-      simp only
-      rw [Raw.wr32_eq _ _ _ hs, h.len, Array.getElem_push]
+    · simp only [ite_true, Array.size_push] at hj
+      simp only [ite_true]
+      rw [Array.getElem_push]
       split
-      · rename_i hj'
-        rw [W32.read_write_ne _ _ _ _ (by omega)]; exact h.vals j hj'
+      · rename_i hj'; exact hold j hj'
       · rename_i hj'
         have e : a.size = j := by omega
-        rw [e, W32.read_write_self _ _ _ (by rw [h.size]; omega) hs]
-  · exact h
+        rw [Raw.wr32_eq _ _ _ hs, h.len, e, W32.read_write_self _ _ _ (by rw [h.size]; omega) hs]
+  | false =>
+    refine ⟨hw, ?_, hold⟩
+    show (s.2 + 0).toNat = _
+    rw [USize.add_zero]; exact h.len
 
 theorem selLoop_ok {n : Nat} (p : Fin n → Bool) (hi : Nat) : ∀ (k lo : Nat) (s : ByteArray × USize) (a : Array (Fin n)),
     hi - lo = k → SelOk s a → a.size + (hi - lo) ≤ blockSize →
@@ -83,7 +114,24 @@ theorem bufL_selPrefix {n : Nat} {s : ByteArray × USize} {a : Array (Fin n)} (o
 
 /-- Os índices escolhidos do bloco `b`. -/
 @[inline] def selBlock {n : Nat} (p : Fin n → Bool) (b : Nat) : (m : Nat) × Buf UInt32 m :=
-  selPrefix (foldR (selStep p) (b * blockSize) ((b + 1) * blockSize) (Raw.zeros32 blockSize, (0 : USize)))
+  if h : n < USize.size ∧ b * blockSize < USize.size then
+    selPrefix (selFill p (USize.ofNat (b * blockSize)) (USize.ofNat (min ((b + 1) * blockSize) n))
+      (by rw [toNat_ofNat_lt (by omega)]; omega) (Raw.zeros32 blockSize) 0)
+  else selPrefix (foldR (selStep p) (b * blockSize) ((b + 1) * blockSize) (Raw.zeros32 blockSize, (0 : USize)))
+
+private theorem foldR_min {β : Type} {n : Nat} (f : β → Fin n → β) (lo hi : Nat) (a : β) : foldR f lo (min hi n) a = foldR f lo hi a := by
+  rw [foldR_seg, foldR_seg]
+  by_cases h : hi ≤ n
+  · rw [Nat.min_eq_left h]
+  · rw [Nat.min_eq_right (by omega), List.take_of_length_le (by simp), List.take_of_length_le (by simp; omega)]
+
+theorem selBlock_eq {n : Nat} (p : Fin n → Bool) (b : Nat) :
+    selBlock p b = selPrefix (foldR (selStep p) (b * blockSize) ((b + 1) * blockSize) (Raw.zeros32 blockSize, (0 : USize))) := by
+  unfold selBlock
+  split
+  · rename_i h
+    rw [selFill_eq, toNat_ofNat_lt h.2, toNat_ofNat_lt (by omega), foldR_min]
+  · rfl
 
 theorem bufL_selBlock {n : Nat} (p : Fin n → Bool) (b : Nat) :
     Cat.bufL (selBlock p b).2 = (foldR (fun (arr : Array (Fin n)) i => if p i then arr.push i else arr)
@@ -105,6 +153,7 @@ theorem bufL_selBlock {n : Nat} (p : Fin n → Bool) (b : Nat) :
       · rw [foldR_stop _ lo _ a (by omega)]; omega
   have hle := hl _ (b * blockSize) #[] rfl
   rw [hm] at hle
+  rw [selBlock_eq]
   exact bufL_selPrefix ok (by simpa using hle)
 
 /-- Os índices escolhidos, calculados em `T` tarefas. -/
