@@ -2039,6 +2039,56 @@ def leituraEmPartes : IO Bool := do
   ok := (← check "group_by, sort e head" ((ScanPlan.exec files p).toOption.map rows == (ScanPlan.runWith files p false).toOption.map rows)) && ok
   return ok
 
+/-! ## Filtros no plano, sem copiar as linhas -/
+
+/-- O plano, com e sem otimização, dá as linhas de `esperado`, feitas com os verbos imediatos. -/
+def noPlano {σ : Schema} (nome : String) (p : Plan σ) (esperado : DataFrame σ) : IO Bool := do
+  let e := rows esperado
+  let mut ok := true
+  for opt in [false, true] do
+    ok := (← check s!"filtro no plano: {nome}, {e.length} linhas, opt={opt}" (rows (p.run opt) == e)) && ok
+  return ok
+
+/-- Todas as formas de plano com o filtro `f` na frente. -/
+def filtrosDe (nome : String) (df : DataFrame GS) (f : Expr GS .bool) : IO Bool := do
+  let mut ok := true
+  let l := df.lazy.filter f
+  let d := df.filterE f
+  -- a referência não usa a seleção nova: as linhas são escolhidas uma a uma
+  ok := (← check s!"filtro no plano: {nome}, filterE" (rows d == ((df.toRows.filter f.holds).map Row.toStrings))) && ok
+  ok := (← noPlano s!"{nome}, só o filtro" l d) && ok
+  ok := (← noPlano s!"{nome}, dois filtros" (l.filter (col "x" >. 3.0)) (d.filterE (col "x" >. 3.0))) && ok
+  ok := (← noPlano s!"{nome}, select de colunas" (l.select sel![col "k", col "n"]) (d.select sel![col "k", col "n"])) && ok
+  ok := (← noPlano s!"{nome}, select de uma conta" (l.select sel![y := (col "i").cast .float64 * col "x" + (col "n").cast .float64])
+    (d.select sel![y := (col "i").cast .float64 * col "x" + (col "n").cast .float64])) && ok
+  ok := (← noPlano s!"{nome}, select de texto" (l.select sel![m := (col "k").str.toUppercase, i := col "i"])
+    (d.select sel![m := (col "k").str.toUppercase, i := col "i"])) && ok
+  ok := (← noPlano s!"{nome}, select sem colunas da tabela" (l.select sel![c := lit (1 : Int64)]) (d.select sel![c := lit (1 : Int64)])) && ok
+  ok := (← noPlano s!"{nome}, select no meio" (l.select sel![k := col "k", y := col "x" * 2.0] |>.filter (col "y" >. 9.0))
+    ((d.select sel![k := col "k", y := col "x" * 2.0]).filterE (col "y" >. 9.0))) && ok
+  ok := (← noPlano s!"{nome}, withColumns no meio" (l.withColumns sel![i := col "i" + 1, z := col "x" + 1.0] |>.filter (col "z" >. 5.0)
+      |>.select sel![col "z", col "i", col "k"])
+    (((d.withColumns sel![i := col "i" + 1, z := col "x" + 1.0]).filterE (col "z" >. 5.0)).select sel![col "z", col "i", col "k"])) && ok
+  ok := (← noPlano s!"{nome}, withColumns no fim" (l.withColumns sel![z := col "x" + 1.0]) (d.withColumns sel![z := col "x" + 1.0])) && ok
+  ok := (← noPlano s!"{nome}, sort e head" (l.filter (col "b") |>.sort [desc (col "i")] |>.head 7 |>.filter (col "x" >. 0.0))
+    ((((d.filterE (col "b")).sort [desc (col "i")]).head 7).filterE (col "x" >. 0.0))) && ok
+  ok := (← noPlano s!"{nome}, group_by" ((l.filter (col "x" >. 1.0)).groupBy ["b"] |>.agg aggs![n := len, s := (col "x").sum])
+    (((d.filterE (col "x" >. 1.0)).groupBy ["b"]).agg aggs![n := len, s := (col "x").sum])) && ok
+  return ok
+
+def filtrosNoPlano : IO Bool := do
+  let mut ok := true
+  -- tamanhos em volta de um byte de bits, de um bloco de 65 536 linhas e do limite para usar tarefas
+  for n in [0, 1, 7, 8, 9, 1000, 65535, 65536, 65545, 140003] do
+    let df := muitas n
+    let N := Int64.ofNat n
+    for (nome, f) in ([("nenhuma", col "i" <. (-1)), ("todas", col "i" >=. 0), ("um trecho", col "i" >=. lit (N - 20)), ("poucas", col "i" % 97 ==. 5),
+        ("um terço", col "i" % 3 ==. 1), ("quase todas", col "i" % 50 !=. 7), ("com nulos", col "x" >. 2.0)] : List (String × Expr GS .bool)) do
+      -- nas tabelas grandes, só o que depende do tamanho
+      if n < 65535 || n == 140003 then ok := (← filtrosDe s!"{n}, {nome}" df f) && ok
+      else ok := (← check s!"filtro no plano: {n}, {nome}" (rows (df.filterE f) == ((df.toRows.filter f.holds).map Row.toStrings))) && ok
+  return ok
+
 def main (_ : List String) : IO UInt32 := do
   let mut ok ← basico ".lake/interfaces"
   ok := (← texto) && ok
@@ -2070,5 +2120,6 @@ def main (_ : List String) : IO UInt32 := do
   ok := (← entreColunas) && ok
   ok := (← leituraEmPartes) && ok
   ok := (← pequenosEmPartes) && ok
+  ok := (← filtrosNoPlano) && ok
   IO.println (if ok then "TUDO OK" else "HÁ FALHAS")
   return if ok then 0 else 1

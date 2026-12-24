@@ -109,6 +109,12 @@ CONSULTAS = {
     "scan_group_by": Consulta("Do arquivo (na memória): `group_by` de uma chave `int64`: `len`, `sum`, `mean`", "taxi", "io group_by"),
     "filter_agg": Consulta("`filter` com duas condições, depois `len` e `sum`", "taxi", "filtro agregacao", rapida=True),
     "filter_mean": Consulta("`filter`, depois `mean` de `a / b`", "taxi", "filtro agregacao"),
+    "filter_select_few": Consulta("`filter` em que passam 1% das linhas, depois `select` de 3 colunas, uma calculada", "taxi", "filtro aritmetica"),
+    "filter_select": Consulta("`filter` em que passam 17% das linhas, depois `select` de 3 colunas, uma calculada", "taxi", "filtro aritmetica", rapida=True),
+    "filter_select_most": Consulta("`filter` em que passam 99% das linhas, depois `select` de 3 colunas, uma calculada", "taxi", "filtro aritmetica"),
+    "filter_twice_few": Consulta("`filter` em que passam 1% das linhas, `with_columns` e `filter` pela coluna nova", "taxi", "filtro aritmetica"),
+    "filter_twice": Consulta("`filter` em que passam 99% das linhas, `with_columns` e `filter` pela coluna nova", "taxi", "filtro aritmetica"),
+    "filter_with_columns": Consulta("`filter` em que passam 99% das linhas, depois `with_columns`", "taxi", "filtro aritmetica"),
     "filter_group_by": Consulta("`filter`, depois `group_by` de uma chave `int64`: `len`, `sum`", "taxi", "filtro group_by", rapida=True),
     "group_by_top_10": Consulta("`group_by` de uma chave `int64` e os 10 maiores totais", "taxi", "group_by ordenacao"),
     "with_columns": Consulta("`with_columns` com uma expressão aritmética", "taxi", "aritmetica", rapida=True),
@@ -235,6 +241,13 @@ def motor_polars(trips, zonas):
     def conta_k(v):   # só as cem mil primeiras linhas, como no Tabulean
         return lambda d: (d.height, (d["k"].head(100000) == v).sum())
 
+    def tres_colunas(e):   # o `select` de antes é a forma mais rápida do eager; o plano faz isso sozinho
+        return lambda d: d.select("trip_distance", "fare_amount", "tip_amount", "total_amount", "PULocationID").filter(e).select(
+            "PULocationID", "total_amount", net=c("total_amount") - c("tip_amount") * 0.5)
+
+    def duas_vezes(e):
+        return lambda d: d.filter(e).with_columns(rate=c("tip_amount") / c("fare_amount")).filter(c("rate") > 0.25)
+
     qs = {
         "read_parquet": (None, leitura(lambda: io.BytesIO(bs), columns=TRIPS), soma("total_amount")),
         "write_parquet": (None, gravacao(df, compression="snappy"), lambda b: (df.height, 0)),
@@ -248,6 +261,12 @@ def motor_polars(trips, zonas):
             (c("trip_distance") > 5.0) & (c("fare_amount") > 0.0)).select(n=pl.len(), s=c("tip_amount").sum()), soma("s")),
         "filter_mean": (df, lambda d: d.select("fare_amount", "tip_amount").filter(c("fare_amount") > 0.0).select(
             m=(c("tip_amount") / c("fare_amount")).mean()), soma("m")),
+        "filter_select_few": (df, tres_colunas(c("trip_distance") > 20.0), soma("net")),
+        "filter_select": (df, tres_colunas(c("trip_distance") > 5.0), soma("net")),
+        "filter_select_most": (df, tres_colunas(c("fare_amount") > 0.0), soma("net")),
+        "filter_twice_few": (df, duas_vezes(c("trip_distance") > 20.0), soma("total_amount")),
+        "filter_twice": (df, duas_vezes(c("fare_amount") > 0.0), soma("total_amount")),
+        "filter_with_columns": (df, lambda d: d.filter(c("fare_amount") > 0.0).with_columns(rate=c("tip_amount") / c("fare_amount")), soma("rate")),
         "filter_group_by": (df, lambda d: d.select("PULocationID", "trip_distance", "total_amount").filter(
             c("trip_distance") > 5.0).group_by("PULocationID").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
         "group_by_top_10": (df, lambda d: d.group_by("PULocationID").agg(n=pl.len(), s=c("total_amount").sum()).top_k(10, by="s"), soma("s")),

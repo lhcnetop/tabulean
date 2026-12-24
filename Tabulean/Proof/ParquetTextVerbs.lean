@@ -137,7 +137,7 @@ theorem dfWF_select (hd : DfWF df) {τ : Schema} {es : Exprs σ τ} (h : ExprsWF
 theorem dfWF_withColumns (hd : DfWF df) {τ ρ : Schema} {es : Exprs σ τ} (h : ExprsWF es) (threads : Nat := 16) [U : Upsert σ τ ρ] [W : UpsertWF U] :
     DfWF (df.withColumns es threads) := W.wf hd (colsWF_evalColsT hd threads h)
 
-theorem dfWF_filterE (hd : DfWF df) (e : Expr σ .bool) (threads : Nat) : DfWF (df.filterE e threads) := dfWF_filterSel hd ..
+theorem dfWF_filterE (hd : DfWF df) (e : Expr σ .bool) (threads : Nat) : DfWF (df.filterE e threads) := dfWF_keepBits hd ..
 
 theorem dfWF_slice (hd : DfWF df) (offset len : Nat) : DfWF (df.slice offset len) := dfWF_takeFn hd ..
 theorem dfWF_head' (hd : DfWF df) (k : Nat) : DfWF (df.head' k) := dfWF_slice hd ..
@@ -825,14 +825,99 @@ def PlanWF : {σ : Schema} → Plan σ → Prop
   | _, .withCols p es U => PlanWF p ∧ ExprsWF es ∧ UpsertWF U
   | _, .groupAgg p _ _ A => PlanWF p ∧ SAppendWF A
 
-theorem dfWF_collect : ∀ {σ : Schema} (p : Plan σ), PlanWF p → DfWF p.collect
-  | _, .scan _, h => h
-  | _, .filter p _, h => dfWF_filterE (dfWF_collect p h) ..
-  | _, .sort p _, h => dfWF_sort (dfWF_collect p h) ..
-  | _, .slice p _ _, h => dfWF_slice (dfWF_collect p h) ..
-  | _, .groupAgg _ _ _ A, h => @dfWF_agg _ _ _ _ A h.2 ..
-  | _, .select p _, h => dfWF_select (dfWF_collect p h.1) h.2
-  | _, .withCols p _ U, h => @dfWF_withColumns _ _ (dfWF_collect p h.1) _ _ _ h.2.1 16 U h.2.2
+/-! ### Tabelas escolhidas (`Picked`) -/
+
+theorem exprsWF_cols {ρ : Schema} : ∀ {τ σ : Schema} (s : Sub τ σ) (f : ∀ {t : DType}, Idx σ t → Idx ρ t), ExprsWF (s.exprs f)
+  | _, _, .nil, _ => trivial
+  | _, _, .keep s, _ => ⟨trivial, exprsWF_cols s _⟩
+  | _, _, .drop s, _ => exprsWF_cols s _
+
+/-- Trocar o schema de uma expressão não muda os kernels dela. -/
+theorem exprWF_lower {σ ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) {t : DType} (e : Expr ρ t) :
+    ∀ e' : Expr σ t, e.lower f = some e' → ExprWF e → ExprWF e' := by
+  induction e with
+  | col ix => intro e' h _; simp only [Expr.lower, Option.map_eq_some_iff] at h; obtain ⟨_, _, rfl⟩ := h; trivial
+  | lit _ => intro e' h _; cases h; trivial
+  | map _ _ a ih | isNull a ih =>
+    intro e' h hw; simp only [Expr.lower, Option.map_eq_some_iff] at h; obtain ⟨_, ha, rfl⟩ := h; exact ih _ ha hw
+  | mapK _ _ K a ih =>
+    intro e' h hw; simp only [Expr.lower, Option.map_eq_some_iff] at h; obtain ⟨_, ha, rfl⟩ := h; exact ⟨hw.1, ih _ ha hw.2⟩
+  | zip _ _ a b iha ihb | cmp _ _ _ _ a b iha ihb | and a b iha ihb | or a b iha ihb | fillNull a b iha ihb =>
+    intro e' h hw
+    simp only [Expr.lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
+    obtain ⟨_, ha, _, hb, rfl⟩ := h; exact ⟨iha _ ha hw.1, ihb _ hb hw.2⟩
+  | zipK _ _ K a b iha ihb | zipOpt _ _ K a b iha ihb =>
+    intro e' h hw
+    simp only [Expr.lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
+    obtain ⟨_, ha, _, hb, rfl⟩ := h; exact ⟨hw.1, iha _ ha hw.2.1, ihb _ hb hw.2.2⟩
+  | cond c a b ihc iha ihb =>
+    intro e' h hw
+    simp only [Expr.lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
+    obtain ⟨_, hc, _, ha, _, hb, rfl⟩ := h; exact ⟨ihc _ hc hw.1, iha _ ha hw.2.1, ihb _ hb hw.2.2⟩
+
+theorem exprsWF_lower {σ ρ : Schema} (f : ∀ {t : DType}, Idx ρ t → Option (Idx σ t)) : ∀ {τ : Schema} (es : Exprs ρ τ) (es' : Exprs σ τ),
+    es.lower f = some es' → ExprsWF es → ExprsWF es'
+  | _, .nil, _, h, _ => by cases h; trivial
+  | _, .cons _ e es, _, h, hw => by
+    simp only [Exprs.lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
+    obtain ⟨_, he, _, hes, rfl⟩ := h
+    exact ⟨exprWF_lower f e _ he hw.1, exprsWF_lower f es _ hes hw.2⟩
+
+section
+variable {σ : Schema} {v : Picked σ}
+
+theorem dfWF_force (h : DfWF v.base) : DfWF v.force := by
+  obtain ⟨df, _ | m⟩ := v
+  · exact h
+  · exact dfWF_keepBits h ..
+
+theorem dfWF_settle (h : DfWF v.base) : DfWF v.settle.base := by
+  unfold Picked.settle; split
+  · exact dfWF_force h
+  · exact h
+
+theorem dfWF_narrow (h : DfWF v.base) {τ : Schema} {es : Exprs σ τ} (he : ExprsWF es) : DfWF (v.narrow es) := by
+  unfold Picked.narrow
+  simp only
+  split
+  · rename_i es' hl
+    exact dfWF_select (dfWF_force (v := v.over _) (dfWF_select h (exprsWF_cols _ _))) (exprsWF_lower _ es es' hl he)
+  · exact dfWF_select (dfWF_force h) he
+
+theorem dfWF_pickedSelect (h : DfWF v.base) {τ : Schema} {es : Exprs σ τ} (he : ExprsWF es) : DfWF (v.select es).base := by
+  unfold Picked.select; split
+  · exact dfWF_narrow h he
+  · exact dfWF_select h he
+
+theorem dfWF_selectDF (h : DfWF v.base) {τ : Schema} {es : Exprs σ τ} (he : ExprsWF es) : DfWF (v.selectDF es) := by
+  unfold Picked.selectDF
+  split
+  · exact dfWF_select h he
+  · split
+    · exact dfWF_force (v := v.over es) (dfWF_select h he)
+    · exact dfWF_narrow h he
+
+end
+
+/-- As duas execuções de um plano dão tabelas bem formadas. -/
+theorem dfWF_exec {σ : Schema} (p : Plan σ) : PlanWF p → DfWF p.collect ∧ DfWF p.picked.base := by
+  induction p with
+  | scan _ => intro h; exact ⟨h, h⟩
+  | filter p e ih =>
+    intro h
+    have h' : DfWF ((p.picked).filter e).base := dfWF_settle (ih h).2
+    simp only [PlanOf.collect, PlanOf.picked]
+    exact ⟨dfWF_force h', h'⟩
+  | select p es ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_selectDF (ih h.1).2 h.2, dfWF_pickedSelect (ih h.1).2 h.2⟩
+  | withCols p es U ih =>
+    intro h
+    simp only [PlanOf.collect, PlanOf.picked]
+    exact ⟨@dfWF_withColumns _ _ (ih h.1).1 _ _ _ h.2.1 16 U h.2.2, @dfWF_withColumns _ _ (dfWF_settle (ih h.1).2) _ _ _ h.2.1 16 U h.2.2⟩
+  | sort p ks ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_sort (ih h).1 .., dfWF_sort (ih h).1 ..⟩
+  | slice p o n ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_slice (ih h).1 .., dfWF_slice (ih h).1 ..⟩
+  | groupAgg p ks as A _ => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨@dfWF_agg _ _ _ _ A h.2 .., @dfWF_agg _ _ _ _ A h.2 ..⟩
+
+theorem dfWF_collect {σ : Schema} (p : Plan σ) (h : PlanWF p) : DfWF p.collect := (dfWF_exec p h).1
 
 theorem planWF_pushFilter : ∀ {σ : Schema} (p : Plan σ) (e : Expr σ .bool), PlanWF p → PlanWF (p.pushFilter e) := by
   intro σ p

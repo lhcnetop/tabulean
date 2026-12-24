@@ -214,11 +214,15 @@ theorem dfWF_takeFn (hd : DfWF df) {m : Nat} (idx : Fin m → Fin df.nrows) (h :
 theorem dfWF_takeArr (hd : DfWF df) (a : Array (Fin df.nrows)) (h : a.size * 8 < USize.size) (T : Nat) : DfWF (df.takeArr a h T) :=
   colsWF_takeIx hd a rfl h T
 
-theorem dfWF_filterSel (hd : DfWF df) (p : Fin df.nrows → Bool) (T : Nat) : DfWF (df.filterSel p T) := by
-  unfold DataFrame.filterSel
+theorem dfWF_takePicked (hd : DfWF df) (p : Fin df.nrows → Bool) (r : Option ((m : Nat) × Buf UInt32 m)) (T : Nat) : DfWF (df.takePicked p r T) := by
+  unfold DataFrame.takePicked
   simp only
   repeat' split
-  all_goals first | exact dfWF_takeFn hd .. | exact dfWF_takeArr hd ..
+  all_goals first | exact dfWF_takeFn hd .. | exact dfWF_takeArr hd .. | exact hd
+
+theorem dfWF_filterSel (hd : DfWF df) (p : Fin df.nrows → Bool) (T : Nat) : DfWF (df.filterSel p T) := dfWF_takePicked hd ..
+
+theorem dfWF_keepBits (hd : DfWF df) (m : Bitmap df.nrows) (T : Nat) : DfWF (df.keepBits m T) := dfWF_takePicked hd ..
 
 end
 

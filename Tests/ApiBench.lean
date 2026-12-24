@@ -54,6 +54,8 @@ abbrev Lidas : Schema := [("PULocationID", .int64), ("trip_distance", .float64),
 
 /-- As de `filter_agg` e as de `filter_mean`. -/
 abbrev Usadas : Schema := [("trip_distance", .float64), ("fare_amount", .float64), ("tip_amount", .float64)]
+/-- As de `filter_select`. -/
+abbrev Quatro : Schema := [("trip_distance", .float64), ("fare_amount", .float64), ("tip_amount", .float64), ("total_amount", .float64), ("PULocationID", .int64)]
 abbrev Pagas : Schema := [("fare_amount", .float64), ("tip_amount", .float64)]
 
 /-- Os kernels que fazem numa passada o que a API faz em duas ou três. Não são API: servem de teto. -/
@@ -165,6 +167,26 @@ def main (args : List String) : IO UInt32 := do
     ("eager", fun _ => ((df.selectCols ["fare_amount", "tip_amount"]).filterE paga).agg aggs![m := gorjeta.mean]),
     ("lazy", fun _ => ((df.selectCols ["fare_amount", "tip_amount"]).lazy.filter paga).run.agg aggs![m := gorjeta.mean])] (somaF "m")
   medirTeto "filter_mean" reps (fun _ => tetoFiltroMedia df 16) (fun r => (1, r.sum / r.cnt.toFloat))
+  -- poucas, algumas e quase todas as linhas passam; o `eager` escolhe antes as colunas, e o plano faz isso sozinho
+  let poucas : Expr Trips .bool := col "trip_distance" >. 20.0
+  let algumas : Expr Trips .bool := col "trip_distance" >. 5.0
+  let quaseTodas : Expr Trips .bool := col "fare_amount" >. 0.0
+  let escolhe (d : DataFrame Trips) (e : Expr Trips .bool) (e' : Expr Quatro .bool) := [
+    ("eager", fun (_ : Nat) => ((d.selectCols ["trip_distance", "fare_amount", "tip_amount", "total_amount", "PULocationID"]).filterE e').select
+      sel![PULocationID := col "PULocationID", total_amount := col "total_amount", net := col "total_amount" - col "tip_amount" * 0.5]),
+    ("lazy", fun _ => ((d.lazy.filter e).select
+      sel![PULocationID := col "PULocationID", total_amount := col "total_amount", net := col "total_amount" - col "tip_amount" * 0.5]).run)]
+  medirModos "filter_select_few" reps (escolhe df poucas (col "trip_distance" >. 20.0)) (somaF "net")
+  medirModos "filter_select" reps (escolhe df algumas (col "trip_distance" >. 5.0)) (somaF "net")
+  medirModos "filter_select_most" reps (escolhe df quaseTodas (col "fare_amount" >. 0.0)) (somaF "net")
+  let duasVezes (d : DataFrame Trips) (e : Expr Trips .bool) := [
+    ("eager", fun (_ : Nat) => ((d.filterE e).withColumns sel![rate := col "tip_amount" / col "fare_amount"]).filterE (col "rate" >. 0.25)),
+    ("lazy", fun _ => ((d.lazy.filter e).withColumns sel![rate := col "tip_amount" / col "fare_amount"] |>.filter (col "rate" >. 0.25)).run)]
+  medirModos "filter_twice_few" reps (duasVezes df poucas) (somaF "total_amount")
+  medirModos "filter_twice" reps (duasVezes df quaseTodas) (somaF "total_amount")
+  medirModos "filter_with_columns" reps [
+    ("eager", fun _ => (df.filterE quaseTodas).withColumns sel![rate := col "tip_amount" / col "fare_amount"]),
+    ("lazy", fun _ => ((df.lazy.filter quaseTodas).withColumns sel![rate := col "tip_amount" / col "fare_amount"]).run)] (somaF "rate")
   let comZona := ["PULocationID", "trip_distance", "total_amount"]
   let longa : Expr Lidas .bool := col "trip_distance" >. 5.0
   medirModos "filter_group_by" reps [
