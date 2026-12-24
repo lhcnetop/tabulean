@@ -118,8 +118,9 @@ def q6Filtro : Expr L6 .bool :=
   col "l_shipdate" >=. lit (Timestamp.datetime 1994 1 1) &&& col "l_shipdate" <. lit (Timestamp.datetime 1995 1 1)
     &&& col "l_discount" >=. 0.05 &&& col "l_discount" <=. 0.07 &&& col "l_quantity" <. 24.0
 
-def q6Soma (d : DataFrame L6) := d.agg aggs![revenue := (col "l_extendedprice" * col "l_discount").sum]
-def q6 (l : DataFrame L6) := q6Soma (l.filterE q6Filtro)
+def q6Soma : Aggs L6 [("revenue", .float64)] := aggs![revenue := ((col "l_extendedprice" * col "l_discount" : Expr L6 .float64)).sum]
+def q6 (l : DataFrame L6) := (l.filterE q6Filtro).agg q6Soma
+def q6Plano {S : Schema → Type} (l : PlanOf S L6) := (l.filter q6Filtro).agg q6Soma
 
 /-- A q6 numa passada só, com o kernel `cntSumWhere`. Não é API: serve de teto. As colunas não têm nulos. -/
 def q6Teto (t : Tabelas) (T : Nat) : CntSum :=
@@ -308,9 +309,8 @@ def main (args : List String) : IO UInt32 := do
   medirDF "tpch_q3" reps (fun _ => q3 t) (somaF "revenue")
   medirDF "tpch_q4" reps (fun _ => q4 t) (somaI "order_count")
   medirDF "tpch_q5" reps (fun _ => q5 t) (somaF "revenue")
-  -- o plano não tem `agg` do frame todo: a soma vem depois dele
   medirModosDF "tpch_q6" reps [("eager", fun _ => q6 (t.lineitem.selectCols ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"])),
-    ("lazy", fun _ => q6Soma ((t.lineitem.selectCols ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"]).lazy.filter q6Filtro).run)] (somaF "revenue")
+    ("lazy", fun _ => (q6Plano (t.lineitem.selectCols ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"]).lazy).run)] (somaF "revenue")
   medirTeto "tpch_q6" reps (fun _ => q6Teto t 16) (fun r => (1, r.sum))
   medirDF "tpch_q7" reps (fun _ => q7 t) (somaF "revenue")
   medirDF "tpch_q8" reps (fun _ => q8 t) (somaF "mkt_share")
@@ -329,7 +329,7 @@ def main (args : List String) : IO UInt32 := do
   if (← pedida "tpch_scan_q1") || (← pedida "tpch_scan_q6") then
     let bs ← IO.FS.readBinFile (arq "lineitem")
     lidoDF "tpch_scan_q1" reps (doArquivo bs (some q1Filtro.mayPass) q1 q1Plano id) (somaF "sum_charge")
-    lidoDF "tpch_scan_q6" reps (doArquivo bs (some q6Filtro.mayPass) q6 (·.filter q6Filtro) q6Soma) (somaF "revenue")
+    lidoDF "tpch_scan_q6" reps (doArquivo bs (some q6Filtro.mayPass) q6 q6Plano id) (somaF "revenue")
   return 0
 
 end Tpch

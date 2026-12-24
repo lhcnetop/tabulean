@@ -2076,10 +2076,55 @@ def filtrosDe (nome : String) (df : DataFrame GS) (f : Expr GS .bool) : IO Bool 
     (((d.filterE (col "x" >. 1.0)).groupBy ["b"]).agg aggs![n := len, s := (col "x").sum])) && ok
   return ok
 
+/-- `agg` no plano dá, bit a bit, o que a definição dá sobre as linhas que passam no filtro, escolhidas uma a uma. -/
+def aggNoPlano {σ α : Schema} (nome : String) (df : DataFrame σ) (f : Expr σ .bool) (as : Aggs σ α) : IO Bool := do
+  let esperado := Row.bits (as.eval (df.toRows.filter f.holds).zipIdx)
+  let p := (df.lazy.filter f).agg as
+  let mut ok := true
+  for opt in [false, true] do
+    ok := (← check s!"agg no plano: {nome}, opt={opt}" ((p.run opt).toRows.map Row.bits == [esperado])) && ok
+  return ok
+
+/-- As agregações da tabela toda depois do filtro `f`: do kernel, com e sem contas, e as que copiam as linhas antes. -/
+def aggsDe (nome : String) (df : DataFrame GS) (f : Expr GS .bool) : IO Bool := do
+  let mut ok := true
+  ok := (← aggNoPlano s!"{nome}, colunas" df f aggs![n := len, sx := (col "x").sum, mx := (col "x").mean, menor := (col "x").min, maior := (col "x").max,
+    menorF := (col "f").min, maiorF := (col "f").max, sf := (col "f").sum, si := (col "i").sum, menorI := (col "i").min, maiorI := (col "i").max,
+    sn := (col "n").sum, menorN := (col "n").min, maiorN := (col "n").max, menorB := (col "b").min, maiorB := (col "b").max,
+    cx := (col "x").count, nx := (col "x").nullCount, ck := (col "k").count, sx2 := (col "x").sum]) && ok
+  ok := (← aggNoPlano s!"{nome}, contas" df f aggs![s := (col "x" * 2.0 + (col "n").cast .float64).sum, m := (col "i" + 1).max, sx := (col "x").sum]) && ok
+  ok := (← aggNoPlano s!"{nome}, só len" df f aggs![n := len]) && ok
+  ok := (← aggNoPlano s!"{nome}, sem agregações" df f .nil) && ok
+  if df.nrows ≤ 1000 then
+    ok := (← aggNoPlano s!"{nome}, fora do kernel" df f aggs![mi := (col "i").mean, md := (col "x").median, d := (col "x").std, p := (col "k").first,
+      u := (col "i").last, q := (col "k").nUnique, s := (col "x").sum]) && ok
+  return ok
+
+/-- `agg` no meio de um plano, sobre outras operações e do arquivo. -/
+def aggNoMeio : IO Bool := do
+  let df := muitas 70001
+  let mut ok := true
+  let d := df.filterE (col "x" >. 1.0)
+  ok := (← noPlano "agg depois de select" (df.lazy.filter (col "x" >. 1.0) |>.select sel![y := col "x" * 2.0] |>.agg aggs![s := (col "y").sum])
+    ((d.select sel![y := col "x" * 2.0]).agg aggs![s := (col "y").sum])) && ok
+  ok := (← noPlano "agg e depois filter e select" (df.lazy.filter (col "x" >. 1.0) |>.agg aggs![s := (col "x").sum, n := len] |>.filter (col "n" >. 3)
+    |>.select sel![r := col "s" + 1.0]) (((d.agg aggs![s := (col "x").sum, n := len]).filterE (col "n" >. 3)).select sel![r := col "s" + 1.0])) && ok
+  ok := (← noPlano "agg sem filtro" (df.lazy.agg aggs![s := (col "x").sum]) (df.agg aggs![s := (col "x").sum])) && ok
+  ok := (← check "explain com agg" (((df.lazy.filter (col "b")).agg aggs![s := (col "x").sum]).explain.startsWith "AGGREGATE")) && ok
+  let bs ← IO.ofExcept (Parquet.writeBytes (muitas 150000) { rowGroupRows := 7001 })
+  let files : Files := fun _ => .ok bs
+  for (nome, f) in ([("alguns row groups", col "i" >. 60000), ("nenhum row group", col "n" >. 5000), ("todos", col "b")] : List (String × Expr GS .bool)) do
+    let as := aggs![n := len, s := (col "x").sum, m := (col "f").max]
+    let p := ((scanParquet GS "m").filter f).agg as
+    let e := some [Row.bits (as.eval ((muitas 150000).toRows.filter f.holds).zipIdx)]
+    let bits (r : Except String (DataFrame _)) := r.toOption.map fun d => d.toRows.map Row.bits
+    ok := (← check s!"agg do arquivo: {nome}" (bits (ScanPlan.exec files p) == e && bits (ScanPlan.runWith files p false) == e)) && ok
+  return ok
+
 def filtrosNoPlano : IO Bool := do
   let mut ok := true
   -- tamanhos em volta de um byte de bits, de um bloco de 65 536 linhas e do limite para usar tarefas
-  for n in [0, 1, 7, 8, 9, 1000, 65535, 65536, 65545, 140003] do
+  for n in [0, 1, 7, 8, 9, 63, 64, 65, 1000, 65535, 65536, 65545, 140003] do
     let df := muitas n
     let N := Int64.ofNat n
     for (nome, f) in ([("nenhuma", col "i" <. (-1)), ("todas", col "i" >=. 0), ("um trecho", col "i" >=. lit (N - 20)), ("poucas", col "i" % 97 ==. 5),
@@ -2087,6 +2132,14 @@ def filtrosNoPlano : IO Bool := do
       -- nas tabelas grandes, só o que depende do tamanho
       if n < 65535 || n == 140003 then ok := (← filtrosDe s!"{n}, {nome}" df f) && ok
       else ok := (← check s!"filtro no plano: {n}, {nome}" (rows (df.filterE f) == ((df.toRows.filter f.holds).map Row.toStrings))) && ok
+      ok := (← aggsDe s!"{n}, {nome}" df f) && ok
+  for n in [64, 1000, 140003] do
+    let df := pequenos n
+    for (nome, f) in ([("poucas", col "k" ==. 5), ("quase todas", col "k" !=. 7), ("com nulos", col "a" >. 2)] : List (String × Expr GP .bool)) do
+      ok := (← aggNoPlano s!"{n}, {nome}, inteiros pequenos" df f aggs![sa := (col "a").sum, na := (col "a").min, xa := (col "a").max, su := (col "u").sum,
+        nu := (col "u").min, xu := (col "u").max, sv := (col "v").sum, nv := (col "v").min, xv := (col "v").max, sw := (col "w").sum, nw := (col "w").min,
+        xw := (col "w").max]) && ok
+  ok := (← aggNoMeio) && ok
   return ok
 
 def main (_ : List String) : IO UInt32 := do

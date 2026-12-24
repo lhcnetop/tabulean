@@ -108,6 +108,8 @@ CONSULTAS = {
     "scan_filter": Consulta("Do arquivo (na memória): `filter`, 3 das colunas", "taxi", "io filtro", rapida=True),
     "scan_group_by": Consulta("Do arquivo (na memória): `group_by` de uma chave `int64`: `len`, `sum`, `mean`", "taxi", "io group_by"),
     "filter_agg": Consulta("`filter` com duas condições, depois `len` e `sum`", "taxi", "filtro agregacao", rapida=True),
+    "filter_agg_few": Consulta("`filter` em que passam 1% das linhas, depois `len` e `sum`", "taxi", "filtro agregacao"),
+    "filter_agg_most": Consulta("`filter` em que passam 99% das linhas, depois `len` e `sum`", "taxi", "filtro agregacao"),
     "filter_mean": Consulta("`filter`, depois `mean` de `a / b`", "taxi", "filtro agregacao"),
     "filter_select_few": Consulta("`filter` em que passam 1% das linhas, depois `select` de 3 colunas, uma calculada", "taxi", "filtro aritmetica"),
     "filter_select": Consulta("`filter` em que passam 17% das linhas, depois `select` de 3 colunas, uma calculada", "taxi", "filtro aritmetica", rapida=True),
@@ -259,6 +261,8 @@ def motor_polars(trips, zonas):
             n=pl.len(), s=c("total_amount").sum(), m=c("trip_distance").mean())), soma("m")),
         "filter_agg": (df, lambda d: d.select("trip_distance", "fare_amount", "tip_amount").filter(
             (c("trip_distance") > 5.0) & (c("fare_amount") > 0.0)).select(n=pl.len(), s=c("tip_amount").sum()), soma("s")),
+        "filter_agg_few": (df, lambda d: d.filter(c("trip_distance") > 20.0).select(n=pl.len(), s=c("tip_amount").sum()), soma("s")),
+        "filter_agg_most": (df, lambda d: d.filter(c("fare_amount") > 0.0).select(n=pl.len(), s=c("tip_amount").sum()), soma("s")),
         "filter_mean": (df, lambda d: d.select("fare_amount", "tip_amount").filter(c("fare_amount") > 0.0).select(
             m=(c("tip_amount") / c("fare_amount")).mean()), soma("m")),
         "filter_select_few": (df, tres_colunas(c("trip_distance") > 20.0), soma("net")),
@@ -776,7 +780,7 @@ MODELO = """# Desempenho da API contra o melhor polars
 
 Tempos em milissegundos, o melhor de até {reps} execuções. Cada lado roda a consulta em todos os seus modos, e o mais rápido vem na frente, em **negrito**. A razão é o nosso mais rápido ÷ o mais rápido do polars: abaixo de 1, o Tabulean foi mais rápido.
 
-- **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat`, `topK` nem `agg` do frame todo.
+- **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat` nem `topK`.
 - **polars:** `eager`; `lazy`, o motor em memória; e `streaming`.
 - **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar.
 
