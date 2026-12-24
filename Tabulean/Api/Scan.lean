@@ -54,6 +54,7 @@ def mapSrc (f : {σ : Schema} → S σ → Except String (S' σ)) : {σ : Schema
   | _, .sort p ks => (mapSrc f p).map (.sort · ks)
   | _, .slice p o n => (mapSrc f p).map (.slice · o n)
   | _, .groupAgg p ks as A => (mapSrc f p).map (.groupAgg · ks as A)
+  | _, .agg p as => (mapSrc f p).map (.agg · as)
 
 theorem mapSrc_pushFilter (f : {σ : Schema} → S σ → Except String (S' σ)) {σ : Schema} (p : PlanOf S σ)
     (e : Expr σ .bool) : (pushFilter p e).mapSrc f = (p.mapSrc f).map (pushFilter · e) := by
@@ -63,6 +64,7 @@ theorem mapSrc_pushFilter (f : {σ : Schema} → S σ → Except String (S' σ))
   | sort p ks _ => simp only [pushFilter, mapSrc]; cases mapSrc f p <;> rfl
   | slice p o n _ => simp only [pushFilter, mapSrc]; cases mapSrc f p <;> rfl
   | groupAgg p ks as A _ => simp only [pushFilter, mapSrc]; cases mapSrc f p <;> rfl
+  | agg p as _ => simp only [pushFilter, mapSrc]; cases mapSrc f p <;> rfl
   | select p es ih =>
     simp only [pushFilter]
     split
@@ -84,13 +86,13 @@ theorem mapSrc_optimize (f : {σ : Schema} → S σ → Except String (S' σ)) {
   induction p with
   | scan src => simp only [optimize, mapSrc]; cases f src <;> rfl
   | filter p e ih => simp only [optimize, mapSrc_pushFilter, ih, mapSrc]; cases mapSrc f p <;> rfl
-  | select p es ih | withCols p es U ih | sort p ks ih | slice p o n ih | groupAgg p ks as A ih =>
+  | select p es ih | withCols p es U ih | sort p ks ih | slice p o n ih | groupAgg p ks as A ih | agg p as ih =>
     simp only [optimize, mapSrc, ih]; cases mapSrc f p <;> rfl
 
 /-- O arquivo de origem do plano. -/
 def path : {σ : Schema} → PlanOf ParquetFile σ → System.FilePath
   | _, .scan src => src.path
-  | _, .filter p _ | _, .select p _ | _, .withCols p _ _ | _, .sort p _ | _, .slice p _ _ | _, .groupAgg p _ _ _ => p.path
+  | _, .filter p _ | _, .select p _ | _, .withCols p _ _ | _, .sort p _ | _, .slice p _ _ | _, .groupAgg p _ _ _ | _, .agg p _ => p.path
 
 end PlanOf
 

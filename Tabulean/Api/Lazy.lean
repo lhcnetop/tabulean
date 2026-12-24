@@ -1,6 +1,5 @@
 import Tabulean.Api.Join
-import Tabulean.Api.Agg
-import Tabulean.Api.Picked
+import Tabulean.Api.AggPicked
 
 /-! # LazyFrame mínimo: plano lógico, denotação, otimizador provado
 
@@ -8,6 +7,7 @@ import Tabulean.Api.Picked
 como lista de linhas e `Plan.collect` o executa. Teoremas:
 
 * `toRows_collect`: executar = denotar;
+* `denote_agg`: `agg` da tabela toda dá uma linha, mesmo sem linhas de entrada, a de `DataFrame.agg`;
 * `denote_groupBy`: `group_by(…).agg(…)` no plano tem as linhas de `DataFrame.groupBy`;
 * `denote_fuse`: fusão de filtros;
 * `denote_pushFilter`: empurrar um filtro para baixo de `with_columns` e de `select` quando o
@@ -30,6 +30,8 @@ inductive PlanOf (S : Schema → Type) : Schema → Type where
   | sort {σ : Schema} (p : PlanOf S σ) (ks : List (DataFrame.SortKey σ)) : PlanOf S σ
   | slice {σ : Schema} (p : PlanOf S σ) (offset len : Nat) : PlanOf S σ
   | groupAgg {σ κ α ρ : Schema} (p : PlanOf S σ) (ks : Exprs σ κ) (as : Aggs σ α) (A : SAppend κ α ρ) : PlanOf S ρ
+  /-- `agg` da tabela toda: uma linha. -/
+  | agg {σ α : Schema} (p : PlanOf S σ) (as : Aggs σ α) : PlanOf S α
 
 /-- Como mostrar a origem no `explain`. -/
 class ExplainSrc (S : Schema → Type) where
@@ -157,6 +159,7 @@ def denote : {σ : Schema} → Plan σ → List (Row σ)
   | _, .sort p ks => (denote p).mergeSort (DataFrame.SortKey.leRows ks)
   | _, .slice p o n => ((denote p).drop o).take n
   | _, .groupAgg p ks as A => groupRows ks.evalRow as A (denote p)
+  | _, .agg p as => [as.eval (denote p).zipIdx]
 
 mutual
 /-- Execução. Um filtro entrega à operação seguinte a tabela de origem e um bit por linha (`picked`), e as linhas são copiadas só no
@@ -169,8 +172,9 @@ def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .sort p ks => (collect p).sort ks
   | _, .slice p o n => (collect p).slice o n
   | _, .groupAgg p ks as A => ((collect p).groupByE ks).aggBy as A
+  | _, .agg p as => (picked p).agg as
 
-/-- O resultado do plano para uma operação que lê os bits: `filter` ou `select`. -/
+/-- O resultado do plano para uma operação que lê os bits: `filter`, `select`, `withCols` ou `agg`. -/
 def picked : {σ : Schema} → Plan σ → Picked σ
   | _, .scan df => .of df
   | _, .filter p e => (picked p).filter e
@@ -179,6 +183,7 @@ def picked : {σ : Schema} → Plan σ → Picked σ
   | _, .sort p ks => .of ((collect p).sort ks)
   | _, .slice p o n => .of ((collect p).slice o n)
   | _, .groupAgg p ks as A => .of (((collect p).groupByE ks).aggBy as A)
+  | _, .agg p as => .of ((picked p).agg as)
 end
 
 /-- Os dois modos de executar um plano dão as linhas da denotação. -/
@@ -194,6 +199,7 @@ theorem toRows_exec (p : Plan σ) : (collect p).toRows = denote p ∧ (picked p)
     have h : (((collect p).groupByE ks).aggBy as A).toRows = groupRows ks.evalRow as A (denote p) := by
       rw [← ih.1]; exact DataFrame.toRows_groupByE _ ks as
     simp only [collect, picked, denote, Picked.toRows_of, h, and_self]
+  | agg p as ih => simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_agg, ih, and_self]
 
 /-- **Executar = denotar.** -/
 theorem toRows_collect (p : Plan σ) : (collect p).toRows = denote p := (toRows_exec p).1
@@ -253,6 +259,7 @@ theorem denote_pushFilter (p : Plan σ) (e : Expr σ .bool) :
   | sort p ks _ => rfl
   | slice p o n _ => rfl
   | groupAgg p ks as A _ => rfl
+  | agg p as _ => rfl
 
 /-- Otimizador: aplica `pushFilter` em todo filtro, de baixo para cima. -/
 def optimize : {σ : Schema} → PlanOf S σ → PlanOf S σ
@@ -263,6 +270,7 @@ def optimize : {σ : Schema} → PlanOf S σ → PlanOf S σ
   | _, .sort p ks => .sort (optimize p) ks
   | _, .slice p o n => .slice (optimize p) o n
   | _, .groupAgg p ks as A => .groupAgg (optimize p) ks as A
+  | _, .agg p as => .agg (optimize p) as
 
 /-- **O otimizador preserva a semântica.** -/
 theorem denote_optimize (p : Plan σ) : denote (optimize p) = denote p := by
@@ -274,6 +282,7 @@ theorem denote_optimize (p : Plan σ) : denote (optimize p) = denote p := by
   | sort p ks ih => simp only [optimize, denote, ih]
   | slice p o n ih => simp only [optimize, denote, ih]
   | groupAgg p ks as A ih => simp only [optimize, denote, ih]
+  | agg p as ih => simp only [optimize, denote, ih]
 
 /-- Executar o plano otimizado dá as mesmas linhas. -/
 theorem collect_optimize (p : Plan σ) : (collect (optimize p)).toRows = (collect p).toRows := by
@@ -308,6 +317,11 @@ theorem denote_groupBy {κ α ρ : Schema} (p : Plan σ) (ks : List String) [P :
   show groupRows (p.groupBy ks).keys.evalRow as A (denote p) = _
   rw [e]
 
+/-- **Especificação de `agg` no plano**: a linha de `DataFrame.agg` sobre uma tabela com as linhas do plano. -/
+theorem denote_agg {α : Schema} (p : Plan σ) (as : Aggs σ α) (df : DataFrame σ) (h : df.toRows = denote p) :
+    denote (p.agg as) = (df.agg as).toRows := by
+  rw [DataFrame.toRows_agg', Row.canon_id, h]; rfl
+
 /-- `collect()`; otimiza por padrão (`optimize := false` executa o plano como escrito). -/
 def run (p : Plan σ) (opt : Bool := true) : DataFrame σ := collect (if opt then optimize p else p)
 
@@ -331,6 +345,8 @@ def explainAux [ExplainSrc S] : {σ : Schema} → PlanOf S σ → String → Str
 " ++ explainAux p (ind ++ "  ")
   | _, .groupAgg p ks as _, ind => s!"{ind}AGGREGATE {as.names} BY {ks.names}
 " ++ explainAux p (ind ++ "  ")
+  | _, .agg p as, ind => s!"{ind}AGGREGATE {as.names}
+" ++ explainAux p (ind ++ "  ")
 
 /-- `explain()`: o plano como texto (de cima para baixo, como no polars). -/
 def explain [ExplainSrc S] (p : PlanOf S σ) : String := explainAux p ""
@@ -341,6 +357,6 @@ end PlanOf
 apelido em `Plan`, a notação `p.filter` deixaria de achar o argumento `p : Plan σ`. -/
 namespace Plan
 export PlanOf (toRows_collect denote_fuse filter_map_lower denote_pushFilter denote_optimize
-  collect_optimize toRows_run denote_groupBy)
+  collect_optimize toRows_run denote_agg denote_groupBy)
 end Plan
 end Tabulean

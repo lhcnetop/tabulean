@@ -142,64 +142,95 @@ def PerGroup.whole (v : Column t n) (h : n * 8 < USize.size) (h31 : n < 2 ^ 31) 
 theorem KernIn.serves_self (a : KernIn t) : a.serves a = true := by
   cases a <;> simp [KernIn.serves]
 
-/-- 1ª palavra do par de `min` ou `max` (`mx`) numa coluna de tipo exato: um laço por representação. -/
-def Column.wholeExt (v : Column t n) (mx : Bool) (T : Nat) : UInt64 := go t.prim v.data
+/-- Um laço que acumula o valor codificado de cada linha: `wholeWith` na coluna toda, `cutAgg` nas linhas de um filtro. -/
+abbrev OpLoop (n : Nat) := Op → (Fin n → UInt64) → UInt64
+
+/-- 1ª palavra do par de `min` ou `max` (`mx`) numa coluna de tipo exato: um laço `W` por representação. -/
+@[inline] def Column.extBy (v : Column t n) (mx : Bool) (W : OpLoop n) : UInt64 := go t.prim v.data
 where
-  go : (p : Prim) → p.layout.Store n → UInt64
+  @[inline] go : (p : Prim) → p.layout.Store n → UInt64
   | .bool, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .bool (Layout.load .bit d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .bool (Layout.load .bit d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .bool (Layout.load .bit d i))
+    else W .minU (fun i => Prim.ordCode .bool (Layout.load .bit d i))
   | .int32, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int32 (Layout.load .w32 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .int32 (Layout.load .w32 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .int32 (Layout.load .w32 d i))
+    else W .minU (fun i => Prim.ordCode .int32 (Layout.load .w32 d i))
   | .int8, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int8 (Layout.load .w8 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .int8 (Layout.load .w8 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .int8 (Layout.load .w8 d i))
+    else W .minU (fun i => Prim.ordCode .int8 (Layout.load .w8 d i))
   | .int16, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int16 (Layout.load .w16 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .int16 (Layout.load .w16 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .int16 (Layout.load .w16 d i))
+    else W .minU (fun i => Prim.ordCode .int16 (Layout.load .w16 d i))
   | .uint8, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint8 (Layout.load .w8 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .uint8 (Layout.load .w8 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .uint8 (Layout.load .w8 d i))
+    else W .minU (fun i => Prim.ordCode .uint8 (Layout.load .w8 d i))
   | .uint16, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint16 (Layout.load .w16 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .uint16 (Layout.load .w16 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .uint16 (Layout.load .w16 d i))
+    else W .minU (fun i => Prim.ordCode .uint16 (Layout.load .w16 d i))
   | .uint32, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint32 (Layout.load .w32 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .uint32 (Layout.load .w32 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .uint32 (Layout.load .w32 d i))
+    else W .minU (fun i => Prim.ordCode .uint32 (Layout.load .w32 d i))
   | .uint64, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .uint64 (Layout.load .w64 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .uint64 (Layout.load .w64 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .uint64 (Layout.load .w64 d i))
+    else W .minU (fun i => Prim.ordCode .uint64 (Layout.load .w64 d i))
   | .int64, d =>
-    if mx then v.wholeWith .maxU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i)) T
-    else v.wholeWith .minU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i)) T
+    if mx then W .maxU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i))
+    else W .minU (fun i => Prim.ordCode .int64 (Layout.load .w64 d i))
   | _, _ => 0
 
-theorem Column.wholeExt_eq (v : Column t n) (ht : t.prim.exact = true) (mx : Bool) (T : Nat) :
-    v.wholeExt mx T = v.wholeWith (.extU mx) (fun i => t.prim.ordCode (t.layout.load v.data i)) T := by
+theorem Column.extBy_eq (v : Column t n) (ht : t.prim.exact = true) (mx : Bool) (W : OpLoop n) :
+    v.extBy mx W = W (.extU mx) (fun i => t.prim.ordCode (t.layout.load v.data i)) := by
   have : ∀ (p : Prim) (_ : p.exact = true) (d : p.layout.Store n),
-      Column.wholeExt.go v mx T p d = v.wholeWith (.extU mx) (fun i => p.ordCode (p.layout.load d i)) T := fun p hp d => by
+      Column.extBy.go mx W p d = W (.extU mx) (fun i => p.ordCode (p.layout.load d i)) := fun p hp d => by
     cases p <;> first | (cases mx <;> rfl) | cases hp
   exact this _ ht _
 
-/-- 1ª palavra do par da soma em 64 bits dos inteiros de `Prim.sums64`: um laço por representação. -/
-def Column.wholeN (v : Column t n) (T : Nat) : UInt64 := go t.prim v.data
+/-- 1ª palavra do par da soma em 64 bits dos inteiros de `Prim.sums64`: um laço `W` por representação. -/
+@[inline] def Column.sumBy (v : Column t n) (W : OpLoop n) : UInt64 := go t.prim v.data
 where
-  go : (p : Prim) → p.layout.Store n → UInt64
-  | .int8, d => v.wholeWith .sumI (fun i => Prim.wide .int8 (Layout.load .w8 d i)) T
-  | .int16, d => v.wholeWith .sumI (fun i => Prim.wide .int16 (Layout.load .w16 d i)) T
-  | .uint8, d => v.wholeWith .sumI (fun i => Prim.wide .uint8 (Layout.load .w8 d i)) T
-  | .uint16, d => v.wholeWith .sumI (fun i => Prim.wide .uint16 (Layout.load .w16 d i)) T
-  | .uint32, d => v.wholeWith .sumI (fun i => Prim.wide .uint32 (Layout.load .w32 d i)) T
-  | .uint64, d => v.wholeWith .sumI (fun i => Prim.wide .uint64 (Layout.load .w64 d i)) T
+  @[inline] go : (p : Prim) → p.layout.Store n → UInt64
+  | .int8, d => W .sumI (fun i => Prim.wide .int8 (Layout.load .w8 d i))
+  | .int16, d => W .sumI (fun i => Prim.wide .int16 (Layout.load .w16 d i))
+  | .uint8, d => W .sumI (fun i => Prim.wide .uint8 (Layout.load .w8 d i))
+  | .uint16, d => W .sumI (fun i => Prim.wide .uint16 (Layout.load .w16 d i))
+  | .uint32, d => W .sumI (fun i => Prim.wide .uint32 (Layout.load .w32 d i))
+  | .uint64, d => W .sumI (fun i => Prim.wide .uint64 (Layout.load .w64 d i))
   | _, _ => 0
 
-theorem Column.wholeN_eq (v : Column t n) (ht : t.prim.sums64 = true) (T : Nat) :
-    v.wholeN T = v.wholeWith .sumI (fun i => t.prim.wide (t.layout.load v.data i)) T := by
+theorem Column.sumBy_eq (v : Column t n) (ht : t.prim.sums64 = true) (W : OpLoop n) :
+    v.sumBy W = W .sumI (fun i => t.prim.wide (t.layout.load v.data i)) := by
   have : ∀ (p : Prim) (_ : p.sums64 = true) (d : p.layout.Store n),
-      Column.wholeN.go v T p d = v.wholeWith .sumI (fun i => p.wide (p.layout.load d i)) T := fun p hp d => by
+      Column.sumBy.go W p d = W .sumI (fun i => p.wide (p.layout.load d i)) := fun p hp d => by
     cases p <;> first | rfl | cases hp
   exact this _ ht _
+
+/-- `extBy` da coluna toda. -/
+def Column.wholeExt (v : Column t n) (mx : Bool) (T : Nat) : UInt64 := v.extBy mx fun op vx => v.wholeWith op vx T
+
+/-- `sumBy` da coluna toda. -/
+def Column.wholeN (v : Column t n) (T : Nat) : UInt64 := v.sumBy fun op vx => v.wholeWith op vx T
+
+/-- Só contar não mexe na 1ª palavra. -/
+theorem blocks_count_fst (l : List (Option UInt64 × Nat)) : (Op.count.blocks l).1 = 0 := by
+  have hO : ∀ p e, (Op.count.addO p e).1 = p.1 := by intro p e; unfold Op.addO; cases e.1 <;> rfl
+  have : ∀ (l : List (Option UInt64 × Nat)) s, s.1.1 = 0 → (∀ c, s.2 = some c → c.2.1 = 0) →
+      (Op.count.fin (l.foldl Op.count.step s)).1 = 0 := by
+    intro l
+    induction l with
+    | nil => intro s h1 _; obtain ⟨a, c⟩ := s; cases c <;> exact h1
+    | cons e l ih =>
+      intro s h1 h2
+      rw [List.foldl_cons]
+      obtain ⟨a, c⟩ := s
+      cases c with
+      | none => exact ih _ h1 (by intro c hc; cases hc; exact hO _ _)
+      | some c =>
+        obtain ⟨b, p⟩ := c
+        simp only [Op.step]
+        split
+        · exact ih _ h1 (by intro c hc; cases hc; exact (hO _ _).trans (h2 _ rfl))
+        · exact ih _ h1 (by intro c hc; cases hc; exact hO _ _)
+  exact this l _ rfl (by intro c hc; cases hc)
 
 /-- 1ª palavra do par de uma coluna. -/
 def KernIn.wholeS : {t : DType} → KernIn t → Column t n → Nat → UInt64
@@ -232,11 +263,11 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
   | sum64 => exact go .sumI _ _ fun _ _ => rfl
   | sum32 => exact go .sumI _ _ fun _ _ => rfl
   | @sumN t ht =>
-    refine (v.wholeN_eq ht T).trans (go _ _ _ fun i _ => ?_)
+    refine (v.sumBy_eq ht fun op vx => v.wholeWith op vx T).trans (go .sumI _ _ fun i _ => ?_)
     show _ = Op.add _ _ (t.prim.wide (t.toRaw (t.load v.data i)))
     rw [t.load_eq, t.toRaw_ofRaw (Prim.exact_of_sums64 ht)]
   | @ext t mx ht =>
-    refine (v.wholeExt_eq ht mx T).trans (go _ _ _ fun i _ => ?_)
+    refine (v.extBy_eq ht mx fun op vx => v.wholeWith op vx T).trans (go _ _ _ fun i _ => ?_)
     show _ = Op.add _ _ (t.prim.ordCode (t.toRaw (t.load v.data i)))
     rw [t.load_eq, t.toRaw_ofRaw ht]
   | extF mx =>
@@ -244,44 +275,26 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
     | false => exact (v.wholeF_eq (Option.some false) T).trans (go _ _ _ fun _ p => extF_add_bits false p _)
     | true => exact (v.wholeF_eq (Option.some true) T).trans (go _ _ _ fun _ p => extF_add_bits true p _)
   | valid | none =>
-    have : ∀ l, (Op.count.blocks l).1 = 0 := by
-      intro l
-      have hO : ∀ p e, (Op.count.addO p e).1 = p.1 := by intro p e; unfold Op.addO; cases e.1 <;> rfl
-      have : ∀ (l : List (Option UInt64 × Nat)) s, s.1.1 = 0 → (∀ c, s.2 = some c → c.2.1 = 0) →
-          (Op.count.fin (l.foldl Op.count.step s)).1 = 0 := by
-        intro l
-        induction l with
-        | nil => intro s h1 _; obtain ⟨a, c⟩ := s; cases c <;> exact h1
-        | cons e l ih =>
-          intro s h1 h2
-          rw [List.foldl_cons]
-          obtain ⟨a, c⟩ := s
-          cases c with
-          | none => exact ih _ h1 (by intro c hc; cases hc; exact hO _ _)
-          | some c =>
-            obtain ⟨b, p⟩ := c
-            simp only [Op.step]
-            split
-            · exact ih _ h1 (by intro c hc; cases hc; exact (hO _ _).trans (h2 _ rfl))
-            · exact ih _ h1 (by intro c hc; cases hc; exact hO _ _)
-      exact this l _ rfl (by intro c hc; cases hc)
-    exact (this _).symm
+    exact (blocks_count_fst _).symm
 
 end
 
 section
 variable {σ : Schema} (df : DataFrame σ)
 
-/-- Passe já feito sobre uma coluna do frame. -/
-structure Pass where
+/-- Passe já feito sobre uma coluna do frame, em que `L` dá os valores percorridos. -/
+structure PassOn (L : (t : DType) → Column t df.nrows → List (Option t.Val × Nat)) where
   src : Src σ
   s : UInt64
   c : UInt64
-  ok : (s, c) = src.kd.pair (df.cols.getIdx src.ix).posVals
+  ok : (s, c) = src.kd.pair (L _ (df.cols.getIdx src.ix))
+
+/-- Passe já feito sobre todas as linhas de uma coluna do frame. -/
+abbrev Pass := PassOn df fun _ v => v.posVals
 
 /-- Passe feito para a mesma coluna e que serve para `kd`. -/
-def findPass {t : DType} (ix : Idx σ t) (kd : KernIn t) : List (Pass df) →
-    Option { p : UInt64 × UInt64 // kd.Sees (df.cols.getIdx ix).posVals p.1 p.2 }
+def findPass {L : (t : DType) → Column t df.nrows → List (Option t.Val × Nat)} {t : DType} (ix : Idx σ t) (kd : KernIn t) : List (PassOn df L) →
+    Option { p : UInt64 × UInt64 // kd.Sees (L _ (df.cols.getIdx ix)) p.1 p.2 }
   | [] => none
   | ⟨⟨t', ix', kd'⟩, s, c, ok⟩ :: ps =>
     if h : ix'.toNat = ix.toNat then
@@ -290,7 +303,7 @@ def findPass {t : DType} (ix : Idx σ t) (kd : KernIn t) : List (Pass df) →
       if hk : (et ▸ kd').serves kd = true then
         some ⟨(s, c), by
           cases e
-          have := KernIn.sees_of_serves kd' kd hk (df.cols.getIdx ix).posVals
+          have := KernIn.sees_of_serves kd' kd hk (L _ (df.cols.getIdx ix))
           rw [← ok] at this; exact this⟩
       else findPass ix kd ps
     else findPass ix kd ps
