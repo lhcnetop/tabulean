@@ -1,9 +1,12 @@
-import Tabulean.Compute.VecOps
+import Tabulean.Compute.BitTest
 
 /-! # Arredondamento de `float64`, como no polars
 
 Com `decimals = 0`, o inteiro mais próximo. Com mais casas, `round(x * 10^d) / 10^d`; se essa conta não couber num float, o
-valor fica como está. O zero negativo continua negativo. -/
+valor fica como está. O zero negativo continua negativo.
+
+Um literal `Float` dentro de um laço é recalculado em cada linha (`Float.ofScientific`), então `0.5`, `2` e `10^d` entram no laço já
+calculados (`roundEvenW`), e o teste do resultado é feito nos bits (`scaledB`). -/
 
 namespace Tabulean
 
@@ -37,12 +40,30 @@ def RoundMode.round (mode : RoundMode) (decimals : Nat) (x : Float) : Float :=
   else if 308 < decimals then x
   else roundScaled mode.int (Float.ofScientific 1 false decimals) x
 
+/-- `roundEven`, com `0.5` e `2` já calculados. -/
+@[inline] def roundEvenW (half two x : Float) : Float :=
+  let r := x.round
+  if (x - r).abs == half then (x * half).round * two else r
+
+/-- `roundScaled` nos bits de `x`. -/
+@[inline] def scaledB (int : Float → Float) (m : Float) (b : UInt64) : UInt64 :=
+  let x := Float.ofBits b
+  let y := (int (x * m) / m).toBits
+  if finB y then y else x.toBits
+
+theorem ofBits_scaledB (int : Float → Float) (m : Float) (b : UInt64) : Float.ofBits (scaledB int m b) = roundScaled int m (Float.ofBits b) := by
+  unfold scaledB roundScaled
+  simp only [finB_eq, Float.ofBits_toBits]
+  split <;> exact Float.ofBits_toBits _
+
 /-- `RoundMode.round` por coluna, com um laço por caso. -/
 def RoundMode.roundK (mode : RoundMode) (decimals : Nat) : Kern1 (t := .float64) (u := .float64) (fun x => some (mode.round decimals x)) :=
+  let half : Float := 0.5
+  let two : Float := 2
   if h0 : decimals = 0 then
     match mode with
-    | .halfToEven => (Kern1.total (t := .float64) (u := .float64) (fun x => roundEven x)).congr fun x => by
-        simp only [RoundMode.round, h0, ite_true, RoundMode.int]
+    | .halfToEven => (Kern1.total (t := .float64) (u := .float64) (fun x => roundEvenW half two x)).congr fun x => by
+        simp only [RoundMode.round, h0, ite_true, RoundMode.int]; rfl
     | .halfAwayFromZero => (Kern1.total (t := .float64) (u := .float64) (fun x => Float.round x)).congr fun x => by
         simp only [RoundMode.round, h0, ite_true, RoundMode.int]
   else if h1 : 308 < decimals then
@@ -50,9 +71,9 @@ def RoundMode.roundK (mode : RoundMode) (decimals : Nat) : Kern1 (t := .float64)
   else
     let m := Float.ofScientific 1 false decimals
     match mode with
-    | .halfToEven => (Kern1.total (t := .float64) (u := .float64) (fun x => roundScaled roundEven m x)).congr fun x => by
+    | .halfToEven => (Kern1.bits64 (scaledB (roundEvenW half two) m) _ (ofBits_scaledB _ m)).congr fun x => by
         simp only [RoundMode.round, h0, h1, ite_false]; rfl
-    | .halfAwayFromZero => (Kern1.total (t := .float64) (u := .float64) (fun x => roundScaled Float.round m x)).congr fun x => by
+    | .halfAwayFromZero => (Kern1.bits64 (scaledB Float.round m) _ (ofBits_scaledB _ m)).congr fun x => by
         simp only [RoundMode.round, h0, h1, ite_false]; rfl
 
 end Tabulean
