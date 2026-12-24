@@ -290,6 +290,14 @@ theorem okey_max (a b : UInt64) : decide (okey 0 a ≤ okey 0 b) =
         UInt64.le_iff_toNat_le]
       omega
 
+/-- **Chave do `max`**: `NaN` embaixo de todos. -/
+theorem okey_gt (m x : UInt64) : decide (okey 0 m < okey 0 x) =
+    (!(Float.ofBits x).isNaN && ((Float.ofBits m).isNaN || DType.floatLt (Float.ofBits m) (Float.ofBits x))) := by
+  have h : decide (okey 0 m < okey 0 x) = !decide (okey 0 x ≤ okey 0 m) := by
+    rw [Bool.eq_iff_iff]; simp [UInt64.not_le]
+  rw [h, okey_max]
+  cases (Float.ofBits x).isNaN <;> cases (Float.ofBits m).isNaN <;> cases DType.floatLt (Float.ofBits m) (Float.ofBits x) <;> rfl
+
 /-- **`a` dá lugar a `b` como mínimo**: `NaN` tem a maior chave. -/
 theorem okey_min (a b : UInt64) : decide (okey 0xFFFFFFFFFFFFFFFF b ≤ okey 0xFFFFFFFFFFFFFFFF a) =
     ((Float.ofBits a).isNaN || (!DType.floatLt (Float.ofBits a) (Float.ofBits b) && !(Float.ofBits b).isNaN)) := by

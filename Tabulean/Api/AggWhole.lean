@@ -1,7 +1,7 @@
 import Tabulean.Api.TextBest
 import Tabulean.Api.AggGroup
 import Tabulean.Api.FirstDirect
-import Tabulean.Compute.WholeAgg
+import Tabulean.Compute.WholeIx
 
 /-! # `agg` no frame todo, com prova
 
@@ -51,6 +51,25 @@ theorem Column.wholeWith_eq (v : Column t n) (op : Op) (vx : Fin n → UInt64) (
   cases h : v.valid with
   | none => exact whole_eq op _ vx _ (fun i => by simp [Column.validAt, h]) T
   | some b => exact whole_eq op _ vx _ (fun i => by simp [Column.validAt, h]) T
+
+/-- `wholeWith` de `float64`, com os laços de `WholeIx`: a soma, ou o maior (`some true`) ou o menor. -/
+@[inline] def Column.wholeF (v : Column .float64 n) (mx : Option Bool) (T : Nat) : UInt64 :=
+  have hn : n < USize.size := by have := v.data.lt_usize; rw [v.data.size_eq] at this; have : n * 8 < USize.size := this; omega
+  let vx := fun (k : USize) (h : k.toNat < n) => Buf.getOff v.data 0 0 rfl k (by omega)
+  match mx, v.valid with
+  | none, none => sumIx (fun _ => true) vx hn T
+  | none, some b => sumIx (fun i => b.get i) vx hn T
+  | some mx, none => extIx mx (fun _ => true) vx hn T
+  | some mx, some b => extIx mx (fun i => b.get i) vx hn T
+
+theorem Column.wholeF_eq (v : Column .float64 n) (mx : Option Bool) (T : Nat) :
+    v.wholeF mx T = v.wholeWith (match mx with | none => .sumF | some true => .maxF | some false => .minF) (fun i => Buf.get v.data i) T := by
+  have e : ∀ (k : USize) (h : k.toNat < n), Buf.getOff v.data 0 0 rfl k (by omega) = Buf.get v.data ⟨k.toNat, h⟩ := fun k h => by
+    simp only [Buf.getOff_eq, Nat.zero_add]
+  unfold wholeF wholeWith
+  cases mx with
+  | none => cases v.valid <;> exact sumIx_eq _ _ _ e _ T
+  | some mx => cases mx <;> cases v.valid <;> exact extIx_eq _ _ _ _ e _ T
 
 theorem length_distinct_map {α β : Type} [BEq α] [BEq β] (g : α → β) (hg : ∀ a b, (a == b) = (g a == g b)) (xs : List α) :
     (distinct (xs.map g)).length = (distinct xs).length := by
@@ -184,13 +203,13 @@ theorem Column.wholeN_eq (v : Column t n) (ht : t.prim.sums64 = true) (T : Nat) 
 
 /-- 1ª palavra do par de uma coluna. -/
 def KernIn.wholeS : {t : DType} → KernIn t → Column t n → Nat → UInt64
-  | _, .sumF, v, T => v.wholeWith .sumF (fun i => Buf.get v.data i) T
+  | _, .sumF, v, T => v.wholeF Option.none T
   | _, .sum64, v, T => v.wholeWith .sumI (fun i => (DType.load .int64 v.data i).toUInt64) T
   | _, .sum32, v, T => v.wholeWith .sumI (fun i => (DType.load .int32 v.data i).toInt64.toUInt64) T
   | _, .sumN _, v, T => v.wholeN T
   | _, .ext mx _, v, T => v.wholeExt mx T
-  | _, .extF true, v, T => v.wholeWith .maxF (fun i => Buf.get v.data i) T
-  | _, .extF false, v, T => v.wholeWith .minF (fun i => Buf.get v.data i) T
+  | _, .extF true, v, T => v.wholeF (some true) T
+  | _, .extF false, v, T => v.wholeF (some false) T
   | _, .valid, _, _ | _, .none, _, _ => 0
 
 theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS v T = (kd.pair v.posVals).1 := by
@@ -207,7 +226,7 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
     | true => exact h i p
   cases kd with
   | sumF =>
-    refine go .sumF _ _ fun i p => ?_
+    refine (v.wholeF_eq Option.none T).trans (go .sumF _ _ fun i p => ?_)
     show Op.add .sumF p _ = Op.add .sumF p (Float.toBits (Float.ofBits (Buf.get v.data i)))
     simp [Op.add, Op.addS, Op.addC, Float.ofBits_toBits]
   | sum64 => exact go .sumI _ _ fun _ _ => rfl
@@ -222,8 +241,8 @@ theorem KernIn.wholeS_eq (kd : KernIn t) (v : Column t n) (T : Nat) : kd.wholeS 
     rw [t.load_eq, t.toRaw_ofRaw ht]
   | extF mx =>
     cases mx with
-    | false => exact go _ _ _ fun _ p => extF_add_bits false p _
-    | true => exact go _ _ _ fun _ p => extF_add_bits true p _
+    | false => exact (v.wholeF_eq (Option.some false) T).trans (go _ _ _ fun _ p => extF_add_bits false p _)
+    | true => exact (v.wholeF_eq (Option.some true) T).trans (go _ _ _ fun _ p => extF_add_bits true p _)
   | valid | none =>
     have : ∀ l, (Op.count.blocks l).1 = 0 := by
       intro l
@@ -280,6 +299,9 @@ def findPass {t : DType} (ix : Idx σ t) (kd : KernIn t) : List (Pass df) →
 theorem zipIdx_toRows : df.toRows.zipIdx = (List.finRange df.nrows).map fun i => (df.row i, i.val) := by
   apply List.ext_getElem <;> simp [DataFrame.toRows]
 
+theorem posVals_evalColT {t : DType} (e : Expr σ t) (T : Nat) : (e.evalColT df T).posVals = (e.evalCol df).posVals := by
+  simp only [Column.posVals, Expr.get_evalColT]
+
 theorem posVals_evalCol {t : DType} (e : Expr σ t) :
     (e.evalCol df).posVals = df.toRows.zipIdx.map fun r => (e.eval r.1, r.2) := by
   rw [Column.posVals, evalCol_get, zipIdx_toRows, List.map_map]; rfl
@@ -291,9 +313,9 @@ def AggExpr.whole (hn : df.nrows < 2 ^ 31) (T : Nat) {u : DType} (a : AggExpr σ
     simp [DataFrame.length_toRows]
   match a.kern with
   | none => match a.direct with
-   | some d => (ps, ⟨d.run (a.e.evalCol df), (d.ok _).trans (congrArg a.f (posVals_evalCol df a.e))⟩)
-   | none => match a.group.bind (PerGroup.whole (a.e.evalCol df) df.small hn T) with
-    | some r => (ps, ⟨r.1, r.2.trans (congrArg a.f (posVals_evalCol df a.e))⟩)
+   | some d => (ps, ⟨d.run (a.e.evalColT df T), (d.ok _).trans (congrArg a.f ((posVals_evalColT df a.e T).trans (posVals_evalCol df a.e)))⟩)
+   | none => match a.group.bind (PerGroup.whole (a.e.evalColT df T) df.small hn T) with
+    | some r => (ps, ⟨r.1, r.2.trans (congrArg a.f ((posVals_evalColT df a.e T).trans (posVals_evalCol df a.e)))⟩)
     | none =>
     let ev := a.e.evalFn df
     (ps, ⟨a.f ((List.finRange df.nrows).map fun i => (ev i, i.val)), by
@@ -323,14 +345,14 @@ def AggExpr.whole (hn : df.nrows < 2 ^ 31) (T : Nat) {u : DType} (a : AggExpr σ
               rw [← hc, show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]
               exact KernIn.sees_of_serves _ _ (KernIn.serves_self _) _), hlen]⟩)
       | _ =>
-        let v := a.e.evalCol df
+        let v := a.e.evalColT df T
         let s := kr.kind.wholeS v T
         let c := v.cnt
         have h : (s, c) = kr.kind.pair v.posVals :=
           Prod.ext (kr.kind.wholeS_eq v T) (v.cnt_eq.trans (kr.kind.pair_snd _).symm)
         (ps, ⟨kr.out (UInt64.ofNat df.nrows) s c, by
           rw [AggExpr.eval, kr.ok _ (by rw [hlen]; exact hn) s c (by
-            rw [← posVals_evalCol, show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]
+            rw [← posVals_evalCol, ← posVals_evalColT df a.e T, show s = _ from congrArg Prod.fst h, show c = _ from congrArg Prod.snd h]
             exact KernIn.sees_of_serves _ _ (KernIn.serves_self _) _), hlen]⟩)
 
 /-- Todas as agregações, como colunas de uma linha. -/
