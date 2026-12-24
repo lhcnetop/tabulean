@@ -57,22 +57,20 @@ theorem toRows_withColumns {τ ρ : Schema} (df : DataFrame σ) (es : Exprs σ �
 /-- `filter` por expressão (nulo conta como falso). Calcula a máscara por coluna (`Expr.evalColT`) e
 depois copia as linhas escolhidas. `threads` é o número de tarefas; não muda o resultado. -/
 def filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) : DataFrame σ :=
-  let m := trueBits df.small (e.evalColT df threads)
-  df.filterSel (fun i => m.get i) (if df.nrows < 65536 then 1 else threads)
-
-/-- O filtro por expressão tem as linhas do filtro pelo predicado denotado. -/
-theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
-    (df.filterE e threads).toRows = (df.filter e.holds).toRows := by
-  unfold filterE filter
-  simp only
-  rw [toRows_filterSel]
-  congr 2; funext i
-  rw [get_trueBits, Expr.get_evalColT, Expr.get_evalCol, Expr.evalM_eq_map_canon e _ DType.bool.canon_id]; rfl
+  df.keepBits (trueBits df.small (e.evalColT df threads)) threads
 
 /-- **Especificação de `filterE`**. -/
 theorem toRows_filterE (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
     (df.filterE e threads).toRows = df.toRows.filter e.holds := by
-  rw [filterE_eq_filter df e threads, toRows_filter]
+  unfold filterE
+  rw [toRows_keepBits, toRows_eq_map, List.filter_map]
+  congr 1; refine List.filter_congr fun i _ => ?_
+  rw [get_trueBits, Expr.get_evalColT, Expr.get_evalCol, Expr.evalM_eq_map_canon e _ DType.bool.canon_id]; rfl
+
+/-- O filtro por expressão tem as linhas do filtro pelo predicado denotado. -/
+theorem filterE_eq_filter (df : DataFrame σ) (e : Expr σ .bool) (threads : Nat := 16) :
+    (df.filterE e threads).toRows = (df.filter e.holds).toRows := by
+  rw [toRows_filterE df e threads, toRows_filter]
 
 /-- Fusão de filtros (para o otimizador e para raciocinar). -/
 theorem toRows_filterE_filterE (df : DataFrame σ) (a b : Expr σ .bool) :

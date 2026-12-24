@@ -86,37 +86,68 @@ theorem toRows_takeArr (df : DataFrame σ) (a : Array (Fin df.nrows)) (h) (T : N
   congr 1; funext j
   exact Cols.row_takeIx ..
 
-/-- As linhas em que `p` vale: seleção em blocos e cópia, com até `T` tarefas. Os índices vão num
-buffer de 32 bits (`selBuf?`), ou num `Array` se a tabela não couber neles. Se todas as linhas ficam, nada é copiado. -/
-@[inline] def filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) : DataFrame σ :=
+/-- As linhas em que `p` vale, com até `T` tarefas. `r` traz os índices num buffer de 32 bits; sem ele, porque a tabela não cabe neles,
+os índices vão num `Array`. Se todas as linhas ficam, nada é copiado. -/
+@[inline] def takePicked (df : DataFrame σ) (p : Fin df.nrows → Bool) (r : Option ((m : Nat) × Buf UInt32 m)) (T : Nat) : DataFrame σ :=
   let seq : Unit → DataFrame σ := fun _ =>
     let a := selIdxT df.nrows p T
     have h : a.size * 8 < USize.size := by
       rw [show a = _ from selIdxT_eq ..]; have := selIdx_size_le df.nrows p; have := df.small; omega
     df.takeArr a h T
   if hn : 0 < df.nrows then
-    match selBuf? df.nrows p T with
+    match r with
     | some ⟨m, b⟩ =>
-      if h : m < df.nrows then df.takeFn (selAt hn b) (by have := df.small; omega) T else seq ()
+      if h : m < df.nrows then df.takeFn (selAt hn b) (by have := df.small; omega) T else df
     | none => seq ()
   else seq ()
 
-/-- **`filterSel` tem as linhas de `filterIdx`.** -/
-theorem toRows_filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) :
-    (df.filterSel p T).toRows = (df.filterIdx p).toRows := by
+/-- **`takePicked` tem as linhas de `filterIdx`.** -/
+theorem toRows_takePicked (df : DataFrame σ) (p : Fin df.nrows → Bool) (r : Option ((m : Nat) × Buf UInt32 m)) (T : Nat)
+    (hr : ∀ (hn : 0 < df.nrows) (m : Nat) (b : Buf UInt32 m), r = some ⟨m, b⟩ → List.ofFn (selAt hn b) = (selIdx df.nrows p).toList) :
+    (df.takePicked p r T).toRows = (df.filterIdx p).toRows := by
   have hs : ∀ h, (df.takeArr (selIdxT df.nrows p T) h T).toRows = (df.filterIdx p).toRows := fun h => by
     rw [toRows_takeArr, selIdxT_eq, filterIdx, toRows_take, ofFn_getElem_map]
-  unfold filterSel
+  unfold takePicked
   simp only
   split
   · rename_i hn
     split
-    · rename_i m b hb
+    · rename_i m b
+      have hb := hr hn m b rfl
+      rw [filterIdx, toRows_take, ofFn_getElem_map, ← hb]
       split
-      · rw [toRows_takeFn, selBuf?_spec hn hb, filterIdx, toRows_take, ofFn_getElem_map]
-      · exact hs _
+      · rw [toRows_takeFn]
+      · rename_i hm
+        have hl := congrArg List.length hb
+        rw [selIdx, Array.toList_filter] at hb hl
+        rw [show (Array.finRange df.nrows).toList = List.finRange df.nrows by simp [Array.finRange, List.finRange]] at hb hl
+        have h1 := List.length_filter_le p (List.finRange df.nrows)
+        rw [List.length_ofFn] at hl
+        rw [List.length_finRange] at h1
+        rw [hb, List.filter_eq_self.mpr (List.length_filter_eq_length_iff.mp (by rw [List.length_finRange]; omega))]
+        simp [toRows, List.finRange, List.map_ofFn]; rfl
     · exact hs _
   · exact hs _
+
+/-- As linhas em que `p` vale: seleção em blocos e cópia, com até `T` tarefas. -/
+@[inline] def filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) : DataFrame σ := df.takePicked p (selBuf? df.nrows p T) T
+
+/-- **`filterSel` tem as linhas de `filterIdx`.** -/
+theorem toRows_filterSel (df : DataFrame σ) (p : Fin df.nrows → Bool) (T : Nat) :
+    (df.filterSel p T).toRows = (df.filterIdx p).toRows := df.toRows_takePicked p _ T fun hn _ _ h => selBuf?_spec hn h
+
+/-- As linhas com o bit ligado em `m`, com até `T` tarefas. -/
+def keepBits (df : DataFrame σ) (m : Bitmap df.nrows) (T : Nat) : DataFrame σ :=
+  let T := if df.nrows < 65536 then 1 else T
+  df.takePicked (fun i => m.get i) (selBits? m T) T
+
+/-- **Especificação de `keepBits`.** -/
+theorem toRows_keepBits (df : DataFrame σ) (m : Bitmap df.nrows) (T : Nat) :
+    (df.keepBits m T).toRows = ((List.finRange df.nrows).filter m.get).map df.row := by
+  unfold keepBits
+  rw [toRows_takePicked _ _ _ _ fun hn _ _ h => selBits?_spec hn h, filterIdx, toRows_take, ofFn_getElem_map, selIdx, Array.toList_filter]
+  congr 2
+  simp [Array.finRange, List.finRange]
 
 end DataFrame
 end Tabulean

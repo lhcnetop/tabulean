@@ -1,10 +1,11 @@
 import Tabulean.Api.Join
 import Tabulean.Api.Agg
+import Tabulean.Api.Picked
 
 /-! # LazyFrame mínimo: plano lógico, denotação, otimizador provado
 
 `Plan σ` é o plano lógico (como o `LazyFrame` do polars); `Plan.denote` dá sua semântica
-como lista de linhas e `Plan.collect` o executa com os verbos eager. Teoremas:
+como lista de linhas e `Plan.collect` o executa. Teoremas:
 
 * `toRows_collect`: executar = denotar;
 * `denote_groupBy`: `group_by(…).agg(…)` no plano tem as linhas de `DataFrame.groupBy`;
@@ -67,9 +68,6 @@ theorem Expr.holds_and {σ : Schema} (a b : Expr σ .bool) (r : Row σ) :
   show (Expr.kand (a.eval r) (b.eval r) == some true) = ((a.eval r == some true) && (b.eval r == some true))
   generalize a.eval r = x; generalize b.eval r = y
   rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
-
-theorem Expr.evalM_eq_eval {σ : Schema} {t : DType} (e : Expr σ t) (r : Row σ) : e.evalM r = e.eval r :=
-  e.evalM_eq_map_canon r t.canon_id
 
 namespace Exprs
 variable {σ : Schema}
@@ -160,26 +158,48 @@ def denote : {σ : Schema} → Plan σ → List (Row σ)
   | _, .slice p o n => ((denote p).drop o).take n
   | _, .groupAgg p ks as A => groupRows ks.evalRow as A (denote p)
 
-/-- Execução com os verbos eager. -/
+mutual
+/-- Execução. Um filtro entrega à operação seguinte a tabela de origem e um bit por linha (`picked`), e as linhas são copiadas só no
+fim ou antes de uma operação que ainda não lê os bits: `sort`, `slice` e `groupAgg`. -/
 def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .scan df => df
-  | _, .filter p e => (collect p).filterE e
-  | _, .select p es => (collect p).select es
+  | _, .filter p e => ((picked p).filter e).force
+  | _, .select p es => (picked p).selectDF es
   | _, .withCols p es U => @DataFrame.withColumns _ _ _ (collect p) es 16 U
   | _, .sort p ks => (collect p).sort ks
   | _, .slice p o n => (collect p).slice o n
   | _, .groupAgg p ks as A => ((collect p).groupByE ks).aggBy as A
 
-/-- **Executar = denotar.** -/
-theorem toRows_collect (p : Plan σ) : (collect p).toRows = denote p := by
+/-- O resultado do plano para uma operação que lê os bits: `filter` ou `select`. -/
+def picked : {σ : Schema} → Plan σ → Picked σ
+  | _, .scan df => .of df
+  | _, .filter p e => (picked p).filter e
+  | _, .select p es => (picked p).select es
+  | _, .withCols p es U => (picked p).withColumns es U
+  | _, .sort p ks => .of ((collect p).sort ks)
+  | _, .slice p o n => .of ((collect p).slice o n)
+  | _, .groupAgg p ks as A => .of (((collect p).groupByE ks).aggBy as A)
+end
+
+/-- Os dois modos de executar um plano dão as linhas da denotação. -/
+theorem toRows_exec (p : Plan σ) : (collect p).toRows = denote p ∧ (picked p).toRows = denote p := by
   induction p with
-  | scan df => rfl
-  | filter p e ih => simp only [collect, denote, DataFrame.toRows_filterE, ih]
-  | select p es ih => simp only [collect, denote, DataFrame.toRows_select, ih]
-  | withCols p es U ih => simp only [collect, denote, DataFrame.toRows_withColumns, ih]
-  | sort p ks ih => simp only [collect, denote, DataFrame.toRows_sort, ih]
-  | slice p o n ih => simp only [collect, denote, DataFrame.toRows_slice, ih]
-  | groupAgg p ks as A ih => rw [collect, denote, ← ih]; exact DataFrame.toRows_groupByE _ ks as
+  | scan df => exact ⟨rfl, Picked.toRows_of df⟩
+  | filter p e ih => simp only [collect, picked, denote, Picked.toRows_force, Picked.toRows_filter, ih, and_self]
+  | select p es ih => simp only [collect, picked, denote, Picked.toRows_selectDF, Picked.toRows_select, ih, and_self]
+  | withCols p es U ih => simp only [collect, picked, denote, DataFrame.toRows_withColumns, Picked.toRows_withColumns, ih, and_self]
+  | sort p ks ih => simp only [collect, picked, denote, Picked.toRows_of, DataFrame.toRows_sort, ih, and_self]
+  | slice p o n ih => simp only [collect, picked, denote, Picked.toRows_of, DataFrame.toRows_slice, ih, and_self]
+  | groupAgg p ks as A ih =>
+    have h : (((collect p).groupByE ks).aggBy as A).toRows = groupRows ks.evalRow as A (denote p) := by
+      rw [← ih.1]; exact DataFrame.toRows_groupByE _ ks as
+    simp only [collect, picked, denote, Picked.toRows_of, h, and_self]
+
+/-- **Executar = denotar.** -/
+theorem toRows_collect (p : Plan σ) : (collect p).toRows = denote p := (toRows_exec p).1
+
+/-- **A tabela escolhida que `picked` entrega tem as linhas da denotação.** -/
+theorem toRows_picked (p : Plan σ) : (picked p).toRows = denote p := (toRows_exec p).2
 
 /-! ## Regras de reescrita -/
 

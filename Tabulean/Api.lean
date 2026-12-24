@@ -11,6 +11,8 @@ import Tabulean.Api.Join
 import Tabulean.Api.JoinFull
 import Tabulean.Api.JoinWith
 import Tabulean.Api.JoinSemi
+import Tabulean.Api.Narrow
+import Tabulean.Api.Picked
 import Tabulean.Api.Lazy
 import Tabulean.Api.Checked
 import Tabulean.Api.Concat
