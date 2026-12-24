@@ -81,7 +81,7 @@ def tabulean(a, t):
                        env={**os.environ, "LEAN_NUM_THREADS": str(t)}, capture_output=True, text=True, encoding="utf8")
     if p.returncode:
         sys.exit(p.stderr)
-    return {q: (float(ms), float(s)) for q, ms, _, s in (li.split(";") for li in p.stdout.splitlines() if li.count(";") == 3)}
+    return {q: (float(ms), float(s)) for q, _, ms, _, s in (li.split(";") for li in p.stdout.splitlines() if li.count(";") == 4)}
 
 
 def rapidfuzz(a, t):

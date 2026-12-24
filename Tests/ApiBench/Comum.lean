@@ -14,6 +14,9 @@ de antes de cada consulta não se compara. -/
   let r ← IO.mkRef (none : Option α)
   r.set (some x)
 
+/-- Faz `f k` inteiro aqui. Um `let` puro poderia ser movido pelo compilador para depois do cronômetro. -/
+@[noinline, nospecialize] def faz {α : Type} (f : Nat → α) (k : Nat) : IO α := IO.lazyPure fun _ => f k
+
 /-- Faz `f` uma vez, para `scripts/bench_mem.py` medir a memória de fora: o protocolo está lá. As entradas da consulta,
 presas em `f`, e o resultado continuam vivos até a segunda espera. -/
 @[noinline, nospecialize] def medirMemoria {α : Type} (nome : String) (f : Nat → α) (resumo : α → Nat × Float) : IO Unit := do
@@ -23,42 +26,100 @@ presas em `f`, e o resultado continuam vivos até a segunda espera. -/
   saida.putStrLn s!"pronto;{nome};{← IO.Process.getPID}"
   saida.flush
   let _ ← entrada.getLine
-  let x := f 0
+  let x ← faz f 0
   let r := resumo x
   saida.putStrLn s!"fim;{nome};{r.1};{r.2}"
   saida.flush
   let _ ← entrada.getLine
   vivos.set (some (f, x))
 
-/-- Mede `f`. O índice da repetição impede que o compilador tire o cálculo do laço. -/
-@[noinline, nospecialize] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α)
+/-- Mede cada modo da consulta `nome`, até o resultado inteiro estar pronto, e imprime `nome;modo;ms;linhas;soma`. Os modos se
+alternam a cada repetição, e um para quando passa de 4 s. O resumo, que só confere, fica fora do tempo: do outro lado também
+(`scripts/bench_modos.py`). O índice da repetição impede que o compilador tire o cálculo do laço.
+
+Os modos da API pública são `eager`, os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); e
+`readWhere`, a leitura que pula grupos de linhas. `teto` é outra coisa: um kernel interno, que o usuário da API não alcança. -/
+@[noinline, nospecialize] def medirModos {α : Type} (nome : String) (reps : Nat) (fs : List (String × (Nat → α)))
     (resumo : α → Nat × Float) : IO Unit := do
   unless ← pedida nome do return
-  if (← IO.getEnv "API_BENCH_MEM").isSome then return ← medirMemoria nome f resumo
-  let mut melhor := 0
-  let mut total := 0
-  let mut r : Nat × Float := (0, 0)
+  if (← IO.getEnv "API_BENCH_MEM").isSome then
+    let modo := (← IO.getEnv "API_BENCH_MODO").getD "eager"
+    if let some (_, f) := fs.find? (·.1 == modo) then medirMemoria nome f resumo
+    return
+  let todas := (← IO.getEnv "API_BENCH_TODAS").isSome
+  let mut ms : Array (Nat × Nat × Nat × Float) := (fs.map fun _ => (0, 0, 0, 0)).toArray
   for k in [0:reps] do
-    if k > 0 && total > 4000000000 then break
-    let a ← IO.monoNanosNow
-    let x := f k
-    if (resumo x).1 == 123456789 then IO.println ""   -- força a avaliação
-    let b ← IO.monoNanosNow
-    melhor := if k == 0 then b - a else min melhor (b - a)
-    total := total + (b - a)
-    if (← IO.getEnv "API_BENCH_TODAS").isSome then IO.eprintln s!"{nome} #{k}: {(b - a).toFloat / 1e6} ms"
-    r := resumo x
-  IO.println s!"{nome};{melhor.toFloat / 1e6};{r.1};{r.2}"
+    let mut i := 0
+    for (modo, f) in fs do
+      let (melhor, total, _) := ms[i]!
+      unless k > 0 && total > 4000000000 do
+        let a ← IO.monoNanosNow
+        let x ← faz f k
+        let b ← IO.monoNanosNow
+        if todas then IO.eprintln s!"{nome} {modo} #{k}: {(b - a).toFloat / 1e6} ms"
+        ms := ms.set! i (if k == 0 then b - a else min melhor (b - a), total + (b - a), resumo x)
+      i := i + 1
+  for ((modo, _), melhor, _, n, s) in fs.zip ms.toList do
+    IO.println s!"{nome};{modo};{melhor.toFloat / 1e6};{n};{s}"
 
-/-- Como `medir`. Com a variável `API_BENCH_GRAVA`, não mede: grava o resultado em `PASTA/nome.parquet`, para
-`bench.py confere` comparar linha a linha com o do polars. -/
-@[noinline, nospecialize] def medirDF {σ : Schema} (nome : String) (reps : Nat) (f : Nat → DataFrame σ)
+/-- Uma consulta que só tem o modo `eager`. -/
+@[inline] def medir {α : Type} (nome : String) (reps : Nat) (f : Nat → α) (resumo : α → Nat × Float) : IO Unit :=
+  medirModos nome reps [("eager", f)] resumo
+
+/-- O tempo de um kernel interno que faz a mesma consulta numa passada. Não conta como tempo do Tabulean. -/
+@[noinline, nospecialize] def medirTeto {α : Type} (nome : String) (reps : Nat) (f : Nat → α) (resumo : α → Nat × Float) : IO Unit := do
+  if (← IO.getEnv "API_BENCH_MEM").isSome || (← IO.getEnv "API_BENCH_GRAVA").isSome then return
+  medirModos nome reps [("teto", f)] resumo
+
+/-- Como `medirModos`. Com a variável `API_BENCH_GRAVA`, não mede: grava o resultado de cada modo em
+`PASTA/nome.modo.parquet`, para `bench.py confere` comparar linha a linha com o do polars. -/
+@[noinline, nospecialize] def medirModosDF {σ : Schema} (nome : String) (reps : Nat) (fs : List (String × (Nat → DataFrame σ)))
     (resumo : DataFrame σ → Nat × Float) (distinct : σ.Distinct := by distinct_columns) : IO Unit := do
   match ← IO.getEnv "API_BENCH_GRAVA" with
-  | none => medir nome reps f resumo
-  | some pasta => if ← pedida nome then (f 0).writeParquet s!"{pasta}/{nome}.parquet" {} distinct
+  | none => medirModos nome reps fs resumo
+  | some pasta => if ← pedida nome then
+      for (modo, f) in fs do (f 0).writeParquet s!"{pasta}/{nome}.{modo}.parquet" {} distinct
 
-/-- Linhas e soma de uma coluna, pelo kernel paralelo: acrescenta pouco ao tempo. -/
+@[inline] def medirDF {σ : Schema} (nome : String) (reps : Nat) (f : Nat → DataFrame σ)
+    (resumo : DataFrame σ → Nat × Float) (distinct : σ.Distinct := by distinct_columns) : IO Unit :=
+  medirModosDF nome reps [("eager", f)] resumo distinct
+
+/-- `os_dois! df p corpo`: a mesma consulta nos modos `eager` e `lazy`. Em `corpo`, `p` é o frame ou o plano dele. -/
+macro "os_dois! " d:term:max ppSpace p:ident ppSpace b:term:max : term =>
+  `([("eager", fun _ => let $p := $d; $b), ("lazy", fun _ => let $p := DataFrame.lazy $d; PlanOf.run $b)])
+
+/-- `filtra! df e`: o `filter`, que tem outro nome no `DataFrame`, nos dois modos. -/
+macro "filtra! " d:term:max ppSpace e:term:max : term =>
+  `([("eager", fun _ => DataFrame.filterE $d $e), ("lazy", fun _ => PlanOf.run (PlanOf.filter (DataFrame.lazy $d) $e))])
+
+/-- O arquivo, dependendo de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
+@[noinline] def deNovo (k : Nat) (bs : ByteArray) : ByteArray := if k == 123456789 then .empty else bs
+
+/-- Roda um plano de `scanParquet` sobre um arquivo que já está na memória, como `collectIO` faz depois de ler o disco. -/
+def daMemoria {σ : Schema} (bs : ByteArray) (p : ScanPlan σ) : Except String (DataFrame σ) := p.exec fun _ => .ok bs
+
+/-- O resumo de uma leitura, que pode falhar. -/
+def seLeu {α : Type} (r : α → Nat × Float) : Except String α → Nat × Float
+  | .ok d => r d
+  | .error _ => (0, 0)
+
+/-- As consultas que começam num arquivo, já na memória: o `eager` lê as colunas usadas de todos os grupos de linhas; `readWhere`, só
+os grupos em que `keep` diz que o filtro pode passar; e `lazy` é o plano de `scanParquet`. `fim` é o que o plano não tem. -/
+def doArquivo {σ τ ρ : Schema} (bs : ByteArray) (keep : Option (Parquet.GroupStats σ → Bool)) (f : DataFrame σ → DataFrame ρ)
+    (plano : ScanPlan σ → ScanPlan τ) (fim : DataFrame τ → DataFrame ρ) : List (String × (Nat → Except String (DataFrame ρ))) :=
+  [("eager", fun k => (Parquet.readBytes σ (deNovo k bs)).map f)] ++
+  (keep.map fun kp => ("readWhere", fun k => (Parquet.readWhereBytes σ (deNovo k bs) kp).map f)).toList ++
+  [("lazy", fun k => (daMemoria (deNovo k bs) (plano (scanParquet σ "da memória"))).map fim)]
+
+/-- `medirModosDF` para `doArquivo`. -/
+def lidoDF {σ : Schema} (nome : String) (reps : Nat) (fs : List (String × (Nat → Except String (DataFrame σ))))
+    (resumo : DataFrame σ → Nat × Float) (distinct : σ.Distinct := by distinct_columns) : IO Unit := do
+  match ← IO.getEnv "API_BENCH_GRAVA" with
+  | none => medirModos nome reps fs (seLeu resumo)
+  | some pasta => if ← pedida nome then
+      for (modo, f) in fs do (← IO.ofExcept (f 0)).writeParquet s!"{pasta}/{nome}.{modo}.parquet" {} distinct
+
+/-- Linhas e soma de uma coluna. -/
 def somaF {σ : Schema} (nm : String) [HasCol σ nm .float64] (df : DataFrame σ) : Nat × Float :=
   (df.nrows, (df.col nm).sumF64 16)
 

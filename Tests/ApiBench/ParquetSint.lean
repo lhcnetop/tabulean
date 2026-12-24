@@ -22,10 +22,6 @@ abbrev Longos : Schema := [("v", .float64), ("curto", .utf8), ("longo", .utf8)]
 abbrev Nulos : Schema := [("v", .float64), ("f1", .float64), ("f2", .float64), ("f3", .float64), ("i1", .int64),
   ("i2", .int64), ("i3", .int64), ("t1", .utf8), ("t2", .utf8)]
 
-/-- Depende de `k`: sem isto o compilador reaproveita a leitura feita fora da medição. -/
-@[noinline] def le (σ : Schema) (k : Nat) (bs : ByteArray) : Except String (DataFrame σ) :=
-  if k == 123456789 then .error "" else Parquet.readBytes σ bs
-
 @[noinline] def grava {σ : Schema} (k : Nat) (df : DataFrame σ) (o : Parquet.WriteOpts) : Except String ByteArray :=
   if k == 123456789 then .error "" else Parquet.writeBytes df o
 
@@ -36,16 +32,36 @@ def arquivo (σ : Schema) [HasCol σ "v" .float64] (pasta arq : String) (reps : 
   unless ← (leitura :: gravacoes.map (s!"pq_grava_{·.1}")).anyM pedida do return
   let bs ← IO.FS.readBinFile s!"{pasta}/{arq}.parquet"
   if let some saida ← IO.getEnv "API_BENCH_GRAVA" then
-    let df ← ok (le σ 0 bs)
-    for (nome, o) in (leitura, {}) :: gravacoes.map (fun g => (s!"pq_grava_{g.1}", g.2)) do
-      if ← pedida nome then IO.FS.writeBinFile s!"{saida}/{nome}.parquet" (← ok (grava 0 df o))
+    let df ← ok (Parquet.readBytes σ bs)
+    if ← pedida leitura then
+      for (modo, f) in doArquivo bs none id id id do
+        IO.FS.writeBinFile s!"{saida}/{leitura}.{modo}.parquet" (← ok ((f 0).bind fun (d : DataFrame σ) => grava 0 d {}))
+    for (nome, o) in gravacoes do
+      if ← pedida s!"pq_grava_{nome}" then IO.FS.writeBinFile s!"{saida}/pq_grava_{nome}.eager.parquet" (← ok (grava 0 df o))
     return
-  medir leitura reps (fun k => le σ k bs) (fun r => match r with | .ok d => somaF "v" d | .error _ => (0, 0))
+  medirModos leitura reps (doArquivo bs none id id id) (seLeu (somaF (σ := σ) "v"))
   if gravacoes.isEmpty then return
-  let df ← ok (le σ 0 bs)
+  let df ← ok (Parquet.readBytes σ bs)
   for (nome, o) in gravacoes do
     medir s!"pq_grava_{nome}" reps (fun k => grava k df o)
       (fun r => match r with | .ok b => (if b.size > 0 then df.nrows else 0, 0) | .error _ => (0, 0))
+
+abbrev Filtrada : Schema := [("quando", .timestamp), ("v", .float64), ("t_poucos", .utf8)]
+abbrev Agrupada : Schema := [("quando", .timestamp), ("v", .float64), ("i_poucos", .int64)]
+
+/-- Consultas que começam no arquivo de 300 grupos de linhas, em que `quando` está em ordem: o filtro de um mês pula quase todos. -/
+def doGrupos (pasta : String) (reps : Nat) : IO Unit := do
+  unless ← ["pq_scan_filter", "pq_scan_filter_group_by", "pq_scan_group_by"].anyM pedida do return
+  let bs ← IO.FS.readBinFile s!"{pasta}/grupos.parquet"
+  let mes : Expr Filtrada .bool := col "quando" >=. lit (Timestamp.datetime 2023 3 1) &&& col "quando" <. lit (Timestamp.datetime 2023 4 1)
+  lidoDF "pq_scan_filter" reps (doArquivo bs (some mes.mayPass) (·.filterE mes) (·.filter mes) id) (somaF "v")
+  let mes : Expr Agrupada .bool := col "quando" >=. lit (Timestamp.datetime 2023 3 1) &&& col "quando" <. lit (Timestamp.datetime 2023 4 1)
+  lidoDF "pq_scan_filter_group_by" reps (doArquivo bs (some mes.mayPass)
+    (fun d => ((d.filterE mes).groupBy ["i_poucos"]).agg aggs![n := len, s := (col "v").sum])
+    (fun p => ((p.filter mes).groupBy ["i_poucos"]).agg aggs![n := len, s := (col "v").sum]) id) (somaF "s")
+  lidoDF "pq_scan_group_by" reps (doArquivo (σ := [("v", .float64), ("i_poucos", .int64)]) bs none
+    (fun d => (d.groupBy ["i_poucos"]).agg aggs![n := len, s := (col "v").sum])
+    (fun p => (p.groupBy ["i_poucos"]).agg aggs![n := len, s := (col "v").sum]) id) (somaF "s")
 
 def main (args : List String) : IO UInt32 := do
   let pasta :: _ :: resto := args | IO.eprintln "uso: api-bench parquet PASTA - [reps]"; return 2
@@ -59,6 +75,7 @@ def main (args : List String) : IO UInt32 := do
   arquivo Largo pasta "largo" reps [("largo", {})]
   arquivo Longos pasta "longos" reps [("longos", {})]
   arquivo Nulos pasta "nulos" reps [("nulos", {})]
+  doGrupos pasta reps
   return 0
 
 end ParquetSint
