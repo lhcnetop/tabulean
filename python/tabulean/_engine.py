@@ -156,14 +156,13 @@ class Engine:
                 pass  # it stopped, and the tables with it
 
     def drop(self, table):
-        # called by the garbage collector, in any thread and at any moment: it cannot wait for the lock
+        # called by the garbage collector, in any thread and at any moment: it cannot wait for a request to end
         self._live.discard(table)
         self._dead.append(table)
-        if self._lock.acquire(blocking=False):
-            try:
+        if not self._lock.locked():
+            # not `acquire`: an interrupt right after it would leave the lock taken. This waits only if a request starts just now
+            with self._lock:
                 self._drop_dead()
-            finally:
-                self._lock.release()
 
     def _work(self, request, pieces, uses, makes, head):
         """Needs the lock."""
@@ -190,40 +189,36 @@ class Engine:
         """`pieces`: the buffers that follow the request. `uses` and `makes`: tables. `head`: see `_receive`."""
         request = {"command": command, **request}
         done, got = threading.Event(), []
+        turn = threading.Lock()  # never released: whoever takes it decides if the request runs or is given up
 
         def work():
-            try:
-                got.append((self._work(request, pieces, uses, makes, head), None))
-            except BaseException as e:
-                got.append((None, e))
-            finally:
-                self._left = False
-                self._drop_dead()
-                lock.release()
-                done.set()
-        # on Windows only a wait with a limit lets Ctrl+C in
-        lock = self._lock
-        try:
-            while not lock.acquire(timeout=0.2):
-                pass
-        except BaseException:
-            # the wait was for an interrupted request: the user wants it to stop
-            if self._left:
-                self._kill()
-            raise
+            # only this thread takes and releases the lock: an interrupt can come at any point of the other one
+            with self._lock:
+                if not turn.acquire(blocking=False):
+                    return
+                try:
+                    got.append((self._work(request, pieces, uses, makes, head), None))
+                except BaseException as e:
+                    got.append((None, e))
+                finally:
+                    self._left = False
+                    self._drop_dead()
+            done.set()
         try:
             threading.Thread(target=work, daemon=True).start()
-        except BaseException:
-            lock.release()
-            raise
-        try:
+            # on Windows only a wait with a limit lets Ctrl+C in
             while not done.wait(0.2):
                 pass
         except BaseException:
-            self._left = not done.is_set()
-            # with no table to lose, stop the work at once
-            if not self._live:
-                self._kill()
+            if turn.acquire(blocking=False):
+                # the wait was for an interrupted request: the user wants it to stop
+                if self._left:
+                    self._kill()
+            else:
+                self._left = not done.is_set()
+                # with no table to lose, stop the work at once
+                if not self._live:
+                    self._kill()
             raise
         out, error = got[0]
         if error is not None:
