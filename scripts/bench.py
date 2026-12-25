@@ -118,6 +118,9 @@ CONSULTAS = {
     "filter_twice": Consulta("`filter` em que passam 99% das linhas, `with_columns` e `filter` pela coluna nova", "taxi", "filtro aritmetica"),
     "filter_with_columns": Consulta("`filter` em que passam 99% das linhas, depois `with_columns`", "taxi", "filtro aritmetica"),
     "filter_group_by": Consulta("`filter`, depois `group_by` de uma chave `int64`: `len`, `sum`", "taxi", "filtro group_by", rapida=True),
+    "filter_group_by_few": Consulta("`filter` em que passam 1% das linhas, depois `group_by` de uma chave `int64`: `len`, `sum`", "taxi", "filtro group_by"),
+    "filter_group_by_most": Consulta("`filter` em que passam 99% das linhas, depois `group_by` de uma chave `int64`: `len`, `sum`", "taxi", "filtro group_by"),
+    "filter_group_by_2_keys": Consulta("`filter` em que passam 99% das linhas, depois `group_by` de duas chaves `int64`: `len`, `sum`", "taxi", "filtro group_by"),
     "group_by_top_10": Consulta("`group_by` de uma chave `int64` e os 10 maiores totais", "taxi", "group_by ordenacao"),
     "with_columns": Consulta("`with_columns` com uma expressão aritmética", "taxi", "aritmetica", rapida=True),
     "agg": Consulta("`sum` e `mean` no frame todo", "taxi", "agregacao", rapida=True),
@@ -273,6 +276,12 @@ def motor_polars(trips, zonas):
         "filter_with_columns": (df, lambda d: d.filter(c("fare_amount") > 0.0).with_columns(rate=c("tip_amount") / c("fare_amount")), soma("rate")),
         "filter_group_by": (df, lambda d: d.select("PULocationID", "trip_distance", "total_amount").filter(
             c("trip_distance") > 5.0).group_by("PULocationID").agg(n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "filter_group_by_few": (df, lambda d: d.filter(c("trip_distance") > 20.0).group_by("PULocationID").agg(
+            n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "filter_group_by_most": (df, lambda d: d.filter(c("fare_amount") > 0.0).group_by("PULocationID").agg(
+            n=pl.len(), s=c("total_amount").sum()), soma("s")),
+        "filter_group_by_2_keys": (df, lambda d: d.filter(c("fare_amount") > 0.0).group_by("PULocationID", "DOLocationID").agg(
+            n=pl.len(), s=c("total_amount").sum()), soma("s")),
         "group_by_top_10": (df, lambda d: d.group_by("PULocationID").agg(n=pl.len(), s=c("total_amount").sum()).top_k(10, by="s"), soma("s")),
         "agg": (df, lambda d: d.select(s=c("total_amount").sum(), m=c("trip_distance").mean()), soma("s")),
         "group_by_int": (df, lambda d: d.group_by("PULocationID").agg(
