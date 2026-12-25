@@ -39,7 +39,7 @@ def pretty : {t : DType} → Expr σ t → (level : Nat) → String
     | some (.isIn vs) => par l 3 s!"{pretty a 4} in [{", ".intercalate (vs.map (showVal t))}]"
     | some .isNaN => par l 3 s!"{pretty a 4} is NaN"
     | some .isNotNaN => par l 3 s!"{pretty a 4} is not NaN"
-    | _ => if n == "not" then par l 3 s!"not {pretty a 3}" else s!"{n}({pretty a 0})"
+    | _ => if n == "not" then par l 3 s!"not {pretty a 3}" else s!"{plain n}({pretty a 0})"
   | _, .map n _ a, _ => s!"{n}({pretty a 0})"
   | _, .zipK n _ K a b, l => match K.tag with
     | some .totalDays => s!"total_days({pretty a 5} - {pretty b 6})"
@@ -50,6 +50,8 @@ where
   par (l k : Nat) (s : String) : String := if l > k then s!"({s})" else s
   /-- A name and not a sign: `str.levenshtein(a, b)`, but `a + b`. -/
   word (n : String) : Bool := n.front.isAlpha
+  /-- `cast[int64]`, without the names of Lean. -/
+  plain (n : String) : String := n.replace "Tabulean.DType." ""
   sign : CmpOp → String
     | .eq => "=" | .ne => "!=" | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">="
 
@@ -682,6 +684,28 @@ def unreachables (as cs : List (Pred σ)) : List (Unreachable σ) :=
         some { position := k, because, earlier := earlier.map (·.1) }
       else none
 
+theorem unreachables_ok {as cs : List (Pred σ)} {x : Unreachable σ} (hx : x ∈ unreachables as cs) {c : Pred σ}
+    (hc : cs[x.position]? = some c) (r : Row σ) (m : Meets as r) (n : ¬ Covered (cs.take x.position) r) : c.holds r = false := by
+  unfold unreachables at hx
+  obtain ⟨k, _, hk⟩ := List.mem_filterMap.mp hx
+  split at hk
+  · cases hk
+  · next c' hc' =>
+    dsimp only at hk
+    split at hk
+    · next hu =>
+      injection hk with hk
+      subst hk
+      dsimp only at hc n
+      rw [hc'] at hc; injection hc with hc; subst hc
+      refine unreachable_ok hu r m ?_
+      rintro ⟨d, hd, hr⟩
+      obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hd
+      obtain ⟨i, hi, hp⟩ := List.mem_filterMap.mp hp
+      obtain ⟨d, he, rfl⟩ := Option.map_eq_some_iff.mp hp
+      exact n ⟨d, List.mem_iff_getElem?.mpr ⟨i, by rw [List.getElem?_take_of_lt (List.mem_range.mp hi)]; exact he⟩, hr⟩
+    · cases hk
+
 /-- The engine, with the region of the first gap it cannot show. -/
 def caseEngine : CaseEngine := caseEngineWith fun _ as cs =>
   match seek as cs with
@@ -692,28 +716,77 @@ def caseEngine : CaseEngine := caseEngineWith fun _ as cs =>
 
 def plural (n : Nat) (one many : String) : String := if n == 1 then s!"1 {one}" else s!"{n} {many}"
 
-/-- The answer for cases with names. -/
-def explainCases (as : List (Pred σ)) (cases : List (String × Pred σ)) : String :=
-  let cs := cases.map (·.2)
-  if contradictory as then
-    let why := minimal contradictory (as.flatMap conjuncts)
-    s!"✘ contradictory assumptions: no row can meet {" and ".intercalate (why.map (pretty · 2))}"
-  else
-    let R := report as cs
-    let sure := R.gaps.filter (·.example_.isSome)
-    let maybe := R.gaps.filter (·.example_.isNone)
+/-- **The whole answer.** `contradictory`: no row meets the assumptions, and `why` are the ones that clash. Otherwise, what is left out
+of the cases (`all`: is it proved that there is nothing else?) and the cases that never happen. -/
+inductive Answer (σ : Schema) where
+  | contradictory (why : List (Pred σ))
+  | cases (gaps : List (Gap σ)) (all : Bool) (dead : List (Unreachable σ))
+
+def answer (as cs : List (Pred σ)) : Answer σ :=
+  if contradictory as then .contradictory (minimal contradictory (as.flatMap conjuncts))
+  else let R := report as cs; .cases R.gaps R.all (unreachables as cs)
+
+/-- With no gap and `all`, every row that meets the assumptions falls in a case. -/
+theorem answer_complete {as cs : List (Pred σ)} {dead : List (Unreachable σ)} (h : answer as cs = .cases [] true dead) (r : Row σ)
+    (m : Meets as r) : Covered cs r := by
+  unfold answer at h; split at h
+  · cases h
+  · injection h with hg ha
+    rcases (report as cs).covers ha r m with k | ⟨g, hm, _⟩
+    · exact k
+    · rw [hg] at hm; cases hm
+
+/-- The example of a gap is a real one. -/
+theorem answer_missing {as cs : List (Pred σ)} {gaps : List (Gap σ)} {all : Bool} {dead : List (Unreachable σ)}
+    (h : answer as cs = .cases gaps all dead) {g : Gap σ} (hg : g ∈ gaps) {r : Row σ} (hr : g.example_ = some r) :
+    Meets as r ∧ ¬ Covered cs r := by
+  unfold answer at h; split at h
+  · cases h
+  · injection h with h1
+    rw [← h1] at hg
+    have := (report as cs).real g hg r hr
+    exact ⟨this.1, this.2.1⟩
+
+/-- A case in `dead` takes no row: the assumptions or the earlier cases rule it out. -/
+theorem answer_unreachable {as cs : List (Pred σ)} {gaps : List (Gap σ)} {all : Bool} {dead : List (Unreachable σ)}
+    (h : answer as cs = .cases gaps all dead) {x : Unreachable σ} (hx : x ∈ dead) {c : Pred σ} (hc : cs[x.position]? = some c)
+    (r : Row σ) (m : Meets as r) (n : ¬ Covered (cs.take x.position) r) : c.holds r = false := by
+  unfold answer at h; split at h
+  · cases h
+  · injection h with _ _ h3
+    rw [← h3] at hx
+    exact unreachables_ok hx hc r m n
+
+/-- Contradictory assumptions: no row meets them. -/
+theorem answer_contradictory {as cs : List (Pred σ)} {why : List (Pred σ)} (h : answer as cs = .contradictory why) (r : Row σ) :
+    ¬ Meets as r := by
+  unfold answer at h; split at h
+  · next k => exact contradictory_ok k r
+  · cases h
+
+def reasons (es : List (Pred σ)) : List String := es.map (pretty · 2)
+
+/-- The answer as text. `names` are the ones of the cases. -/
+def Answer.text (names : List String) : Answer σ → String
+  | .contradictory why => s!"✘ contradictory assumptions: no row can meet {" and ".intercalate (reasons why)}"
+  | .cases gaps all dead =>
+    let sure := gaps.filter (·.example_.isSome)
+    let maybe := gaps.filter (·.example_.isNone)
     let numbered (gs : List (Gap σ)) (line : Gap σ → String) := (List.range gs.length).zip gs |>.map fun (i, g) => s!"  {i + 1}. {line g}"
     let eg (g : Gap σ) := match g.example_ with | some r => s!"    e.g. {rowText r}" | none => ""
-    let first := if R.gaps.isEmpty && R.all then ["✔ complete: every row that meets the assumptions falls in a case"] else []
+    let first := if gaps.isEmpty && all then ["✔ complete: every row that meets the assumptions falls in a case"] else []
     let missing := if sure.isEmpty then [] else
-      (s!"✘ {plural sure.length "missing case" "missing cases"}{if R.all then "" else ", and there may be more"}") ::
+      (s!"✘ {plural sure.length "missing case" "missing cases"}{if all then "" else ", and there may be more"}") ::
         numbered sure fun g => (if g.whole then g.text else s!"near {g.text}") ++ eg g
     let suspect := if maybe.isEmpty then [] else
       s!"? possibly missing, neither proved nor refuted" :: numbered maybe Gap.text
-    let dead := (unreachables as cs).map fun x =>
-      let why := (if x.because.isEmpty then [] else [s!"the assumptions require {" and ".intercalate (x.because.map (pretty · 2))}"]) ++
-        (if x.earlier.isEmpty then [] else [s!"its rows fall in {", ".intercalate (x.earlier.map fun i => (cases[i]?.map (·.1)).getD "")}"])
-      s!"⚠ {(cases[x.position]?.map (·.1)).getD ""} is unreachable: {if why.isEmpty then "it is never true" else " and ".intercalate why}"
+    let dead := dead.map fun x =>
+      let why := (if x.because.isEmpty then [] else [s!"the assumptions require {" and ".intercalate (reasons x.because)}"]) ++
+        (if x.earlier.isEmpty then [] else [s!"its rows fall in {", ".intercalate (x.earlier.map fun i => (names[i]?).getD "")}"])
+      s!"⚠ {(names[x.position]?).getD ""} is unreachable: {if why.isEmpty then "it is never true" else " and ".intercalate why}"
     "\n".intercalate (first ++ missing ++ suspect ++ dead)
+
+/-- The answer for cases with names. -/
+def explainCases (as : List (Pred σ)) (cases : List (String × Pred σ)) : String := (answer as (cases.map (·.2))).text (cases.map (·.1))
 
 end Tabulean.Guarantees
