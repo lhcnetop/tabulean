@@ -36,6 +36,7 @@ def loadSkip (files : Files) : {σ : Schema} → ScanPlan σ → Except String (
   | _, .groupAgg p ks as A => match AggStream.streamAgg files p ks as A with
     | some d => .ok (.scan d)
     | none => (loadSkip files p).map (.groupAgg · ks as A)
+  | _, .agg p as => (loadSkip files p).map (.agg · as)
 
 /-- Execução que otimiza o plano, lê só as colunas usadas e pula os row groups que o filtro descarta. O
 schema declarado é conferido antes contra o rodapé. -/
@@ -112,6 +113,11 @@ theorem denote_loadSkip (files : Files) (hs : ∀ path bs, files path = .ok bs �
     | none =>
     obtain ⟨q, e1, e2⟩ := ih rows₀ h₀
     exact ⟨.groupAgg q ks as A, by unfold loadSkip; rw [hs', e1]; rfl, congrArg (groupRows ks.evalRow as A) e2⟩
+  | agg p as ih =>
+    obtain ⟨rows₀, h₀⟩ := denote_inv files p _ _ rfl h
+    obtain rfl := Except.ok.inj (h.symm.trans (denote_agg files p as rows₀ h₀))
+    obtain ⟨q, e1, e2⟩ := ih rows₀ h₀
+    exact ⟨.agg q as, by unfold loadSkip; rw [e1]; rfl, congrArg (fun l : List (Row _) => [as.eval l.zipIdx]) e2⟩
 
 /-- **Pular colunas e row groups não muda o resultado**: se as estatísticas dos arquivos estão corretas,
 sempre que ler tudo funciona, `runSkip` dá as mesmas linhas, na mesma ordem. -/

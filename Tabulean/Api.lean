@@ -13,6 +13,7 @@ import Tabulean.Api.JoinWith
 import Tabulean.Api.JoinSemi
 import Tabulean.Api.Narrow
 import Tabulean.Api.Picked
+import Tabulean.Api.AggPicked
 import Tabulean.Api.Lazy
 import Tabulean.Api.Checked
 import Tabulean.Api.Concat

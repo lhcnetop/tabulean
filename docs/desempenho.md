@@ -6,7 +6,7 @@
 
 Tempos em milissegundos, o melhor de até 15 execuções. Cada lado roda a consulta em todos os seus modos, e o mais rápido vem na frente, em **negrito**. A razão é o nosso mais rápido ÷ o mais rápido do polars: abaixo de 1, o Tabulean foi mais rápido.
 
-- **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat`, `topK` nem `agg` do frame todo.
+- **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat` nem `topK`.
 - **polars:** `eager`; `lazy`, o motor em memória; e `streaming`.
 - **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar.
 

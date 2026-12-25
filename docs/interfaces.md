@@ -238,6 +238,7 @@ No polars, `rank` com `average` (o padrão) dá `float64`, e inteiro com os outr
 | `.collect()` | `plano.collectIO : IO (DataFrame σ)` | `ScanPlan.exec_spec`: sempre que ler tudo funciona, dá as mesmas linhas, na mesma ordem. Com `useStatistics`, supõe que as estatísticas do arquivo estão corretas | rápida: só as colunas e os row groups necessários |
 | `.collect()` sem otimizar | `plano.collectIO (opt := false)` | `toRows_runWith`: lê tudo, dá as linhas da denotação e falha só quando ela falha | simples |
 | `lf.group_by(ks).agg(...)` | `(plano.groupBy ["k"]).agg aggs![…]` | `PlanOf.denote_groupBy`: as linhas de `DataFrame.groupBy` | lê só as colunas das chaves e das agregações; com as agregações do kernel (`sum`, `min`, `max`, `mean` de `float64`, `count`, `nullCount`, `len`), agrupa durante a leitura, cerca de 2 milhões de linhas por vez, sem montar a tabela (`AggStream.streamAgg_spec`) |
+| `lf.select(<agregações>)` | `plano.agg aggs![…]` | `PlanOf.denote_agg`: a linha de `DataFrame.agg` | lê só as colunas das agregações; depois de um `filter`, soma direto na tabela original, pelos bits do filtro (`Picked.toRows_agg`) |
 | otimizador | `plano.optimize` | `ScanPlan.denote_optimize`: não muda a denotação | simples |
 
 `Plan σ` virou o caso `S = DataFrame` de `PlanOf S σ`, em que `S` é a origem dos dados. A notação com ponto (`p.filter`, `p.run`) e os teoremas (`Plan.denote_optimize`, …) são os mesmos; o nome completo das funções passou de `Plan.run` a `PlanOf.run`.

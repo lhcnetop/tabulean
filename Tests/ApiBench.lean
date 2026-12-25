@@ -159,13 +159,13 @@ def main (args : List String) : IO UInt32 := do
   let usadas := ["trip_distance", "fare_amount", "tip_amount"]
   medirModos "filter_agg" reps [
     ("eager", fun _ => ((df.selectCols usadas).filterE longe).agg aggs![n := len, s := (col "tip_amount").sum]),
-    ("lazy", fun _ => ((df.selectCols usadas).lazy.filter longe).run.agg aggs![n := len, s := (col "tip_amount").sum])] (somaF "s")
+    ("lazy", fun _ => (((df.selectCols usadas).lazy.filter longe).agg aggs![n := len, s := (col "tip_amount").sum]).run)] (somaF "s")
   medirTeto "filter_agg" reps (fun _ => tetoFiltroAgg df 16) (fun r => (1, r.sum))
   let paga : Expr Pagas .bool := col "fare_amount" >. 0.0
   let gorjeta : Expr Pagas .float64 := col "tip_amount" / col "fare_amount"
   medirModos "filter_mean" reps [
     ("eager", fun _ => ((df.selectCols ["fare_amount", "tip_amount"]).filterE paga).agg aggs![m := gorjeta.mean]),
-    ("lazy", fun _ => ((df.selectCols ["fare_amount", "tip_amount"]).lazy.filter paga).run.agg aggs![m := gorjeta.mean])] (somaF "m")
+    ("lazy", fun _ => ((df.selectCols ["fare_amount", "tip_amount"]).lazy.filter paga).agg aggs![m := gorjeta.mean] |>.run)] (somaF "m")
   medirTeto "filter_mean" reps (fun _ => tetoFiltroMedia df 16) (fun r => (1, r.sum / r.cnt.toFloat))
   -- poucas, algumas e quase todas as linhas passam; o `eager` escolhe antes as colunas, e o plano faz isso sozinho
   let poucas : Expr Trips .bool := col "trip_distance" >. 20.0
@@ -179,6 +179,11 @@ def main (args : List String) : IO UInt32 := do
   medirModos "filter_select_few" reps (escolhe df poucas (col "trip_distance" >. 20.0)) (somaF "net")
   medirModos "filter_select" reps (escolhe df algumas (col "trip_distance" >. 5.0)) (somaF "net")
   medirModos "filter_select_most" reps (escolhe df quaseTodas (col "fare_amount" >. 0.0)) (somaF "net")
+  let soma (d : DataFrame Trips) (e : Expr Trips .bool) (e' : Expr Usadas .bool) := [
+    ("eager", fun (_ : Nat) => ((d.selectCols usadas).filterE e').agg aggs![n := len, s := (col "tip_amount").sum]),
+    ("lazy", fun _ => ((d.lazy.filter e).agg aggs![n := len, s := (col "tip_amount").sum]).run)]
+  medirModos "filter_agg_few" reps (soma df poucas (col "trip_distance" >. 20.0)) (somaF "s")
+  medirModos "filter_agg_most" reps (soma df quaseTodas (col "fare_amount" >. 0.0)) (somaF "s")
   let duasVezes (d : DataFrame Trips) (e : Expr Trips .bool) := [
     ("eager", fun (_ : Nat) => ((d.filterE e).withColumns sel![rate := col "tip_amount" / col "fare_amount"]).filterE (col "rate" >. 0.25)),
     ("lazy", fun _ => ((d.lazy.filter e).withColumns sel![rate := col "tip_amount" / col "fare_amount"] |>.filter (col "rate" >. 0.25)).run)]

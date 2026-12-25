@@ -546,6 +546,11 @@ theorem colsWF_whole {df : DataFrame σ} (hn : df.nrows < 2 ^ 31) (T : Nat) : �
   | [], .nil, _ => trivial
   | _ :: _, .cons _ _ rest, _ => ⟨colWF_ofFn _ _, colsWF_whole hn T rest _⟩
 
+theorem colsWF_cut {df : DataFrame σ} {m : Bitmap df.nrows} (C : Cuts m) (hn : df.nrows < 2 ^ 31) (T : Nat) :
+    ∀ {α : Schema} (as : Aggs σ α) (ps : List (PassOn df fun _ v => v.selVals m)), EachCol ColWF (as.cut df C hn T ps).1
+  | [], .nil, _ => trivial
+  | _ :: _, .cons _ _ rest, _ => ⟨colWF_ofFn _ _, colsWF_cut C hn T rest _⟩
+
 /-- `df.select(pl.col(..).sum(), …)`: uma linha. -/
 theorem dfWF_aggAll (df : DataFrame σ) (as : Aggs σ α) (threads : Nat) : DfWF (df.agg as threads) := by
   unfold DataFrame.agg
@@ -824,6 +829,7 @@ def PlanWF : {σ : Schema} → Plan σ → Prop
   | _, .select p es => PlanWF p ∧ ExprsWF es
   | _, .withCols p es U => PlanWF p ∧ ExprsWF es ∧ UpsertWF U
   | _, .groupAgg p _ _ A => PlanWF p ∧ SAppendWF A
+  | _, .agg p _ => PlanWF p
 
 /-! ### Tabelas escolhidas (`Picked`) -/
 
@@ -897,6 +903,17 @@ theorem dfWF_selectDF (h : DfWF v.base) {τ : Schema} {es : Exprs σ τ} (he : E
     · exact dfWF_force (v := v.over es) (dfWF_select h he)
     · exact dfWF_narrow h he
 
+theorem dfWF_pickedAgg {α : Schema} (as : Aggs σ α) : DfWF (v.agg as) := by
+  have hn : ∀ v : Picked σ, DfWF (v.narrowAgg as) := fun v => by
+    unfold Picked.narrowAgg; simp only; split <;> exact dfWF_aggAll _ _ _
+  obtain ⟨df, _ | m⟩ := v
+  · exact dfWF_aggAll _ _ _
+  · unfold Picked.agg
+    simp only
+    split
+    · exact colsWF_cut _ _ _ as _
+    · exact hn _
+
 end
 
 /-- As duas execuções de um plano dão tabelas bem formadas. -/
@@ -916,6 +933,7 @@ theorem dfWF_exec {σ : Schema} (p : Plan σ) : PlanWF p → DfWF p.collect ∧ 
   | sort p ks ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_sort (ih h).1 .., dfWF_sort (ih h).1 ..⟩
   | slice p o n ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_slice (ih h).1 .., dfWF_slice (ih h).1 ..⟩
   | groupAgg p ks as A _ => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨@dfWF_agg _ _ _ _ A h.2 .., @dfWF_agg _ _ _ _ A h.2 ..⟩
+  | agg p as _ => intro _; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedAgg as, dfWF_pickedAgg as⟩
 
 theorem dfWF_collect {σ : Schema} (p : Plan σ) (h : PlanWF p) : DfWF p.collect := (dfWF_exec p h).1
 
@@ -926,6 +944,7 @@ theorem planWF_pushFilter : ∀ {σ : Schema} (p : Plan σ) (e : Expr σ .bool),
   | sort _ _ _ => intro _ h; exact h
   | slice _ _ _ _ => intro _ h; exact h
   | groupAgg _ _ _ _ _ => intro _ h; exact h
+  | agg _ _ _ => intro _ h; exact h
   | filter _ _ ih => intro _ h; exact ih _ h
   | select _ _ ih =>
     intro _ h
@@ -946,6 +965,7 @@ theorem planWF_optimize : ∀ {σ : Schema} (p : Plan σ), PlanWF p → PlanWF p
   | _, .sort p _, h => planWF_optimize p h
   | _, .slice p _ _, h => planWF_optimize p h
   | _, .groupAgg p _ _ _, h => ⟨planWF_optimize p h.1, h.2⟩
+  | _, .agg p _, h => planWF_optimize p h
   | _, .select p _, h => ⟨planWF_optimize p h.1, h.2⟩
   | _, .withCols p _ _, h => ⟨planWF_optimize p h.1, h.2⟩
 

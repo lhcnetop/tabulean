@@ -10,6 +10,8 @@ import Tabulean.Compute.Fused
 import Tabulean.Compute.GroupAgg
 import Tabulean.Compute.GroupFind
 import Tabulean.Compute.WholeAgg
+import Tabulean.Compute.BitFold
+import Tabulean.Compute.CutAgg
 import Tabulean.Compute.IntFloat
 import Tabulean.Compute.Chain
 import Tabulean.Compute.Concat
