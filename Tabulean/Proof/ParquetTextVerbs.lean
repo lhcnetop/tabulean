@@ -509,15 +509,17 @@ theorem colsWF_slowCols (df : DataFrame σ) (gs : Array (Fin df.nrows × List (F
   | [], .nil => trivial
   | _ :: _, .cons _ _ rest => ⟨colWF_ofFn _ h, colsWF_slowCols df gs h rest⟩
 
+theorem colWF_wordsCol {u : DType} {n : Nat} (w : Words u n) (b : GroupAgg n) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : ColWF u m (wordsCol w b m h T) := by
+  have key : ∀ acc o len h, ColWF u len (w.piece acc w.full o len h) := by
+    intro acc o len h; rw [w.piece_eq]; unfold Kern.pieceOf; split <;> exact colWF_ofFn _ h
+  unfold wordsCol
+  exact colWF_blocks h (fun _ _ _ => key _ _ _ _) (key _ _ _ _)
+
 theorem colWF_reader {df : DataFrame σ} {t u : DType} {c : Column t df.nrows} {ev : List (Row σ × Nat) → Option u.Val} (r : Reader df c ev)
     (b : Tab df c) (m : Nat) (h : m * 8 < USize.size) (T : Nat) : ColWF u m (r.col df c b m h T) := by
-  have key : ∀ (w : Words u df.nrows) (acc : ByteArray) o len h, ColWF u len (w.piece acc w.full o len h) := by
-    intro w acc o len h; rw [w.piece_eq]; unfold Kern.pieceOf; split <;> exact colWF_ofFn _ h
   unfold Reader.col
   split
-  · rename_i w _
-    unfold wordsCol
-    exact colWF_blocks h (fun _ _ _ => key w _ _ _ _) (key w _ _ _ _)
+  · exact colWF_wordsCol ..
   split
   · rename_i x hx
     obtain ⟨s, _, hx⟩ := Option.bind_eq_some_iff.mp hx
@@ -635,6 +637,43 @@ theorem dfWF_agg (g : GroupBy σ κ) (as : Aggs σ α) (threads : Nat) : DfWF (g
       · split
         · rename_i hd; exact aggCoded_wf _ as _ hd
         · exact aggHash_wf _ as
+
+end
+
+section
+variable {σ : Schema} {k : DType} {df : DataFrame σ} {m : Nat} {h0 : 0 < df.nrows} {b : Buf UInt32 m} {c : Column k m}
+
+theorem colWF_groupSel {B : GroupSel.Base c} {hn h T} {u : DType} (a : AggExpr σ u) (tabs : List (GroupSel.Tb df h0 b c)) {r}
+    (e : GroupSel.one B hn h T a tabs = some r) : ColWF u _ r.2.1 := by
+  unfold GroupSel.one at e
+  split at e
+  · cases e
+  split at e
+  · cases e; exact colWF_wordsCol ..
+  split at e
+  · split at e
+    · cases e; exact colWF_wordsCol ..
+    · split at e
+      · cases e
+      · cases e; exact colWF_wordsCol ..
+  · split at e
+    · cases e
+    · cases e; exact colWF_wordsCol ..
+
+theorem colsWF_groupSel {B : GroupSel.Base c} {hn h T} : ∀ {α : Schema} (as : Aggs σ α) (tabs : List (GroupSel.Tb df h0 b c)) {cs},
+    GroupSel.all B hn h T as tabs = some cs → EachCol ColWF cs.1
+  | [], .nil, _, _, e => by cases e; trivial
+  | _ :: _, .cons _ a rest, tabs, _, e => by
+    rw [GroupSel.all] at e
+    cases h1 : GroupSel.one B hn h T a tabs with
+    | none => rw [h1] at e; cases e
+    | some r =>
+      obtain ⟨tabs', v⟩ := r
+      rw [h1] at e
+      simp only at e
+      cases h2 : GroupSel.all B hn h T rest tabs' with
+      | none => rw [h2] at e; cases e
+      | some cs => rw [h2] at e; cases e; exact ⟨colWF_groupSel a tabs h1, colsWF_groupSel rest _ h2⟩
 
 end
 
@@ -914,6 +953,62 @@ theorem dfWF_pickedAgg {α : Schema} (as : Aggs σ α) : DfWF (v.agg as) := by
     · exact colsWF_cut _ _ _ as _
     · exact hn _
 
+theorem groupEnd_wf {κ α ρ : Schema} {A : SAppend κ α ρ} (W : SAppendWF A) {df : DataFrame σ} {h0} {m : Nat} {b : Buf UInt32 m} {h hn h32} {ks : Exprs σ κ}
+    {keys hk} {as : Aggs σ α} {T} {t : DType} {c : Column t m} {hc B tabs d}
+    (e : Picked.groupEnd df h0 b h hn h32 ks keys hk as A T c hc B tabs = some d) : DfWF d.1 := by
+  unfold Picked.groupEnd at e
+  split at e
+  · cases e
+  · rename_i hc
+    cases e; exact W.wf (colsWF_pickB ..) (colsWF_groupSel as _ hc)
+
+theorem groupKern_wf {κ α ρ : Schema} {A : SAppend κ α ρ} (W : SAppendWF A) {df : DataFrame σ} {h0} {m : Nat} {b : Buf UInt32 m} {h} {ks : Exprs σ κ}
+    {as : Aggs σ α} {T d} (e : Picked.groupKern df h0 b h ks as A T = some d) : DfWF d.1 := by
+  unfold Picked.groupKern at e
+  split at e
+  case isFalse => cases e
+  simp only at e
+  split at e
+  · split at e
+    · cases e
+    split at e
+    · split at e
+      · cases e
+      split at e
+      · cases e
+      split at e
+      · cases e
+      exact groupEnd_wf W e
+    split at e
+    · split at e
+      · cases e
+      exact groupEnd_wf W e
+    · cases e
+  · split at e
+    · cases e
+    split at e
+    · cases e
+    exact groupEnd_wf W e
+
+theorem dfWF_pickedGroup {κ α ρ : Schema} (ks : Exprs σ κ) (as : Aggs σ α) (A : SAppend κ α ρ) (W : SAppendWF A) : DfWF (v.groupAgg ks as A) := by
+  have hn : ∀ v : Picked σ, DfWF (v.narrowGroup ks as A) := fun v => by
+    unfold Picked.narrowGroup; simp only; split <;> exact @dfWF_agg _ _ _ _ A W ..
+  obtain ⟨df, _ | m⟩ := v
+  · exact @dfWF_agg _ _ _ _ A W ..
+  · unfold Picked.groupAgg
+    simp only
+    split
+    · rename_i d hd
+      split at hd
+      · split at hd
+        · split at hd
+          · obtain ⟨d', h, rfl⟩ := Option.map_eq_some_iff.mp hd
+            exact groupKern_wf W h
+          · cases hd
+        · cases hd
+      · cases hd
+    · exact hn _
+
 end
 
 /-- As duas execuções de um plano dão tabelas bem formadas. -/
@@ -932,7 +1027,7 @@ theorem dfWF_exec {σ : Schema} (p : Plan σ) : PlanWF p → DfWF p.collect ∧ 
     exact ⟨@dfWF_withColumns _ _ (ih h.1).1 _ _ _ h.2.1 16 U h.2.2, @dfWF_withColumns _ _ (dfWF_settle (ih h.1).2) _ _ _ h.2.1 16 U h.2.2⟩
   | sort p ks ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_sort (ih h).1 .., dfWF_sort (ih h).1 ..⟩
   | slice p o n ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_slice (ih h).1 .., dfWF_slice (ih h).1 ..⟩
-  | groupAgg p ks as A _ => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨@dfWF_agg _ _ _ _ A h.2 .., @dfWF_agg _ _ _ _ A h.2 ..⟩
+  | groupAgg p ks as A _ => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedGroup ks as A h.2, dfWF_pickedGroup ks as A h.2⟩
   | agg p as _ => intro _; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedAgg as, dfWF_pickedAgg as⟩
 
 theorem dfWF_collect {σ : Schema} (p : Plan σ) (h : PlanWF p) : DfWF p.collect := (dfWF_exec p h).1
