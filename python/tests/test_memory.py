@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 import _thread
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -411,6 +412,78 @@ class Life(unittest.TestCase):
             slow = df.join(df, how="cross").select((tb.col("a") * tb.col("a_right")).sum())
             self.interrupted(lambda: slow.rows())
             self.assertEqual(len(df.filter(tb.col("a") < 5)), 5)
+
+    def test_interrupt_while_starting(self):
+        """An interrupt inside `Thread.start()`, before or after the thread exists: the next request waits for its turn."""
+        start = threading.Thread.start
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                e = _engine.Engine()  # without a process: `work` answers
+                running, most, errors = [], [], []
+
+                def work(request, *_):
+                    running.append(request)
+                    most.append(len(running))
+                    time.sleep(0.3)
+                    running.remove(request)
+                    return ({"ok": True, "is": request["command"]}, None, [])
+
+                def interrupted(thread):
+                    if exists:
+                        start(thread)
+                    raise KeyboardInterrupt
+
+                def ask(name):
+                    got.append(e.ask(name)["is"])
+
+                e._work, got = work, []
+                with mock.patch.object(threading, "excepthook", lambda a: errors.append(a.exc_value)):
+                    with mock.patch.object(threading.Thread, "start", interrupted), self.assertRaises(KeyboardInterrupt):
+                        e.ask("first")
+                    # in threads, because a lost answer would block this one forever
+                    ts = [threading.Thread(target=ask, args=(name,), daemon=True) for name in ("second", "third")]
+                    for t in ts:
+                        t.start()
+                    for t in ts:
+                        t.join(5)
+                self.assertEqual(sorted(got), ["second", "third"])
+                self.assertEqual(max(most), 1)
+                self.assertEqual(errors, [])
+
+    def test_interrupt_while_dropping(self):
+        """An interrupt at any point of `drop` leaves the lock free."""
+        e, hits, end = _engine.Engine(), 0, time.time() + 2
+        while time.time() < end:
+            t = threading.Timer(0.001, _thread.interrupt_main)
+            try:
+                t.start()
+                while True:
+                    e.drop(1)
+            except KeyboardInterrupt:
+                hits += 1
+            t.join()
+            self.assertFalse(e._lock.locked(), f"after {hits} interrupts")
+        self.assertGreater(hits, 0)
+
+    def test_interrupt_while_waiting(self):
+        """A request interrupted before its turn never runs."""
+        e, go, ran = _engine.Engine(), threading.Event(), []
+
+        def work(request, *_):
+            ran.append(request["command"])
+            go.wait(10)
+            return ({"ok": True}, None, [])
+
+        e._work = work
+        first = threading.Thread(target=e.ask, args=("first",), daemon=True)
+        first.start()
+        while not ran:
+            time.sleep(0.01)
+        self.interrupted(lambda: e.ask("second"))
+        go.set()
+        first.join(5)
+        e.ask("third")
+        self.assertEqual(ran, ["first", "third"])
 
     @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
     def test_fork(self):

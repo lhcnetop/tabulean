@@ -90,6 +90,7 @@ passo "motor contra polars" "$PY" -I Tests/engine_diff.py $B/tabulean-engine
 passo "pacote Python contra polars" "$PY" -I -B python/tests/test_polars.py
 passo "pacote Python" "$PY" -I -B python/tests/test_package.py
 passo "pacote Python, tabelas na memória" "$PY" -I -B python/tests/test_memory.py
+passo "pacote Python, casos esquecidos" "$PY" -I -B python/tests/test_cases.py
 
 # Examples/Taxi.lean: dados sintéticos sempre; os meses reais quando há arquivos de táxi
 exemplo() { # NOME ZONAS MÊS...

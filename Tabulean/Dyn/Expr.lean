@@ -615,6 +615,13 @@ partial def compile (σ : Schema) (j : Json) : Res (Term σ) := do
 
 end
 
+/-- Uma condição: a de `filter`, e as dos casos e hipóteses de `Dyn/Cases.lean`. -/
+def predicate (what : String) (σ : Schema) (j : Json) : Res (Expr σ .bool) := do
+  let p ← compile σ j
+  if let .typed (t := t) _ := p then
+    if t ≠ .bool then mismatch s!"{what} needs a boolean expression, got {typeName t}"
+  p.to .bool
+
 /-! ## Listas de expressões -/
 
 /-- Pares `[nome, expressão]`. -/
