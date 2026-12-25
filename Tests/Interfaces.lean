@@ -2121,6 +2121,41 @@ def aggNoMeio : IO Bool := do
     ok := (← check s!"agg do arquivo: {nome}" (bits (ScanPlan.exec files p) == e && bits (ScanPlan.runWith files p false) == e)) && ok
   return ok
 
+/-- `group_by` no plano dá, bit a bit e na mesma ordem, os grupos das linhas que passam no filtro: nas tabelas pequenas contra a definição por
+listas, nas grandes contra o `group_by` das linhas copiadas por `filterE`. -/
+def grupoNoPlano {σ κ α ρ : Schema} (nome : String) (df : DataFrame σ) (f : Expr σ .bool) (ks : Exprs σ κ) (as : Aggs σ α)
+    (A : SAppend κ α ρ) : IO Bool := do
+  let p : Plan ρ := .groupAgg (.filter (.scan df) f) ks as A
+  let bits (l : List (Row ρ)) := l.map Row.bits
+  let esperado := if df.nrows ≤ 100 then bits p.denote else bits (PlanOf.groupAgg (S := DataFrame) (.scan (df.filterE f)) ks as A).run.toRows
+  let mut ok := true
+  for opt in [false, true] do
+    ok := (← check s!"group_by no plano: {nome}, {esperado.length} grupos, opt={opt}" (bits (p.run opt).toRows == esperado)) && ok
+  return ok
+
+/-- As chaves de todos os feitios depois do filtro `f`, com agregações do kernel, com contas e fora dele. -/
+def gruposDe (nome : String) (df : DataFrame GS) (f : Expr GS .bool) : IO Bool := do
+  let mut ok := true
+  let as := aggs![n := len, sx := (col "x").sum, mx := (col "x").mean, menor := (col "x").min, maior := (col "f").max, si := (col "i").sum,
+    maiorN := (col "n").max, menorB := (col "b").min, cx := (col "x").count, nx := (col "x").nullCount, conta := (col "x" * 2.0 + 1.0).sum]
+  let so := aggs![s := (col "x").sum, si := (col "i").sum]
+  let n := aggs![n := len, c := (col "x").count]
+  ok := (← grupoNoPlano s!"{nome}, texto" df f sel![k := col "k"] as inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, float64" df f sel![f := col "f"] as inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, bool" df f sel![b := col "b"] as inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, texto e bool" df f sel![k := col "k", b := col "b"] as inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, chave que não se repete" df f sel![i := col "i"] so inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, chave calculada, só somas" df f sel![r := col "i" % 10] so inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, chave calculada, só contagens" df f sel![r := col "i" % 10] n inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, três chaves, só somas" df f sel![r := col "i" % 10, f := col "f", k := col "k"] so inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, texto longo" df f sel![k := (col "k").str.replaceAll "k" "chave com mais de oito bytes "] so inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, sem chaves" df f .nil so inferInstance) && ok
+  ok := (← grupoNoPlano s!"{nome}, sem agregações" df f sel![k := col "k"] .nil inferInstance) && ok
+  if df.nrows ≤ 1000 then
+    ok := (← grupoNoPlano s!"{nome}, fora do kernel" df f sel![k := col "k"] aggs![md := (col "x").median, u := (col "k").last, s := (col "x").sum]
+      inferInstance) && ok
+  return ok
+
 def filtrosNoPlano : IO Bool := do
   let mut ok := true
   -- tamanhos em volta de um byte de bits, de um bloco de 65 536 linhas e do limite para usar tarefas
@@ -2133,12 +2168,18 @@ def filtrosNoPlano : IO Bool := do
       if n < 65535 || n == 140003 then ok := (← filtrosDe s!"{n}, {nome}" df f) && ok
       else ok := (← check s!"filtro no plano: {n}, {nome}" (rows (df.filterE f) == ((df.toRows.filter f.holds).map Row.toStrings))) && ok
       ok := (← aggsDe s!"{n}, {nome}" df f) && ok
+      ok := (← gruposDe s!"{n}, {nome}" df f) && ok
   for n in [64, 1000, 140003] do
     let df := pequenos n
     for (nome, f) in ([("poucas", col "k" ==. 5), ("quase todas", col "k" !=. 7), ("com nulos", col "a" >. 2)] : List (String × Expr GP .bool)) do
       ok := (← aggNoPlano s!"{n}, {nome}, inteiros pequenos" df f aggs![sa := (col "a").sum, na := (col "a").min, xa := (col "a").max, su := (col "u").sum,
         nu := (col "u").min, xu := (col "u").max, sv := (col "v").sum, nv := (col "v").min, xv := (col "v").max, sw := (col "w").sum, nw := (col "w").min,
         xw := (col "w").max]) && ok
+      let as := aggs![n := len, sa := (col "a").sum, xa := (col "a").max, su := (col "u").sum, nu := (col "u").min, sv := (col "v").sum, xv := (col "v").max,
+        sw := (col "w").sum, nw := (col "w").min]
+      ok := (← grupoNoPlano s!"{n}, {nome}, chave int8" df f sel![a := col "a"] as inferInstance) && ok
+      ok := (← grupoNoPlano s!"{n}, {nome}, chaves uint16 e int64" df f sel![u := col "u", k := col "k"] as inferInstance) && ok
+      ok := (← grupoNoPlano s!"{n}, {nome}, chaves uint32 e uint64" df f sel![v := col "v", w := col "w"] as inferInstance) && ok
   ok := (← aggNoMeio) && ok
   return ok
 
