@@ -54,6 +54,7 @@ An early package in [`python/`](python/README.md), with the names of polars and 
 
 - Read and write Parquet, filter, select, sort, group and join, and convert from and to polars, pandas and pyarrow. The work runs in `tabulean-engine`, a separate process written in Lean, with the same operations as the library. **Tested only:** how the engine reads a plan, against polars. ([#163](https://github.com/lhcnetop/tabulean/pull/163), [#170](https://github.com/lhcnetop/tabulean/pull/170))
 - Data goes to the engine and back in memory, as Arrow buffers through a pipe, without temporary files. The engine checks the sizes, offsets and UTF-8 of every buffer (**tested only**). A dataframe made in memory stays in the engine until nothing uses it; if the engine stops, using that data raises `DataLostError`. The same is meant to happen in the child of a `fork`, which is **not tested**. ([#191](https://github.com/lhcnetop/tabulean/pull/191))
+- Fixed: a Ctrl+C at the very start of an operation, or while a dataframe was being freed, could let two requests use the pipe to the engine at once, or block every later operation. (**Tested only**, on Windows.)
 - The engine is in `Tabulean.Dyn`, which `import Tabulean` does not bring. ([#177](https://github.com/lhcnetop/tabulean/pull/177))
 
 #### Parquet
