@@ -16,6 +16,8 @@ atende só o pedido desse arquivo e sai com código 1 se houve erro.
   roda e grava. Cada saída aceita `compression`, `row_group_size` e `dictionary`. Sem `schema`, o do arquivo. `"optimize": false` lê todas as colunas.
   Em `inputs`, `{"table": id}` é uma tabela guardada. Em `outputs`, `{"step": i, "table": id}` guarda o resultado, e
   `{"step": i, "send": true}` o manda de volta.
+* `{"command": "cases", "schema": s, "assumptions": [e, ...], "cases": [[nome, e], ...]}`: que linhas não caem em nenhum caso
+  (`Tabulean/Dyn/Cases.lean`). Não usa dados.
 * `{"command": "drop", "tables": [id, ...]}`: solta tabelas. É o único pedido **sem resposta**.
 
 **Buffers.** Um pedido com `"buffers": [tamanho, ...]` é seguido desses bytes, logo depois da linha. O motor lê todos antes de
@@ -172,6 +174,10 @@ def answer (tables : Tables) (bufs : Array ByteArray) (out : IO.Ref (Array ByteA
       return .ok ()
     ExceptT.mk (run (fun k need => load inputs k (if optimize then need else none)) emit schemas steps (outs.map (·.step)))
     return [("outputs", .arr (← written.get).toArray)]
+  | "cases" =>
+    let (kvs, examples) ← lift (do Cases.check (← parseSchema (← field "request" j "schema")) j)
+    out.modify (· ++ examples)
+    return kvs
   | c => lift (fail "invalid_request" s!"unknown command: {c.quote}")
 
 def errorLine (e : Err) : String :=

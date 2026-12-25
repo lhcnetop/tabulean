@@ -58,6 +58,53 @@ The package looks for the executable in `$TABULEAN_ENGINE`, inside the package (
 
 The tests run the same code on polars and on tabulean and compare the results, with nulls, accents and empty dataframes.
 
+## Find the cases you forgot
+
+Name the cases that your pipeline handles and say what you assume about the data. `check` tells which rows fall in no case, from the names and types of the columns alone, **before any data arrives**.
+
+```python
+from datetime import date
+
+entries = tb.schema(amount=tb.Int64, description=tb.String, date=tb.Date)   # or the `schema` of a dataframe
+
+assumptions = [
+    tb.col("amount").is_not_null(),
+    tb.col("date").is_between(date(2026, 1, 1), date(2026, 12, 31)),
+]
+
+cases = tb.cases(
+    charge         = (tb.col("amount") > 0) & (tb.col("description") != ""),
+    no_description = (tb.col("amount") > 0) & (tb.col("description") == ""),
+    refund         = tb.col("amount") < 0,
+    old_rule       = tb.col("date") < date(2026, 1, 1),
+)
+
+print(cases.check(entries, assuming=assumptions))
+```
+
+```text
+✘ 2 missing cases
+  1. amount = 0    e.g. amount=0, description="", date=2026-01-01
+  2. amount > 0 and description is null    e.g. amount=1, description=null, date=2026-01-01
+⚠ old_rule is unreachable: the assumptions require date >= 2026-01-01
+```
+
+To close a gap, add a case for it or declare it impossible with one more assumption. The first case that is true wins, and a null condition is not true.
+
+| `report.answer` | Meaning | Backed by |
+|---|---|---|
+| `"complete"` | Every row that meets the assumptions falls in a case. `report.complete` is `True` | Theorem |
+| `"missing"` | `report.missing` has the gaps, each with a `region` in words and an `example` as a dict | Theorem: the example meets the assumptions and falls in no case |
+| `"possibly missing"` | Neither proved nor refuted. `report.possibly_missing` has the suspicious regions | Nothing: read it as a warning |
+| `"contradictory assumptions"` | No row can meet them all. `report.contradiction` has the ones that clash | Theorem |
+
+`report.unreachable` has the cases that take no row, because of the assumptions or of the earlier cases. That is a theorem too.
+
+- **The conditions are the expressions of the package,** read by the same code that runs `filter`. A missing column, a wrong type or an unknown function is an error.
+- **Always decided:** comparisons with constants and between columns of the same type, nulls, `is_in`, `is_between`, `fill_null`, `when/then`, and differences of two `Int32` or `Int64` columns, such as `a - b <= 30`.
+- **May end in `"possibly missing"`:** the other functions (`str.contains`, `dt.year`, `cast`, products). The engine takes them as unknown values, and does not even see that `dt.year()` in two conditions is the same value. Compare dates with dates instead: `date < date(2026, 1, 1)`. A `cast` can also be implicit, when an integer column is compared with a float or with a column of another type, or a `Datetime("ns")` with a Python `datetime`.
+- **Not proved, only tested:** the way from the Python expression to the engine and back.
+
 ## What is missing
 
 Most of these raise `UnsupportedError`, which is also a `NotImplementedError`. A method that is not in the table above does not exist.
@@ -106,6 +153,7 @@ A type of fixed width that the Lean library has takes one line in each of these:
 
 ```sh
 python -I python/tests/test_package.py
+python -I python/tests/test_cases.py     # polars for the whole of it
 python -I python/tests/test_memory.py    # polars and pyarrow for the whole of it
 python -I python/tests/test_polars.py    # needs polars
 ```

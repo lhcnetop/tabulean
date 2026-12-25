@@ -96,10 +96,7 @@ def unary (σ : Schema) (op : String) (j : Json) : Res (Unary σ) := do
   match op with
   | "filter" =>
     fields op j ["input", "predicate"]
-    let p ← compile σ (← get "predicate")
-    if let .typed (t := t) _ := p then
-      if t ≠ .bool then mismatch s!"filter needs a boolean expression, got {typeName t}"
-    let e ← p.to .bool
+    let e ← predicate op σ (← get "predicate")
     .ok ⟨σ, fun df => df.filterE e⟩
   | "select" => fields op j ["input", "exprs"]; selectOp σ (← named op (← get "exprs"))
   | "with_columns" =>
