@@ -14,85 +14,86 @@ O TPC-H em SF1 e SF10, com 20 das 22 consultas. Faltam a q13 e a q16, que pedem 
 - Os dois lados escolhem as colunas, filtram e juntam, com a ordem dos `join` escrita à mão: a mais rápida que achamos para cada um. O otimizador do polars não troca essa ordem; onde outra foi melhor nos modos lazy e streaming, eles usam a outra.
 - As tabelas já estão na memória, menos nas `scan`, que leem o arquivo da memória. DECIMAL virou `float64`, e DATE virou `timestamp`.
 
-**Onde o polars está mais longe, com 16 threads (SF1 e SF10):** q1 (8 vezes nos dois), `scan_q1` (7 e 8), q4 (5 e 7), q10 (5 e 3), q18 (5 e 4), q11 (5 e 3) e q21 (3 e 5).
+**Onde o polars está mais longe, com 16 threads (SF1 e SF10):** `scan_q1` (7 e 8 vezes), q4 (4 e 6), q10 (5 e 3), `scan_q6` (3 e 5), q21 (3 e 5), q18 (5 e 4), q17 (3 e 4) e q11 (4 e 3). Na q6, com 16 threads, quase empata.
 
 **O nosso plano e o teto:**
-- Na `scan_q1`, com 16 threads, o plano é 1,6 vez mais rápido que o eager, porque agrupa enquanto lê. Com 1 thread, é cerca de 15% mais lento. Na q1 e na q6, na memória, dá no mesmo.
-- Na q6, um kernel que já existe filtra e soma numa passada. Em SF10, com 16 threads, leva 32 ms, contra 75 da API e 41 do polars. Com 1 thread, 264, contra 460 e 65: ali ligar o kernel não basta.
+- Na q1, na memória, o plano agrupa sem copiar as linhas filtradas: é 1,4 vez mais rápido que o eager com 1 thread, e de 2,2 a 2,8 vezes com 16. Na q6, ganha até 10%.
+- Na `scan_q1`, com 16 threads, o plano é 1,7 vez mais rápido que o eager, porque agrupa enquanto lê. Com 1 thread, é de 10 a 17% mais lento.
+- Na q6, um kernel que já existe filtra e soma numa passada. Em SF10, com 16 threads, leva 34 ms, contra 41 da API e 41 do polars. Com 1 thread, a API já é mais rápida que ele: 184 ms contra 261, e o polars leva 68.
 
 ## SF1 (6 milhões de linhas em `lineitem`)
 
 <!-- tabela tpch sf1 -->
-**23/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
-
-Medidas de novo em 23/12/2026: q17: receita de pedidos pequenos.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
 
 | Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 3.69× | 0 de 22 | 3.69× | 2.67× | 0 de 22 |
-| 16 | 3.01× | 0 de 22 | 3.01× | 2.24× | 0 de 22 |
+| 1 | 3.00× | 0 de 22 | 3.00× | 2.25× | 1 de 22 |
+| 16 | 2.70× | 0 de 22 | 2.71× | 1.89× | 3 de 22 |
+| o melhor de 1 e 16 | 2.70× | 0 de 22 | 2.71× | 1.89× | 3 de 22 |
 
-| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto |
-|---|---|---|---:|---:|---|---|---:|---:|
-| q1: resumo de preços por situação | **eager 461**, lazy 466 | **streaming 63.2**, eager 83.2, lazy 85.2 | 7.29× | - | **eager 230**, lazy 231 | **streaming 29.5**, eager 36.3, lazy 41.4 | 7.82× | - |
-| q2: fornecedor de menor custo | **eager 5.49** | **lazy 3.14**, eager 3.28, streaming 3.57 | 1.75× | - | **eager 2.16** | **lazy 1.56**, eager 2.14, streaming 3.09 | 1.38× | - |
-| q3: pedidos de maior valor a entregar | **eager 112** | **streaming 24.5**, lazy 27.1, eager 28.3 | 4.58× | - | **eager 37.1** | **lazy 15.0**, streaming 15.1, eager 16.4 | 2.47× | - |
-| q4: pedidos por prioridade, com atraso | **eager 91.6** | **streaming 20.4**, eager 48.6, lazy 49.3 | 4.49× | - | **eager 38.5** | **streaming 7.83**, lazy 16.7, eager 17.4 | 4.91× | - |
-| q5: receita por país, na Ásia | **eager 77.8** | **streaming 20.5**, lazy 25.0, eager 26.5 | 3.79× | - | **eager 23.9** | **lazy 6.40**, streaming 6.68, eager 7.78 | 3.73× | - |
-| q6: receita com desconto | **eager 45.9**, lazy 45.9 | **streaming 7.37**, lazy 10.7, eager 11.1 | 6.22× | 27.8 | **eager 8.91**, lazy 8.97 | **streaming 4.65**, lazy 7.88, eager 8.07 | 1.92× | 4.95 |
-| q7: volume entre dois países | **eager 111** | **streaming 26.8**, eager 36.8, lazy 36.8 | 4.15× | - | **eager 34.7** | **streaming 14.0**, lazy 15.0, eager 16.9 | 2.48× | - |
-| q8: participação no mercado | **eager 80.1** | **streaming 22.1**, lazy 27.3, eager 31.2 | 3.63× | - | **eager 20.1** | **lazy 5.55**, streaming 7.79, eager 7.79 | 3.62× | - |
-| q9: lucro por país e ano | **eager 152** | **streaming 61.2**, eager 83.8, lazy 88.3 | 2.49× | - | **eager 44.8** | **streaming 21.6**, eager 25.1, lazy 27.6 | 2.07× | - |
-| q10: clientes com mais devoluções | **eager 170** | **streaming 30.3**, lazy 42.6, eager 44.8 | 5.60× | - | **eager 85.0** | **streaming 15.7**, lazy 22.6, eager 25.4 | 5.40× | - |
-| q11: peças de maior valor em estoque | **eager 12.2** | **lazy 3.34**, eager 3.54, streaming 5.58 | 3.66× | - | **eager 6.11** | **lazy 1.30**, eager 1.62, streaming 2.38 | 4.69× | - |
-| q12: pedidos por modo de envio | **eager 97.3** | **streaming 45.0**, lazy 48.0, eager 49.5 | 2.16× | - | **eager 24.2** | **streaming 8.69**, lazy 12.1, eager 13.0 | 2.79× | - |
-| q14: efeito de promoções | **eager 27.8** | **streaming 9.36**, lazy 11.5, eager 11.9 | 2.97× | - | **eager 9.39** | **streaming 4.81**, lazy 5.91, eager 6.62 | 1.95× | - |
-| q15: maior fornecedor | **eager 29.3** | **streaming 9.43**, lazy 10.3, eager 11.0 | 3.11× | - | **eager 9.58** | **streaming 6.40**, lazy 7.35, eager 7.79 | 1.50× | - |
-| q17: receita de pedidos pequenos | **eager 56.0** | **eager 12.5**, streaming 14.1, lazy 18.7 | 4.47× | - | **eager 7.60** | **eager 2.93**, streaming 2.98, lazy 3.94 | 2.59× | - |
-| q18: clientes de pedidos grandes | **eager 223** | **streaming 80.2**, eager 191, lazy 205 | 2.79× | - | **eager 79.9** | **streaming 17.4**, lazy 37.1, eager 37.2 | 4.60× | - |
-| q19: receita com muitas condições | **eager 154** | **streaming 58.9**, lazy 61.3, eager 66.0 | 2.62× | - | **eager 36.5** | **streaming 10.8**, eager 14.1, lazy 14.9 | 3.39× | - |
-| q20: possíveis promoções | **eager 162** | **streaming 43.4**, lazy 62.5, eager 64.1 | 3.75× | - | **eager 46.0** | **streaming 16.7**, lazy 27.6, eager 29.0 | 2.76× | - |
-| q21: fornecedores que atrasaram | **eager 1011** | **streaming 234**, lazy 711, eager 745 | 4.33× | - | **eager 327** | **lazy 105**, streaming 105, eager 120 | 3.13× | - |
-| q22: clientes sem pedidos | **eager 21.6** | **lazy 7.35**, eager 7.51, streaming 12.7 | 2.94× | - | **eager 10.5** | **streaming 3.18**, lazy 4.06, eager 4.38 | 3.32× | - |
-| scan_q1: a q1 a partir do arquivo de `lineitem` | **eager 629**, readWhere 640, lazy 716 | **streaming 141**, eager 146, lazy 153 | 4.47× | - | **lazy 184**, eager 288, readWhere 289 | **streaming 25.9**, lazy 42.3, eager 61.8 | 7.11× | - |
-| scan_q6: a q6 a partir do arquivo de `lineitem` | **eager 121**, readWhere 122, lazy 123 | **eager 45.1**, streaming 45.2, lazy 45.3 | 2.69× | - | **eager 41.6**, lazy 42.1, readWhere 42.8 | **lazy 14.3**, streaming 14.4, eager 20.1 | 2.91× | - |
+| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto | razão, com qualquer número de threads |
+|---|---|---|---:|---:|---|---|---:|---:|---:|
+| q1: resumo de preços por situação | **lazy 298**, eager 432 | **streaming 63.6**, eager 82.9, lazy 86.2 | 4.69× | - | **lazy 84.3**, eager 232 | **streaming 30.1**, eager 36.7, lazy 41.9 | 2.81× | - | 2.81× (16 e 16) |
+| q2: fornecedor de menor custo | **eager 4.58** | **lazy 3.22**, eager 3.34, streaming 3.79 | 1.42× | - | **eager 2.06** | **lazy 1.64**, eager 2.19, streaming 3.22 | 1.26× | - | 1.26× (16 e 16) |
+| q3: pedidos de maior valor a entregar | **eager 71.5** | **streaming 24.6**, lazy 26.8, eager 28.6 | 2.91× | - | **eager 33.1** | **streaming 15.2**, lazy 16.0, eager 17.4 | 2.18× | - | 2.18× (16 e 16) |
+| q4: pedidos por prioridade, com atraso | **eager 46.0** | **streaming 20.6**, eager 48.2, lazy 48.8 | 2.23× | - | **eager 32.7** | **streaming 8.03**, lazy 17.6, eager 18.1 | 4.07× | - | 4.07× (16 e 16) |
+| q5: receita por país, na Ásia | **eager 67.6** | **streaming 19.6**, lazy 24.4, eager 26.0 | 3.44× | - | **eager 19.7** | **lazy 6.50**, streaming 6.78, eager 8.15 | 3.03× | - | 3.03× (16 e 16) |
+| q6: receita com desconto | **lazy 18.0**, eager 19.5 | **streaming 7.19**, lazy 10.8, eager 11.2 | 2.50× | 27.3 | **lazy 5.09**, eager 5.10 | **streaming 4.71**, lazy 7.86, eager 8.11 | 1.08× | 4.84 | 1.08× (16 e 16) |
+| q7: volume entre dois países | **eager 81.0** | **streaming 26.1**, lazy 35.6, eager 36.7 | 3.10× | - | **eager 29.2** | **streaming 14.1**, lazy 15.1, eager 17.1 | 2.06× | - | 2.06× (16 e 16) |
+| q8: participação no mercado | **eager 71.8** | **streaming 21.5**, lazy 25.4, eager 29.9 | 3.35× | - | **eager 17.9** | **lazy 5.69**, eager 8.03, streaming 8.30 | 3.14× | - | 3.14× (16 e 16) |
+| q9: lucro por país e ano | **eager 148** | **streaming 59.7**, eager 81.6, lazy 86.7 | 2.49× | - | **eager 42.2** | **streaming 22.3**, eager 25.0, lazy 28.1 | 1.89× | - | 1.89× (16 e 16) |
+| q10: clientes com mais devoluções | **eager 140** | **streaming 29.4**, lazy 43.2, eager 44.5 | 4.76× | - | **eager 78.8** | **streaming 16.1**, lazy 22.9, eager 27.8 | 4.90× | - | 4.90× (16 e 16) |
+| q11: peças de maior valor em estoque | **eager 12.1** | **lazy 3.35**, eager 3.49, streaming 5.53 | 3.62× | - | **eager 6.23** | **lazy 1.62**, eager 2.30, streaming 3.05 | 3.85× | - | 3.85× (16 e 16) |
+| q12: pedidos por modo de envio | **eager 77.7** | **streaming 44.4**, lazy 47.5, eager 48.3 | 1.75× | - | **eager 20.1** | **streaming 8.67**, lazy 13.0, eager 13.2 | 2.32× | - | 2.32× (16 e 16) |
+| q14: efeito de promoções | **eager 15.7** | **streaming 9.22**, lazy 11.4, eager 11.8 | 1.70× | - | **eager 7.09** | **streaming 4.73**, lazy 6.02, eager 6.58 | 1.50× | - | 1.50× (16 e 16) |
+| q15: maior fornecedor | **eager 16.8** | **streaming 9.49**, lazy 10.8, eager 11.1 | 1.77× | - | **eager 6.97** | **streaming 6.24**, lazy 7.50, eager 8.17 | 1.12× | - | 1.12× (16 e 16) |
+| q17: receita de pedidos pequenos | **eager 58.0** | **eager 12.5**, streaming 14.1, lazy 20.3 | 4.63× | - | **eager 8.39** | **eager 3.01**, lazy 3.22, streaming 3.36 | 2.79× | - | 2.79× (16 e 16) |
+| q18: clientes de pedidos grandes | **eager 217** | **streaming 68.3**, eager 188, lazy 194 | 3.17× | - | **eager 78.9** | **streaming 17.4**, lazy 35.2, eager 39.5 | 4.53× | - | 4.53× (16 e 16) |
+| q19: receita com muitas condições | **eager 145** | **streaming 58.6**, lazy 60.8, eager 63.1 | 2.47× | - | **eager 35.5** | **streaming 10.6**, lazy 14.8, eager 15.5 | 3.34× | - | 3.34× (16 e 16) |
+| q20: possíveis promoções | **eager 143** | **streaming 42.1**, lazy 61.1, eager 61.9 | 3.39× | - | **eager 43.0** | **streaming 18.0**, lazy 26.5, eager 28.4 | 2.39× | - | 2.39× (16 e 16) |
+| q21: fornecedores que atrasaram | **eager 962** | **streaming 224**, lazy 718, eager 719 | 4.30× | - | **eager 323** | **lazy 108**, streaming 109, eager 116 | 2.98× | - | 2.98× (16 e 16) |
+| q22: clientes sem pedidos | **eager 18.2** | **lazy 7.29**, eager 7.54, streaming 12.6 | 2.49× | - | **eager 7.34** | **streaming 3.22**, lazy 3.92, eager 4.28 | 2.28× | - | 2.28× (16 e 16) |
+| scan_q1: a q1 a partir do arquivo de `lineitem` | **readWhere 577**, eager 581, lazy 637 | **streaming 136**, eager 144, lazy 148 | 4.24× | - | **lazy 173**, readWhere 285, eager 286 | **streaming 25.6**, lazy 42.2, eager 63.3 | 6.75× | - | 6.75× (16 e 16) |
+| scan_q6: a q6 a partir do arquivo de `lineitem` | **lazy 89.8**, readWhere 92.1, eager 92.1 | **eager 43.7**, streaming 44.0, lazy 44.3 | 2.06× | - | **readWhere 38.1**, eager 38.3, lazy 39.9 | **streaming 14.6**, lazy 15.1, eager 20.3 | 2.61× | - | 2.61× (16 e 16) |
 
 <!-- fim -->
 
 ## SF10 (60 milhões de linhas em `lineitem`)
 
 <!-- tabela tpch sf10 -->
-**23/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
 
 | Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 3.92× | 0 de 22 | 3.92× | 2.14× | 1 de 22 |
-| 16 | 3.49× | 0 de 22 | 3.49× | 1.91× | 2 de 22 |
+| 1 | 3.15× | 0 de 22 | 3.22× | 1.79× | 2 de 22 |
+| 16 | 3.04× | 0 de 22 | 3.04× | 1.83× | 4 de 22 |
+| o melhor de 1 e 16 | 3.04× | 0 de 22 | 3.04× | 1.83× | 4 de 22 |
 
-| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto |
-|---|---|---|---:|---:|---|---|---:|---:|
-| q1: resumo de preços por situação | **eager 4829**, lazy 4949 | **streaming 674**, lazy 882, eager 882 | 7.16× | - | **eager 2240**, lazy 2336 | **streaming 274**, eager 350, lazy 396 | 8.18× | - |
-| q2: fornecedor de menor custo | **eager 56.5** | **eager 25.7**, lazy 25.7, streaming 28.5 | 2.20× | - | **eager 28.1** | **lazy 6.64**, eager 7.05, streaming 8.79 | 4.23× | - |
-| q3: pedidos de maior valor a entregar | **eager 1341** | **streaming 280**, lazy 382, eager 443 | 4.79× | - | **eager 470** | **streaming 126**, lazy 151, eager 155 | 3.73× | - |
-| q4: pedidos por prioridade, com atraso | **eager 930** | **streaming 220**, lazy 855, eager 882 | 4.23× | - | **eager 392** | **streaming 56.1**, lazy 223, eager 236 | 6.99× | - |
-| q5: receita por país, na Ásia | **eager 935** | **streaming 238**, lazy 437, eager 450 | 3.93× | - | **eager 158** | **lazy 68.7**, eager 74.0, streaming 89.1 | 2.30× | - |
-| q6: receita com desconto | **lazy 460**, eager 461 | **streaming 65.4**, lazy 113, eager 113 | 7.04× | 264 | **eager 74.6**, lazy 74.9 | **streaming 41.0**, eager 82.8, lazy 82.8 | 1.82× | 31.9 |
-| q7: volume entre dois países | **eager 1222** | **streaming 267**, eager 316, lazy 323 | 4.58× | - | **eager 366** | **streaming 123**, lazy 146, eager 151 | 2.98× | - |
-| q8: participação no mercado | **eager 873** | **streaming 213**, eager 505, lazy 546 | 4.11× | - | **eager 152** | **streaming 49.7**, lazy 53.5, eager 78.2 | 3.06× | - |
-| q9: lucro por país e ano | **eager 2175** | **streaming 922**, lazy 1780, eager 1839 | 2.36× | - | **eager 381** | **streaming 315**, lazy 374, eager 404 | 1.21× | - |
-| q10: clientes com mais devoluções | **eager 1719** | **streaming 346**, lazy 492, eager 526 | 4.97× | - | **eager 497** | **streaming 148**, lazy 265, eager 284 | 3.36× | - |
-| q11: peças de maior valor em estoque | **eager 139** | **lazy 36.9**, eager 37.9, streaming 51.7 | 3.77× | - | **eager 35.5** | **lazy 10.2**, streaming 10.7, eager 11.5 | 3.47× | - |
-| q12: pedidos por modo de envio | **eager 952** | **streaming 449**, eager 497, lazy 500 | 2.12× | - | **eager 182** | **streaming 73.8**, eager 117, lazy 119 | 2.47× | - |
-| q14: efeito de promoções | **eager 277** | **streaming 95.1**, lazy 134, eager 139 | 2.92× | - | **eager 64.1** | **streaming 40.0**, lazy 56.7, eager 58.1 | 1.60× | - |
-| q15: maior fornecedor | **eager 341** | **streaming 87.0**, lazy 114, eager 121 | 3.91× | - | **eager 74.5** | **streaming 46.2**, lazy 68.2, eager 69.3 | 1.61× | - |
-| q17: receita de pedidos pequenos | **eager 585** | **lazy 135**, streaming 142, eager 145 | 4.32× | - | **eager 68.6** | **lazy 18.3**, eager 20.7, streaming 21.7 | 3.74× | - |
-| q18: clientes de pedidos grandes | **eager 2979** | **streaming 942**, eager 3119, lazy 3549 | 3.16× | - | **eager 972** | **streaming 255**, eager 554, lazy 621 | 3.81× | - |
-| q19: receita com muitas condições | **eager 1686** | **streaming 591**, lazy 621, eager 829 | 2.85× | - | **eager 309** | **streaming 87.4**, lazy 159, eager 164 | 3.53× | - |
-| q20: possíveis promoções | **eager 2336** | **streaming 846**, eager 986, lazy 1828 | 2.76× | - | **eager 658** | **streaming 282**, eager 384, lazy 527 | 2.34× | - |
-| q21: fornecedores que atrasaram | **eager 13946** | **streaming 2701**, lazy 10176, eager 10508 | 5.16× | - | **eager 4564** | **streaming 1011**, lazy 1498, eager 1686 | 4.51× | - |
-| q22: clientes sem pedidos | **eager 207** | **lazy 96.1**, streaming 103, eager 112 | 2.15× | - | **eager 76.5** | **streaming 21.9**, lazy 37.8, eager 40.8 | 3.49× | - |
-| scan_q1: a q1 a partir do arquivo de `lineitem` | **eager 6283**, readWhere 6360, lazy 7304 | **streaming 1579**, lazy 1650, eager 1918 | 3.98× | - | **lazy 1737**, eager 2819, readWhere 2870 | **streaming 211**, lazy 381, eager 590 | 8.23× | - |
-| scan_q6: a q6 a partir do arquivo de `lineitem` | **readWhere 1198**, eager 1200, lazy 1218 | **streaming 443**, lazy 443, eager 600 | 2.71× | - | **eager 389**, lazy 391, readWhere 396 | **streaming 69.5**, lazy 71.5, eager 179 | 5.60× | - |
+| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto | razão, com qualquer número de threads |
+|---|---|---|---:|---:|---|---|---:|---:|---:|
+| q1: resumo de preços por situação | **lazy 2997**, eager 4311 | **streaming 692**, lazy 894, eager 906 | 4.33× | - | **lazy 1002**, eager 2247 | **streaming 278**, eager 361, lazy 411 | 3.61× | - | 3.61× (16 e 16) |
+| q2: fornecedor de menor custo | **eager 53.4** | **eager 25.5**, lazy 25.6, streaming 28.7 | 2.10× | - | **eager 27.4** | **lazy 7.77**, eager 8.67, streaming 9.09 | 3.52× | - | 3.52× (16 e 16) |
+| q3: pedidos de maior valor a entregar | **eager 1026** | **streaming 281**, lazy 388, eager 448 | 3.65× | - | **eager 430** | **streaming 130**, lazy 158, eager 160 | 3.30× | - | 3.30× (16 e 16) |
+| q4: pedidos por prioridade, com atraso | **eager 487** | **streaming 218**, eager 953, lazy 962 | 2.23× | - | **eager 353** | **streaming 59.2**, lazy 242, eager 249 | 5.95× | - | 5.95× (16 e 16) |
+| q5: receita por país, na Ásia | **eager 847** | **streaming 231**, lazy 461, eager 476 | 3.67× | - | **eager 154** | **lazy 70.6**, eager 76.7, streaming 90.2 | 2.19× | - | 2.19× (16 e 16) |
+| q6: receita com desconto | **lazy 184**, eager 205 | **streaming 68.4**, eager 117, lazy 118 | 2.68× | 261 | **lazy 41.3**, eager 44.8 | **streaming 40.9**, lazy 86.4, eager 86.4 | 1.01× | 33.9 | 1.01× (16 e 16) |
+| q7: volume entre dois países | **eager 950** | **streaming 276**, lazy 309, eager 315 | 3.44× | - | **eager 349** | **streaming 125**, lazy 152, eager 155 | 2.78× | - | 2.78× (16 e 16) |
+| q8: participação no mercado | **eager 810** | **streaming 223**, lazy 516, eager 532 | 3.64× | - | **eager 150** | **streaming 50.2**, lazy 53.5, eager 79.9 | 2.99× | - | 2.99× (16 e 16) |
+| q9: lucro por país e ano | **eager 2234** | **streaming 944**, eager 1887, lazy 1888 | 2.37× | - | **eager 393** | **streaming 327**, lazy 372, eager 449 | 1.20× | - | 1.20× (16 e 16) |
+| q10: clientes com mais devoluções | **eager 1461** | **streaming 363**, lazy 494, eager 543 | 4.03× | - | **eager 473** | **streaming 153**, lazy 270, eager 276 | 3.10× | - | 3.10× (16 e 16) |
+| q11: peças de maior valor em estoque | **eager 141** | **lazy 37.4**, eager 37.6, streaming 52.0 | 3.76× | - | **eager 31.2** | **streaming 10.5**, lazy 10.6, eager 11.7 | 2.96× | - | 2.96× (16 e 16) |
+| q12: pedidos por modo de envio | **eager 787** | **streaming 453**, eager 511, lazy 513 | 1.74× | - | **eager 148** | **streaming 75.6**, lazy 122, eager 125 | 1.96× | - | 1.96× (16 e 16) |
+| q14: efeito de promoções | **eager 170** | **streaming 98.6**, lazy 151, eager 159 | 1.72× | - | **eager 48.5** | **streaming 41.6**, lazy 58.3, eager 59.3 | 1.16× | - | 1.16× (16 e 16) |
+| q15: maior fornecedor | **eager 215** | **streaming 87.5**, eager 120, lazy 125 | 2.46× | - | **eager 58.1** | **streaming 48.2**, lazy 71.3, eager 72.0 | 1.20× | - | 1.20× (16 e 16) |
+| q17: receita de pedidos pequenos | **eager 608** | **lazy 133**, streaming 144, eager 147 | 4.56× | - | **eager 73.3** | **lazy 19.2**, eager 21.2, streaming 21.9 | 3.82× | - | 3.82× (16 e 16) |
+| q18: clientes de pedidos grandes | **eager 3020** | **streaming 827**, eager 3227, lazy 3421 | 3.65× | - | **eager 1010** | **streaming 273**, lazy 607, eager 620 | 3.70× | - | 3.70× (16 e 16) |
+| q19: receita com muitas condições | **eager 1673** | **streaming 587**, lazy 613, eager 841 | 2.85× | - | **eager 307** | **streaming 88.0**, lazy 165, eager 182 | 3.49× | - | 3.49× (16 e 16) |
+| q20: possíveis promoções | **eager 2256** | **streaming 898**, eager 977, lazy 1774 | 2.51× | - | **eager 642** | **streaming 306**, eager 362, lazy 519 | 2.10× | - | 2.10× (16 e 16) |
+| q21: fornecedores que atrasaram | **eager 13733** | **streaming 2696**, lazy 10242, eager 10323 | 5.09× | - | **eager 4600** | **streaming 1018**, lazy 1590, eager 1701 | 4.52× | - | 4.52× (16 e 16) |
+| q22: clientes sem pedidos | **eager 192** | **streaming 101**, lazy 115, eager 120 | 1.89× | - | **eager 68.9** | **streaming 24.1**, lazy 37.4, eager 40.2 | 2.86× | - | 2.86× (16 e 16) |
+| scan_q1: a q1 a partir do arquivo de `lineitem` | **eager 5830**, readWhere 5958, lazy 6799 | **streaming 1558**, lazy 1702, eager 1954 | 3.74× | - | **lazy 1657**, eager 2807, readWhere 2867 | **streaming 217**, lazy 397, eager 612 | 7.63× | - | 7.63× (16 e 16) |
+| scan_q6: a q6 a partir do arquivo de `lineitem` | **lazy 920**, eager 932, readWhere 952 | **streaming 439**, lazy 441, eager 549 | 2.10× | - | **eager 340**, readWhere 340, lazy 350 | **lazy 71.3**, streaming 71.4, eager 181 | 4.77× | - | 4.77× (16 e 16) |
 
 <!-- fim -->
 

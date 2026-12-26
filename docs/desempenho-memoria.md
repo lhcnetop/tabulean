@@ -4,19 +4,19 @@
 
 Quanto de memória cada consulta de [desempenho.md](desempenho.md), [H2O](desempenho-h2o.md), [TPC-H](desempenho-tpch.md) e [Parquet](desempenho-parquet.md) usa. **Os números são provisórios**: uma execução de cada.
 
-**Os números desta página são contra o polars no modo eager**, e ainda não foram refeitos contra o melhor modo. O lazy e o streaming podem gastar menos memória; nenhuma comparação daqui vale contra eles. Desde 23/12/2026, `--memoria` roda os três modos e compara com o de menor pico, escrito ao lado do número.
+**Cada número do polars é o do modo dele com o menor pico**, escrito ao lado. **O Tabulean só é medido no eager**: o plano, que filtra sem copiar as linhas, pode gastar menos em algumas consultas, e não foi medido aqui. Até 26/12/2026, esta página comparava só com o polars em eager.
 
-**No total, o Tabulean costuma ocupar menos que o polars eager.** O pico do processo, na mediana das consultas:
+**No total, o Tabulean costuma ocupar menos no táxi e no TPC-H, empata no H2O e ocupa mais ao ler e gravar Parquet.** O pico do processo, na mediana das consultas:
 
 | Dados | 1 thread | 16 threads |
 |---|---:|---:|
 | Viagens de táxi | 0,75× | 0,85× |
-| TPC-H, SF1 | 0,81× | 0,93× |
-| TPC-H, SF10 | 0,81× | 0,82× |
-| H2O | 0,94× | 1,03× |
-| Parquet | 1,02× | 1,12× |
+| TPC-H, SF1 | 0,81× | 0,94× |
+| TPC-H, SF10 | 0,81× | 0,81× |
+| H2O | 0,91× | 1,05× |
+| Parquet | 1,05× | 1,18× |
 
-A vantagem vem dos dados carregados, que ocupam menos: em SF10, 8,5 GB contra 10,6. Hipótese: o polars guarda 16 bytes por texto além do conteúdo, e o Tabulean, 4.
+A vantagem vem dos dados carregados, que ocupam menos: em SF10, 8,5 GB contra 10,6. Hipótese: o polars guarda 16 bytes por texto além do conteúdo, e o Tabulean, 4. **Além dos dados, a consulta costuma gastar mais que no streaming do polars**, que não guarda as tabelas do meio.
 
 ## Onde gastamos mais
 
@@ -24,20 +24,22 @@ São os casos em que a consulta gasta, além dos dados, bem mais que no polars. 
 
 | Onde | Além dos dados, Tabulean e polars | Hipótese da causa |
 |---|---|---|
-| H2O q9, K=10 mil (quase um grupo por linha) | 4,0 GB e 1,3 a 1,5 GB | A receita é outra: falta `corr` no `agg`, e a correlação sai de seis somas por grupo. São dez milhões de grupos, com uma coluna por soma e as contas do meio |
-| H2O q6, K=10 mil | 2,1 GB e 0,8 a 0,9 GB | Cada agregação refaz a tabela de grupos, do tamanho das linhas |
-| H2O q2, K=10 mil, e q10 | 1,9 a 2,0 GB e 1,3 a 1,8 GB | A mesma |
-| H2O q5, K=100 | 400 a 450 MB e 70 a 80 MB | A mesma, com três somas |
-| TPC-H q21, SF10 | 3,3 a 3,5 GB e 2,1 a 2,8 GB | `n_unique` por grupo guarda todos os pares de chave e valor |
-| TPC-H q18, SF10 | 2,5 GB e 1,6 a 2,1 GB | A tabela de grupos, com 15 milhões de pedidos |
+| TPC-H q1, SF10 | 4,6 GB e 10 a 100 MB | O `filter` do eager copia 98% das linhas. O eager do polars também copia, e gasta 4,3 GB |
+| TPC-H `scan_q1` e `scan_q6`, SF10 | 4,6 e 2,5 GB, contra 0,3 a 1,7 e 0,04 a 0,3 GB | O arquivo é lido inteiro antes do filtro; o streaming lê e agrega por partes |
+| TPC-H q3 e q4, SF10 | 1,1 a 1,4 GB e 130 a 510 MB | As linhas filtradas são copiadas antes do `join` |
+| H2O q9, K=10 mil (quase um grupo por linha) | 2,8 GB e 1,1 GB | A receita é outra: falta `corr` no `agg`, e a correlação sai de seis somas por grupo. São dez milhões de grupos, com uma coluna por soma e as contas do meio |
+| H2O q9, K=100 | 450 MB e 20 a 140 MB | As colunas dos produtos, com uma linha por linha da entrada |
+| H2O q8 | 380 a 540 MB e 120 a 200 MB | A receita ordena tudo: falta `top_k` por grupo |
+| TPC-H q21, SF10 | 3,2 GB e 2,1 a 2,7 GB | `n_unique` por grupo guarda todos os pares de chave e valor |
+| TPC-H q18, SF10 | 2,5 GB e 0,9 a 1,0 GB | A tabela de grupos, com 15 milhões de pedidos |
 | Ler textos longos | 640 MB e 230 MB, para uma tabela de 220 MB | O texto existe três vezes ao mesmo tempo: nas páginas descomprimidas, por pedaço e na coluna final |
 | Gravar textos longos | 450 MB e 250 a 320 MB | O texto é copiado antes de comprimir |
 | Ler Parquet com 16 threads | 1,5 a 2 vezes o polars, na tabela de 7 colunas | Cada tarefa tem os seus buffers, e parte não é devolvida: veja abaixo |
 | H2O q1 e q4, K=100 | 80 a 140 MB e 10 a 20 MB | Uma coluna a mais por linha, com o número do grupo ou a chave convertida. A razão é alta, mas o valor é pequeno |
 
-**Com 16 threads, sobra memória depois da carga.** Com os mesmos dados, o processo do Tabulean ocupa de 90 a 180 MB a mais que com 1 thread, tanto em SF1 quanto em SF10. No polars são de 10 a 40 MB. Hipótese: cada thread guarda páginas do alocador parcialmente usadas.
+**Com 16 threads, sobra memória depois da carga.** Com os mesmos dados, o processo do Tabulean ocupa de 110 a 160 MB a mais que com 1 thread, no táxi, no H2O, em SF1 e em SF10. No polars são de 15 a 30 MB. Hipótese: cada thread guarda páginas do alocador parcialmente usadas.
 
-**Onde gastamos menos:** os `join` do H2O (0,6 a 0,8 vez), a q9 do TPC-H (0,3 a 0,6) e, com 16 threads, a q8 do H2O (0,4 a 0,6), mesmo com uma receita que ordena tudo.
+**Onde gastamos menos:** os `join` do H2O (0,7 a 0,8 vez), a q10 do H2O (0,6 a 0,7) e a q9 do TPC-H (0,3 a 0,7).
 
 ## Como ler as tabelas
 
@@ -48,231 +50,255 @@ São os casos em que a consulta gasta, além dos dados, bem mais que no polars. 
 ## H2O, 10 milhões de linhas
 
 <!-- memoria h2o 1e7 -->
-**15/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| K=100, q1: `sum` de `v1` por `id1` | 765 (+82) | 829 (+10) | 0.9× (8.1×) | 924 (+89) | 854 (+19) | 1.1× (4.6×) |
-| K=100, q2: `sum` de `v1` por `id1` e `id2` | 956 (+288) | 1319 (+501) | 0.7× (0.6×) | 1124 (+282) | 1339 (+505) | 0.8× (0.6×) |
-| K=100, q3: `sum` de `v1` e `mean` de `v3` por `id3` | 1160 (+493) | 1137 (+318) | 1.0× (1.5×) | 1256 (+417) | 1142 (+308) | 1.1× (1.4×) |
-| K=100, q4: `mean` de `v1`, `v2` e `v3` por `id4` | 791 (+124) | 828 (+10) | 1.0× (12.2×) | 961 (+139) | 852 (+18) | 1.1× (7.7×) |
-| K=100, q5: `sum` de `v1`, `v2` e `v3` por `id6` | 1122 (+454) | 897 (+79) | 1.3× (5.8×) | 1244 (+404) | 911 (+77) | 1.4× (5.2×) |
-| K=100, q6: `median` e `std` de `v3` por `id4` e `id5` | 854 (+186) | 963 (+145) | 0.9× (1.3×) | 1041 (+228) | 979 (+147) | 1.1× (1.6×) |
-| K=100, q7: `max` de `v1` menos `min` de `v2` por `id3` | 1160 (+493) | 1137 (+318) | 1.0× (1.5×) | 1270 (+447) | 1142 (+309) | 1.1× (1.4×) |
-| K=100, q8: os dois maiores `v3` de cada `id6` | 1066 (+398) | 959 (+140) | 1.1× (2.8×) | 1238 (+402) | 1745 (+911) | 0.7× (0.4×) |
-| K=100, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | 1118 (+451) | 1300 (+482) | 0.9× (0.9×) | 1286 (+458) | 1321 (+486) | 1.0× (0.9×) |
-| K=100, q10: `sum` de `v3` e `len` pelas seis chaves | 2662 (+1994) | 2341 (+1522) | 1.1× (1.3×) | 2722 (+1880) | 2567 (+1734) | 1.1× (1.1×) |
-| K=10 mil, q1: `sum` de `v1` por `id1` | 906 (+222) | 1119 (+301) | 0.8× (0.7×) | 961 (+177) | 1135 (+303) | 0.8× (0.6×) |
-| K=10 mil, q2: `sum` de `v1` por `id1` e `id2` | 2661 (+1977) | 2117 (+1299) | 1.3× (1.5×) | 2697 (+1906) | 2301 (+1468) | 1.2× (1.3×) |
-| K=10 mil, q3: `sum` de `v1` e `mean` de `v3` por `id3` | 809 (+125) | 1112 (+294) | 0.7× (0.4×) | 955 (+155) | 1124 (+290) | 0.8× (0.5×) |
-| K=10 mil, q4: `mean` de `v1`, `v2` e `v3` por `id4` | 871 (+187) | 879 (+61) | 1.0× (3.1×) | 950 (+160) | 896 (+63) | 1.1× (2.5×) |
-| K=10 mil, q5: `sum` de `v1`, `v2` e `v3` por `id6` | 738 (+54) | 874 (+56) | 0.8× (1.0×) | 821 (+38) | 883 (+50) | 0.9× (0.8×) |
-| K=10 mil, q6: `median` e `std` de `v3` por `id4` e `id5` | 2813 (+2129) | 1742 (+924) | 1.6× (2.3×) | 2876 (+2101) | 1608 (+777) | 1.8× (2.7×) |
-| K=10 mil, q7: `max` de `v1` menos `min` de `v2` por `id3` | 809 (+125) | 1112 (+294) | 0.7× (0.4×) | 919 (+137) | 1121 (+289) | 0.8× (0.5×) |
-| K=10 mil, q8: os dois maiores `v3` de cada `id6` | 1062 (+379) | 942 (+125) | 1.1× (3.0×) | 1189 (+393) | 1724 (+891) | 0.7× (0.4×) |
-| K=10 mil, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | 4724 (+4040) | 2088 (+1270) | 2.3× (3.2×) | 4787 (+3987) | 2337 (+1504) | 2.0× (2.7×) |
-| K=10 mil, q10: `sum` de `v3` e `len` pelas seis chaves | 2680 (+1996) | 2358 (+1540) | 1.1× (1.3×) | 2701 (+1910) | 2593 (+1760) | 1.0× (1.1×) |
-| K=100, 5% de nulos, q1: `sum` de `v1` por `id1` | 750 (+82) | 844 (+11) | 0.9× (7.2×) | 927 (+89) | 877 (+21) | 1.1× (4.3×) |
-| K=100, 5% de nulos, q2: `sum` de `v1` por `id1` e `id2` | 957 (+290) | 1327 (+495) | 0.7× (0.6×) | 1138 (+298) | 1354 (+498) | 0.8× (0.6×) |
-| K=100, 5% de nulos, q3: `sum` de `v1` e `mean` de `v3` por `id3` | 1161 (+493) | 1148 (+316) | 1.0× (1.6×) | 1256 (+409) | 1163 (+308) | 1.1× (1.3×) |
-| K=100, 5% de nulos, q4: `mean` de `v1`, `v2` e `v3` por `id4` | 792 (+125) | 844 (+11) | 0.9× (11.0×) | 955 (+140) | 875 (+19) | 1.1× (7.5×) |
-| K=100, 5% de nulos, q5: `sum` de `v1`, `v2` e `v3` por `id6` | 1122 (+455) | 909 (+76) | 1.2× (6.0×) | 1280 (+435) | 923 (+68) | 1.4× (6.4×) |
-| K=100, 5% de nulos, q6: `median` e `std` de `v3` por `id4` e `id5` | 855 (+188) | 1055 (+223) | 0.8× (0.8×) | 1055 (+212) | 1085 (+228) | 1.0× (0.9×) |
-| K=100, 5% de nulos, q7: `max` de `v1` menos `min` de `v2` por `id3` | 1161 (+494) | 1148 (+316) | 1.0× (1.6×) | 1247 (+424) | 1167 (+310) | 1.1× (1.4×) |
-| K=100, 5% de nulos, q8: os dois maiores `v3` de cada `id6` | 1635 (+969) | 1706 (+874) | 1.0× (1.1×) | 1753 (+914) | 2469 (+1613) | 0.7× (0.6×) |
-| K=100, 5% de nulos, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | 1119 (+452) | 1320 (+487) | 0.8× (0.9×) | 1284 (+455) | 1346 (+491) | 1.0× (0.9×) |
-| K=100, 5% de nulos, q10: `sum` de `v3` e `len` pelas seis chaves | 2663 (+1996) | 2374 (+1541) | 1.1× (1.3×) | 2714 (+1885) | 2637 (+1780) | 1.0× (1.1×) |
-| join, q1: `join` com a tabela pequena, por `id1` | 1225 (+679) | 1639 (+902) | 0.7× (0.8×) | 1339 (+617) | 1670 (+915) | 0.8× (0.7×) |
-| join, q2: `join` com a média, por `id2` | 1353 (+806) | 1819 (+1082) | 0.7× (0.7×) | 1462 (+750) | 1849 (+1096) | 0.8× (0.7×) |
-| join, q3: `join` à esquerda com a média, por `id2` | 886 (+340) | 1263 (+526) | 0.7× (0.6×) | 1082 (+360) | 1278 (+526) | 0.8× (0.7×) |
-| join, q4: `join` com a média, por `id5`, de texto | 1294 (+748) | 1712 (+974) | 0.8× (0.8×) | 1384 (+670) | 1743 (+988) | 0.8× (0.7×) |
-| join, q5: `join` com a grande, por `id3` | 2048 (+996) | 2681 (+1262) | 0.8× (0.8×) | 2103 (+888) | 2726 (+1282) | 0.8× (0.7×) |
+| K=100, q1: `sum` de `v1` por `id1` | 751 (+83) | 829 (+10) streaming | 0.9× (8.3×) | 928 (+88) | 854 (+18) streaming | 1.1× (4.9×) |
+| K=100, q2: `sum` de `v1` por `id1` e `id2` | 957 (+289) | 835 (+16) streaming | 1.1× (18.4×) | 1107 (+278) | 964 (+131) streaming | 1.1× (2.1×) |
+| K=100, q3: `sum` de `v1` e `mean` de `v3` por `id3` | 795 (+127) | 991 (+172) streaming | 0.8× (0.7×) | 960 (+129) | 1043 (+207) streaming | 0.9× (0.6×) |
+| K=100, q4: `mean` de `v1`, `v2` e `v3` por `id4` | 792 (+124) | 829 (+10) streaming | 1.0× (12.5×) | 992 (+135) | 853 (+17) streaming | 1.2× (7.9×) |
+| K=100, q5: `sum` de `v1`, `v2` e `v3` por `id6` | 796 (+128) | 857 (+38) streaming | 0.9× (3.4×) | 981 (+140) | 904 (+69) eager | 1.1× (2.0×) |
+| K=100, q6: `median` e `std` de `v3` por `id4` e `id5` | 831 (+163) | 964 (+145) lazy | 0.9× (1.1×) | 1003 (+186) | 981 (+147) eager | 1.0× (1.3×) |
+| K=100, q7: `max` de `v1` menos `min` de `v2` por `id3` | 795 (+127) | 962 (+143) streaming | 0.8× (0.9×) | 983 (+151) | 1127 (+292) streaming | 0.9× (0.5×) |
+| K=100, q8: os dois maiores `v3` de cada `id6` | 1066 (+398) | 959 (+140) eager | 1.1× (2.8×) | 1232 (+399) | 987 (+150) eager | 1.2× (2.7×) |
+| K=100, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | 1119 (+450) | 837 (+18) streaming | 1.3× (25.5×) | 1286 (+456) | 977 (+143) streaming | 1.3× (3.2×) |
+| K=100, q10: `sum` de `v3` e `len` pelas seis chaves | 1740 (+1072) | 2341 (+1522) eager | 0.7× (0.7×) | 1915 (+1077) | 2537 (+1703) streaming | 0.8× (0.6×) |
+| K=10 mil, q1: `sum` de `v1` por `id1` | 907 (+222) | 834 (+15) streaming | 1.1× (14.6×) | 968 (+187) | 925 (+92) streaming | 1.0× (2.0×) |
+| K=10 mil, q2: `sum` de `v1` por `id1` e `id2` | 1512 (+827) | 1790 (+971) streaming | 0.8× (0.9×) | 1615 (+829) | 1764 (+930) streaming | 0.9× (0.9×) |
+| K=10 mil, q3: `sum` de `v1` e `mean` de `v3` por `id3` | 810 (+125) | 829 (+11) streaming | 1.0× (11.6×) | 947 (+150) | 861 (+28) streaming | 1.1× (5.4×) |
+| K=10 mil, q4: `mean` de `v1`, `v2` e `v3` por `id4` | 810 (+126) | 836 (+17) streaming | 1.0× (7.2×) | 941 (+164) | 897 (+63) eager | 1.0× (2.6×) |
+| K=10 mil, q5: `sum` de `v1`, `v2` e `v3` por `id6` | 810 (+125) | 829 (+11) streaming | 1.0× (11.9×) | 951 (+166) | 859 (+25) streaming | 1.1× (6.5×) |
+| K=10 mil, q6: `median` e `std` de `v3` por `id4` e `id5` | 1515 (+831) | 1743 (+924) lazy | 0.9× (0.9×) | 1631 (+863) | 1561 (+727) eager | 1.0× (1.2×) |
+| K=10 mil, q7: `max` de `v1` menos `min` de `v2` por `id3` | 810 (+125) | 829 (+11) streaming | 1.0× (11.5×) | 941 (+157) | 860 (+27) streaming | 1.1× (5.9×) |
+| K=10 mil, q8: os dois maiores `v3` de cada `id6` | 1062 (+377) | 943 (+124) eager | 1.1× (3.0×) | 1183 (+395) | 962 (+128) eager | 1.2× (3.1×) |
+| K=10 mil, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | 3478 (+2793) | 1944 (+1125) streaming | 1.8× (2.5×) | 3637 (+2858) | 1982 (+1148) streaming | 1.8× (2.5×) |
+| K=10 mil, q10: `sum` de `v3` e `len` pelas seis chaves | 1758 (+1073) | 2359 (+1540) eager | 0.7× (0.7×) | 1860 (+1077) | 2540 (+1706) streaming | 0.7× (0.6×) |
+| K=100, 5% de nulos, q1: `sum` de `v1` por `id1` | 750 (+82) | 844 (+11) streaming | 0.9× (7.4×) | 932 (+88) | 877 (+22) streaming | 1.1× (4.0×) |
+| K=100, 5% de nulos, q2: `sum` de `v1` por `id1` e `id2` | 958 (+290) | 848 (+15) streaming | 1.1× (19.7×) | 1140 (+297) | 981 (+126) streaming | 1.2× (2.4×) |
+| K=100, 5% de nulos, q3: `sum` de `v1` e `mean` de `v3` por `id3` | 796 (+128) | 887 (+54) streaming | 0.9× (2.4×) | 985 (+135) | 1159 (+303) streaming | 0.9× (0.4×) |
+| K=100, 5% de nulos, q4: `mean` de `v1`, `v2` e `v3` por `id4` | 792 (+125) | 844 (+12) lazy | 0.9× (10.8×) | 979 (+133) | 875 (+19) streaming | 1.1× (7.1×) |
+| K=100, 5% de nulos, q5: `sum` de `v1`, `v2` e `v3` por `id6` | 797 (+130) | 866 (+33) streaming | 0.9× (4.0×) | 997 (+153) | 926 (+69) lazy | 1.1× (2.2×) |
+| K=100, 5% de nulos, q6: `median` e `std` de `v3` por `id4` e `id5` | 832 (+164) | 1057 (+223) eager | 0.8× (0.7×) | 1029 (+184) | 1083 (+227) lazy | 0.9× (0.8×) |
+| K=100, 5% de nulos, q7: `max` de `v1` menos `min` de `v2` por `id3` | 795 (+128) | 882 (+49) streaming | 0.9× (2.6×) | 988 (+153) | 1052 (+195) streaming | 0.9× (0.8×) |
+| K=100, 5% de nulos, q8: os dois maiores `v3` de cada `id6` | 1162 (+495) | 1024 (+191) eager | 1.1× (2.6×) | 1373 (+537) | 1054 (+198) eager | 1.3× (2.7×) |
+| K=100, 5% de nulos, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | 1119 (+452) | 853 (+20) streaming | 1.3× (23.1×) | 1300 (+469) | 992 (+136) streaming | 1.3× (3.5×) |
+| K=100, 5% de nulos, q10: `sum` de `v3` e `len` pelas seis chaves | 1740 (+1073) | 2374 (+1541) eager | 0.7× (0.7×) | 1900 (+1080) | 2421 (+1563) lazy | 0.8× (0.7×) |
+| join, q1: `join` com a tabela pequena, por `id1` | 1226 (+679) | 1596 (+858) streaming | 0.8× (0.8×) | 1345 (+635) | 1629 (+874) streaming | 0.8× (0.7×) |
+| join, q2: `join` com a média, por `id2` | 1351 (+804) | 1781 (+1043) streaming | 0.8× (0.8×) | 1463 (+759) | 1812 (+1059) streaming | 0.8× (0.7×) |
+| join, q3: `join` à esquerda com a média, por `id2` | 887 (+340) | 1226 (+488) streaming | 0.7× (0.7×) | 1088 (+381) | 1261 (+505) streaming | 0.9× (0.8×) |
+| join, q4: `join` com a média, por `id5`, de texto | 1289 (+742) | 1676 (+938) streaming | 0.8× (0.8×) | 1393 (+688) | 1701 (+944) streaming | 0.8× (0.7×) |
+| join, q5: `join` com a grande, por `id3` | 2050 (+998) | 2682 (+1262) eager | 0.8× (0.8×) | 2101 (+874) | 2726 (+1282) eager | 0.8× (0.7×) |
 
 <!-- fim -->
 
 ## TPC-H, SF1
 
 <!-- memoria tpch sf1 -->
-**15/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| q1: resumo de preços por situação | 1753 (+851) | 1971 (+855) | 0.9× (1.0×) | 1860 (+803) | 1995 (+858) | 0.9× (0.9×) |
-| q2: fornecedor de menor custo | 907 (+6) | 1120 (+4) | 0.8× (-) | 1055 (+4) | 1136 (+6) | 0.9× (-) |
-| q3: pedidos de maior valor a entregar | 1043 (+141) | 1246 (+130) | 0.8× (1.1×) | 1174 (+116) | 1261 (+132) | 0.9× (0.9×) |
-| q4: pedidos por prioridade, com atraso | 1009 (+108) | 1211 (+96) | 0.8× (1.1×) | 1147 (+89) | 1228 (+99) | 0.9× (0.9×) |
-| q5: receita por país, na Ásia | 940 (+39) | 1138 (+22) | 0.8× (1.8×) | 1127 (+51) | 1166 (+37) | 1.0× (1.4×) |
-| q6: receita com desconto | 903 (+2) | 1122 (+6) | 0.8× (-) | 1071 (+9) | 1140 (+11) | 0.9× (0.8×) |
-| q7: volume entre dois países | 990 (+89) | 1206 (+90) | 0.8× (1.0×) | 1123 (+76) | 1227 (+98) | 0.9× (0.8×) |
-| q8: participação no mercado | 914 (+13) | 1133 (+17) | 0.8× (0.7×) | 1088 (+12) | 1149 (+20) | 0.9× (0.6×) |
-| q9: lucro por país e ano | 951 (+50) | 1205 (+89) | 0.8× (0.6×) | 1101 (+42) | 1257 (+127) | 0.9× (0.3×) |
-| q10: clientes com mais devoluções | 959 (+58) | 1186 (+70) | 0.8× (0.8×) | 1106 (+48) | 1253 (+124) | 0.9× (0.4×) |
-| q11: peças de maior valor em estoque | 905 (+4) | 1123 (+7) | 0.8× (-) | 1045 (+5) | 1149 (+11) | 0.9× (0.4×) |
-| q12: pedidos por modo de envio | 914 (+12) | 1122 (+6) | 0.8× (1.9×) | 1093 (+26) | 1141 (+13) | 1.0× (2.0×) |
-| q14: efeito de promoções | 908 (+6) | 1125 (+9) | 0.8× (-) | 1059 (+10) | 1148 (+21) | 0.9× (0.5×) |
-| q15: maior fornecedor | 911 (+9) | 1131 (+15) | 0.8× (0.6×) | 1085 (+15) | 1156 (+27) | 0.9× (0.5×) |
-| q17: receita de pedidos pequenos | 901 (+0) | 1119 (+3) | 0.8× (-) | 1065 (+1) | 1134 (+4) | 0.9× (-) |
-| q18: clientes de pedidos grandes | 1170 (+268) | 1257 (+141) | 0.9× (1.9×) | 1318 (+258) | 1247 (+120) | 1.1× (2.2×) |
-| q19: receita com muitas condições | 923 (+22) | 1156 (+40) | 0.8× (0.5×) | 1073 (+25) | 1185 (+56) | 0.9× (0.4×) |
-| q20: possíveis promoções | 1040 (+139) | 1245 (+128) | 0.8× (1.1×) | 1124 (+65) | 1275 (+145) | 0.9× (0.4×) |
-| q21: fornecedores que atrasaram | 1271 (+370) | 1324 (+209) | 1.0× (1.8×) | 1343 (+276) | 1442 (+312) | 0.9× (0.9×) |
-| q22: clientes sem pedidos | 917 (+15) | 1123 (+7) | 0.8× (2.3×) | 1059 (+6) | 1138 (+9) | 0.9× (-) |
+| q1: resumo de preços por situação | 1371 (+469) | 1126 (+9) streaming | 1.2× (50.8×) | 1532 (+477) | 1236 (+98) streaming | 1.2× (4.9×) |
+| q2: fornecedor de menor custo | 903 (+2) | 1121 (+4) eager | 0.8× (-) | 1063 (+2) | 1135 (+5) streaming | 0.9× (-) |
+| q3: pedidos de maior valor a entregar | 1044 (+142) | 1220 (+103) streaming | 0.9× (1.4×) | 1187 (+121) | 1266 (+128) streaming | 0.9× (0.9×) |
+| q4: pedidos por prioridade, com atraso | 1009 (+108) | 1135 (+18) streaming | 0.9× (6.0×) | 1165 (+101) | 1169 (+38) streaming | 1.0× (2.7×) |
+| q5: receita por país, na Ásia | 941 (+40) | 1136 (+19) streaming | 0.8× (2.0×) | 1114 (+48) | 1156 (+27) streaming | 1.0× (1.8×) |
+| q6: receita com desconto | 904 (+3) | 1119 (+2) streaming | 0.8× (-) | 1081 (+8) | 1139 (+2) streaming | 0.9× (-) |
+| q7: volume entre dois países | 988 (+87) | 1202 (+85) streaming | 0.8× (1.0×) | 1128 (+80) | 1226 (+96) streaming | 0.9× (0.8×) |
+| q8: participação no mercado | 914 (+12) | 1135 (+17) eager | 0.8× (0.7×) | 1091 (+14) | 1150 (+20) eager | 0.9× (0.7×) |
+| q9: lucro por país e ano | 940 (+39) | 1170 (+53) streaming | 0.8× (0.7×) | 1091 (+32) | 1229 (+91) streaming | 0.9× (0.3×) |
+| q10: clientes com mais devoluções | 960 (+58) | 1156 (+40) streaming | 0.8× (1.5×) | 1109 (+54) | 1215 (+86) streaming | 0.9× (0.6×) |
+| q11: peças de maior valor em estoque | 905 (+3) | 1124 (+7) eager | 0.8× (-) | 1059 (+4) | 1134 (+4) streaming | 0.9× (-) |
+| q12: pedidos por modo de envio | 904 (+2) | 1124 (+6) eager | 0.8× (-) | 1077 (+13) | 1138 (+9) streaming | 0.9× (1.5×) |
+| q14: efeito de promoções | 908 (+7) | 1126 (+9) eager | 0.8× (-) | 1062 (+12) | 1152 (+14) streaming | 0.9× (0.8×) |
+| q15: maior fornecedor | 911 (+10) | 1124 (+7) streaming | 0.8× (1.4×) | 1072 (+15) | 1150 (+12) streaming | 0.9× (1.2×) |
+| q17: receita de pedidos pequenos | 902 (+0) | 1119 (+3) eager | 0.8× (-) | 1060 (+1) | 1135 (+5) eager | 0.9× (-) |
+| q18: clientes de pedidos grandes | 1170 (+268) | 1233 (+117) streaming | 0.9× (2.3×) | 1317 (+262) | 1245 (+115) lazy | 1.1× (2.3×) |
+| q19: receita com muitas condições | 924 (+22) | 1123 (+6) streaming | 0.8× (3.7×) | 1080 (+24) | 1143 (+5) streaming | 0.9× (5.1×) |
+| q20: possíveis promoções | 976 (+74) | 1183 (+67) streaming | 0.8× (1.1×) | 1140 (+63) | 1227 (+97) streaming | 0.9× (0.7×) |
+| q21: fornecedores que atrasaram | 1245 (+343) | 1324 (+207) lazy | 0.9× (1.7×) | 1408 (+332) | 1432 (+303) streaming | 1.0× (1.1×) |
+| q22: clientes sem pedidos | 909 (+8) | 1124 (+7) eager | 0.8× (-) | 1071 (+0) | 1135 (+5) streaming | 0.9× (-) |
+| scan_q1: a q1 a partir do arquivo de `lineitem` | 727 (+468) | 1614 (+287) streaming | 0.5× (1.6×) | 909 (+493) | 1634 (+293) streaming | 0.6× (1.7×) |
+| scan_q6: a q6 a partir do arquivo de `lineitem` | 500 (+241) | 1366 (+38) lazy | 0.4× (6.3×) | 646 (+225) | 1449 (+108) streaming | 0.4× (2.1×) |
 
 <!-- fim -->
 
 ## TPC-H, SF10
 
 <!-- memoria tpch sf10 -->
-**15/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| q1: resumo de preços por situação | 16888 (+8422) | 19152 (+8526) | 0.9× (1.0×) | 17054 (+8452) | 19180 (+8535) | 0.9× (1.0×) |
-| q2: fornecedor de menor custo | 8536 (+70) | 10636 (+11) | 0.8× (6.6×) | 8698 (+74) | 10663 (+18) | 0.8× (4.2×) |
-| q3: pedidos de maior valor a entregar | 9837 (+1371) | 11876 (+1250) | 0.8× (1.1×) | 9930 (+1297) | 11902 (+1257) | 0.8× (1.0×) |
-| q4: pedidos por prioridade, com atraso | 9544 (+1078) | 11563 (+938) | 0.8× (1.2×) | 9681 (+1035) | 11596 (+951) | 0.8× (1.1×) |
-| q5: receita por país, na Ásia | 8820 (+354) | 10799 (+174) | 0.8× (2.0×) | 8948 (+342) | 10832 (+187) | 0.8× (1.8×) |
-| q6: receita com desconto | 8509 (+43) | 10673 (+47) | 0.8× (0.9×) | 8617 (+31) | 10718 (+73) | 0.8× (0.4×) |
-| q7: volume entre dois países | 9310 (+844) | 11485 (+859) | 0.8× (1.0×) | 9442 (+852) | 11543 (+897) | 0.8× (0.9×) |
-| q8: participação no mercado | 8598 (+132) | 10768 (+142) | 0.8× (0.9×) | 8757 (+118) | 10805 (+161) | 0.8× (0.7×) |
-| q9: lucro por país e ano | 8926 (+460) | 11498 (+873) | 0.8× (0.5×) | 9016 (+382) | 11722 (+1076) | 0.8× (0.4×) |
-| q10: clientes com mais devoluções | 9048 (+582) | 11294 (+668) | 0.8× (0.9×) | 9185 (+539) | 11499 (+854) | 0.8× (0.6×) |
-| q11: peças de maior valor em estoque | 8525 (+59) | 10659 (+34) | 0.8× (1.7×) | 8659 (+29) | 10694 (+48) | 0.8× (0.6×) |
-| q12: pedidos por modo de envio | 8610 (+144) | 10657 (+32) | 0.8× (4.5×) | 8746 (+132) | 10715 (+70) | 0.8× (1.9×) |
-| q14: efeito de promoções | 8531 (+65) | 10694 (+68) | 0.8× (1.0×) | 8674 (+62) | 10744 (+98) | 0.8× (0.6×) |
-| q15: maior fornecedor | 8646 (+181) | 10757 (+131) | 0.8× (1.4×) | 8760 (+141) | 10884 (+238) | 0.8× (0.6×) |
-| q17: receita de pedidos pequenos | 8468 (+2) | 10634 (+8) | 0.8× (-) | 8615 (+7) | 10658 (+12) | 0.8× (0.6×) |
-| q18: clientes de pedidos grandes | 10996 (+2530) | 12690 (+2065) | 0.9× (1.2×) | 11064 (+2462) | 12260 (+1616) | 0.9× (1.5×) |
-| q19: receita com muitas condições | 8696 (+230) | 10996 (+371) | 0.8× (0.6×) | 8780 (+171) | 11074 (+429) | 0.8× (0.4×) |
-| q20: possíveis promoções | 9761 (+1295) | 11715 (+1089) | 0.8× (1.2×) | 9813 (+1184) | 11943 (+1297) | 0.8× (0.9×) |
-| q21: fornecedores que atrasaram | 11937 (+3471) | 12690 (+2064) | 0.9× (1.7×) | 11978 (+3338) | 13427 (+2782) | 0.9× (1.2×) |
-| q22: clientes sem pedidos | 8607 (+142) | 10677 (+51) | 0.8× (2.8×) | 8745 (+120) | 10706 (+62) | 0.8× (2.0×) |
+| q1: resumo de preços por situação | 13086 (+4620) | 10636 (+9) streaming | 1.2× (491.9×) | 13236 (+4621) | 10746 (+100) streaming | 1.2× (46.2×) |
+| q2: fornecedor de menor custo | 8483 (+17) | 10636 (+10) eager | 0.8× (1.7×) | 8634 (+13) | 10663 (+18) streaming | 0.8× (0.7×) |
+| q3: pedidos de maior valor a entregar | 9837 (+1371) | 10986 (+359) streaming | 0.9× (3.8×) | 9984 (+1360) | 11158 (+512) streaming | 0.9× (2.7×) |
+| q4: pedidos por prioridade, com atraso | 9545 (+1079) | 10758 (+132) streaming | 0.9× (8.2×) | 9711 (+1124) | 10786 (+139) streaming | 0.9× (8.1×) |
+| q5: receita por país, na Ásia | 8821 (+355) | 10732 (+106) streaming | 0.8× (3.4×) | 8954 (+358) | 10806 (+160) lazy | 0.8× (2.2×) |
+| q6: receita com desconto | 8511 (+45) | 10628 (+2) streaming | 0.8× (23.0×) | 8619 (+14) | 10649 (+3) streaming | 0.8× (4.6×) |
+| q7: volume entre dois países | 9312 (+845) | 11076 (+449) streaming | 0.8× (1.9×) | 9439 (+844) | 11218 (+572) streaming | 0.8× (1.5×) |
+| q8: participação no mercado | 8601 (+135) | 10769 (+142) eager | 0.8× (0.9×) | 8718 (+135) | 10807 (+161) eager | 0.8× (0.8×) |
+| q9: lucro por país e ano | 8830 (+364) | 11120 (+493) streaming | 0.8× (0.7×) | 8918 (+299) | 11186 (+540) streaming | 0.8× (0.6×) |
+| q10: clientes com mais devoluções | 9048 (+582) | 10820 (+194) streaming | 0.8× (3.0×) | 9246 (+615) | 10940 (+295) streaming | 0.8× (2.1×) |
+| q11: peças de maior valor em estoque | 8504 (+38) | 10651 (+24) streaming | 0.8× (1.6×) | 8628 (+27) | 10673 (+28) streaming | 0.8× (1.0×) |
+| q12: pedidos por modo de envio | 8497 (+31) | 10658 (+32) eager | 0.8× (1.0×) | 8637 (+17) | 10685 (+39) streaming | 0.8× (0.4×) |
+| q14: efeito de promoções | 8534 (+68) | 10690 (+63) lazy | 0.8× (1.1×) | 8647 (+63) | 10737 (+92) lazy | 0.8× (0.7×) |
+| q15: maior fornecedor | 8590 (+124) | 10649 (+22) streaming | 0.8× (5.5×) | 8730 (+108) | 10718 (+72) streaming | 0.8× (1.5×) |
+| q17: receita de pedidos pequenos | 8469 (+3) | 10632 (+6) lazy | 0.8× (-) | 8623 (+9) | 10656 (+10) lazy | 0.8× (-) |
+| q18: clientes de pedidos grandes | 10996 (+2530) | 11562 (+936) streaming | 1.0× (2.7×) | 11057 (+2458) | 11652 (+1006) streaming | 0.9× (2.4×) |
+| q19: receita com muitas condições | 8698 (+231) | 10642 (+16) streaming | 0.8× (14.5×) | 8785 (+167) | 10659 (+13) streaming | 0.8× (12.9×) |
+| q20: possíveis promoções | 9148 (+682) | 11245 (+619) streaming | 0.8× (1.1×) | 9287 (+709) | 11281 (+635) streaming | 0.8× (1.1×) |
+| q21: fornecedores que atrasaram | 11690 (+3224) | 12691 (+2064) eager | 0.9× (1.6×) | 11799 (+3169) | 13380 (+2734) streaming | 0.9× (1.2×) |
+| q22: clientes sem pedidos | 8561 (+95) | 10657 (+31) streaming | 0.8× (3.1×) | 8686 (+108) | 10678 (+32) streaming | 0.8× (3.4×) |
+| scan_q1: a q1 a partir do arquivo de `lineitem` | 6866 (+4620) | 13107 (+294) streaming | 0.5× (15.7×) | 7028 (+4626) | 14537 (+1705) streaming | 0.5× (2.7×) |
+| scan_q6: a q6 a partir do arquivo de `lineitem` | 4685 (+2440) | 12851 (+39) streaming | 0.4× (62.5×) | 4983 (+2580) | 13126 (+294) streaming | 0.4× (8.8×) |
 
 <!-- fim -->
 
 ## Ler e gravar Parquet
 
 <!-- memoria parquet - -->
-**15/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler: 3 milhões de linhas e 7 colunas, Snappy | 463 (+321) | 438 (+285) | 1.1× (1.1×) | 640 (+499) | 448 (+296) | 1.4× (1.7×) |
-| Ler: a mesma tabela, ZSTD | 444 (+320) | 420 (+285) | 1.1× (1.1×) | 628 (+505) | 434 (+300) | 1.4× (1.7×) |
-| Ler: a mesma tabela, GZIP | 441 (+318) | 419 (+286) | 1.1× (1.1×) | 624 (+501) | 434 (+300) | 1.4× (1.7×) |
-| Ler: a mesma tabela, Snappy, sem dicionário | 555 (+397) | 451 (+282) | 1.2× (1.4×) | 737 (+579) | 460 (+290) | 1.6× (2.0×) |
-| Ler: a mesma tabela, Snappy, 300 grupos de linhas | 540 (+370) | 486 (+305) | 1.1× (1.2×) | 649 (+479) | 496 (+316) | 1.3× (1.5×) |
-| Ler: 240 colunas e 100 mil linhas, Snappy | 408 (+287) | 413 (+281) | 1.0× (1.0×) | 522 (+401) | 468 (+336) | 1.1× (1.2×) |
-| Ler: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | 742 (+641) | 336 (+225) | 2.2× (2.9×) | 746 (+645) | 338 (+227) | 2.2× (2.8×) |
-| Ler: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | 264 (+210) | 347 (+283) | 0.8× (0.7×) | 313 (+260) | 359 (+295) | 0.9× (0.9×) |
-| Gravar: 3 milhões de linhas e 7 colunas, Snappy | 483 (+213) | 554 (+223) | 0.9× (1.0×) | 631 (+205) | 609 (+268) | 1.0× (0.8×) |
-| Gravar: a mesma tabela, ZSTD | 440 (+171) | 502 (+171) | 0.9× (1.0×) | 565 (+139) | 563 (+222) | 1.0× (0.6×) |
-| Gravar: a mesma tabela, sem compressão | 567 (+297) | 663 (+332) | 0.9× (0.9×) | 704 (+293) | 699 (+359) | 1.0× (0.8×) |
-| Gravar: a mesma tabela, Snappy, 300 grupos de linhas | 560 (+290) | 550 (+220) | 1.0× (1.3×) | 663 (+261) | 593 (+253) | 1.1× (1.0×) |
-| Gravar: 240 colunas e 100 mil linhas, Snappy | 516 (+193) | 618 (+288) | 0.8× (0.7×) | 627 (+196) | 665 (+278) | 0.9× (0.7×) |
-| Gravar: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | 703 (+446) | 521 (+247) | 1.3× (1.8×) | 715 (+452) | 596 (+319) | 1.2× (1.4×) |
-| Gravar: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | 279 (+34) | 369 (+38) | 0.8× (0.9×) | 327 (+61) | 428 (+90) | 0.8× (0.7×) |
+| Ler: 3 milhões de linhas e 7 colunas, Snappy | 460 (+318) | 438 (+285) eager | 1.0× (1.1×) | 640 (+498) | 449 (+296) streaming | 1.4× (1.7×) |
+| Ler: a mesma tabela, ZSTD | 445 (+320) | 421 (+286) eager | 1.1× (1.1×) | 627 (+503) | 434 (+299) streaming | 1.4× (1.7×) |
+| Ler: a mesma tabela, GZIP | 441 (+318) | 420 (+286) eager | 1.0× (1.1×) | 625 (+502) | 430 (+295) eager | 1.5× (1.7×) |
+| Ler: a mesma tabela, Snappy, sem dicionário | 556 (+397) | 452 (+282) eager | 1.2× (1.4×) | 717 (+558) | 460 (+289) eager | 1.6× (1.9×) |
+| Ler: a mesma tabela, Snappy, 300 grupos de linhas | 541 (+371) | 487 (+305) eager | 1.1× (1.2×) | 649 (+479) | 497 (+316) eager | 1.3× (1.5×) |
+| Ler: 240 colunas e 100 mil linhas, Snappy | 409 (+287) | 413 (+280) eager | 1.0× (1.0×) | 540 (+417) | 468 (+335) eager | 1.2× (1.2×) |
+| Ler: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | 742 (+642) | 336 (+225) eager | 2.2× (2.9×) | 746 (+645) | 339 (+227) eager | 2.2× (2.8×) |
+| Ler: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | 264 (+210) | 348 (+283) eager | 0.8× (0.7×) | 309 (+255) | 361 (+296) eager | 0.9× (0.9×) |
+| Gravar: 3 milhões de linhas e 7 colunas, Snappy | 483 (+212) | 554 (+222) eager | 0.9× (1.0×) | 634 (+208) | 607 (+265) eager | 1.0× (0.8×) |
+| Gravar: a mesma tabela, ZSTD | 441 (+171) | 503 (+171) eager | 0.9× (1.0×) | 567 (+131) | 567 (+226) lazy | 1.0× (0.6×) |
+| Gravar: a mesma tabela, sem compressão | 567 (+297) | 664 (+332) streaming | 0.9× (0.9×) | 733 (+284) | 697 (+355) eager | 1.1× (0.8×) |
+| Gravar: a mesma tabela, Snappy, 300 grupos de linhas | 561 (+290) | 551 (+220) lazy | 1.0× (1.3×) | 671 (+259) | 592 (+251) eager | 1.1× (1.0×) |
+| Gravar: 240 colunas e 100 mil linhas, Snappy | 517 (+193) | 618 (+288) lazy | 0.8× (0.7×) | 654 (+204) | 664 (+277) streaming | 1.0× (0.7×) |
+| Gravar: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | 704 (+446) | 522 (+247) eager | 1.3× (1.8×) | 715 (+452) | 597 (+319) streaming | 1.2× (1.4×) |
+| Gravar: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | 279 (+34) | 370 (+38) eager | 0.8× (0.9×) | 328 (+61) | 432 (+94) lazy | 0.8× (0.6×) |
+| Do arquivo: `filter` de um mês, 300 grupos de linhas em ordem de data | 333 (+162) | 199 (+17) streaming | 1.7× (9.5×) | 369 (+199) | 207 (+25) streaming | 1.8× (8.1×) |
+| Do arquivo: `filter` de um mês e `group_by`, 300 grupos de linhas em ordem de data | 259 (+89) | 195 (+13) streaming | 1.3× (6.9×) | 299 (+129) | 208 (+26) streaming | 1.4× (4.9×) |
+| Do arquivo: `group_by` de uma chave `int64`: `len`, `sum`, 300 grupos de linhas | 230 (+59) | 193 (+11) streaming | 1.2× (5.6×) | 255 (+85) | 229 (+47) streaming | 1.1× (1.8×) |
 
 Com o resultado pronto, em MB:
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler: 3 milhões de linhas e 7 colunas, Snappy | 373 (+232) | 434 (+282) | 0.9× (0.8×) | 543 (+401) | 443 (+291) | 1.2× (1.4×) |
-| Ler: a mesma tabela, ZSTD | 354 (+231) | 416 (+282) | 0.9× (0.8×) | 522 (+399) | 426 (+292) | 1.2× (1.4×) |
-| Ler: a mesma tabela, GZIP | 355 (+232) | 416 (+282) | 0.9× (0.8×) | 516 (+393) | 426 (+292) | 1.2× (1.3×) |
-| Ler: a mesma tabela, Snappy, sem dicionário | 387 (+228) | 451 (+282) | 0.9× (0.8×) | 510 (+351) | 460 (+290) | 1.1× (1.2×) |
-| Ler: a mesma tabela, Snappy, 300 grupos de linhas | 402 (+232) | 485 (+304) | 0.8× (0.8×) | 535 (+365) | 496 (+315) | 1.1× (1.2×) |
-| Ler: 240 colunas e 100 mil linhas, Snappy | 407 (+285) | 413 (+281) | 1.0× (1.0×) | 501 (+380) | 468 (+336) | 1.1× (1.1×) |
-| Ler: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | 320 (+219) | 336 (+225) | 1.0× (1.0×) | 325 (+224) | 338 (+227) | 1.0× (1.0×) |
-| Ler: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | 260 (+207) | 344 (+280) | 0.8× (0.7×) | 282 (+229) | 348 (+284) | 0.8× (0.8×) |
+| Ler: 3 milhões de linhas e 7 colunas, Snappy | 374 (+232) | 435 (+282) eager | 0.9× (0.8×) | 537 (+395) | 444 (+291) streaming | 1.2× (1.4×) |
+| Ler: a mesma tabela, ZSTD | 355 (+230) | 417 (+282) eager | 0.9× (0.8×) | 519 (+395) | 428 (+292) streaming | 1.2× (1.4×) |
+| Ler: a mesma tabela, GZIP | 356 (+232) | 417 (+282) eager | 0.9× (0.8×) | 500 (+377) | 426 (+291) eager | 1.2× (1.3×) |
+| Ler: a mesma tabela, Snappy, sem dicionário | 388 (+229) | 452 (+282) eager | 0.9× (0.8×) | 510 (+351) | 460 (+289) eager | 1.1× (1.2×) |
+| Ler: a mesma tabela, Snappy, 300 grupos de linhas | 402 (+232) | 486 (+304) eager | 0.8× (0.8×) | 538 (+368) | 497 (+316) eager | 1.1× (1.2×) |
+| Ler: 240 colunas e 100 mil linhas, Snappy | 407 (+285) | 413 (+280) eager | 1.0× (1.0×) | 515 (+393) | 468 (+335) eager | 1.1× (1.2×) |
+| Ler: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | 320 (+220) | 336 (+225) eager | 1.0× (1.0×) | 325 (+224) | 339 (+227) eager | 1.0× (1.0×) |
+| Ler: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | 261 (+207) | 345 (+280) eager | 0.8× (0.7×) | 282 (+229) | 350 (+285) eager | 0.8× (0.8×) |
 
 <!-- fim -->
 
 ## Viagens de táxi
 
 <!-- memoria taxi - -->
-**15/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0; mediana de 1 execução.
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler 10 colunas de Parquet (da memória) | 874 (+266) | 1100 (+274) | 0.8× (1.0×) | 998 (+276) | 1141 (+278) | 0.9× (1.0×) |
-| Gravar 10 colunas em Parquet, Snappy (na memória) | 702 (+94) | 954 (+128) | 0.7× (0.7×) | 838 (+118) | 1059 (+204) | 0.8× (0.6×) |
-| `filter` com duas condições | 655 (+46) | 872 (+47) | 0.8× (1.0×) | 763 (+42) | 902 (+47) | 0.8× (0.9×) |
-| `with_columns` com uma expressão aritmética | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 755 (+33) | 888 (+25) | 0.8× (1.3×) |
-| `sum` e `mean` no frame todo | 609 (+0) | 826 (+0) | 0.7× (-) | 717 (+0) | 864 (+0) | 0.8× (-) |
-| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 609 (+1) | 846 (+20) | 0.7× (0.0×) | 723 (+0) | 882 (+20) | 0.8× (0.0×) |
-| `group_by` de uma chave `int64`: `min`, `max` | 609 (+1) | 846 (+20) | 0.7× (0.0×) | 723 (+0) | 874 (+20) | 0.8× (0.0×) |
-| `group_by` de duas chaves `int64`: `len`, `sum` | 656 (+47) | 895 (+69) | 0.7× (0.7×) | 760 (+39) | 910 (+55) | 0.8× (0.7×) |
-| `group_by` de uma chave de texto: `len`, `sum` | 627 (+19) | 827 (+1) | 0.8× (18.5×) | 731 (+13) | 864 (+0) | 0.8× (>13×) |
-| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 638 (+29) | 851 (+25) | 0.7× (1.2×) | 745 (+25) | 895 (+40) | 0.8× (0.6×) |
-| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 651 (+43) | 848 (+22) | 0.8× (1.9×) | 776 (+52) | 880 (+25) | 0.9× (2.1×) |
-| `group_by` de uma chave `int64`: `std` de `float64` | 657 (+48) | 846 (+20) | 0.8× (2.4×) | 774 (+51) | 875 (+20) | 0.9× (2.5×) |
-| `group_by` de uma chave `int64`: `min`, `max` de texto | 628 (+19) | 846 (+20) | 0.7× (0.9×) | 734 (+13) | 875 (+20) | 0.8× (0.6×) |
-| `min` e `max` de texto no frame todo | 609 (+0) | 826 (+0) | 0.7× (-) | 724 (+0) | 855 (+0) | 0.8× (-) |
-| `join` à esquerda com 265 zonas | 651 (+42) | 876 (+50) | 0.7× (0.8×) | 759 (+40) | 905 (+50) | 0.8× (0.8×) |
-| `join` à esquerda com 265 zonas, com o nome da zona na saída | 677 (+69) | 900 (+74) | 0.8× (0.9×) | 773 (+53) | 929 (+74) | 0.8× (0.7×) |
-| `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | 651 (+42) | 927 (+101) | 0.7× (0.4×) | 764 (+40) | 1006 (+150) | 0.8× (0.3×) |
-| `join` cruzado com uma tabela de 3 linhas | 1397 (+788) | 1749 (+923) | 0.8× (0.9×) | 1508 (+787) | 1821 (+966) | 0.8× (0.8×) |
-| `unique` de duas colunas `int64` | 650 (+41) | 894 (+68) | 0.7× (0.6×) | 760 (+37) | 910 (+55) | 0.8× (0.7×) |
-| `value_counts` de uma coluna `int64` | 609 (+1) | 846 (+20) | 0.7× (0.0×) | 725 (+0) | 876 (+20) | 0.8× (0.0×) |
-| `sort` decrescente por uma coluna `float64` | 865 (+256) | 1110 (+284) | 0.8× (0.9×) | 954 (+234) | 1144 (+289) | 0.8× (0.8×) |
-| `sort` por uma coluna de texto (3 colunas) | 730 (+121) | 973 (+147) | 0.7× (0.8×) | 850 (+128) | 1010 (+147) | 0.8× (0.9×) |
-| `filter` por igualdade de texto (3 colunas) | 616 (+8) | 832 (+6) | 0.7× (-) | 729 (+7) | 860 (+6) | 0.8× (-) |
-| `concat` do frame com ele mesmo | 1083 (+474) | 1368 (+542) | 0.8× (0.9×) | 1195 (+474) | 1396 (+542) | 0.9× (0.9×) |
-| `str.len_chars` | 635 (+26) | 838 (+12) | 0.8× (2.1×) | 749 (+28) | 867 (+12) | 0.9× (2.2×) |
-| `str.contains` (literal) em texto ASCII | 641 (+33) | 852 (+26) | 0.8× (1.3×) | 764 (+43) | 880 (+25) | 0.9× (1.7×) |
-| `str.to_lowercase` em texto com acentos | 673 (+65) | 876 (+50) | 0.8× (1.3×) | 770 (+51) | 904 (+49) | 0.9× (1.0×) |
-| `dt.hour` | 635 (+27) | 854 (+28) | 0.7× (0.9×) | 748 (+28) | 882 (+28) | 0.8× (1.0×) |
-| `dt.truncate` de uma hora | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 757 (+34) | 880 (+25) | 0.9× (1.3×) |
-| `cum_sum().over(...)` por zona | 648 (+40) | 935 (+109) | 0.7× (0.4×) | 761 (+37) | 958 (+95) | 0.8× (0.4×) |
-| `shift(1).over(...)` por zona | 662 (+54) | 913 (+87) | 0.7× (0.6×) | 772 (+50) | 966 (+103) | 0.8× (0.5×) |
-| `n_unique().over(...)` de uma coluna `int64`, por zona | 649 (+41) | 874 (+48) | 0.7× (0.9×) | 749 (+25) | 908 (+53) | 0.8× (0.5×) |
-| `median().over(...)` de uma coluna `float64`, por zona | 651 (+43) | 871 (+46) | 0.7× (0.9×) | 775 (+53) | 899 (+44) | 0.9× (1.2×) |
-| `rank` (`min`) de uma coluna `float64` | 708 (+99) | 900 (+74) | 0.8× (1.3×) | 844 (+124) | 953 (+98) | 0.9× (1.3×) |
-| `rank` (`min`) com `over(...)` por zona | 743 (+134) | 924 (+98) | 0.8× (1.4×) | 855 (+134) | 952 (+97) | 0.9× (1.4×) |
-| `round` com uma casa decimal | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 755 (+34) | 880 (+25) | 0.9× (1.4×) |
-| `abs` de `float64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 754 (+30) | 880 (+25) | 0.9× (1.2×) |
-| `clip` de `float64`, com os dois limites | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 751 (+31) | 880 (+25) | 0.9× (1.2×) |
-| `ceil` de `float64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 754 (+32) | 879 (+25) | 0.9× (1.3×) |
-| `filter` com `is_in` de 6 valores `int64` | 675 (+67) | 891 (+66) | 0.8× (1.0×) | 769 (+47) | 921 (+66) | 0.8× (0.7×) |
-| `min` e `max` de `float32` no frame todo | 609 (+0) | 826 (+0) | 0.7× (-) | 723 (+0) | 855 (+0) | 0.8× (-) |
-| `top_k` de 1000 linhas por uma coluna `float64` | 610 (+2) | 900 (+75) | 0.7× (0.0×) | 733 (+9) | 928 (+74) | 0.8× (0.1×) |
-| `unpivot` de 3 colunas `float64` | 894 (+286) | 1121 (+295) | 0.8× (1.0×) | 1002 (+283) | 1149 (+295) | 0.9× (1.0×) |
-| `join` semi com 6 zonas | 676 (+68) | 894 (+68) | 0.8× (1.0×) | 785 (+65) | 933 (+71) | 0.8× (0.9×) |
-| `join` semi por texto, com `nulls_equal` | 618 (+10) | 900 (+75) | 0.7× (0.1×) | 732 (+9) | 929 (+75) | 0.8× (0.1×) |
-| `str.to_uppercase` em texto ASCII | 668 (+59) | 875 (+49) | 0.8× (1.2×) | 790 (+69) | 913 (+49) | 0.9× (1.4×) |
-| `str.to_uppercase` em texto com acentos | 673 (+65) | 875 (+49) | 0.8× (1.3×) | 769 (+52) | 903 (+49) | 0.9× (1.0×) |
-| `str.replace_all` (literal) em texto ASCII | 654 (+45) | 875 (+49) | 0.7× (0.9×) | 736 (+16) | 904 (+49) | 0.8× (0.3×) |
-| `str.strip_chars` com 2 caracteres | 661 (+53) | 875 (+49) | 0.8× (1.1×) | 743 (+20) | 904 (+49) | 0.8× (0.4×) |
-| `str.head` em texto com acentos | 657 (+48) | 875 (+49) | 0.8× (1.0×) | 733 (+12) | 904 (+49) | 0.8× (0.2×) |
-| `dt.second` | 635 (+27) | 854 (+28) | 0.7× (0.9×) | 751 (+27) | 883 (+28) | 0.9× (1.0×) |
-| `dt.ordinal_day` | 635 (+27) | 857 (+31) | 0.7× (0.9×) | 757 (+30) | 885 (+31) | 0.9× (1.0×) |
-| `shift(1)` sem `over` | 633 (+25) | 826 (+0) | 0.8× (>25×) | 745 (+25) | 855 (+0) | 0.9× (>25×) |
-| `diff` de `int64` sem `over` | 633 (+25) | 851 (+25) | 0.7× (1.0×) | 746 (+25) | 879 (+25) | 0.8× (1.0×) |
-| `cum_max` sem `over` | 637 (+28) | 851 (+25) | 0.7× (1.1×) | 747 (+28) | 879 (+25) | 0.8× (1.1×) |
-| `forward_fill` sem `over` | 637 (+28) | 851 (+25) | 0.7× (1.1×) | 750 (+28) | 879 (+25) | 0.9× (1.1×) |
-| `rolling_sum` com janela de 7 linhas | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 752 (+31) | 880 (+25) | 0.9× (1.2×) |
-| `rolling_sum` com janela de 100 linhas | 636 (+27) | 851 (+25) | 0.7× (1.1×) | 753 (+35) | 888 (+25) | 0.8× (1.4×) |
-| `rolling_max` com janela de 7 linhas | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 752 (+27) | 888 (+25) | 0.8× (1.1×) |
-| `rolling_max` com janela de 100 linhas | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 749 (+29) | 880 (+25) | 0.9× (1.2×) |
-| `a - b` entre duas colunas `int64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 751 (+28) | 880 (+25) | 0.9× (1.1×) |
-| `a % b` entre duas colunas `int64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 750 (+28) | 880 (+25) | 0.9× (1.1×) |
-| `a // b` entre duas colunas `int64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 749 (+28) | 880 (+25) | 0.9× (1.1×) |
-| `a % 7` de uma coluna `int64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 750 (+27) | 880 (+25) | 0.9× (1.1×) |
-| `a // 7` de uma coluna `int64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 752 (+28) | 880 (+25) | 0.9× (1.1×) |
-| `a < b` entre duas colunas `int64` | 610 (+1) | 827 (+1) | 0.7× (-) | 738 (+17) | 855 (+0) | 0.9× (>17×) |
-| `a < b` entre duas colunas `float64` | 610 (+1) | 827 (+1) | 0.7× (-) | 740 (+18) | 855 (+0) | 0.9× (>18×) |
-| `a < b` entre duas colunas de data e hora | 610 (+1) | 827 (+1) | 0.7× (-) | 736 (+17) | 855 (+0) | 0.9× (>17×) |
-| `a == b` entre duas colunas de texto | 609 (+1) | 826 (+1) | 0.7× (-) | 720 (+1) | 854 (+0) | 0.8× (-) |
-| `abs(a - b) <= 30` entre duas colunas `int64` | 610 (+1) | 876 (+49) | 0.7× (0.0×) | 741 (+17) | 905 (+50) | 0.8× (0.3×) |
-| `min_horizontal` de duas colunas `int64` | 635 (+27) | 851 (+25) | 0.7× (1.1×) | 749 (+28) | 879 (+25) | 0.9× (1.1×) |
-| `(a - b).dt.total_days` entre duas colunas de data e hora | 635 (+27) | 875 (+49) | 0.7× (0.5×) | 752 (+28) | 904 (+49) | 0.8× (0.6×) |
+| Ler 10 colunas de Parquet (da memória) | 874 (+264) | 1101 (+274) lazy | 0.8× (1.0×) | 995 (+273) | 1132 (+276) eager | 0.9× (1.0×) |
+| Gravar 10 colunas em Parquet, Snappy (na memória) | 703 (+94) | 953 (+126) eager | 0.7× (0.7×) | 842 (+118) | 1056 (+201) lazy | 0.8× (0.6×) |
+| `filter` com duas condições | 655 (+46) | 873 (+47) eager | 0.8× (1.0×) | 768 (+45) | 899 (+44) streaming | 0.9× (1.0×) |
+| Do arquivo (na memória): `filter`, 3 das colunas | 690 (+80) | 835 (+8) streaming | 0.8× (9.7×) | 806 (+84) | 879 (+23) lazy | 0.9× (3.7×) |
+| Do arquivo (na memória): `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 690 (+80) | 901 (+74) streaming | 0.8× (1.1×) | 804 (+84) | 935 (+80) streaming | 0.9× (1.1×) |
+| `filter` com duas condições, depois `len` e `sum` | 626 (+17) | 828 (+2) streaming | 0.8× (10.0×) | 739 (+18) | 857 (+1) streaming | 0.9× (>18×) |
+| `filter` em que passam 1% das linhas, depois `len` e `sum` | 610 (+1) | 828 (+1) streaming | 0.7× (-) | 722 (+0) | 856 (+1) lazy | 0.8× (-) |
+| `filter` em que passam 99% das linhas, depois `len` e `sum` | 696 (+87) | 829 (+2) streaming | 0.8× (45.5×) | 793 (+69) | 863 (+8) streaming | 0.9× (9.0×) |
+| `filter`, depois `mean` de `a / b` | 685 (+76) | 831 (+4) streaming | 0.8× (21.0×) | 778 (+52) | 882 (+25) streaming | 0.9× (2.1×) |
+| `filter` em que passam 1% das linhas, depois `select` de 3 colunas, uma calculada | 611 (+2) | 828 (+1) streaming | 0.7× (-) | 725 (+2) | 857 (+1) streaming | 0.8× (-) |
+| `filter` em que passam 17% das linhas, depois `select` de 3 colunas, uma calculada | 636 (+27) | 841 (+14) streaming | 0.8× (1.9×) | 757 (+33) | 874 (+18) lazy | 0.9× (1.9×) |
+| `filter` em que passam 99% das linhas, depois `select` de 3 colunas, uma calculada | 759 (+150) | 906 (+79) streaming | 0.8× (1.9×) | 850 (+130) | 933 (+77) streaming | 0.9× (1.7×) |
+| `filter` em que passam 1% das linhas, `with_columns` e `filter` pela coluna nova | 613 (+4) | 828 (+1) streaming | 0.7× (-) | 726 (+3) | 856 (+1) streaming | 0.8× (-) |
+| `filter` em que passam 99% das linhas, `with_columns` e `filter` pela coluna nova | 901 (+292) | 979 (+152) streaming | 0.9× (1.9×) | 990 (+268) | 1094 (+239) streaming | 0.9× (1.1×) |
+| `filter` em que passam 99% das linhas, depois `with_columns` | 881 (+272) | 1121 (+294) lazy | 0.8× (0.9×) | 963 (+241) | 1150 (+294) eager | 0.8× (0.8×) |
+| `filter`, depois `group_by` de uma chave `int64`: `len`, `sum` | 626 (+17) | 829 (+2) streaming | 0.8× (8.6×) | 739 (+16) | 864 (+8) streaming | 0.9× (2.0×) |
+| `filter` em que passam 1% das linhas, depois `group_by` de uma chave `int64`: `len`, `sum` | 611 (+2) | 829 (+1) streaming | 0.7× (-) | 725 (+2) | 857 (+1) streaming | 0.8× (-) |
+| `filter` em que passam 99% das linhas, depois `group_by` de uma chave `int64`: `len`, `sum` | 720 (+111) | 832 (+5) streaming | 0.9× (24.0×) | 811 (+91) | 888 (+33) streaming | 0.9× (2.7×) |
+| `filter` em que passam 99% das linhas, depois `group_by` de duas chaves `int64`: `len`, `sum` | 893 (+284) | 836 (+10) streaming | 1.1× (28.9×) | 980 (+257) | 932 (+76) streaming | 1.1× (3.4×) |
+| `group_by` de uma chave `int64` e os 10 maiores totais | 610 (+1) | 828 (+2) streaming | 0.7× (-) | 722 (+0) | 870 (+14) streaming | 0.8× (0.0×) |
+| `with_columns` com uma expressão aritmética | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 752 (+32) | 879 (+24) streaming | 0.9× (1.3×) |
+| `sum` e `mean` no frame todo | 609 (+0) | 827 (+0) eager | 0.7× (-) | 722 (+0) | 856 (+0) eager | 0.8× (-) |
+| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | 610 (+1) | 828 (+1) streaming | 0.7× (-) | 719 (+0) | 871 (+16) streaming | 0.8× (0.0×) |
+| `group_by` de uma chave `int64`: `min`, `max` | 610 (+1) | 828 (+1) streaming | 0.7× (-) | 725 (+0) | 871 (+15) streaming | 0.8× (0.0×) |
+| `group_by` de duas chaves `int64`: `len`, `sum` | 654 (+45) | 836 (+9) streaming | 0.8× (4.9×) | 759 (+39) | 904 (+48) streaming | 0.8× (0.8×) |
+| `group_by` de uma chave de texto: `len`, `sum` | 628 (+19) | 828 (+1) streaming | 0.8× (>19×) | 738 (+13) | 856 (+0) eager | 0.9× (>13×) |
+| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | 638 (+29) | 829 (+1) streaming | 0.8× (21.0×) | 747 (+25) | 870 (+15) streaming | 0.9× (1.7×) |
+| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | 652 (+43) | 849 (+23) eager | 0.8× (1.9×) | 774 (+52) | 881 (+26) lazy | 0.9× (2.1×) |
+| `group_by` de uma chave `int64`: `std` de `float64` | 657 (+48) | 828 (+1) streaming | 0.8× (45.5×) | 771 (+49) | 868 (+12) streaming | 0.9× (4.0×) |
+| `group_by` de uma chave `int64`: `min`, `max` de texto | 628 (+19) | 828 (+1) streaming | 0.8× (17.0×) | 733 (+13) | 867 (+12) streaming | 0.8× (1.1×) |
+| `min` e `max` de texto no frame todo | 610 (+1) | 827 (+0) eager | 0.7× (-) | 720 (+1) | 856 (+0) eager | 0.8× (-) |
+| `join` à esquerda com 265 zonas | 651 (+42) | 877 (+50) eager | 0.7× (0.8×) | 762 (+40) | 905 (+50) lazy | 0.8× (0.8×) |
+| `join` à esquerda com 265 zonas, com o nome da zona na saída | 678 (+69) | 901 (+74) eager | 0.8× (0.9×) | 775 (+53) | 930 (+74) eager | 0.8× (0.7×) |
+| `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | 652 (+42) | 928 (+101) eager | 0.7× (0.4×) | 762 (+40) | 935 (+78) streaming | 0.8× (0.5×) |
+| `join` cruzado com uma tabela de 3 linhas | 1398 (+789) | 1685 (+858) streaming | 0.8× (0.9×) | 1511 (+788) | 1729 (+873) streaming | 0.9× (0.9×) |
+| `unique` de duas colunas `int64` | 651 (+41) | 834 (+7) streaming | 0.8× (6.2×) | 760 (+37) | 892 (+37) streaming | 0.9× (1.0×) |
+| `value_counts` de uma coluna `int64` | 610 (+1) | 828 (+1) streaming | 0.7× (-) | 722 (+0) | 871 (+15) streaming | 0.8× (0.0×) |
+| `sort` decrescente por uma coluna `float64` | 865 (+256) | 1110 (+284) eager | 0.8× (0.9×) | 956 (+233) | 1145 (+289) eager | 0.8× (0.8×) |
+| `sort` por uma coluna de texto (3 colunas) | 731 (+122) | 957 (+130) streaming | 0.8× (0.9×) | 843 (+121) | 1003 (+147) eager | 0.8× (0.8×) |
+| `filter` por igualdade de texto (3 colunas) | 617 (+8) | 831 (+5) streaming | 0.7× (-) | 725 (+3) | 858 (+3) streaming | 0.8× (-) |
+| `concat` do frame com ele mesmo | 1083 (+474) | 827 (+0) eager | 1.3× (>474×) | 1191 (+474) | 856 (+0) eager | 1.4× (>474×) |
+| `str.len_chars` | 635 (+26) | 864 (+37) eager | 0.7× (0.7×) | 750 (+28) | 892 (+37) lazy | 0.8× (0.8×) |
+| `str.contains` (literal) em texto ASCII | 610 (+1) | 828 (+1) eager | 0.7× (-) | 726 (+6) | 855 (+1) eager | 0.8× (-) |
+| `str.to_lowercase` em texto com acentos | 674 (+65) | 876 (+50) lazy | 0.8× (1.3×) | 773 (+51) | 913 (+49) lazy | 0.8× (1.0×) |
+| `dt.hour` | 651 (+42) | 855 (+28) lazy | 0.8× (1.5×) | 766 (+41) | 882 (+26) streaming | 0.9× (1.6×) |
+| `dt.truncate` de uma hora | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 752 (+31) | 880 (+25) streaming | 0.9× (1.2×) |
+| `cum_sum().over(...)` por zona | 649 (+40) | 914 (+88) lazy | 0.7× (0.5×) | 758 (+37) | 941 (+85) lazy | 0.8× (0.4×) |
+| `shift(1).over(...)` por zona | 663 (+54) | 926 (+99) lazy | 0.7× (0.5×) | 769 (+50) | 949 (+93) lazy | 0.8× (0.5×) |
+| `n_unique().over(...)` de uma coluna `int64`, por zona | 650 (+41) | 869 (+43) streaming | 0.7× (1.0×) | 746 (+25) | 907 (+52) lazy | 0.8× (0.5×) |
+| `median().over(...)` de uma coluna `float64`, por zona | 652 (+43) | 872 (+46) lazy | 0.7× (0.9×) | 774 (+52) | 901 (+46) lazy | 0.9× (1.1×) |
+| `rank` (`min`) de uma coluna `float64` | 709 (+100) | 901 (+74) lazy | 0.8× (1.3×) | 837 (+115) | 953 (+98) eager | 0.9× (1.2×) |
+| `rank` (`min`) com `over(...)` por zona | 743 (+134) | 904 (+77) lazy | 0.8× (1.7×) | 858 (+134) | 956 (+100) eager | 0.9× (1.3×) |
+| `round` com uma casa decimal | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 749 (+30) | 879 (+23) streaming | 0.9× (1.3×) |
+| `abs` de `float64` | 636 (+27) | 851 (+25) eager | 0.7× (1.1×) | 752 (+31) | 880 (+25) lazy | 0.9× (1.3×) |
+| `clip` de `float64`, com os dois limites | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 754 (+32) | 881 (+25) eager | 0.9× (1.3×) |
+| `ceil` de `float64` | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 753 (+33) | 880 (+25) streaming | 0.9× (1.3×) |
+| `filter` com `is_in` de 6 valores `int64` | 676 (+67) | 893 (+66) eager | 0.8× (1.0×) | 753 (+33) | 922 (+67) lazy | 0.8× (0.5×) |
+| `min` e `max` de `float32` no frame todo | 609 (+0) | 827 (+0) eager | 0.7× (-) | 722 (+0) | 856 (+1) streaming | 0.8× (-) |
+| `top_k` de 1000 linhas por uma coluna `float64` | 612 (+3) | 828 (+1) streaming | 0.7× (-) | 723 (+2) | 858 (+2) streaming | 0.8× (-) |
+| `unpivot` de 3 colunas `float64` | 896 (+287) | 1122 (+295) eager | 0.8× (1.0×) | 1008 (+285) | 1151 (+295) eager | 0.9× (1.0×) |
+| `join` semi com 6 zonas | 676 (+67) | 895 (+68) eager | 0.8× (1.0×) | 787 (+65) | 926 (+70) streaming | 0.9× (0.9×) |
+| `join` semi por texto, com `nulls_equal` | 619 (+10) | 838 (+11) streaming | 0.7× (0.9×) | 733 (+10) | 867 (+12) streaming | 0.8× (0.8×) |
+| `str.to_uppercase` em texto ASCII | 669 (+59) | 876 (+49) eager | 0.8× (1.2×) | 793 (+69) | 905 (+50) streaming | 0.9× (1.4×) |
+| `str.to_uppercase` em texto com acentos | 674 (+65) | 876 (+49) eager | 0.8× (1.3×) | 773 (+51) | 904 (+49) lazy | 0.9× (1.0×) |
+| `str.replace_all` (literal) em texto ASCII | 654 (+45) | 876 (+49) eager | 0.7× (0.9×) | 736 (+17) | 905 (+50) lazy | 0.8× (0.3×) |
+| `str.strip_chars` com 2 caracteres | 662 (+53) | 876 (+49) eager | 0.8× (1.1×) | 739 (+17) | 906 (+50) streaming | 0.8× (0.3×) |
+| `str.head` em texto com acentos | 657 (+48) | 876 (+49) eager | 0.8× (1.0×) | 734 (+11) | 905 (+49) eager | 0.8× (0.2×) |
+| `dt.second` | 651 (+42) | 855 (+28) eager | 0.8× (1.5×) | 763 (+41) | 883 (+27) streaming | 0.9× (1.6×) |
+| `dt.ordinal_day` | 651 (+42) | 858 (+31) eager | 0.8× (1.4×) | 762 (+41) | 886 (+31) eager | 0.9× (1.3×) |
+| `shift(1)` sem `over` | 634 (+25) | 827 (+0) lazy | 0.8× (>25×) | 749 (+25) | 856 (+0) eager | 0.9× (>25×) |
+| `diff` de `int64` sem `over` | 634 (+25) | 852 (+25) lazy | 0.7× (1.0×) | 748 (+25) | 880 (+25) lazy | 0.8× (1.0×) |
+| `cum_max` sem `over` | 637 (+28) | 852 (+25) lazy | 0.7× (1.1×) | 750 (+28) | 880 (+25) lazy | 0.9× (1.1×) |
+| `forward_fill` sem `over` | 637 (+28) | 829 (+2) streaming | 0.8× (14.2×) | 746 (+28) | 857 (+1) streaming | 0.9× (20.6×) |
+| `rolling_sum` com janela de 7 linhas | 636 (+27) | 852 (+25) lazy | 0.7× (1.1×) | 753 (+31) | 880 (+25) lazy | 0.9× (1.2×) |
+| `rolling_sum` com janela de 100 linhas | 636 (+27) | 852 (+25) lazy | 0.7× (1.1×) | 754 (+35) | 880 (+25) lazy | 0.9× (1.4×) |
+| `rolling_max` com janela de 7 linhas | 636 (+27) | 852 (+25) lazy | 0.7× (1.1×) | 749 (+27) | 880 (+25) eager | 0.9× (1.1×) |
+| `rolling_max` com janela de 100 linhas | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 747 (+27) | 880 (+25) eager | 0.8× (1.1×) |
+| `a - b` entre duas colunas `int64` | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 749 (+27) | 880 (+25) streaming | 0.9× (1.1×) |
+| `a % b` entre duas colunas `int64` | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 750 (+27) | 880 (+24) streaming | 0.9× (1.1×) |
+| `a // b` entre duas colunas `int64` | 636 (+27) | 852 (+25) lazy | 0.7× (1.1×) | 751 (+27) | 879 (+23) streaming | 0.9× (1.2×) |
+| `a % 7` de uma coluna `int64` | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 750 (+28) | 880 (+25) lazy | 0.9× (1.1×) |
+| `a // 7` de uma coluna `int64` | 636 (+27) | 852 (+25) lazy | 0.7× (1.1×) | 749 (+28) | 881 (+25) eager | 0.9× (1.1×) |
+| `a < b` entre duas colunas `int64` | 609 (+0) | 827 (+1) eager | 0.7× (-) | 720 (+0) | 855 (+0) lazy | 0.8× (-) |
+| `a < b` entre duas colunas `float64` | 609 (+0) | 827 (+1) lazy | 0.7× (-) | 722 (+1) | 855 (+0) eager | 0.8× (-) |
+| `a < b` entre duas colunas de data e hora | 609 (+0) | 827 (+1) lazy | 0.7× (-) | 721 (+0) | 856 (+0) eager | 0.8× (-) |
+| `a == b` entre duas colunas de texto | 610 (+1) | 827 (+1) eager | 0.7× (-) | 721 (+0) | 856 (+0) eager | 0.8× (-) |
+| `abs(a - b) <= 30` entre duas colunas `int64` | 611 (+1) | 830 (+3) streaming | 0.7× (-) | 733 (+14) | 876 (+21) streaming | 0.8× (0.7×) |
+| `min_horizontal` de duas colunas `int64` | 636 (+27) | 852 (+25) eager | 0.7× (1.1×) | 751 (+28) | 880 (+24) streaming | 0.9× (1.1×) |
+| `(a - b).dt.total_days` entre duas colunas de data e hora | 636 (+27) | 854 (+27) streaming | 0.7× (1.0×) | 748 (+28) | 894 (+31) streaming | 0.8× (0.9×) |
 
 Com o resultado pronto, em MB:
 
 | Operação | Tabulean, 1 thread | polars, 1 thread | razão | Tabulean, 16 threads | polars, 16 threads | razão |
 |---|---:|---:|---:|---:|---:|---:|
-| Ler 10 colunas de Parquet (da memória) | 853 (+245) | 1097 (+272) | 0.8× (0.9×) | 971 (+250) | 1137 (+274) | 0.9× (0.9×) |
+| Ler 10 colunas de Parquet (da memória) | 854 (+243) | 1098 (+272) lazy | 0.8× (0.9×) | 969 (+248) | 1128 (+272) eager | 0.9× (0.9×) |
 
 <!-- fim -->
 
@@ -285,7 +311,7 @@ python -I scripts/bench.py run taxi_2023_01_snappy.parquet --memoria --conjunto 
 python -I scripts/bench.py run --dados calibra --memoria
 ```
 
-As opções são as mesmas da medição de tempo, e as duas nunca rodam juntas. Com o polars só em eager, tudo levava cerca de 18 minutos; com os três modos, leva mais, e não foi medido. Eram: H2O 4, SF1 1 e meio, SF10 8, Parquet 1 e táxi 4 e meio.
+As opções são as mesmas da medição de tempo, e as duas nunca rodam juntas. Tudo leva cerca de 40 minutos: H2O 7, SF1 3, SF10 16, Parquet 2 e táxi 12.
 
 - **Um processo por consulta.** Ele carrega os dados e espera. Outro processo, que mede, lê a memória de antes, manda fazer a consulta uma vez e lê a memória sem pausa até o resultado ficar pronto. Entradas e resultado continuam vivos até o fim.
 - **O que conta é a memória residente** (`WorkingSetSize` no Windows, `VmRSS` no Linux), dos dois lados. A memória reservada e nunca escrita não entra. O próprio programa entra: cerca de 38 MB no Tabulean e 49 no polars.

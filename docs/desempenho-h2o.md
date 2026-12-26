@@ -2,7 +2,7 @@
 
 <!-- As tabelas são geradas por scripts/bench.py; o texto é escrito à mão. -->
 
-As consultas do [db-benchmark](https://github.com/duckdblabs/db-benchmark), com dados gerados aqui: dez de `group_by` e cinco de `join`. **Com 10 milhões de linhas, o polars ganha todas as 35**: o Tabulean leva, na mediana, 3,6 vezes o tempo dele com 1 thread e 2,8 com 16.
+As consultas do [db-benchmark](https://github.com/duckdblabs/db-benchmark), com dados gerados aqui: dez de `group_by` e cinco de `join`. **Com 10 milhões de linhas, o polars ganha todas as 35**: o Tabulean leva, na mediana, 3,4 vezes o tempo dele com 1 thread e 2,7 com 16. Com o melhor número de threads de cada lado, também 2,7: os dois são mais rápidos com 16 em todas.
 
 **Até 23/12/2026, esta página comparava só com o polars em eager.** Os números antigos não se comparam com estes: além da referência, mudou o que entra no tempo, e a biblioteca também.
 
@@ -13,60 +13,61 @@ As consultas do [db-benchmark](https://github.com/duckdblabs/db-benchmark), com 
 - K é o número de valores de `id1`, `id2`, `id4` e `id5`. `id3` e `id6` têm N/K valores.
 
 **Onde o polars está mais longe:**
-- A correlação (q9): de 6 a 12 vezes com 1 thread e de 7 a 10 com 16. Ele tem `corr` no `agg`; aqui ela sai de seis somas.
-- Os dois maiores por grupo com K=10 mil (q8), com 1 thread: 10 vezes. Falta `top_k` por grupo.
-- `join` por texto (q4): 11 vezes com 1 thread e 4 com 16. Os outros: de 4 a 7 com 1, e de 3 a 4 com 16.
-- `group_by` com K=10 mil e 16 threads (q3, q5, q6 e q7): de 4 a 5 vezes. O nosso melhor tempo empata ou ganha do eager do polars na q3, na q5 e na q7; quem abre a distância é o streaming.
+- A correlação (q9): de 5 a 11 vezes com 1 thread e de 7 a 10 com 16. Ele tem `corr` no `agg`; aqui ela sai de seis somas.
+- Os dois maiores por grupo com K=10 mil (q8), com 1 thread: 9 vezes. Falta `top_k` por grupo.
+- `join` por texto (q4): 10 vezes com 1 thread e 4 com 16. Os outros: de 4 a 6 com 1, e de 3 a 4 com 16.
+- `group_by` com 16 threads: de 4 a 5 vezes na q3, q5, q6 e q7 com K=10 mil, e na q4 com K=100. Com K=10 mil, o nosso melhor tempo empata ou ganha do eager do polars na q3, na q5 e na q7; quem abre a distância é o streaming.
 
-**O nosso plano não ajuda aqui.** Nas 27 consultas em que ele existe, fica a menos de 10% do eager: na memória, ele chama os mesmos verbos, um por vez.
+**O nosso plano não ajuda aqui.** Nas 27 consultas em que ele existe, fica a menos de 3% do eager: na memória, ele chama os mesmos verbos, um por vez.
 
 ## 10 milhões de linhas
 
 <!-- tabela h2o 1e7 -->
-**23/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
 
 | Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 3.57× | 0 de 35 | 3.57× | 2.12× | 2 de 35 |
-| 16 | 2.82× | 0 de 35 | 2.82× | 1.99× | 6 de 35 |
+| 1 | 3.38× | 0 de 35 | 3.38× | 2.00× | 2 de 35 |
+| 16 | 2.72× | 0 de 35 | 2.72× | 1.88× | 5 de 35 |
+| o melhor de 1 e 16 | 2.72× | 0 de 35 | 2.72× | 1.88× | 5 de 35 |
 
-| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto |
-|---|---|---|---:|---:|---|---|---:|---:|
-| K=100, q1: `sum` de `v1` por `id1` | **lazy 87.9**, eager 88.1 | **streaming 51.7**, eager 52.3, lazy 52.4 | 1.70× | - | **eager 26.8**, lazy 27.2 | **streaming 8.94**, eager 9.24, lazy 9.41 | 3.00× | - |
-| K=100, q2: `sum` de `v1` por `id1` e `id2` | **eager 265**, lazy 265 | **streaming 63.5**, eager 182, lazy 183 | 4.18× | - | **lazy 94.9**, eager 95.3 | **streaming 37.8**, lazy 67.4, eager 70.0 | 2.51× | - |
-| K=100, q3: `sum` de `v1` e `mean` de `v3` por `id3` | **lazy 637**, eager 638 | **streaming 136**, eager 307, lazy 311 | 4.68× | - | **lazy 162**, eager 162 | **eager 88.3**, lazy 93.3, streaming 97.7 | 1.83× | - |
-| K=100, q4: `mean` de `v1`, `v2` e `v3` por `id4` | **lazy 112**, eager 113 | **eager 47.1**, streaming 47.2, lazy 47.3 | 2.38× | - | **lazy 37.6**, eager 38.6 | **eager 7.53**, streaming 7.64, lazy 7.95 | 5.00× | - |
-| K=100, q5: `sum` de `v1`, `v2` e `v3` por `id6` | **eager 271**, lazy 272 | **streaming 101**, eager 197, lazy 198 | 2.68× | - | **lazy 75.5**, eager 75.6 | **eager 52.5**, lazy 54.9, streaming 57.1 | 1.44× | - |
-| K=100, q6: `median` e `std` de `v3` por `id4` e `id5` | **eager 418**, lazy 420 | **lazy 152**, eager 153, streaming 166 | 2.75× | - | **lazy 119**, eager 120 | **eager 41.6**, lazy 42.1, streaming 54.5 | 2.87× | - |
-| K=100, q7: `max` de `v1` menos `min` de `v2` por `id3` | **eager 480**, lazy 483 | **streaming 136**, eager 275, lazy 277 | 3.52× | - | **eager 137**, lazy 138 | **eager 85.4**, streaming 90.7, lazy 92.5 | 1.60× | - |
-| K=100, q8: os dois maiores `v3` de cada `id6` | **eager 875** | **eager 203**, streaming 462, lazy 477 | 4.32× | - | **eager 249** | **streaming 108**, eager 148, lazy 178 | 2.31× | - |
-| K=100, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | **eager 789**, lazy 796 | **streaming 71.5**, lazy 208, eager 214 | 11.04× | - | **eager 318**, lazy 318 | **streaming 41.1**, eager 119, lazy 122 | 7.74× | - |
-| K=100, q10: `sum` de `v3` e `len` pelas seis chaves | **lazy 2706**, eager 2711 | **streaming 859**, lazy 1146, eager 1152 | 3.15× | - | **eager 905**, lazy 914 | **eager 364**, lazy 367, streaming 373 | 2.49× | - |
-| K=10 mil, q1: `sum` de `v1` por `id1` | **lazy 200**, eager 200 | **streaming 68.6**, lazy 143, eager 143 | 2.92× | - | **eager 51.1**, lazy 51.7 | **streaming 25.5**, lazy 52.0, eager 52.8 | 2.00× | - |
-| K=10 mil, q2: `sum` de `v1` por `id1` e `id2` | **lazy 2014**, eager 2035 | **streaming 491**, lazy 1004, eager 1136 | 4.10× | - | **lazy 606**, eager 609 | **streaming 212**, lazy 292, eager 296 | 2.86× | - |
-| K=10 mil, q3: `sum` de `v1` e `mean` de `v3` por `id3` | **lazy 322**, eager 322 | **streaming 61.4**, lazy 157, eager 158 | 5.24× | - | **eager 61.1**, lazy 63.4 | **streaming 11.7**, eager 61.2, lazy 63.0 | 5.22× | - |
-| K=10 mil, q4: `mean` de `v1`, `v2` e `v3` por `id4` | **lazy 125**, eager 125 | **streaming 58.6**, lazy 181, eager 184 | 2.14× | - | **eager 45.4**, lazy 45.5 | **streaming 17.4**, eager 49.5, lazy 51.6 | 2.61× | - |
-| K=10 mil, q5: `sum` de `v1`, `v2` e `v3` por `id6` | **eager 92.7**, lazy 93.0 | **streaming 45.8**, lazy 118, eager 120 | 2.03× | - | **eager 34.4**, lazy 34.4 | **streaming 8.08**, eager 44.5, lazy 44.6 | 4.25× | - |
-| K=10 mil, q6: `median` e `std` de `v3` por `id4` e `id5` | **eager 3249**, lazy 3266 | **lazy 809**, eager 890, streaming 1303 | 4.02× | - | **eager 1073**, lazy 1078 | **eager 207**, lazy 215, streaming 536 | 5.18× | - |
-| K=10 mil, q7: `max` de `v1` menos `min` de `v2` por `id3` | **eager 300**, lazy 302 | **streaming 66.3**, eager 128, lazy 129 | 4.53× | - | **eager 58.8**, lazy 59.9 | **streaming 12.0**, lazy 59.0, eager 60.4 | 4.90× | - |
-| K=10 mil, q8: os dois maiores `v3` de cada `id6` | **eager 835** | **eager 79.7**, streaming 428, lazy 433 | 10.47× | - | **eager 241** | **eager 62.6**, streaming 96.6, lazy 173 | 3.86× | - |
-| K=10 mil, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | **eager 6368**, lazy 6410 | **streaming 534**, lazy 4633, eager 4717 | 11.92× | - | **lazy 2072**, eager 2101 | **streaming 218**, lazy 3882, eager 3890 | 9.51× | - |
-| K=10 mil, q10: `sum` de `v3` e `len` pelas seis chaves | **lazy 2737**, eager 2754 | **streaming 836**, lazy 1053, eager 1159 | 3.27× | - | **eager 925**, lazy 926 | **streaming 368**, lazy 392, eager 394 | 2.52× | - |
-| K=100, 5% de nulos, q1: `sum` de `v1` por `id1` | **lazy 106**, eager 106 | **streaming 66.9**, lazy 67.1, eager 67.7 | 1.58× | - | **lazy 28.2**, eager 28.3 | **streaming 11.1**, lazy 11.2, eager 11.2 | 2.54× | - |
-| K=100, 5% de nulos, q2: `sum` de `v1` por `id1` e `id2` | **lazy 307**, eager 308 | **streaming 109**, lazy 224, eager 227 | 2.83× | - | **eager 97.7**, lazy 98.1 | **streaming 39.8**, lazy 77.5, eager 83.3 | 2.46× | - |
-| K=100, 5% de nulos, q3: `sum` de `v1` e `mean` de `v3` por `id3` | **lazy 688**, eager 691 | **streaming 162**, eager 333, lazy 343 | 4.25× | - | **eager 178**, lazy 179 | **eager 89.8**, lazy 91.6, streaming 97.5 | 1.99× | - |
-| K=100, 5% de nulos, q4: `mean` de `v1`, `v2` e `v3` por `id4` | **eager 209**, lazy 210 | **streaming 72.3**, lazy 72.9, eager 73.1 | 2.90× | - | **eager 47.9**, lazy 48.5 | **streaming 10.7**, eager 11.3, lazy 11.4 | 4.46× | - |
-| K=100, 5% de nulos, q5: `sum` de `v1`, `v2` e `v3` por `id6` | **eager 375**, lazy 377 | **streaming 128**, eager 300, lazy 302 | 2.93× | - | **lazy 94.8**, eager 97.1 | **streaming 61.0**, eager 85.4, lazy 86.6 | 1.55× | - |
-| K=100, 5% de nulos, q6: `median` e `std` de `v3` por `id4` e `id5` | **lazy 532**, eager 532 | **eager 254**, lazy 257, streaming 281 | 2.10× | - | **lazy 124**, eager 127 | **lazy 61.1**, eager 61.8, streaming 76.2 | 2.03× | - |
-| K=100, 5% de nulos, q7: `max` de `v1` menos `min` de `v2` por `id3` | **lazy 526**, eager 530 | **streaming 166**, eager 320, lazy 320 | 3.18× | - | **eager 146**, lazy 146 | **eager 88.2**, lazy 91.2, streaming 97.5 | 1.65× | - |
-| K=100, 5% de nulos, q8: os dois maiores `v3` de cada `id6` | **eager 929** | **eager 288**, streaming 537, lazy 584 | 3.23× | - | **eager 258** | **streaming 139**, eager 187, lazy 211 | 1.86× | - |
-| K=100, 5% de nulos, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | **lazy 854**, eager 856 | **streaming 151**, lazy 267, eager 272 | 5.64× | - | **eager 324**, lazy 325 | **streaming 45.1**, eager 163, lazy 173 | 7.18× | - |
-| K=100, 5% de nulos, q10: `sum` de `v3` e `len` pelas seis chaves | **eager 3031**, lazy 3044 | **streaming 849**, lazy 1365, eager 1427 | 3.57× | - | **eager 970**, lazy 971 | **streaming 376**, lazy 478, eager 502 | 2.58× | - |
-| join, q1: `join` com a tabela pequena, por `id1` | **eager 572** | **streaming 87.2**, lazy 104, eager 104 | 6.56× | - | **eager 177** | **streaming 56.4**, lazy 58.7, eager 59.7 | 3.13× | - |
-| join, q2: `join` com a média, por `id2` | **eager 717** | **streaming 109**, lazy 126, eager 132 | 6.60× | - | **eager 208** | **streaming 65.8**, eager 67.8, lazy 70.3 | 3.16× | - |
-| join, q3: `join` à esquerda com a média, por `id2` | **eager 467** | **eager 122**, lazy 123, streaming 153 | 3.82× | - | **eager 107** | **lazy 37.9**, eager 38.2, streaming 53.2 | 2.81× | - |
-| join, q4: `join` com a média, por `id5`, de texto | **eager 1403** | **streaming 131**, lazy 174, eager 174 | 10.73× | - | **eager 291** | **streaming 69.9**, lazy 83.4, eager 83.5 | 4.17× | - |
-| join, q5: `join` com a grande, por `id3` | **eager 3351** | **streaming 781**, eager 1532, lazy 1565 | 4.29× | - | **eager 1202** | **lazy 292**, eager 308, streaming 422 | 4.11× | - |
+| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto | razão, com qualquer número de threads |
+|---|---|---|---:|---:|---|---|---:|---:|---:|
+| K=100, q1: `sum` de `v1` por `id1` | **eager 87.3**, lazy 87.3 | **streaming 52.2**, lazy 52.2, eager 52.3 | 1.67× | - | **lazy 27.1**, eager 27.3 | **streaming 9.13**, lazy 9.46, eager 9.60 | 2.96× | - | 2.96× (16 e 16) |
+| K=100, q2: `sum` de `v1` por `id1` e `id2` | **lazy 265**, eager 265 | **streaming 63.2**, eager 182, lazy 183 | 4.20× | - | **eager 95.9**, lazy 97.4 | **streaming 37.9**, lazy 69.1, eager 74.0 | 2.53× | - | 2.53× (16 e 16) |
+| K=100, q3: `sum` de `v1` e `mean` de `v3` por `id3` | **lazy 623**, eager 626 | **streaming 133**, eager 317, lazy 328 | 4.69× | - | **eager 161**, lazy 163 | **eager 94.0**, lazy 99.9, streaming 99.9 | 1.71× | - | 1.71× (16 e 16) |
+| K=100, q4: `mean` de `v1`, `v2` e `v3` por `id4` | **eager 105**, lazy 105 | **streaming 47.2**, eager 47.2, lazy 47.5 | 2.23× | - | **eager 37.7**, lazy 37.8 | **streaming 7.58**, eager 7.81, lazy 7.99 | 4.97× | - | 4.97× (16 e 16) |
+| K=100, q5: `sum` de `v1`, `v2` e `v3` por `id6` | **lazy 258**, eager 258 | **streaming 101**, eager 201, lazy 202 | 2.56× | - | **eager 72.0**, lazy 73.4 | **eager 54.0**, streaming 57.2, lazy 57.6 | 1.33× | - | 1.33× (16 e 16) |
+| K=100, q6: `median` e `std` de `v3` por `id4` e `id5` | **eager 402**, lazy 402 | **lazy 155**, eager 155, streaming 171 | 2.59× | - | **eager 115**, lazy 117 | **lazy 42.3**, eager 42.5, streaming 58.0 | 2.71× | - | 2.71× (16 e 16) |
+| K=100, q7: `max` de `v1` menos `min` de `v2` por `id3` | **eager 470**, lazy 470 | **streaming 139**, eager 282, lazy 290 | 3.39× | - | **eager 137**, lazy 138 | **eager 89.6**, streaming 91.7, lazy 97.0 | 1.53× | - | 1.53× (16 e 16) |
+| K=100, q8: os dois maiores `v3` de cada `id6` | **eager 732** | **eager 203**, streaming 464, lazy 484 | 3.61× | - | **eager 183** | **streaming 109**, eager 150, lazy 184 | 1.68× | - | 1.68× (16 e 16) |
+| K=100, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | **eager 768**, lazy 769 | **streaming 71.5**, eager 211, lazy 211 | 10.74× | - | **lazy 325**, eager 325 | **streaming 42.1**, lazy 122, eager 125 | 7.71× | - | 7.71× (16 e 16) |
+| K=100, q10: `sum` de `v3` e `len` pelas seis chaves | **eager 2603**, lazy 2625 | **streaming 863**, eager 1133, lazy 1182 | 3.02× | - | **eager 926**, lazy 928 | **eager 375**, streaming 379, lazy 381 | 2.47× | - | 2.47× (16 e 16) |
+| K=10 mil, q1: `sum` de `v1` por `id1` | **eager 196**, lazy 197 | **streaming 67.2**, lazy 140, eager 145 | 2.92× | - | **eager 52.0**, lazy 52.9 | **streaming 26.7**, eager 52.9, lazy 78.7 | 1.95× | - | 1.95× (16 e 16) |
+| K=10 mil, q2: `sum` de `v1` por `id1` e `id2` | **lazy 1975**, eager 2010 | **streaming 525**, lazy 1039, eager 1162 | 3.76× | - | **lazy 625**, eager 631 | **streaming 216**, eager 302, lazy 304 | 2.89× | - | 2.89× (16 e 16) |
+| K=10 mil, q3: `sum` de `v1` e `mean` de `v3` por `id3` | **lazy 312**, eager 314 | **streaming 61.3**, lazy 158, eager 159 | 5.09× | - | **lazy 59.8**, eager 61.3 | **streaming 12.0**, eager 63.8, lazy 70.5 | 4.97× | - | 4.97× (16 e 16) |
+| K=10 mil, q4: `mean` de `v1`, `v2` e `v3` por `id4` | **lazy 114**, eager 115 | **streaming 58.8**, eager 183, lazy 183 | 1.94× | - | **lazy 44.4**, eager 44.5 | **streaming 18.0**, lazy 53.5, eager 54.1 | 2.47× | - | 2.47× (16 e 16) |
+| K=10 mil, q5: `sum` de `v1`, `v2` e `v3` por `id6` | **lazy 85.3**, eager 85.7 | **streaming 45.8**, lazy 119, eager 120 | 1.86× | - | **lazy 33.7**, eager 34.7 | **streaming 8.14**, eager 47.1, lazy 47.8 | 4.14× | - | 4.14× (16 e 16) |
+| K=10 mil, q6: `median` e `std` de `v3` por `id4` e `id5` | **lazy 3193**, eager 3226 | **lazy 807**, eager 903, streaming 1252 | 3.96× | - | **lazy 1089**, eager 1111 | **lazy 216**, eager 216, streaming 430 | 5.04× | - | 5.04× (16 e 16) |
+| K=10 mil, q7: `max` de `v1` menos `min` de `v2` por `id3` | **lazy 290**, eager 291 | **streaming 66.4**, lazy 129, eager 130 | 4.36× | - | **eager 60.6**, lazy 60.7 | **streaming 12.3**, eager 60.0, lazy 61.4 | 4.93× | - | 4.93× (16 e 16) |
+| K=10 mil, q8: os dois maiores `v3` de cada `id6` | **eager 696** | **eager 80.7**, streaming 427, lazy 436 | 8.63× | - | **eager 175** | **eager 62.2**, streaming 97.7, lazy 174 | 2.81× | - | 2.81× (16 e 16) |
+| K=10 mil, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | **lazy 6135**, eager 6183 | **streaming 555**, lazy 4664, eager 4770 | 11.05× | - | **eager 2113**, lazy 2125 | **streaming 223**, eager 3832, lazy 3879 | 9.45× | - | 9.45× (16 e 16) |
+| K=10 mil, q10: `sum` de `v3` e `len` pelas seis chaves | **eager 2637**, lazy 2647 | **streaming 881**, lazy 1101, eager 1136 | 2.99× | - | **eager 942**, lazy 942 | **streaming 378**, lazy 395, eager 402 | 2.49× | - | 2.49× (16 e 16) |
+| K=100, 5% de nulos, q1: `sum` de `v1` por `id1` | **lazy 102**, eager 103 | **streaming 66.7**, lazy 66.8, eager 67.2 | 1.53× | - | **lazy 29.0**, eager 29.7 | **streaming 11.7**, lazy 11.9, eager 12.1 | 2.49× | - | 2.49× (16 e 16) |
+| K=100, 5% de nulos, q2: `sum` de `v1` por `id1` e `id2` | **eager 293**, lazy 294 | **streaming 106**, lazy 226, eager 229 | 2.78× | - | **lazy 97.6**, eager 99.2 | **streaming 39.8**, lazy 78.3, eager 90.3 | 2.45× | - | 2.45× (16 e 16) |
+| K=100, 5% de nulos, q3: `sum` de `v1` e `mean` de `v3` por `id3` | **lazy 668**, eager 674 | **streaming 162**, lazy 346, eager 346 | 4.14× | - | **lazy 175**, eager 176 | **lazy 93.3**, eager 98.0, streaming 108 | 1.88× | - | 1.88× (16 e 16) |
+| K=100, 5% de nulos, q4: `mean` de `v1`, `v2` e `v3` por `id4` | **lazy 213**, eager 214 | **lazy 72.0**, streaming 72.0, eager 72.8 | 2.96× | - | **eager 49.3**, lazy 50.1 | **eager 10.9**, lazy 11.3, streaming 11.4 | 4.50× | - | 4.50× (16 e 16) |
+| K=100, 5% de nulos, q5: `sum` de `v1`, `v2` e `v3` por `id6` | **lazy 358**, eager 363 | **streaming 126**, lazy 301, eager 304 | 2.84× | - | **lazy 90.9**, eager 92.5 | **streaming 58.0**, eager 87.9, lazy 88.5 | 1.57× | - | 1.57× (16 e 16) |
+| K=100, 5% de nulos, q6: `median` e `std` de `v3` por `id4` e `id5` | **eager 519**, lazy 520 | **lazy 256**, eager 259, streaming 280 | 2.02× | - | **lazy 121**, eager 124 | **lazy 63.7**, eager 64.5, streaming 79.2 | 1.91× | - | 1.91× (16 e 16) |
+| K=100, 5% de nulos, q7: `max` de `v1` menos `min` de `v2` por `id3` | **lazy 518**, eager 522 | **streaming 161**, eager 322, lazy 338 | 3.22× | - | **lazy 144**, eager 146 | **streaming 90.6**, eager 93.2, lazy 96.9 | 1.59× | - | 1.59× (16 e 16) |
+| K=100, 5% de nulos, q8: os dois maiores `v3` de cada `id6` | **eager 858** | **eager 287**, streaming 542, lazy 591 | 2.99× | - | **eager 253** | **streaming 135**, eager 181, lazy 212 | 1.87× | - | 1.87× (16 e 16) |
+| K=100, 5% de nulos, q9: quadrado da correlação de `v1` e `v2` por `id2` e `id4` | **eager 826**, lazy 828 | **streaming 150**, lazy 275, eager 275 | 5.49× | - | **eager 323**, lazy 325 | **streaming 46.5**, lazy 170, eager 175 | 6.95× | - | 6.95× (16 e 16) |
+| K=100, 5% de nulos, q10: `sum` de `v3` e `len` pelas seis chaves | **eager 2944**, lazy 2963 | **streaming 932**, lazy 1378, eager 1474 | 3.16× | - | **eager 972**, lazy 981 | **streaming 374**, lazy 464, eager 466 | 2.60× | - | 2.60× (16 e 16) |
+| join, q1: `join` com a tabela pequena, por `id1` | **eager 505** | **streaming 87.3**, lazy 104, eager 105 | 5.78× | - | **eager 172** | **streaming 57.3**, lazy 62.4, eager 62.6 | 3.00× | - | 3.00× (16 e 16) |
+| join, q2: `join` com a média, por `id2` | **eager 642** | **streaming 109**, lazy 127, eager 131 | 5.89× | - | **eager 209** | **streaming 66.8**, eager 73.1, lazy 73.9 | 3.14× | - | 3.14× (16 e 16) |
+| join, q3: `join` à esquerda com a média, por `id2` | **eager 456** | **lazy 121**, eager 124, streaming 153 | 3.75× | - | **eager 106** | **lazy 35.8**, eager 37.7, streaming 54.7 | 2.97× | - | 2.97× (16 e 16) |
+| join, q4: `join` com a média, por `id5`, de texto | **eager 1337** | **streaming 134**, lazy 175, eager 187 | 10.01× | - | **eager 285** | **streaming 70.2**, lazy 84.4, eager 88.1 | 4.06× | - | 4.06× (16 e 16) |
+| join, q5: `join` com a grande, por `id3` | **eager 3396** | **streaming 776**, lazy 1577, eager 1607 | 4.38× | - | **eager 1207** | **eager 290**, lazy 310, streaming 414 | 4.16× | - | 4.16× (16 e 16) |
 
 <!-- fim -->
 

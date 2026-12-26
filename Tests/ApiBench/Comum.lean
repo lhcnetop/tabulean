@@ -33,6 +33,27 @@ presas em `f`, e o resultado continuam vivos até a segunda espera. -/
   let _ ← entrada.getLine
   vivos.set (some (f, x))
 
+/-- Repete `f` por `segundos`, para `scripts/bench_perfil.py` ver de fora onde o tempo é gasto: o protocolo está lá. A primeira
+execução, que ainda pede memória ao sistema, fica antes. -/
+@[noinline, nospecialize] def perfilar {α : Type} (nome : String) (segundos : Nat) (f : Nat → α) : IO Unit := do
+  let entrada ← IO.getStdin
+  let saida ← IO.getStdout
+  let _ ← faz f 0
+  saida.putStrLn s!"pronto;{nome};{← IO.Process.getPID}"
+  saida.flush
+  let _ ← entrada.getLine
+  let a ← IO.monoNanosNow
+  let mut k := 0
+  let mut b := a
+  repeat
+    k := k + 1
+    let _ ← faz f k
+    b ← IO.monoNanosNow
+    if b - a ≥ segundos * 1000000000 then break
+  saida.putStrLn s!"fim;{nome};{k};{(b - a).toFloat / 1e6 / k.toFloat}"
+  saida.flush
+  let _ ← entrada.getLine
+
 /-- Mede cada modo da consulta `nome`, até o resultado inteiro estar pronto, e imprime `nome;modo;ms;linhas;soma`. Os modos se
 alternam a cada repetição, e um para quando passa de 4 s. O resumo, que só confere, fica fora do tempo: do outro lado também
 (`scripts/bench_modos.py`). O índice da repetição impede que o compilador tire o cálculo do laço.
@@ -45,6 +66,10 @@ Os modos da API pública são `eager`, os verbos do `DataFrame`; `lazy`, o plano
   if (← IO.getEnv "API_BENCH_MEM").isSome then
     let modo := (← IO.getEnv "API_BENCH_MODO").getD "eager"
     if let some (_, f) := fs.find? (·.1 == modo) then medirMemoria nome f resumo
+    return
+  if let some seg := (← IO.getEnv "API_BENCH_PERFIL").bind String.toNat? then
+    let modo := (← IO.getEnv "API_BENCH_MODO").getD "eager"
+    if let some (_, f) := fs.find? (·.1 == modo) then perfilar nome seg f
     return
   let todas := (← IO.getEnv "API_BENCH_TODAS").isSome
   let mut ms : Array (Nat × Nat × Nat × Float) := (fs.map fun _ => (0, 0, 0, 0)).toArray
@@ -68,7 +93,7 @@ Os modos da API pública são `eager`, os verbos do `DataFrame`; `lazy`, o plano
 
 /-- O tempo de um kernel interno que faz a mesma consulta numa passada. Não conta como tempo do Tabulean. -/
 @[noinline, nospecialize] def medirTeto {α : Type} (nome : String) (reps : Nat) (f : Nat → α) (resumo : α → Nat × Float) : IO Unit := do
-  if (← IO.getEnv "API_BENCH_MEM").isSome || (← IO.getEnv "API_BENCH_GRAVA").isSome then return
+  if (← IO.getEnv "API_BENCH_MEM").isSome || (← IO.getEnv "API_BENCH_PERFIL").isSome || (← IO.getEnv "API_BENCH_GRAVA").isSome then return
   medirModos nome reps [("teto", f)] resumo
 
 /-- Como `medirModos`. Com a variável `API_BENCH_GRAVA`, não mede: grava o resultado de cada modo em
