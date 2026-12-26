@@ -5,6 +5,8 @@ open Tabulean DataFrame
 
 * `nichos ordem PASTA L D [reps]`: eventos em ordem, com sequências repetidas de `L` linhas e `D` milésimos fora do lugar;
 * `nichos fluxo PASTA SAIDA [reps]`: ler Parquet, extrair partes da data, acumular por loja e gravar, inteiro e por etapa;
+* `nichos janelas PASTA G [reps]`: funções de janela em `G` grupos, com as linhas fora de ordem;
+* `nichos arquivos PASTA [reps]`: ler mil arquivos pequenos e juntar numa tabela;
 * `nichos pequenas PASTA [reps]`: tabelas de 10 a 100 mil linhas, em microssegundos por consulta.
 
 Os dados vêm de `scripts/gen_nichos.py`, e o cronômetro, de `Tests/ApiBench/Comum.lean`. Só entra o que um usuário da API chamaria. -/
@@ -88,6 +90,15 @@ def gravou : Except String ByteArray → Nat × Float
 /-- O melhor tempo de uma gravação em disco. O resumo é o tamanho do arquivo. -/
 def medirDisco (nome : String) (reps : Nat) (alvo : System.FilePath) (f : Nat → IO Unit) : IO Unit := do
   unless ← pedida nome do return
+  if (← IO.getEnv "API_BENCH_MEM").isSome then   -- o protocolo de `scripts/bench_mem.py`
+    IO.println s!"pronto;{nome};{← IO.Process.getPID}"
+    (← IO.getStdout).flush
+    let _ ← (← IO.getStdin).getLine
+    f 0
+    IO.println s!"fim;{nome};1;{(← alvo.metadata).byteSize.toNat.toFloat}"
+    (← IO.getStdout).flush
+    let _ ← (← IO.getStdin).getLine
+    return
   let mut melhor := 0
   for k in [0:reps] do
     let a ← IO.monoNanosNow
@@ -118,12 +129,42 @@ def fluxo (pasta saida : String) (reps : Nat) : IO Unit := do
       return (acumula (← daMemoria (deNovo k bs) (planoPartes (scanParquet Vendas "da memória")))).toParquetBytes)] gravou
   vivoAteAqui (bs, df, comPartes, pronto)
 
+/-! ## Janelas por grupo, com as linhas fora de ordem -/
+
+abbrev Janelas : Schema := [("g", .int64), ("v", .float64), ("w", .int64), ("x", .utf8), ("n", .float64)]
+
+def janelas (pasta grupos : String) (reps : Nat) : IO Unit := do
+  let df ← Parquet.read Janelas s!"{pasta}/janelas_{grupos}.parquet"
+  medir "cum_sum" reps (fun _ => df.withWindows sel![c := (col "v").cumSum.over ["g"]]) (somaF "c")
+  medir "cum_sum_int" reps (fun _ => df.withWindows sel![c := (col "w").cumSum.over ["g"]]) (somaI "c")
+  medir "cum_sum_texto" reps (fun _ => df.withWindows sel![c := (col "v").cumSum.over ["x"]]) (somaF "c")
+  medir "cum_sum_nulos" reps (fun _ => df.withWindows sel![c := (col "n").cumSum.over ["g"]]) (somaF "c")
+  medir "cum_sum_2_chaves" reps (fun _ => df.withWindows sel![c := (col "v").cumSum.over ["g", "w"]]) (somaF "c")
+  medir "cum_max" reps (fun _ => df.withWindows sel![c := (col "v").cumMax.over ["g"]]) (somaF "c")
+  medir "cum_count" reps (fun _ => df.withWindows sel![c := (col "v").cumCount.over ["g"]]) (somaI "c")
+  medir "sum" reps (fun _ => df.withWindows sel![c := (col "v").sum.over ["g"]]) (somaF "c")
+  medir "mean" reps (fun _ => df.withWindows sel![c := (col "v").mean.over ["g"]]) (somaF "c")
+  medir "max" reps (fun _ => df.withWindows sel![c := (col "v").max.over ["g"]]) (somaF "c")
+  medir "n_unique" reps (fun _ => df.withWindows sel![c := (col "w").nUnique.over ["g"]]) (somaI "c")
+  medir "shift" reps (fun _ => df.withWindows sel![c := (col "v").shift 1 |>.over ["g"]]) (somaF "c")
+  medir "diff" reps (fun _ => df.withWindows sel![c := (col "w").diff.over ["g"]]) (somaI "c")
+  medir "rank" reps (fun _ => df.withWindows sel![c := (col "v").rank .min |>.over ["g"]]) (somaI "c")
+  medir "rolling_sum_7" reps (fun _ => df.withWindows sel![c := (col "v").rollingSum 7 |>.over ["g"]]) (somaF "c")
+  medir "rolling_max_7" reps (fun _ => df.withWindows sel![c := (col "v").rollingMax 7 |>.over ["g"]]) (somaF "c")
+  medir "quatro_juntas" reps (fun _ => df.withWindows sel![c := (col "v").cumSum.over ["g"], c2 := (col "v").cumCount.over ["g"],
+    c3 := (col "v").sum.over ["g"], c4 := (col "v").shift 1 |>.over ["g"]]) (somaF "c")
+  vivoAteAqui df
+
 /-! ## Tabelas pequenas -/
 
+/-- Com `LEAN_NUM_THREADS=1`, uma tarefa que espera outras custa cerca de 15 ms: ler mil arquivos assim leva 15 s. -/
+def variasThreads : IO Bool := return (← IO.getEnv "LEAN_NUM_THREADS") != some "1"
+
 /-- Microssegundos por consulta: o melhor de `reps` lotes de cerca de 5 ms, até o resultado inteiro pronto. -/
-@[noinline, nospecialize] def medirPequena {α : Type} (nome : String) (reps : Nat) (fs : List (String × (Nat → α)))
-    (resumo : α → Nat × Float) : IO Unit := do
+@[noinline, nospecialize] def medirPequena {α : Type} (nome : String) (reps : Nat) (ds : Array (DataFrame Pequena)) (hd : 0 < ds.size)
+    (cada : DataFrame Pequena → List (String × (Nat → α))) (resumo : α → Nat × Float) : IO Unit := do
   unless ← pedida nome do return
+  let fs := cada ds[0]
   for (modo, f) in fs do
     let mut lote := 1
     let mut melhor : Float := 0
@@ -137,28 +178,69 @@ def fluxo (pasta saida : String) (reps : Nat) : IO Unit := do
       if r < 20 && b - a < 5000000 then lote := lote * 2
     let (n, s) := resumo (← faz f 0)
     IO.println s!"{nome};{modo};{melhor};{n};{s}"
+  -- as consultas do primeiro modo, uma por tabela, em tarefas: quantas saem por segundo com todas as threads
+  unless ← variasThreads do return
+  let gs := ds.filterMap fun d => (cada d).head?.map (·.2)
+  let mut melhor : Float := 0
+  let mut ult := none
+  for r in [0:reps + 20] do
+    let a ← IO.monoNanosNow
+    let ts ← gs.mapM fun g => IO.asTask (faz g r)
+    for t in ts do
+      ult := some (← IO.ofExcept (← IO.wait t))
+    let b ← IO.monoNanosNow
+    let us := (b - a).toFloat / 1e3 / gs.size.toFloat
+    if r == 0 || us < melhor then melhor := us
+  if let some x := ult then
+    let (n, s) := resumo x
+    IO.println s!"{nome};lote;{melhor};{n};{s}"
 
 def pequenas (pasta : String) (reps : Nat) : IO Unit := do
   for n in ["10", "100", "1000", "10000", "100000"] do
     let bs ← IO.FS.readBinFile s!"{pasta}/p_{n}.parquet"
-    let df ← ok (Parquet.readBytes Pequena bs)
     let ch ← Parquet.read Chaves s!"{pasta}/pd_{n}.parquet"
     let q := fun nm => s!"{nm}_{n}"
-    medirPequena (q "filtro") reps (filtra! df (col "v" >. 50.0)) (somaF "v")
-    medirPequena (q "conta") reps (os_dois! df p (p.withColumns sel![x := col "v" * 2.0 + 1.0])) (somaF "x")
-    medirPequena (q "soma") reps [("eager", fun _ => df.agg aggs![s := (col "v").sum, m := (col "w").max]),
-      ("lazy", fun _ => (df.lazy.agg aggs![s := (col "v").sum, m := (col "w").max]).run)] (somaF "s")
-    medirPequena (q "soma_escalar") reps [("eager", fun k => ((denovo k df).col "v").sumF64 16)] (fun s => (1, s))
-    medirPequena (q "grupo") reps (os_dois! df p ((p.groupBy ["k"]).agg aggs![n := len, s := (col "v").sum])) (somaF "s")
-    medirPequena (q "ordena") reps (os_dois! df p (p.sort [asc (col "v")])) (topo "v")
-    medirPequena (q "join") reps [("eager", fun _ => df.join ch "k" (how := .left))] (somaI "d")
-    medirPequena (q "acumula") reps [("eager", fun _ => df.withWindows sel![c := (col "v").cumSum.over ["k"]])] (somaF "c")
-    medirPequena (q "cadeia") reps (
-      [("eager", fun _ => (((df.filterE (col "v" >. 50.0)).groupBy ["k"]).agg aggs![n := len, s := (col "v").sum]).sort [desc (col "s")]),
-       ("lazy", fun _ => ((((df.lazy.filter (col "v" >. 50.0)).groupBy ["k"]).agg aggs![n := len, s := (col "v").sum]).sort [desc (col "s")]).run)])
-      (somaF "s")
-    medirPequena (q "le") reps (doArquivo bs none id id id) (seLeu (somaF (σ := Pequena) "v"))
-    medirPequena (q "grava") reps [("eager", fun _ => Except.ok df.toParquetBytes)] gravou
+    -- tabelas iguais, cada uma na sua memória
+    let ds ← (Array.range (if n == "100000" then 20 else 200)).mapM fun k => ok (Parquet.readBytes Pequena (deNovo k bs))
+    if hd : 0 < ds.size then
+      medirPequena (q "filtro") reps ds hd (fun df => (filtra! df (col "v" >. 50.0))) (somaF "v")
+      medirPequena (q "conta") reps ds hd (fun df => (os_dois! df p (p.withColumns sel![x := col "v" * 2.0 + 1.0]))) (somaF "x")
+      medirPequena (q "soma") reps ds hd (fun df => [("eager", fun _ => df.agg aggs![s := (col "v").sum, m := (col "w").max]),
+        ("lazy", fun _ => (df.lazy.agg aggs![s := (col "v").sum, m := (col "w").max]).run)]) (somaF "s")
+      medirPequena (q "soma_escalar") reps ds hd (fun df => [("eager", fun k => ((denovo k df).col "v").sumF64 (if n == "100000" then 16 else 1))]) (fun s => (1, s))
+      medirPequena (q "grupo") reps ds hd (fun df => (os_dois! df p ((p.groupBy ["k"]).agg aggs![n := len, s := (col "v").sum]))) (somaF "s")
+      medirPequena (q "ordena") reps ds hd (fun df => (os_dois! df p (p.sort [asc (col "v")]))) (topo "v")
+      medirPequena (q "join") reps ds hd (fun df => [("eager", fun _ => df.join ch "k" (how := .left))]) (somaI "d")
+      medirPequena (q "acumula") reps ds hd (fun df => [("eager", fun _ => df.withWindows sel![c := (col "v").cumSum.over ["k"]])]) (somaF "c")
+      medirPequena (q "cadeia") reps ds hd (fun df => (
+        [("eager", fun _ => (((df.filterE (col "v" >. 50.0)).groupBy ["k"]).agg aggs![n := len, s := (col "v").sum]).sort [desc (col "s")]),
+         ("lazy", fun _ => ((((df.lazy.filter (col "v" >. 50.0)).groupBy ["k"]).agg aggs![n := len, s := (col "v").sum]).sort [desc (col "s")]).run)])
+       ) (somaF "s")
+      medirPequena (q "le") reps ds hd (fun _ => (doArquivo bs none id id id)) (seLeu (somaF (σ := Pequena) "v"))
+      medirPequena (q "grava") reps ds hd (fun df => [("eager", fun _ => Except.ok df.toParquetBytes)]) gravou
+
+/-- Um arquivo por tarefa. -/
+def leTodos (arqs : Array System.FilePath) : IO (Array (DataFrame Pequena)) := do
+  let ts ← arqs.mapM fun a => IO.asTask (Parquet.read Pequena a)
+  ts.mapM fun t => do IO.ofExcept (← IO.wait t)
+
+/-- Lê mil arquivos pequenos do disco e soma `v`, e junta tudo numa tabela só. -/
+def arquivos (pasta : String) (reps : Nat) : IO Unit := do
+  for n in ["100", "1000", "10000"] do
+    let arqs : Array System.FilePath := (Array.range 1000).map fun i => s!"{pasta}/a_{n}/{i}.parquet"
+    let mede := fun (nome modo : String) (f : IO (DataFrame Pequena)) => do
+      unless ← pedida nome do return
+      let mut melhor := 0
+      let mut r := (0, 0.0)
+      for k in [0:reps] do
+        let a ← IO.monoNanosNow
+        let d ← f
+        let b ← IO.monoNanosNow
+        melhor := if k == 0 then b - a else min melhor (b - a)
+        r := somaF "v" d
+      IO.println s!"{nome};{modo};{melhor.toFloat / 1e6};{r.1};{r.2}"
+    mede s!"junta_{n}" "eager" do return concat (← arqs.mapM fun a => Parquet.read Pequena a).toList
+    if ← variasThreads then mede s!"junta_{n}" "tarefas" do return concat (← leTodos arqs).toList
 
 end Nichos
 
@@ -167,5 +249,7 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | "ordem" :: pasta :: seq :: des :: r => Nichos.ordem pasta seq des (reps r); return 0
   | "fluxo" :: pasta :: saida :: r => Nichos.fluxo pasta saida (reps r); return 0
+  | "janelas" :: pasta :: g :: r => Nichos.janelas pasta g (reps r); return 0
+  | "arquivos" :: pasta :: r => Nichos.arquivos pasta (reps r); return 0
   | "pequenas" :: pasta :: r => Nichos.pequenas pasta (reps r); return 0
-  | _ => IO.eprintln "uso: nichos ordem|fluxo|pequenas PASTA … [reps]"; return 2
+  | _ => IO.eprintln "uso: nichos ordem|janelas|fluxo|pequenas PASTA … [reps]"; return 2
