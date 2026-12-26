@@ -94,6 +94,10 @@ lean_lib ApiBenchConsultas where
   roots := #[]
   globs := #[.submodules `Tests.ApiBench]
 
+-- as consultas de `scripts/bench_nichos.py`
+lean_exe «nichos» where
+  root := `Tests.Nichos
+
 lean_exe «conc-bench» where
   root := `Tests.ConcBench
 
