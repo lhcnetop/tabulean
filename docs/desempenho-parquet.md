@@ -12,41 +12,42 @@ Leitura, gravação e consultas sobre arquivos feitos para exercitar o leitor: m
 - Cada lado grava com as suas opções padrão, fora o codec e, na linha dos 300 grupos, o tamanho do grupo. Os padrões não são iguais: com 3 milhões de linhas, o Tabulean grava 3 grupos de linhas, e o polars, 24. O nível do ZSTD também é o padrão de cada um.
 
 **O que chama a atenção:**
-- As consultas que começam no arquivo de 300 grupos são as mais distantes com 16 threads: de 5 a 9 vezes.
-- Pular grupos de linhas vale a pena: com o filtro de um mês, `readWhere` leva de um terço a um quarto do eager. O plano de `scanParquet` também pula, mas demora mais que `readWhere`, principalmente quando agrupa.
+- As consultas que começam no arquivo de 300 grupos são as mais distantes com 16 threads: de 4,9 a 8,9 vezes.
+- Pular grupos de linhas vale a pena: com o filtro de um mês, `readWhere` leva de um quinto a dois quintos do eager. O plano de `scanParquet` também pula, mas demora mais que `readWhere`, principalmente quando agrupa.
 - Sem filtro, agrupar enquanto lê sai mais caro que ler tudo e agrupar: 4 vezes com 1 thread e 2 com 16. A causa não foi investigada; o arquivo tem 300 grupos de 10 mil linhas.
-- Ler ZSTD leva 5,6 vezes o tempo do polars com 1 thread e 3,4 com 16.
-- Gravar textos longos leva 3,4 vezes com 16 threads.
+- Ler ZSTD leva 5,4 vezes o tempo do polars com 1 thread e 3,3 com 16.
+- Gravar textos longos leva 3,6 vezes com 16 threads: o nosso tempo quase não muda, de 522 para 510 ms.
 - Ganhamos ao gravar sem compressão, em Snappy e com 90% de nulos, e ao ler textos longos, com 16 threads. Com 1, só ao gravar com 90% de nulos.
 
 <!-- tabela parquet - -->
-**23/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0.
 
 | Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 2.58× | 1 de 18 | 2.58× | 2.35× | 3 de 18 |
-| 16 | 1.95× | 4 de 18 | 1.97× | 1.69× | 5 de 18 |
+| 1 | 2.60× | 1 de 18 | 2.61× | 2.28× | 3 de 18 |
+| 16 | 1.95× | 4 de 18 | 1.95× | 1.67× | 4 de 18 |
+| o melhor de 1 e 16 | 1.95× | 4 de 18 | 1.95× | 1.67× | 4 de 18 |
 
-| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto |
-|---|---|---|---:|---:|---|---|---:|---:|
-| Ler: 3 milhões de linhas e 7 colunas, Snappy | **eager 148**, lazy 149 | **streaming 51.3**, lazy 51.4, eager 51.4 | 2.89× | - | **lazy 36.9**, eager 37.5 | **streaming 18.1**, lazy 18.1, eager 18.2 | 2.04× | - |
-| Ler: a mesma tabela, ZSTD | **lazy 396**, eager 397 | **streaming 70.9**, eager 71.0, lazy 71.1 | 5.58× | - | **eager 59.3**, lazy 60.6 | **eager 17.5**, streaming 17.8, lazy 18.5 | 3.38× | - |
-| Ler: a mesma tabela, GZIP | **eager 459**, lazy 460 | **streaming 150**, eager 151, lazy 151 | 3.06× | - | **eager 72.4**, lazy 72.6 | **eager 24.1**, lazy 24.1, streaming 24.7 | 3.00× | - |
-| Ler: a mesma tabela, Snappy, sem dicionário | **eager 222**, lazy 222 | **lazy 84.3**, streaming 84.4, eager 84.6 | 2.63× | - | **lazy 47.9**, eager 48.3 | **lazy 16.7**, eager 16.8, streaming 16.9 | 2.87× | - |
-| Ler: a mesma tabela, Snappy, 300 grupos de linhas | **eager 212**, lazy 216 | **lazy 75.2**, eager 75.5, streaming 75.7 | 2.82× | - | **eager 62.3**, lazy 68.7 | **eager 16.6**, streaming 17.5, lazy 17.5 | 3.75× | - |
-| Ler: 240 colunas e 100 mil linhas, Snappy | **eager 136**, lazy 138 | **eager 57.8**, lazy 58.0, streaming 58.0 | 2.35× | - | **eager 34.4**, lazy 36.2 | **eager 18.4**, lazy 18.6, streaming 18.6 | 1.87× | - |
-| Ler: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | **lazy 377**, eager 377 | **streaming 83.7**, eager 84.0, lazy 84.0 | 4.50× | - | **lazy 70.2**, eager 71.1 | **lazy 83.4**, eager 83.6, streaming 83.9 | 0.84× | - |
-| Ler: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | **lazy 98.9**, eager 99.5 | **streaming 47.3**, eager 47.3, lazy 47.4 | 2.09× | - | **lazy 22.0**, eager 22.1 | **eager 13.6**, lazy 13.6, streaming 13.7 | 1.63× | - |
-| Gravar: 3 milhões de linhas e 7 colunas, Snappy | **eager 412** | **streaming 226**, lazy 227, eager 228 | 1.82× | - | **eager 107** | **lazy 132**, eager 134, streaming 139 | 0.81× | - |
-| Gravar: a mesma tabela, ZSTD | **eager 921** | **streaming 360**, eager 361, lazy 363 | 2.56× | - | **eager 207** | **streaming 117**, eager 117, lazy 119 | 1.77× | - |
-| Gravar: a mesma tabela, sem compressão | **eager 254** | **streaming 191**, lazy 192, eager 192 | 1.33× | - | **eager 74.9** | **lazy 181**, eager 181, streaming 182 | 0.41× | - |
-| Gravar: a mesma tabela, Snappy, 300 grupos de linhas | **eager 676** | **lazy 288**, eager 289, streaming 289 | 2.35× | - | **eager 207** | **streaming 132**, eager 132, lazy 133 | 1.57× | - |
-| Gravar: 240 colunas e 100 mil linhas, Snappy | **eager 533** | **streaming 369**, eager 370, lazy 371 | 1.44× | - | **eager 107** | **lazy 107**, eager 108, streaming 109 | 1.00× | - |
-| Gravar: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | **eager 524** | **eager 202**, lazy 203, streaming 203 | 2.59× | - | **eager 515** | **eager 150**, lazy 150, streaming 151 | 3.43× | - |
-| Gravar: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | **eager 128** | **streaming 210**, eager 210, lazy 211 | 0.61× | - | **eager 31.6** | **streaming 33.8**, eager 34.0, lazy 34.6 | 0.93× | - |
-| Do arquivo: `filter` de um mês, 300 grupos de linhas em ordem de data | **readWhere 18.1**, lazy 22.3, eager 85.4 | **streaming 3.66**, lazy 4.01, eager 33.8 | 4.95× | - | **readWhere 12.4**, lazy 18.3, eager 37.2 | **streaming 1.30**, lazy 1.60, eager 8.12 | 9.48× | - |
-| Do arquivo: `filter` de um mês e `group_by`, 300 grupos de linhas em ordem de data | **readWhere 16.4**, lazy 27.0, eager 61.5 | **streaming 5.01**, lazy 5.69, eager 35.0 | 3.28× | - | **readWhere 12.1**, lazy 24.1, eager 31.5 | **streaming 2.05**, lazy 2.39, eager 7.81 | 5.89× | - |
-| Do arquivo: `group_by` de uma chave `int64`: `len`, `sum`, 300 grupos de linhas | **eager 42.5**, lazy 177 | **streaming 27.0**, eager 38.8, lazy 39.1 | 1.58× | - | **eager 24.2**, lazy 57.2 | **streaming 4.84**, eager 13.1, lazy 13.2 | 5.00× | - |
+| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto | razão, com qualquer número de threads |
+|---|---|---|---:|---:|---|---|---:|---:|---:|
+| Ler: 3 milhões de linhas e 7 colunas, Snappy | **lazy 147**, eager 148 | **lazy 51.6**, eager 51.7, streaming 51.7 | 2.85× | - | **eager 37.4**, lazy 37.4 | **eager 18.1**, streaming 18.5, lazy 19.0 | 2.07× | - | 2.07× (16 e 16) |
+| Ler: a mesma tabela, ZSTD | **lazy 386**, eager 387 | **streaming 71.0**, eager 71.0, lazy 71.3 | 5.44× | - | **lazy 60.2**, eager 60.4 | **lazy 18.4**, streaming 19.0, eager 19.3 | 3.27× | - | 3.27× (16 e 16) |
+| Ler: a mesma tabela, GZIP | **lazy 448**, eager 449 | **streaming 150**, lazy 150, eager 151 | 2.98× | - | **lazy 74.0**, eager 74.8 | **lazy 24.2**, eager 24.8, streaming 25.4 | 3.06× | - | 3.06× (16 e 16) |
+| Ler: a mesma tabela, Snappy, sem dicionário | **lazy 215**, eager 217 | **eager 83.7**, lazy 84.2, streaming 84.4 | 2.57× | - | **eager 49.7**, lazy 50.0 | **eager 16.7**, lazy 16.9, streaming 17.1 | 2.98× | - | 2.98× (16 e 16) |
+| Ler: a mesma tabela, Snappy, 300 grupos de linhas | **eager 197**, lazy 203 | **eager 73.6**, streaming 73.8, lazy 74.0 | 2.67× | - | **eager 59.1**, lazy 64.7 | **eager 16.7**, streaming 17.5, lazy 17.7 | 3.54× | - | 3.54× (16 e 16) |
+| Ler: 240 colunas e 100 mil linhas, Snappy | **eager 127**, lazy 130 | **eager 57.5**, streaming 57.6, lazy 57.8 | 2.21× | - | **eager 34.0**, lazy 36.5 | **streaming 18.5**, eager 18.5, lazy 18.6 | 1.84× | - | 1.84× (16 e 16) |
+| Ler: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | **eager 371**, lazy 372 | **eager 83.3**, lazy 83.4, streaming 83.7 | 4.45× | - | **lazy 70.4**, eager 70.8 | **lazy 83.5**, eager 83.6, streaming 84.0 | 0.84× | - | 0.85× (16 e 1) |
+| Ler: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | **eager 95.3**, lazy 95.5 | **lazy 46.8**, eager 46.8, streaming 47.1 | 2.04× | - | **lazy 22.4**, eager 22.7 | **streaming 13.6**, lazy 13.7, eager 13.8 | 1.64× | - | 1.64× (16 e 16) |
+| Gravar: 3 milhões de linhas e 7 colunas, Snappy | **eager 407** | **eager 200**, lazy 201, streaming 201 | 2.04× | - | **eager 108** | **lazy 131**, eager 132, streaming 137 | 0.82× | - | 0.82× (16 e 16) |
+| Gravar: a mesma tabela, ZSTD | **eager 919** | **lazy 330**, eager 331, streaming 331 | 2.79× | - | **eager 210** | **eager 123**, streaming 124, lazy 126 | 1.70× | - | 1.70× (16 e 16) |
+| Gravar: a mesma tabela, sem compressão | **eager 252** | **lazy 183**, streaming 185, eager 186 | 1.37× | - | **eager 75.0** | **eager 182**, lazy 182, streaming 183 | 0.41× | - | 0.41× (16 e 16) |
+| Gravar: a mesma tabela, Snappy, 300 grupos de linhas | **eager 647** | **streaming 274**, lazy 275, eager 276 | 2.36× | - | **eager 208** | **streaming 133**, lazy 133, eager 134 | 1.56× | - | 1.56× (16 e 16) |
+| Gravar: 240 colunas e 100 mil linhas, Snappy | **eager 517** | **lazy 365**, streaming 366, eager 369 | 1.42× | - | **eager 108** | **streaming 106**, lazy 108, eager 108 | 1.01× | - | 1.01× (16 e 16) |
+| Gravar: 200 mil linhas com textos de 50 a 2000 bytes, Snappy | **eager 522** | **streaming 199**, eager 199, lazy 200 | 2.63× | - | **eager 510** | **eager 141**, streaming 142, lazy 142 | 3.60× | - | 3.60× (16 e 16) |
+| Gravar: 3 milhões de linhas e 9 colunas com 90% de nulos, Snappy | **eager 124** | **streaming 205**, eager 205, lazy 205 | 0.61× | - | **eager 28.4** | **lazy 35.1**, eager 35.2, streaming 35.6 | 0.81× | - | 0.81× (16 e 16) |
+| Do arquivo: `filter` de um mês, 300 grupos de linhas em ordem de data | **readWhere 14.4**, lazy 19.9, eager 73.8 | **streaming 3.53**, lazy 3.97, eager 32.8 | 4.09× | - | **readWhere 10.7**, lazy 16.4, eager 34.3 | **streaming 1.21**, lazy 1.62, eager 8.47 | 8.85× | - | 8.85× (16 e 16) |
+| Do arquivo: `filter` de um mês e `group_by`, 300 grupos de linhas em ordem de data | **readWhere 14.0**, lazy 24.5, eager 51.0 | **streaming 4.98**, lazy 5.52, eager 34.2 | 2.81× | - | **readWhere 11.0**, lazy 22.3, eager 27.6 | **streaming 2.06**, lazy 2.50, eager 7.83 | 5.36× | - | 5.36× (16 e 16) |
+| Do arquivo: `group_by` de uma chave `int64`: `len`, `sum`, 300 grupos de linhas | **eager 40.0**, lazy 169 | **streaming 26.4**, eager 38.8, lazy 39.1 | 1.52× | - | **eager 23.1**, lazy 52.0 | **streaming 4.71**, eager 12.9, lazy 13.1 | 4.90× | - | 4.90× (16 e 16) |
 
 <!-- fim -->
 

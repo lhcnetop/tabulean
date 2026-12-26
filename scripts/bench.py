@@ -803,7 +803,7 @@ Tempos em milissegundos, o melhor de até {reps} execuções. Cada lado roda a c
 - **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat` nem `topK`.
 - **polars:** `eager`; `lazy`, o motor em memória; e `streaming`.
 - **Com qualquer número de threads:** a última coluna compara o melhor tempo de cada lado, seja com 1 ou com 16 threads; entre parênteses, com quantas threads o Tabulean e o polars conseguiram o deles. Há consultas em que um lado é mais rápido com 1 thread: ganhar dele só com 16 não é ganhar.
-- **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar.
+- **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar. Onde a API já é mais rápida que ele, o kernel ficou para trás e não falta ligar nada.
 
 **Até 23/12/2026, esta página comparava só com o eager**, e isso exagerava as nossas vitórias. Os números antigos não se comparam com estes.
 

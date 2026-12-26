@@ -2,103 +2,114 @@
 
 <!-- Gerado por scripts/bench.py; não edite à mão. -->
 
-**23/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0. Dados: um mês de viagens de táxi da NYC TLC (3.066.766 linhas, 10 colunas).
+**26/12/2026**, Windows 11, 16 processadores lógicos, Lean nightly-2026-12-09, polars 2.2.0. Dados: um mês de viagens de táxi da NYC TLC (3.066.766 linhas, 10 colunas).
 
 Tempos em milissegundos, o melhor de até 15 execuções. Cada lado roda a consulta em todos os seus modos, e o mais rápido vem na frente, em **negrito**. A razão é o nosso mais rápido ÷ o mais rápido do polars: abaixo de 1, o Tabulean foi mais rápido.
 
 - **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat` nem `topK`.
 - **polars:** `eager`; `lazy`, o motor em memória; e `streaming`.
-- **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar.
+- **Com qualquer número de threads:** a última coluna compara o melhor tempo de cada lado, seja com 1 ou com 16 threads; entre parênteses, com quantas threads o Tabulean e o polars conseguiram o deles. Há consultas em que um lado é mais rápido com 1 thread: ganhar dele só com 16 não é ganhar.
+- **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar. Onde a API já é mais rápida que ele, o kernel ficou para trás e não falta ligar nada.
 
 **Até 23/12/2026, esta página comparava só com o eager**, e isso exagerava as nossas vitórias. Os números antigos não se comparam com estes.
 
-Medidas de novo em 23/12/2026: `filter` com duas condições, depois `len` e `sum`; `group_by` de duas chaves `int64`: `len`, `sum`; `min` e `max` de texto no frame todo; `join` à esquerda com 265 zonas; `unique` de duas colunas `int64`; `min` e `max` de `float32` no frame todo; `join` semi por texto, com `nulls_equal`.
-
 | Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 2.19× | 7 de 78 | 2.19× | 1.99× | 10 de 78 |
-| 16 | 1.59× | 14 de 78 | 1.59× | 0.97× | 40 de 78 |
+| 1 | 2.07× | 10 de 89 | 2.13× | 1.81× | 18 de 89 |
+| 16 | 1.44× | 25 de 89 | 1.53× | 0.78× | 57 de 89 |
+| o melhor de 1 e 16 | 1.45× | 24 de 89 | 1.53× | 0.78× | 57 de 89 |
 
-| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto |
-|---|---|---|---:|---:|---|---|---:|---:|
-| Ler 10 colunas de Parquet (da memória) | **eager 54.2**, lazy 54.7 | **lazy 35.3**, eager 35.4, streaming 35.4 | 1.53× | - | **eager 22.8**, lazy 22.8 | **streaming 13.6**, eager 13.7, lazy 13.9 | 1.67× | - |
-| Gravar 10 colunas em Parquet, Snappy (na memória) | **eager 293** | **eager 222**, streaming 222, lazy 225 | 1.32× | - | **eager 63.7** | **lazy 85.3**, eager 85.4, streaming 86.9 | 0.75× | - |
-| `filter` com duas condições | **eager 34.8**, lazy 34.9 | **eager 8.56**, lazy 8.71, streaming 8.84 | 4.06× | - | **eager 10.5**, lazy 10.7 | **lazy 7.74**, eager 7.74, streaming 7.76 | 1.36× | - |
-| Do arquivo (na memória): `filter`, 3 das colunas | **readWhere 18.7**, eager 18.8, lazy 19.0 | **streaming 4.41**, lazy 4.68, eager 8.14 | 4.25× | - | **eager 9.88**, readWhere 10.2, lazy 10.4 | **streaming 1.73**, lazy 1.97, eager 4.79 | 5.73× | - |
-| Do arquivo (na memória): `group_by` de uma chave `int64`: `len`, `sum`, `mean` | **eager 37.6**, lazy 66.6 | **streaming 19.6**, eager 31.7, lazy 31.9 | 1.92× | - | **eager 12.1**, lazy 24.4 | **streaming 6.26**, eager 16.4, lazy 17.9 | 1.94× | - |
-| `filter` com duas condições, depois `len` e `sum` | **eager 20.3**, lazy 20.4 | **streaming 1.71**, lazy 2.67, eager 2.73 | 11.87× | 14.8 | **lazy 5.07**, eager 5.22 | **streaming 1.60**, lazy 2.44, eager 2.62 | 3.16× | 3.27 |
-| `filter`, depois `mean` de `a / b` | **lazy 40.2**, eager 40.5 | **streaming 2.87**, lazy 4.86, eager 5.17 | 14.01× | 9.82 | **lazy 17.6**, eager 17.9 | **streaming 3.73**, lazy 5.15, eager 5.80 | 4.73× | 2.82 |
-| `filter`, depois `group_by` de uma chave `int64`: `len`, `sum` | **lazy 19.3**, eager 19.4 | **streaming 4.23**, lazy 4.46, eager 4.85 | 4.58× | 17.4 | **lazy 5.36**, eager 5.37 | **streaming 2.71**, lazy 5.09, eager 5.60 | 1.98× | 2.29 |
-| `group_by` de uma chave `int64` e os 10 maiores totais | **eager 14.7**, lazy 14.8 | **streaming 11.9**, lazy 14.8, eager 15.4 | 1.24× | 14.4 | **eager 2.22**, lazy 2.25 | **streaming 2.86**, lazy 8.08, eager 8.40 | 0.78× | 1.93 |
-| `with_columns` com uma expressão aritmética | **lazy 14.3**, eager 14.3 | **lazy 1.88**, streaming 2.48, eager 2.62 | 7.64× | - | **eager 3.05**, lazy 3.21 | **lazy 1.93**, streaming 2.39, eager 2.54 | 1.58× | - |
-| `sum` e `mean` no frame todo | **eager 6.92** | **eager 0.69**, lazy 0.70, streaming 0.84 | 10.02× | - | **eager 0.93** | **eager 0.51**, lazy 0.53, streaming 0.59 | 1.82× | - |
-| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | **eager 26.8**, lazy 27.0 | **streaming 13.6**, lazy 21.5, eager 22.0 | 1.97× | - | **eager 4.24**, lazy 4.24 | **streaming 2.96**, lazy 10.9, eager 11.1 | 1.43× | - |
-| `group_by` de uma chave `int64`: `min`, `max` | **lazy 30.2**, eager 30.3 | **lazy 13.2**, eager 13.4, streaming 14.4 | 2.29× | - | **eager 4.87**, lazy 5.04 | **streaming 2.81**, lazy 8.26, eager 8.31 | 1.73× | - |
-| `group_by` de duas chaves `int64`: `len`, `sum` | **lazy 66.5**, eager 66.7 | **streaming 19.9**, eager 34.8, lazy 35.0 | 3.34× | - | **eager 16.9**, lazy 17.0 | **streaming 7.64**, lazy 12.8, eager 13.0 | 2.21× | - |
-| `group_by` de uma chave de texto: `len`, `sum` | **lazy 15.6**, eager 15.7 | **streaming 8.01**, lazy 8.07, eager 8.09 | 1.95× | - | **lazy 2.39**, eager 2.39 | **streaming 1.54**, lazy 1.73, eager 1.74 | 1.55× | - |
-| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | **eager 26.8**, lazy 27.1 | **streaming 18.5**, lazy 20.1, eager 20.5 | 1.45× | - | **eager 8.01**, lazy 8.02 | **streaming 3.52**, lazy 10.4, eager 10.5 | 2.28× | - |
-| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | **lazy 33.1**, eager 33.5 | **lazy 14.0**, eager 14.1, streaming 17.0 | 2.37× | - | **eager 8.33**, lazy 8.52 | **eager 9.02**, lazy 9.02, streaming 11.8 | 0.92× | - |
-| `group_by` de uma chave `int64`: `std` de `float64` | **eager 71.6**, lazy 71.9 | **streaming 11.8**, eager 19.5, lazy 19.7 | 6.08× | - | **lazy 15.0**, eager 15.0 | **streaming 2.31**, lazy 8.14, eager 8.48 | 6.47× | - |
-| `group_by` de uma chave `int64`: `min`, `max` de texto | **eager 143**, lazy 144 | **streaming 22.2**, eager 80.2, lazy 81.6 | 6.43× | - | **eager 23.0**, lazy 23.2 | **streaming 3.77**, lazy 15.3, eager 15.7 | 6.10× | - |
-| `min` e `max` de texto no frame todo | **eager 8.26** | **eager 24.1**, lazy 24.3, streaming 24.6 | 0.34× | - | **eager 1.14** | **eager 2.94**, streaming 3.06, lazy 3.36 | 0.39× | - |
-| `join` à esquerda com 265 zonas | **eager 37.4** | **eager 17.0**, lazy 17.0, streaming 28.4 | 2.20× | - | **eager 6.85** | **streaming 5.30**, eager 5.32, lazy 5.56 | 1.29× | - |
-| `join` à esquerda com 265 zonas, com o nome da zona na saída | **eager 54.6** | **eager 18.5**, lazy 18.5, streaming 30.2 | 2.96× | - | **eager 12.1** | **eager 6.69**, lazy 6.82, streaming 7.73 | 1.82× | - |
-| `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | **eager 61.4** | **lazy 32.1**, eager 32.2, streaming 35.9 | 1.91× | - | **eager 9.49** | **streaming 10.2**, eager 14.9, lazy 14.9 | 0.93× | - |
-| `join` cruzado com uma tabela de 3 linhas | **eager 190** | **streaming 40.3**, lazy 72.2, eager 73.3 | 4.71× | - | **eager 93.1** | **streaming 38.2**, lazy 53.4, eager 58.0 | 2.44× | - |
-| `unique` de duas colunas `int64` | **eager 20.6** | **streaming 15.9**, lazy 23.7, eager 24.6 | 1.30× | - | **eager 9.30** | **streaming 5.85**, lazy 11.2, eager 11.9 | 1.59× | - |
-| `value_counts` de uma coluna `int64` | **lazy 5.11**, eager 5.18 | **lazy 6.44**, eager 6.82, streaming 9.78 | 0.79× | 4.88 | **eager 0.89**, lazy 0.90 | **streaming 2.05**, lazy 6.59, eager 6.86 | 0.43× | 0.69 |
-| `sort` decrescente por uma coluna `float64` | **eager 326**, lazy 330 | **eager 106**, lazy 107, streaming 112 | 3.07× | - | **lazy 67.0**, eager 67.3 | **lazy 69.6**, eager 71.0, streaming 82.7 | 0.96× | - |
-| `sort` por uma coluna de texto (3 colunas) | **lazy 260**, eager 261 | **streaming 204**, eager 425, lazy 429 | 1.27× | - | **lazy 56.7**, eager 57.2 | **streaming 39.3**, lazy 80.4, eager 81.5 | 1.44× | - |
-| `filter` por igualdade de texto (3 colunas) | **lazy 19.2**, eager 19.4 | **eager 3.62**, lazy 3.65, streaming 3.80 | 5.30× | - | **lazy 4.98**, eager 5.30 | **eager 1.99**, lazy 1.99, streaming 2.02 | 2.51× | - |
-| `concat` do frame com ele mesmo | **eager 40.8** | **eager 0.03**, lazy 0.05, streaming 0.21 | 1632.86× | - | **eager 20.2** | **eager 0.04**, lazy 0.05, streaming 0.24 | 563.98× | - |
-| `str.len_chars` | **eager 9.45**, lazy 9.52 | **eager 4.32**, lazy 4.41, streaming 4.68 | 2.19× | - | **eager 3.00**, lazy 3.02 | **streaming 1.79**, eager 4.34, lazy 4.39 | 1.67× | - |
-| `str.contains` (literal) em texto ASCII | **eager 41.0**, lazy 41.0 | **eager 29.4**, lazy 29.6, streaming 29.8 | 1.39× | - | **lazy 4.91**, eager 5.01 | **streaming 4.38**, lazy 29.5, eager 29.6 | 1.12× | - |
-| `str.to_lowercase` em texto com acentos | **lazy 82.3**, eager 82.9 | **eager 80.9**, lazy 81.2, streaming 81.7 | 1.02× | - | **eager 18.1**, lazy 18.2 | **streaming 10.8**, lazy 80.8, eager 81.0 | 1.68× | - |
-| `dt.hour` | **eager 9.12**, lazy 9.27 | **lazy 26.0**, eager 26.0, streaming 26.4 | 0.35× | - | **eager 1.93**, lazy 1.99 | **streaming 3.87**, eager 25.9, lazy 26.0 | 0.50× | - |
-| `dt.truncate` de uma hora | **lazy 15.4**, eager 15.6 | **eager 4.10**, lazy 4.11, streaming 4.40 | 3.75× | - | **lazy 2.85**, eager 2.98 | **streaming 1.69**, eager 4.16, lazy 4.18 | 1.69× | - |
-| `cum_sum().over(...)` por zona | **eager 17.4** | **lazy 28.9**, eager 29.1, streaming 51.0 | 0.60× | - | **eager 11.1** | **lazy 21.6**, eager 21.8, streaming 23.9 | 0.51× | - |
-| `shift(1).over(...)` por zona | **eager 38.3** | **eager 27.4**, lazy 27.5, streaming 49.8 | 1.40× | - | **eager 22.1** | **streaming 21.3**, lazy 25.5, eager 26.0 | 1.04× | - |
-| `n_unique().over(...)` de uma coluna `int64`, por zona | **eager 24.3** | **eager 21.9**, lazy 22.0, streaming 33.6 | 1.11× | - | **eager 8.87** | **streaming 10.4**, lazy 10.9, eager 11.1 | 0.85× | - |
-| `median().over(...)` de uma coluna `float64`, por zona | **eager 39.6** | **lazy 17.2**, eager 17.6, streaming 18.0 | 2.30× | - | **eager 11.3** | **eager 9.91**, lazy 10.0, streaming 11.6 | 1.14× | - |
-| `rank` (`min`) de uma coluna `float64` | **eager 102** | **eager 58.0**, lazy 58.2, streaming 81.5 | 1.76× | - | **eager 38.5** | **eager 38.1**, lazy 39.1, streaming 63.7 | 1.01× | - |
-| `rank` (`min`) com `over(...)` por zona | **eager 142** | **lazy 53.3**, eager 54.0, streaming 74.8 | 2.66× | - | **eager 33.9** | **streaming 33.3**, lazy 34.0, eager 34.3 | 1.02× | - |
-| `round` com uma casa decimal | **eager 19.6**, lazy 19.7 | **lazy 2.97**, eager 2.98, streaming 4.17 | 6.60× | - | **lazy 3.15**, eager 3.24 | **streaming 1.56**, eager 2.96, lazy 2.99 | 2.01× | - |
-| `abs` de `float64` | **lazy 2.76**, eager 2.81 | **lazy 0.89**, eager 0.99, streaming 1.23 | 3.12× | - | **eager 2.45**, lazy 2.46 | **lazy 1.03**, eager 1.25, streaming 1.38 | 2.38× | - |
-| `clip` de `float64`, com os dois limites | **eager 3.78**, lazy 3.84 | **lazy 1.86**, eager 1.92, streaming 2.51 | 2.03× | - | **eager 2.44**, lazy 2.49 | **streaming 1.55**, lazy 1.85, eager 2.03 | 1.57× | - |
-| `ceil` de `float64` | **lazy 10.2**, eager 10.2 | **lazy 0.82**, eager 0.94, streaming 1.23 | 12.36× | - | **eager 2.48**, lazy 2.54 | **lazy 1.04**, eager 1.27, streaming 1.46 | 2.38× | - |
-| `filter` com `is_in` de 6 valores `int64` | **eager 47.7**, lazy 48.1 | **eager 9.63**, lazy 9.81, streaming 10.6 | 4.96× | - | **lazy 12.7**, eager 12.8 | **lazy 8.12**, streaming 8.12, eager 8.18 | 1.57× | - |
-| `min` e `max` de `float32` no frame todo | **eager 1.28** | **eager 0.31**, lazy 0.31, streaming 0.36 | 4.16× | - | **eager 0.22** | **streaming 0.15**, eager 0.19, lazy 0.19 | 1.50× | - |
-| `top_k` de 1000 linhas por uma coluna `float64` | **eager 13.5**, lazy 331 | **streaming 8.99**, eager 9.45, lazy 9.50 | 1.50× | - | **eager 7.24**, lazy 66.3 | **streaming 4.20**, eager 7.94, lazy 8.12 | 1.72× | - |
-| `unpivot` de 3 colunas `float64` | **eager 25.0** | **eager 12.4**, lazy 12.9, streaming 13.4 | 2.01× | - | **eager 18.2** | **lazy 12.7**, eager 12.8, streaming 13.6 | 1.43× | - |
-| `join` semi com 6 zonas | **eager 50.8** | **eager 22.4**, lazy 22.4, streaming 24.2 | 2.27× | - | **eager 17.9** | **streaming 9.08**, lazy 9.29, eager 9.41 | 1.97× | - |
-| `join` semi por texto, com `nulls_equal` | **eager 27.5** | **streaming 10.9**, lazy 12.4, eager 13.3 | 2.52× | - | **eager 8.17** | **streaming 3.83**, lazy 5.70, eager 6.04 | 2.13× | - |
-| `str.to_uppercase` em texto ASCII | **eager 32.3**, lazy 32.4 | **eager 46.5**, lazy 46.6, streaming 46.8 | 0.69× | - | **lazy 7.99**, eager 8.12 | **streaming 6.28**, lazy 46.3, eager 46.6 | 1.27× | - |
-| `str.to_uppercase` em texto com acentos | **eager 91.2**, lazy 91.5 | **eager 86.3**, streaming 86.4, lazy 86.7 | 1.06× | - | **eager 19.0**, lazy 19.7 | **streaming 11.5**, lazy 85.5, eager 86.1 | 1.64× | - |
-| `str.replace_all` (literal) em texto ASCII | **lazy 70.4**, eager 70.9 | **eager 48.8**, lazy 48.9, streaming 49.2 | 1.44× | - | **lazy 13.7**, eager 13.7 | **streaming 7.72**, lazy 48.9, eager 49.1 | 1.78× | - |
-| `str.strip_chars` com 2 caracteres | **lazy 65.7**, eager 66.4 | **lazy 36.8**, eager 37.0, streaming 37.4 | 1.78× | - | **lazy 13.5**, eager 13.5 | **streaming 4.86**, lazy 37.0, eager 37.1 | 2.77× | - |
-| `str.head` em texto com acentos | **lazy 69.6**, eager 69.7 | **lazy 10.8**, eager 10.8, streaming 12.0 | 6.44× | - | **eager 14.1**, lazy 14.3 | **streaming 3.70**, lazy 11.0, eager 11.1 | 3.81× | - |
-| `dt.second` | **lazy 9.08**, eager 9.11 | **eager 26.3**, lazy 26.5, streaming 26.7 | 0.34× | - | **lazy 1.92**, eager 1.95 | **streaming 3.84**, lazy 26.1, eager 26.2 | 0.50× | - |
-| `dt.ordinal_day` | **lazy 33.0**, eager 33.1 | **eager 22.8**, lazy 22.9, streaming 23.1 | 1.45× | - | **lazy 4.57**, eager 4.58 | **streaming 3.48**, eager 22.6, lazy 22.8 | 1.31× | - |
-| `shift(1)` sem `over` | **eager 1.17** | **lazy 0.04**, eager 0.05, streaming 0.56 | 26.77× | - | **eager 1.16** | **lazy 0.08**, eager 0.08, streaming 0.87 | 15.11× | - |
-| `diff` de `int64` sem `over` | **eager 1.78** | **lazy 0.82**, eager 1.14, streaming 2.28 | 2.16× | - | **eager 1.80** | **lazy 0.93**, eager 1.26, streaming 2.05 | 1.94× | - |
-| `cum_max` sem `over` | **eager 15.0** | **eager 6.99**, lazy 7.03, streaming 14.5 | 2.14× | - | **eager 4.68** | **streaming 3.15**, eager 6.98, lazy 7.00 | 1.49× | - |
-| `forward_fill` sem `over` | **eager 11.2** | **streaming 0.80**, eager 5.35, lazy 5.38 | 14.04× | - | **eager 4.45** | **streaming 0.85**, eager 5.36, lazy 5.47 | 5.21× | - |
-| `rolling_sum` com janela de 7 linhas | **eager 10.5** | **eager 13.7**, lazy 13.8, streaming 15.2 | 0.76× | - | **eager 2.80** | **streaming 2.90**, eager 13.7, lazy 13.7 | 0.96× | - |
-| `rolling_sum` com janela de 100 linhas | **eager 27.0** | **eager 13.7**, lazy 13.8, streaming 15.2 | 1.96× | - | **eager 4.06** | **streaming 2.75**, eager 13.6, lazy 13.7 | 1.48× | - |
-| `rolling_max` com janela de 7 linhas | **eager 28.5** | **lazy 1.87**, eager 1.94, streaming 3.19 | 15.29× | - | **eager 3.55** | **lazy 1.92**, eager 1.97, streaming 2.13 | 1.85× | - |
-| `rolling_max` com janela de 100 linhas | **eager 21.6** | **lazy 2.85**, eager 2.89, streaming 4.17 | 7.57× | - | **eager 3.24** | **streaming 2.10**, lazy 2.88, eager 2.90 | 1.54× | - |
-| `a - b` entre duas colunas `int64` | **eager 1.86**, lazy 1.93 | **lazy 1.29**, eager 1.35, streaming 1.85 | 1.44× | - | **lazy 2.97**, eager 2.97 | **lazy 1.63**, eager 1.76, streaming 1.97 | 1.82× | - |
-| `a % b` entre duas colunas `int64` | **eager 5.53**, lazy 5.61 | **eager 3.83**, lazy 3.84, streaming 4.28 | 1.45× | - | **lazy 3.14**, eager 3.21 | **streaming 2.30**, eager 3.93, lazy 4.03 | 1.37× | - |
-| `a // b` entre duas colunas `int64` | **lazy 5.71**, eager 5.74 | **lazy 4.07**, eager 4.11, streaming 4.58 | 1.40× | - | **eager 3.19**, lazy 3.21 | **streaming 2.18**, eager 4.17, lazy 4.27 | 1.47× | - |
-| `a % 7` de uma coluna `int64` | **lazy 5.69**, eager 5.71 | **eager 5.40**, lazy 5.50, streaming 5.91 | 1.05× | - | **lazy 2.60**, eager 2.62 | **streaming 1.69**, eager 5.44, lazy 5.47 | 1.54× | - |
-| `a // 7` de uma coluna `int64` | **eager 4.84**, lazy 4.90 | **lazy 1.78**, eager 1.87, streaming 2.15 | 2.72× | - | **eager 2.52**, lazy 2.56 | **streaming 1.58**, eager 1.84, lazy 1.86 | 1.60× | - |
-| `a < b` entre duas colunas `int64` | **lazy 3.03**, eager 3.12 | **lazy 0.58**, eager 0.61, streaming 0.76 | 5.19× | - | **eager 1.06**, lazy 1.06 | **eager 0.61**, lazy 0.67, streaming 0.69 | 1.73× | - |
-| `a < b` entre duas colunas `float64` | **eager 6.95**, lazy 6.95 | **lazy 0.62**, eager 0.62, streaming 0.81 | 11.19× | - | **eager 1.42**, lazy 1.44 | **eager 0.63**, lazy 0.66, streaming 0.68 | 2.24× | - |
-| `a < b` entre duas colunas de data e hora | **lazy 3.10**, eager 3.14 | **eager 0.64**, lazy 0.65, streaming 0.83 | 4.82× | - | **eager 1.05**, lazy 1.06 | **eager 0.62**, streaming 0.65, lazy 0.70 | 1.70× | - |
-| `a == b` entre duas colunas de texto | **lazy 11.2**, eager 11.3 | **lazy 2.37**, eager 2.37, streaming 2.55 | 4.73× | - | **lazy 1.90**, eager 1.94 | **streaming 1.76**, eager 2.42, lazy 2.44 | 1.08× | - |
-| `abs(a - b) <= 30` entre duas colunas `int64` | **eager 4.71**, lazy 4.76 | **streaming 1.86**, lazy 2.90, eager 2.95 | 2.53× | - | **eager 1.18**, lazy 1.20 | **streaming 2.40**, lazy 3.24, eager 3.86 | 0.49× | - |
-| `min_horizontal` de duas colunas `int64` | **lazy 2.17**, eager 2.38 | **lazy 1.42**, eager 1.53, streaming 1.91 | 1.52× | - | **eager 2.57**, lazy 3.08 | **lazy 1.62**, eager 1.75, streaming 1.95 | 1.59× | - |
-| `(a - b).dt.total_days` entre duas colunas de data e hora | **lazy 4.62**, eager 4.67 | **streaming 2.97**, lazy 3.20, eager 3.24 | 1.56× | - | **eager 2.60**, lazy 2.66 | **streaming 2.74**, lazy 3.34, eager 3.53 | 0.95× | - |
+| Operação | Tabulean, 1 thread | polars, 1 thread | razão | teto | Tabulean, 16 threads | polars, 16 threads | razão | teto | razão, com qualquer número de threads |
+|---|---|---|---:|---:|---|---|---:|---:|---:|
+| Ler 10 colunas de Parquet (da memória) | **eager 54.8**, lazy 55.0 | **eager 35.4**, streaming 35.5, lazy 35.5 | 1.55× | - | **lazy 23.0**, eager 23.2 | **streaming 13.1**, lazy 13.2, eager 14.0 | 1.75× | - | 1.75× (16 e 16) |
+| Gravar 10 colunas em Parquet, Snappy (na memória) | **eager 288** | **streaming 221**, eager 221, lazy 222 | 1.30× | - | **eager 61.5** | **lazy 85.9**, eager 87.6, streaming 88.0 | 0.72× | - | 0.72× (16 e 16) |
+| `filter` com duas condições | **eager 21.3**, lazy 21.5 | **lazy 8.65**, eager 8.73, streaming 8.88 | 2.46× | - | **eager 8.42**, lazy 8.47 | **lazy 7.61**, streaming 7.63, eager 7.75 | 1.11× | - | 1.11× (16 e 16) |
+| Do arquivo (na memória): `filter`, 3 das colunas | **readWhere 13.0**, eager 13.1, lazy 13.4 | **streaming 4.30**, lazy 4.63, eager 7.91 | 3.03× | - | **eager 8.78**, readWhere 8.87, lazy 9.00 | **streaming 1.87**, lazy 2.02, eager 5.04 | 4.70× | - | 4.70× (16 e 16) |
+| Do arquivo (na memória): `group_by` de uma chave `int64`: `len`, `sum`, `mean` | **eager 38.7**, lazy 63.1 | **streaming 19.5**, lazy 31.9, eager 32.5 | 1.99× | - | **eager 12.6**, lazy 25.0 | **streaming 6.38**, lazy 17.0, eager 17.3 | 1.97× | - | 1.97× (16 e 16) |
+| `filter` com duas condições, depois `len` e `sum` | **lazy 4.57**, eager 8.99 | **streaming 1.83**, lazy 2.64, eager 2.82 | 2.51× | 14.8 | **lazy 1.43**, eager 3.28 | **streaming 1.60**, lazy 2.52, eager 2.58 | 0.89× | 3.45 | 0.89× (16 e 16) |
+| `filter` em que passam 1% das linhas, depois `len` e `sum` | **lazy 2.04**, eager 2.57 | **streaming 1.27**, lazy 1.58, eager 6.48 | 1.61× | - | **eager 0.68**, lazy 0.76 | **streaming 0.77**, lazy 1.04, eager 3.21 | 0.88× | - | 0.88× (16 e 16) |
+| `filter` em que passam 99% das linhas, depois `len` e `sum` | **lazy 5.33**, eager 18.1 | **streaming 1.68**, lazy 3.69, eager 16.5 | 3.17× | - | **lazy 1.29**, eager 9.40 | **streaming 1.77**, lazy 3.89, eager 16.8 | 0.73× | - | 0.76× (16 e 1) |
+| `filter`, depois `mean` de `a / b` | **lazy 14.1**, eager 23.4 | **streaming 2.63**, lazy 4.85, eager 5.22 | 5.34× | 8.95 | **lazy 4.08**, eager 10.7 | **streaming 3.69**, lazy 5.68, eager 5.83 | 1.11× | 2.33 | 1.55× (16 e 1) |
+| `filter` em que passam 1% das linhas, depois `select` de 3 colunas, uma calculada | **lazy 2.62**, eager 3.25 | **streaming 2.56**, lazy 2.78, eager 3.52 | 1.02× | - | **lazy 0.76**, eager 0.83 | **streaming 1.64**, lazy 1.79, eager 2.34 | 0.46× | - | 0.46× (16 e 16) |
+| `filter` em que passam 17% das linhas, depois `select` de 3 colunas, uma calculada | **lazy 9.12**, eager 11.4 | **streaming 2.90**, lazy 3.28, eager 4.07 | 3.15× | - | **lazy 3.65**, eager 4.53 | **streaming 2.70**, lazy 3.03, eager 3.93 | 1.35× | - | 1.35× (16 e 16) |
+| `filter` em que passam 99% das linhas, depois `select` de 3 colunas, uma calculada | **lazy 29.5**, eager 37.8 | **streaming 5.95**, lazy 8.33, eager 10.0 | 4.96× | - | **lazy 12.5**, eager 17.3 | **streaming 6.20**, lazy 8.65, eager 10.3 | 2.02× | - | 2.11× (16 e 1) |
+| `filter` em que passam 1% das linhas, `with_columns` e `filter` pela coluna nova | **eager 5.55**, lazy 5.89 | **lazy 6.43**, streaming 6.82, eager 6.85 | 0.86× | - | **eager 1.79**, lazy 1.84 | **streaming 3.41**, lazy 3.61, eager 3.84 | 0.53× | - | 0.53× (16 e 16) |
+| `filter` em que passam 99% das linhas, `with_columns` e `filter` pela coluna nova | **lazy 50.5**, eager 124 | **streaming 15.4**, lazy 29.1, eager 30.6 | 3.28× | - | **lazy 20.6**, eager 51.7 | **streaming 28.8**, lazy 29.4, eager 29.6 | 0.71× | - | 1.34× (16 e 1) |
+| `filter` em que passam 99% das linhas, depois `with_columns` | **eager 84.4**, lazy 84.5 | **lazy 18.0**, streaming 18.1, eager 18.1 | 4.69× | - | **lazy 34.0**, eager 34.7 | **streaming 17.9**, lazy 18.0, eager 18.2 | 1.90× | - | 1.90× (16 e 16) |
+| `filter`, depois `group_by` de uma chave `int64`: `len`, `sum` | **lazy 7.67**, eager 9.34 | **streaming 4.36**, lazy 4.73, eager 4.80 | 1.76× | 17.3 | **lazy 2.79**, eager 3.50 | **streaming 2.61**, lazy 5.04, eager 5.66 | 1.07× | 2.41 | 1.07× (16 e 16) |
+| `filter` em que passam 1% das linhas, depois `group_by` de uma chave `int64`: `len`, `sum` | **lazy 2.68**, eager 2.85 | **streaming 2.32**, lazy 2.39, eager 6.78 | 1.15× | - | **lazy 0.89**, eager 0.92 | **streaming 1.55**, lazy 1.85, eager 3.85 | 0.57× | - | 0.57× (16 e 16) |
+| `filter` em que passam 99% das linhas, depois `group_by` de uma chave `int64`: `len`, `sum` | **lazy 21.5**, eager 33.7 | **streaming 13.2**, lazy 19.8, eager 31.7 | 1.63× | - | **lazy 7.44**, eager 14.2 | **streaming 4.88**, lazy 14.9, eager 37.1 | 1.52× | - | 1.52× (16 e 16) |
+| `filter` em que passam 99% das linhas, depois `group_by` de duas chaves `int64`: `len`, `sum` | **lazy 78.9**, eager 141 | **streaming 21.9**, lazy 40.7, eager 53.2 | 3.60× | - | **lazy 25.1**, eager 49.9 | **streaming 12.3**, lazy 23.7, eager 43.1 | 2.04× | - | 2.04× (16 e 16) |
+| `group_by` de uma chave `int64` e os 10 maiores totais | **eager 15.1**, lazy 15.2 | **streaming 11.7**, lazy 14.4, eager 15.3 | 1.29× | 14.9 | **eager 2.44**, lazy 2.48 | **streaming 2.92**, lazy 8.01, eager 8.52 | 0.84× | 2.16 | 0.84× (16 e 16) |
+| `with_columns` com uma expressão aritmética | **lazy 13.8**, eager 13.9 | **lazy 1.70**, streaming 2.38, eager 2.57 | 8.15× | - | **lazy 2.68**, eager 2.72 | **lazy 1.81**, eager 2.55, streaming 2.72 | 1.49× | - | 1.58× (16 e 1) |
+| `sum` e `mean` no frame todo | **eager 5.66** | **lazy 0.66**, eager 0.67, streaming 0.81 | 8.60× | - | **eager 0.75** | **eager 0.52**, lazy 0.54, streaming 0.67 | 1.44× | - | 1.44× (16 e 16) |
+| `group_by` de uma chave `int64`: `len`, `sum`, `mean` | **eager 28.7**, lazy 29.1 | **streaming 13.4**, eager 21.1, lazy 21.2 | 2.14× | - | **lazy 4.61**, eager 4.72 | **streaming 2.91**, eager 11.0, lazy 11.3 | 1.58× | - | 1.58× (16 e 16) |
+| `group_by` de uma chave `int64`: `min`, `max` | **lazy 29.6**, eager 29.7 | **lazy 13.0**, eager 13.6, streaming 14.4 | 2.27× | - | **lazy 4.67**, eager 4.83 | **streaming 2.87**, lazy 8.17, eager 8.18 | 1.63× | - | 1.63× (16 e 16) |
+| `group_by` de duas chaves `int64`: `len`, `sum` | **lazy 66.1**, eager 66.2 | **streaming 20.1**, lazy 34.9, eager 35.4 | 3.29× | - | **eager 17.5**, lazy 17.6 | **streaming 7.66**, lazy 14.0, eager 14.6 | 2.29× | - | 2.29× (16 e 16) |
+| `group_by` de uma chave de texto: `len`, `sum` | **eager 15.0**, lazy 15.1 | **streaming 8.07**, eager 8.08, lazy 8.19 | 1.86× | - | **lazy 2.32**, eager 2.33 | **streaming 1.61**, eager 1.74, lazy 1.76 | 1.44× | - | 1.44× (16 e 16) |
+| `group_by` de uma chave `int64`: `n_unique` de outra coluna `int64` | **lazy 24.4**, eager 24.5 | **streaming 18.2**, lazy 19.7, eager 19.8 | 1.35× | - | **eager 7.88**, lazy 7.92 | **streaming 3.61**, eager 10.1, lazy 10.4 | 2.18× | - | 2.18× (16 e 16) |
+| `group_by` de uma chave `int64`: `quantile(0.9)` de `float64` | **eager 29.0**, lazy 29.2 | **eager 13.4**, lazy 13.6, streaming 15.9 | 2.16× | - | **eager 8.21**, lazy 8.38 | **eager 9.08**, lazy 9.28, streaming 11.6 | 0.91× | - | 0.91× (16 e 16) |
+| `group_by` de uma chave `int64`: `std` de `float64` | **eager 67.0**, lazy 67.0 | **streaming 11.7**, lazy 19.1, eager 19.5 | 5.73× | - | **lazy 13.4**, eager 13.4 | **streaming 2.31**, eager 8.21, lazy 8.60 | 5.78× | - | 5.78× (16 e 16) |
+| `group_by` de uma chave `int64`: `min`, `max` de texto | **lazy 137**, eager 137 | **streaming 22.2**, lazy 81.6, eager 81.6 | 6.17× | - | **lazy 21.9**, eager 22.5 | **streaming 3.79**, lazy 15.1, eager 16.1 | 5.77× | - | 5.77× (16 e 16) |
+| `min` e `max` de texto no frame todo | **eager 8.32** | **lazy 24.4**, eager 24.5, streaming 24.9 | 0.34× | - | **eager 1.48** | **streaming 2.87**, eager 3.08, lazy 3.19 | 0.52× | - | 0.52× (16 e 16) |
+| `join` à esquerda com 265 zonas | **eager 36.8** | **eager 17.3**, lazy 17.4, streaming 28.1 | 2.13× | - | **eager 6.94** | **eager 5.38**, streaming 5.53, lazy 5.67 | 1.29× | - | 1.29× (16 e 16) |
+| `join` à esquerda com 265 zonas, com o nome da zona na saída | **eager 52.9** | **lazy 18.2**, eager 18.2, streaming 29.9 | 2.90× | - | **eager 11.6** | **eager 6.55**, lazy 6.73, streaming 7.95 | 1.77× | - | 1.77× (16 e 16) |
+| `join` à esquerda por duas chaves `int64`, com uma linha por par de zonas | **eager 60.7** | **lazy 31.5**, eager 31.7, streaming 34.9 | 1.93× | - | **eager 9.57** | **streaming 10.6**, eager 14.5, lazy 14.6 | 0.90× | - | 0.90× (16 e 16) |
+| `join` cruzado com uma tabela de 3 linhas | **eager 168** | **streaming 40.3**, lazy 71.6, eager 72.2 | 4.17× | - | **eager 91.5** | **streaming 38.6**, eager 54.4, lazy 54.8 | 2.37× | - | 2.37× (16 e 16) |
+| `unique` de duas colunas `int64` | **eager 21.5** | **streaming 16.2**, lazy 24.3, eager 24.5 | 1.33× | - | **eager 9.58** | **streaming 6.24**, lazy 11.4, eager 12.3 | 1.53× | - | 1.53× (16 e 16) |
+| `value_counts` de uma coluna `int64` | **eager 5.50**, lazy 5.51 | **lazy 6.45**, eager 6.76, streaming 9.65 | 0.85× | 5.26 | **eager 0.90**, lazy 0.91 | **streaming 2.04**, lazy 6.44, eager 6.66 | 0.44× | 0.72 | 0.44× (16 e 16) |
+| `sort` decrescente por uma coluna `float64` | **lazy 307**, eager 308 | **eager 104**, lazy 106, streaming 110 | 2.94× | - | **lazy 66.9**, eager 67.9 | **lazy 70.3**, eager 71.7, streaming 83.9 | 0.95× | - | 0.95× (16 e 16) |
+| `sort` por uma coluna de texto (3 colunas) | **eager 264**, lazy 264 | **streaming 201**, eager 417, lazy 433 | 1.31× | - | **lazy 56.0**, eager 56.0 | **streaming 38.7**, lazy 81.9, eager 82.7 | 1.45× | - | 1.45× (16 e 16) |
+| `filter` por igualdade de texto (3 colunas) | **eager 14.6**, lazy 14.7 | **eager 3.69**, streaming 3.71, lazy 3.71 | 3.97× | - | **eager 3.62**, lazy 3.82 | **eager 2.02**, lazy 2.02, streaming 2.04 | 1.79× | - | 1.79× (16 e 16) |
+| `concat` do frame com ele mesmo | **eager 38.8** | **eager 0.02**, lazy 0.04, streaming 0.23 | 1608.93× | - | **eager 19.9** | **eager 0.03**, lazy 0.06, streaming 0.28 | 589.43× | - | 824.23× (16 e 1) |
+| `str.len_chars` | **lazy 9.18**, eager 9.22 | **eager 4.27**, lazy 4.31, streaming 4.57 | 2.15× | - | **lazy 2.93**, eager 3.02 | **streaming 1.67**, eager 4.32, lazy 4.32 | 1.75× | - | 1.75× (16 e 16) |
+| `str.contains` (literal) em texto ASCII | **lazy 41.4**, eager 41.4 | **lazy 29.0**, eager 29.1, streaming 29.3 | 1.42× | - | **eager 5.13**, lazy 5.18 | **streaming 4.40**, lazy 29.2, eager 29.5 | 1.17× | - | 1.17× (16 e 16) |
+| `str.to_lowercase` em texto com acentos | **lazy 83.5**, eager 83.9 | **eager 79.9**, lazy 80.0, streaming 80.1 | 1.04× | - | **eager 18.4**, lazy 18.4 | **streaming 11.0**, eager 79.9, lazy 80.0 | 1.68× | - | 1.68× (16 e 16) |
+| `dt.hour` | **eager 8.71**, lazy 8.94 | **eager 25.7**, lazy 25.7, streaming 26.0 | 0.34× | - | **eager 1.78**, lazy 1.94 | **streaming 3.89**, eager 25.7, lazy 25.7 | 0.46× | - | 0.46× (16 e 16) |
+| `dt.truncate` de uma hora | **lazy 15.3**, eager 15.4 | **lazy 4.10**, eager 4.11, streaming 4.37 | 3.73× | - | **lazy 3.01**, eager 3.06 | **streaming 1.63**, eager 4.15, lazy 4.19 | 1.85× | - | 1.85× (16 e 16) |
+| `cum_sum().over(...)` por zona | **eager 16.5** | **eager 28.4**, lazy 28.9, streaming 49.5 | 0.58× | - | **eager 10.8** | **eager 20.5**, lazy 21.2, streaming 22.6 | 0.52× | - | 0.52× (16 e 16) |
+| `shift(1).over(...)` por zona | **eager 35.6** | **eager 26.3**, lazy 27.0, streaming 49.0 | 1.35× | - | **eager 20.2** | **streaming 21.3**, lazy 25.6, eager 26.0 | 0.95× | - | 0.95× (16 e 16) |
+| `n_unique().over(...)` de uma coluna `int64`, por zona | **eager 21.1** | **lazy 21.8**, eager 21.9, streaming 32.8 | 0.97× | - | **eager 8.03** | **streaming 10.5**, eager 10.8, lazy 10.9 | 0.77× | - | 0.77× (16 e 16) |
+| `median().over(...)` de uma coluna `float64`, por zona | **eager 35.5** | **eager 17.2**, lazy 17.6, streaming 18.0 | 2.07× | - | **eager 10.8** | **lazy 9.97**, eager 10.0, streaming 11.2 | 1.08× | - | 1.08× (16 e 16) |
+| `rank` (`min`) de uma coluna `float64` | **eager 104** | **lazy 57.2**, eager 57.5, streaming 82.8 | 1.82× | - | **eager 37.5** | **eager 37.7**, lazy 38.9, streaming 64.1 | 0.99× | - | 0.99× (16 e 16) |
+| `rank` (`min`) com `over(...)` por zona | **eager 139** | **eager 54.1**, lazy 54.1, streaming 73.3 | 2.57× | - | **eager 34.0** | **lazy 33.8**, eager 34.2, streaming 34.5 | 1.01× | - | 1.01× (16 e 16) |
+| `round` com uma casa decimal | **lazy 17.3**, eager 17.4 | **eager 2.95**, lazy 2.99, streaming 3.39 | 5.87× | - | **lazy 2.93**, eager 3.14 | **streaming 1.43**, lazy 2.97, eager 3.00 | 2.06× | - | 2.06× (16 e 16) |
+| `abs` de `float64` | **lazy 2.63**, eager 2.72 | **lazy 0.82**, eager 1.08, streaming 1.34 | 3.21× | - | **eager 2.50**, lazy 2.53 | **lazy 0.96**, eager 1.17, streaming 1.36 | 2.60× | - | 3.06× (16 e 1) |
+| `clip` de `float64`, com os dois limites | **lazy 3.53**, eager 3.67 | **lazy 1.88**, eager 1.92, streaming 2.42 | 1.88× | - | **lazy 2.57**, eager 2.66 | **streaming 1.43**, lazy 1.89, eager 1.94 | 1.80× | - | 1.80× (16 e 16) |
+| `ceil` de `float64` | **lazy 9.87**, eager 10.1 | **lazy 0.80**, eager 0.88, streaming 1.32 | 12.34× | - | **lazy 2.70**, eager 2.71 | **lazy 0.96**, eager 1.19, streaming 1.38 | 2.80× | - | 3.37× (16 e 1) |
+| `filter` com `is_in` de 6 valores `int64` | **eager 34.9**, lazy 35.1 | **eager 9.57**, lazy 9.62, streaming 10.6 | 3.64× | - | **lazy 11.3**, eager 11.5 | **streaming 8.19**, lazy 8.19, eager 8.19 | 1.38× | - | 1.38× (16 e 16) |
+| `min` e `max` de `float32` no frame todo | **eager 1.28** | **eager 0.31**, lazy 0.31, streaming 0.37 | 4.14× | - | **eager 0.23** | **streaming 0.15**, eager 0.19, lazy 0.19 | 1.51× | - | 1.51× (16 e 16) |
+| `top_k` de 1000 linhas por uma coluna `float64` | **eager 8.17**, lazy 305 | **streaming 8.90**, lazy 9.00, eager 9.45 | 0.92× | - | **eager 5.94**, lazy 66.4 | **streaming 4.16**, eager 7.98, lazy 8.27 | 1.43× | - | 1.43× (16 e 16) |
+| `unpivot` de 3 colunas `float64` | **eager 25.1** | **lazy 12.1**, eager 12.2, streaming 13.4 | 2.08× | - | **eager 17.8** | **eager 12.0**, lazy 12.1, streaming 13.4 | 1.48× | - | 1.48× (16 e 16) |
+| `join` semi com 6 zonas | **eager 49.0** | **lazy 22.1**, eager 22.1, streaming 23.8 | 2.22× | - | **eager 17.2** | **streaming 9.13**, lazy 9.32, eager 9.45 | 1.88× | - | 1.88× (16 e 16) |
+| `join` semi por texto, com `nulls_equal` | **eager 27.7** | **streaming 11.1**, lazy 12.5, eager 13.5 | 2.50× | - | **eager 8.65** | **streaming 4.07**, lazy 5.86, eager 5.97 | 2.13× | - | 2.13× (16 e 16) |
+| `str.to_uppercase` em texto ASCII | **lazy 32.0**, eager 32.1 | **lazy 46.0**, eager 46.1, streaming 46.5 | 0.70× | - | **eager 8.04**, lazy 8.08 | **streaming 6.21**, lazy 46.1, eager 46.4 | 1.29× | - | 1.29× (16 e 16) |
+| `str.to_uppercase` em texto com acentos | **eager 90.7**, lazy 91.3 | **streaming 85.3**, eager 85.5, lazy 85.6 | 1.06× | - | **eager 18.6**, lazy 19.7 | **streaming 11.5**, lazy 84.9, eager 85.3 | 1.62× | - | 1.62× (16 e 16) |
+| `str.replace_all` (literal) em texto ASCII | **lazy 67.7**, eager 68.1 | **eager 48.0**, lazy 48.0, streaming 48.6 | 1.41× | - | **lazy 13.6**, eager 13.6 | **streaming 7.47**, eager 48.4, lazy 48.6 | 1.82× | - | 1.82× (16 e 16) |
+| `str.strip_chars` com 2 caracteres | **eager 64.8**, lazy 64.9 | **lazy 36.3**, eager 36.3, streaming 36.7 | 1.79× | - | **eager 13.4**, lazy 13.5 | **streaming 4.87**, lazy 36.6, eager 36.9 | 2.76× | - | 2.76× (16 e 16) |
+| `str.head` em texto com acentos | **lazy 69.6**, eager 69.8 | **lazy 10.7**, eager 10.7, streaming 11.8 | 6.50× | - | **eager 14.2**, lazy 14.4 | **streaming 3.66**, lazy 10.9, eager 11.0 | 3.87× | - | 3.87× (16 e 16) |
+| `dt.second` | **lazy 8.80**, eager 8.88 | **eager 26.1**, lazy 26.1, streaming 26.3 | 0.34× | - | **lazy 1.93**, eager 1.99 | **streaming 3.99**, eager 26.2, lazy 26.2 | 0.48× | - | 0.48× (16 e 16) |
+| `dt.ordinal_day` | **lazy 32.2**, eager 32.2 | **eager 22.5**, lazy 22.5, streaming 22.8 | 1.43× | - | **eager 4.54**, lazy 4.57 | **streaming 3.23**, eager 22.5, lazy 22.6 | 1.41× | - | 1.41× (16 e 16) |
+| `shift(1)` sem `over` | **eager 1.17** | **lazy 0.04**, eager 0.04, streaming 0.58 | 30.75× | - | **eager 1.15** | **lazy 0.07**, eager 0.08, streaming 0.86 | 16.14× | - | 30.29× (16 e 1) |
+| `diff` de `int64` sem `over` | **eager 1.59** | **lazy 0.83**, eager 1.16, streaming 2.35 | 1.92× | - | **eager 1.64** | **lazy 1.00**, eager 1.26, streaming 1.84 | 1.64× | - | 1.92× (1 e 1) |
+| `cum_max` sem `over` | **eager 14.4** | **eager 6.90**, lazy 6.94, streaming 14.3 | 2.09× | - | **eager 4.42** | **streaming 3.11**, eager 6.97, lazy 7.00 | 1.42× | - | 1.42× (16 e 16) |
+| `forward_fill` sem `over` | **eager 9.66** | **streaming 0.85**, eager 5.30, lazy 5.34 | 11.31× | - | **eager 4.43** | **streaming 0.84**, lazy 5.38, eager 5.38 | 5.25× | - | 5.25× (16 e 16) |
+| `rolling_sum` com janela de 7 linhas | **eager 10.6** | **lazy 13.5**, eager 13.6, streaming 14.9 | 0.78× | - | **eager 2.90** | **streaming 2.84**, lazy 13.6, eager 13.6 | 1.02× | - | 1.02× (16 e 16) |
+| `rolling_sum` com janela de 100 linhas | **eager 26.9** | **lazy 13.6**, eager 13.6, streaming 14.9 | 1.98× | - | **eager 4.09** | **streaming 2.77**, lazy 13.7, eager 13.7 | 1.48× | - | 1.48× (16 e 16) |
+| `rolling_max` com janela de 7 linhas | **eager 13.8** | **lazy 1.87**, eager 1.97, streaming 3.18 | 7.39× | - | **eager 2.84** | **lazy 1.86**, eager 2.02, streaming 2.07 | 1.52× | - | 1.52× (16 e 16) |
+| `rolling_max` com janela de 100 linhas | **eager 12.2** | **lazy 2.83**, eager 2.85, streaming 4.10 | 4.32× | - | **eager 2.83** | **streaming 2.14**, lazy 2.82, eager 2.86 | 1.32× | - | 1.32× (16 e 16) |
+| `a - b` entre duas colunas `int64` | **eager 2.26**, lazy 2.36 | **lazy 1.38**, eager 1.46, streaming 1.91 | 1.64× | - | **lazy 2.89**, eager 2.98 | **lazy 1.53**, eager 1.61, streaming 1.87 | 1.89× | - | 1.64× (1 e 1) |
+| `a % b` entre duas colunas `int64` | **lazy 5.75**, eager 5.93 | **lazy 3.80**, eager 3.82, streaming 4.24 | 1.51× | - | **eager 3.15**, lazy 3.22 | **streaming 2.27**, lazy 3.95, eager 3.97 | 1.39× | - | 1.39× (16 e 16) |
+| `a // b` entre duas colunas `int64` | **lazy 5.52**, eager 5.80 | **lazy 4.04**, eager 4.05, streaming 4.47 | 1.37× | - | **eager 3.07**, lazy 3.11 | **streaming 2.21**, eager 4.21, lazy 4.30 | 1.39× | - | 1.39× (16 e 16) |
+| `a % 7` de uma coluna `int64` | **lazy 5.62**, eager 5.68 | **eager 5.35**, lazy 5.40, streaming 5.68 | 1.05× | - | **lazy 2.57**, eager 2.62 | **streaming 1.55**, eager 5.36, lazy 5.46 | 1.66× | - | 1.66× (16 e 16) |
+| `a // 7` de uma coluna `int64` | **eager 4.75**, lazy 4.77 | **lazy 1.80**, eager 1.89, streaming 2.05 | 2.64× | - | **eager 2.52**, lazy 2.63 | **streaming 1.49**, eager 1.84, lazy 1.85 | 1.69× | - | 1.69× (16 e 16) |
+| `a < b` entre duas colunas `int64` | **lazy 1.13**, eager 1.20 | **lazy 0.58**, eager 0.58, streaming 0.80 | 1.97× | - | **eager 0.46**, lazy 0.46 | **eager 0.61**, lazy 0.66, streaming 0.67 | 0.75× | - | 0.79× (16 e 1) |
+| `a < b` entre duas colunas `float64` | **lazy 2.37**, eager 2.37 | **lazy 0.62**, eager 0.64, streaming 0.83 | 3.82× | - | **eager 0.48**, lazy 0.48 | **eager 0.62**, lazy 0.66, streaming 0.66 | 0.77× | - | 0.77× (16 e 16) |
+| `a < b` entre duas colunas de data e hora | **lazy 1.14**, eager 1.14 | **lazy 0.62**, eager 0.63, streaming 0.79 | 1.85× | - | **eager 0.44**, lazy 0.45 | **streaming 0.64**, eager 0.64, lazy 0.65 | 0.70× | - | 0.72× (16 e 1) |
+| `a == b` entre duas colunas de texto | **eager 10.9**, lazy 10.9 | **eager 2.16**, lazy 2.23, streaming 2.38 | 5.04× | - | **lazy 1.90**, eager 1.96 | **streaming 1.71**, eager 2.17, lazy 2.22 | 1.11× | - | 1.11× (16 e 16) |
+| `abs(a - b) <= 30` entre duas colunas `int64` | **eager 4.18**, lazy 4.20 | **streaming 1.86**, lazy 2.81, eager 3.01 | 2.25× | - | **lazy 1.10**, eager 1.10 | **streaming 2.41**, lazy 3.11, eager 3.85 | 0.46× | - | 0.59× (16 e 1) |
+| `min_horizontal` de duas colunas `int64` | **eager 2.19**, lazy 2.25 | **lazy 1.33**, eager 1.43, streaming 1.85 | 1.65× | - | **lazy 2.26**, eager 2.44 | **lazy 1.56**, eager 1.65, streaming 1.96 | 1.45× | - | 1.65× (1 e 1) |
+| `(a - b).dt.total_days` entre duas colunas de data e hora | **eager 4.77**, lazy 4.87 | **streaming 3.02**, eager 3.17, lazy 3.17 | 1.58× | - | **eager 2.32**, lazy 2.41 | **streaming 2.83**, lazy 3.19, eager 3.49 | 0.82× | - | 0.82× (16 e 16) |
 
 ## Como foi medido
 
