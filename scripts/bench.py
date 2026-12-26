@@ -2,6 +2,8 @@
 
 A razão é o nosso **melhor modo público** ÷ o **melhor modo do polars**. Cada consulta dele roda em eager, lazy e streaming; cada uma
 nossa, em eager e, quando o plano serve, em lazy e `readWhere`. A regra do que entra no tempo está em `bench_modos.py`.
+Com mais de um número de threads, a última coluna compara o melhor tempo de cada lado em qualquer deles: um lado pode ser mais rápido com 1
+thread do que com 16, e aí ganhar só com 16 não é ganhar.
 
   lake build api-bench
   python -I scripts/bench.py run VIAGENS.parquet [--saida docs/desempenho.md] [--reps 5] [--threads 1 16]
@@ -399,22 +401,29 @@ def num(ms):
 
 
 def linha(q, res, ths):
-    """De cada lado, o tempo de todos os modos, com o mais rápido na frente; a razão entre os mais rápidos; e o teto."""
-    cel = []
+    """De cada lado, o tempo de todos os modos, com o mais rápido na frente; a razão entre os mais rápidos; e o teto. Com mais de um
+    número de threads, no fim, a razão entre o melhor tempo de cada lado em qualquer deles, e com quantas threads cada um o conseguiu."""
+    cel, melhores = [], []
     for t in ths:
         lados = [sorted((r[q][0], motor.split()[1]) for (motor, u), r in res.items() if u == t and motor.startswith(lado) and q in r
                         and motor != TETO) for lado in ("tabulean", "polars")]
         cel += [", ".join([f"**{m} {num(ms)}**" if k == 0 else f"{m} {num(ms)}" for k, (ms, m) in enumerate(ms_)]) for ms_ in lados]
         teto = res.get((TETO, t), {}).get(q)
         cel += [f"{lados[0][0][0] / lados[1][0][0]:.2f}×", num(teto[0]) if teto else "-"]
+        melhores.append([(ms_[0][0], t) for ms_ in lados])
+    if len(ths) > 1:
+        (x, t1), (y, t2) = (min(lado) for lado in zip(*melhores))
+        cel.append(f"{x / y:.2f}× ({t1} e {t2})")
     return f"| {CONSULTAS[q].descricao} | " + " | ".join(cel) + " |"
 
 
 def cabecalho(ths):
     cab = [f"Tabulean, {t} thread{'s' * (t > 1)} | polars, {t} thread{'s' * (t > 1)} | razão | teto" for t in ths]
-    return "| Operação | " + " | ".join(cab) + " |\n|---|" + "---|---|---:|---:|" * len(ths)
+    qualquer = f" {QUALQUER} |" if len(ths) > 1 else ""
+    return "| Operação | " + " | ".join(cab) + f" |{qualquer}\n|---|" + "---|---|---:|---:|" * len(ths) + ("---:|" if qualquer else "")
 
 
+QUALQUER = "razão, com qualquer número de threads"
 TETO = "tabulean teto"
 COLUNAS = 4   # por número de threads
 
@@ -426,11 +435,13 @@ def tempos(celula):
 
 def resumo_da_tabela(linhas, ths):
     """As razões e as vitórias, tiradas das linhas da tabela: o nosso melhor modo, e só o nosso eager, contra o melhor polars e contra o
-    eager dele."""
+    eager dele. A última linha usa o melhor tempo de cada lado em qualquer dos números de threads."""
     saida = ["| Threads | Nosso melhor ÷ melhor polars | Mais rápido em | Nosso eager ÷ melhor polars | Nosso melhor ÷ polars eager | Mais rápido em |",
              "|---:|---:|---:|---:|---:|---:|"]
-    for k, t in enumerate(ths):
-        pares = [[tempos(x) for x in li.split("|")[2 + COLUNAS * k:4 + COLUNAS * k]] for li in linhas]
+    por_threads = [[[tempos(x) for x in li.split("|")[2 + COLUNAS * k:4 + COLUNAS * k]] for li in linhas] for k in range(len(ths))]
+    if len(ths) > 1:   # de cada lado e modo, o menor tempo
+        por_threads.append([[{m: min(v[m] for v in lado) for m in lado[0]} for lado in zip(*vezes)] for vezes in zip(*por_threads)])
+    for t, pares in zip([*ths, "o melhor de " + " e ".join(map(str, ths))], por_threads):
 
         def contra(nosso, dele):
             return [nosso(x) / max(dele(y), 0.005) for x, y in pares]   # abaixo disso, a tabela mostra 0,00
@@ -791,6 +802,7 @@ Tempos em milissegundos, o melhor de até {reps} execuções. Cada lado roda a c
 
 - **Tabulean:** `eager` são os verbos do `DataFrame`; `lazy`, o plano (`df.lazy … run`, ou `scanParquet`); `readWhere`, a leitura que pula grupos de linhas pelas estatísticas. Onde só há `eager`, falta esse nó no plano: ele não tem `join`, janelas, `unique`, `unpivot`, `concat` nem `topK`.
 - **polars:** `eager`; `lazy`, o motor em memória; e `streaming`.
+- **Com qualquer número de threads:** a última coluna compara o melhor tempo de cada lado, seja com 1 ou com 16 threads; entre parênteses, com quantas threads o Tabulean e o polars conseguiram o deles. Há consultas em que um lado é mais rápido com 1 thread: ganhar dele só com 16 não é ganhar.
 - **Teto:** o tempo de um kernel interno do Tabulean que já faz a consulta numa passada. Quem usa a API não o alcança: **não conta como tempo nosso**, só mostra quanto falta ligar.
 
 **Até 23/12/2026, esta página comparava só com o eager**, e isso exagerava as nossas vitórias. Os números antigos não se comparam com estes.
