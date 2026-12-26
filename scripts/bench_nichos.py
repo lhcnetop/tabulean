@@ -7,7 +7,10 @@
   python -I -X utf8 scripts/bench_nichos.py tabela R.jsonl [--formas]
   python -I -X utf8 scripts/bench_nichos.py memoria PASTA PARTE --saida M.jsonl --so q1 q2 [--threads 16]
 
-PARTE é `ordem_L_D` (eventos em ordem, com sequências de `L` linhas e `D` milésimos fora do lugar), `fluxo` ou `pequenas`.
+PARTE é `ordem_L_D` (eventos em ordem, com sequências de `L` linhas e `D` milésimos fora do lugar), `janelas_G` (funções de janela
+em `G` grupos, com as linhas fora de ordem), `fluxo`, `arquivos` (ler mil arquivos pequenos)
+ou `pequenas`. Com `conhecidas`, PASTA é o arquivo de viagens de táxi, `--exe` é o `api-bench`, e a parte refaz as
+vitórias que `bench.py` mostra, com outras formas do polars.
 
 **A regra** é a de `bench_modos.py`: o melhor modo público de cada lado, até o resultado inteiro pronto. Aqui o polars tem mais
 formas, e vale a mais rápida:
@@ -19,7 +22,8 @@ Nas tabelas pequenas, os tempos são em microssegundos, e há três formas a mai
 
 - `pronta`: o plano já montado; só se mede `collect(engine="in-memory")`;
 - `crua`: o mesmo plano, chamando direto o objeto Rust: quase tudo é o motor;
-- `lote`: 200 planos prontos (20 com 100 mil linhas), de tabelas distintas, num `collect_all` só; o tempo é por plano. Usa todas as threads.
+- `lote`: 200 planos prontos (20 com 100 mil linhas), de tabelas distintas, num `collect_all` só; o tempo é por plano. Usa todas as
+  threads. No Tabulean, são as mesmas tabelas distintas, uma tarefa por consulta. A tabela não o compara: veja `--formas`.
 """
 import argparse
 import datetime
@@ -41,6 +45,8 @@ RAIZ = pathlib.Path(__file__).resolve().parent.parent
 EXE = RAIZ / ".lake/build/bin" / ("nichos.exe" if os.name == "nt" else "nichos")
 D = datetime.datetime
 LOTE = 200
+CONHECIDAS = ("value_counts dt_hour dt_second filter_select_few agg_min_max_str cum_sum_over filter_twice_few filter_group_by_few abs_diff_le "
+              "filter_agg_most nunique_over total_days write_parquet").split()
 
 
 def ordem(pasta, seq, des):
@@ -83,9 +89,8 @@ def ordem(pasta, seq, des):
     def contas(x):
         return [pl.len().alias("n"), c(x).sum().alias("s")]
 
-    def corridas(d, x):   # chave em ordem: cada sequência é um grupo
-        r = d["k"].rle().struct.unnest()
-        return r.select(k="value", n="len"), r
+    prox = c("k").shift(-1)
+    em_ordem_kt = (c("k") < prox) | ((c("k") == prox) & (c("t") <= c("t").shift(-1)))
 
     def muda(x="k"):
         return c(x).ne_missing(c(x).shift())
@@ -94,7 +99,8 @@ def ordem(pasta, seq, des):
         "sort_t": (formas(lambda d: d.sort("t"), ("confere antes", lambda d, _: df if df["t"].is_sorted() else df.sort("t"), False)), topo),
         "sort_t_desc": (formas(lambda d: d.sort("t", descending=True), ("reverse", lambda d, _: d.reverse(), True),
                                ("reverse lazy", lambda d, _: d.lazy().reverse().collect(engine="streaming"), True)), topo),
-        "sort_k_t": (formas(lambda d: d.sort("k", "t")), topo),
+        "sort_k_t": (formas(lambda d: d.sort("k", "t"), ("confere antes", lambda d, _: df if df.select(em_ordem_kt)["k"].all() else df.sort("k", "t"), False),
+                            ("is_sorted", lambda d, _: df if df.is_sorted(["k", "t"]) else df.sort("k", "t"), False)), topo),
         "filtro_dia": (formas(lambda d: d.filter(faixa(dia, dia2)),
                               ("is_between", lambda d, _: d.filter(c("t").is_between(dia, dia2, closed="left")), False),
                               ("search_sorted e slice", lambda d, _: fatia(d, dia, dia2), True)), soma("v")),
@@ -146,6 +152,36 @@ def ordem(pasta, seq, des):
                             engine="streaming"), False)), soma("h")),
     }
     return qs
+
+
+def janelas(pasta, grupos):
+    import polars as pl
+    c = pl.col
+    df = pl.read_parquet(pasta / f"janelas_{grupos}.parquet").rechunk()
+
+    def soma(d):
+        return d.height, (d["c"].cast(pl.Int64) if d["c"].dtype.is_integer() else d["c"]).sum()
+
+    def janela(e, chave="g"):
+        return modos(lambda d: d.with_columns(c=e.over(chave)), df), soma
+
+    def agregada(e):   # ou calcula por grupo e traz de volta com `join`
+        def volta(d):
+            return d.join(d.group_by("g").agg(c=e), on="g", how="left", maintain_order="left")
+        return janela(e)[0] | {"mao join, " + m: g for m, g in modos(volta, df).items()}, soma
+
+    v, w = c("v"), c("w")
+    conta = janela(v.cum_count())
+    conta = conta[0] | {"mao int_range, " + m: g for m, g in janela(pl.int_range(1, pl.len() + 1))[0].items()}, soma   # sem nulos, é o mesmo
+    return {
+        "cum_sum": janela(v.cum_sum()), "cum_sum_int": janela(w.cum_sum()), "cum_sum_texto": janela(v.cum_sum(), "x"),
+        "cum_sum_nulos": janela(c("n").cum_sum()), "cum_sum_2_chaves": janela(v.cum_sum(), ["g", "w"]),
+        "cum_max": janela(v.cum_max()), "cum_count": conta, "sum": agregada(v.sum()), "mean": agregada(v.mean()),
+        "max": agregada(v.max()), "n_unique": agregada(w.n_unique()), "shift": janela(v.shift(1)), "diff": janela(w.diff()),
+        "rank": janela(v.rank("min")), "rolling_sum_7": janela(v.rolling_sum(7)), "rolling_max_7": janela(v.rolling_max(7)),
+        "quatro_juntas": (modos(lambda d: d.with_columns(c=v.cum_sum().over("g"), c2=v.cum_count().over("g"), c3=v.sum().over("g"),
+                                                         c4=v.shift(1).over("g")), df), soma),
+    }
 
 
 def fluxo(pasta, saida):
@@ -222,6 +258,82 @@ def fluxo(pasta, saida):
             f"disco_fluxo_sem_acum_{nm}": (duas(lambda: arq, partes, partes_b, lambda: alvo, comp), em_disco),
         }
     qs["fluxo_snappy"] = (duas(lambda: io.BytesIO(bs), [*partes, acum], [*partes_b, acum], io.BytesIO, "snappy"), tam)
+    return qs
+
+
+def conhecidas(viagens, tmp):
+    """As vitórias que `bench.py` mostra no táxi, com as formas de lá e mais as que alguém escreveria à mão."""
+    import polars as pl
+    import bench
+    c = pl.col
+    df = pl.read_parquet(viagens, columns=bench.TRIPS).select(bench.TRIPS).rechunk()
+    por_nome = df.select("PULocationID", "total_amount").join(pl.read_parquet(zonas(tmp), columns=["PULocationID", "zone"]), on="PULocationID").rechunk()
+    horas = pl.read_parquet(viagens, columns=["tpep_pickup_datetime", "tpep_dropoff_datetime"]).rechunk()
+    longe, paga = c("trip_distance") > 20.0, c("fare_amount") > 0.0
+    t = c("tpep_pickup_datetime").to_physical()
+    pu, do = c("PULocationID"), c("DOLocationID")
+    alvo = pathlib.Path(tmp) / "pl.parquet"
+
+    def pronta():
+        b = io.BytesIO(bytes(200_000_000))
+        b.seek(0)
+        return b
+    mais = {   # nome -> os frames e as formas
+        "value_counts": (df, [lambda d: d.select("PULocationID").group_by("PULocationID").agg(count=pl.len()),
+                              lambda d: d.select(pu.value_counts(name="count")).unnest("PULocationID"),
+                              lambda d: d.select(pu.cast(pl.Int16)).group_by("PULocationID").agg(count=pl.len())]),
+        "dt_hour": (df, [lambda d: d.select(h=(t // 3_600_000_000 % 24).cast(pl.Int8))]),
+        "dt_second": (df, [lambda d: d.select(h=(t // 1_000_000 % 60).cast(pl.Int8))]),
+        "filter_select_few": (df, [lambda d: d.select(pu.filter(longe), c("total_amount").filter(longe),
+                                                      net=c("total_amount").filter(longe) - c("tip_amount").filter(longe) * 0.5)]),
+        "agg_min_max_str": (por_nome, [lambda d: d.select(c("zone").unique()).select(mn=c("zone").min(), mx=c("zone").max())]),
+        "cum_sum_over": (df, [lambda d: d.with_columns(c=c("total_amount").cum_sum().over(pu.cast(pl.Int16)))]),
+        "filter_twice_few": (df, [lambda d: d.with_columns(rate=c("tip_amount") / c("fare_amount")).filter(longe & (c("rate") > 0.25)),
+                                  lambda d: d.filter(longe & (c("tip_amount") / c("fare_amount") > 0.25)).with_columns(rate=c("tip_amount") / c("fare_amount"))]),
+        "filter_group_by_few": (df, [lambda d: d.select(pu.filter(longe), c("total_amount").filter(longe)).group_by("PULocationID").agg(
+            n=pl.len(), s=c("total_amount").sum())]),
+        "abs_diff_le": (df, [lambda d: d.select(k=(pu - do).is_between(-30, 30)), lambda d: d.select(k=(pu <= do + 30) & (do <= pu + 30))]),
+        "filter_agg_most": (df, [lambda d: d.select(n=paga.sum(), s=c("tip_amount").filter(paga).sum()),
+                                 lambda d: d.select(n=paga.sum(), s=pl.when(paga).then("tip_amount").sum())]),
+        "nunique_over": (df, [lambda d: d.join(d.group_by("PULocationID").agg(c=do.n_unique()), on="PULocationID", how="left", maintain_order="left")]),
+        "total_days": (horas, []),
+        "write_parquet": (df, []),
+    }
+    qs = {}
+    for nome, f, resumo in bench.motor_polars(str(viagens), str(zonas(tmp))):
+        if nome not in mais:
+            continue
+        frame, fs = mais[nome]
+        for i, g in enumerate(fs, 1):
+            f = f | {f"mao {i}, {m}": h for m, h in modos(g, frame).items()}
+        if nome == "write_parquet":
+            f = f | {"mao tamanho pronto": lambda: df.write_parquet(pronta(), compression="snappy"),
+                     "mao em disco": lambda: df.write_parquet(alvo, compression="snappy")}
+        qs[nome] = f, resumo
+    return qs
+
+
+def zonas(tmp):
+    return pathlib.Path(tmp) / "zones.parquet"
+
+
+def arquivos(pasta):
+    import concurrent.futures
+
+    import polars as pl
+    qs = {}
+    fio = concurrent.futures.ThreadPoolExecutor(16)
+    for n in (100, 1000, 10_000):
+        arqs = [pasta / f"a_{n}/{i}.parquet" for i in range(1000)]
+        qs[f"junta_{n}"] = ({
+            "eager": lambda arqs=arqs: pl.read_parquet(arqs).rechunk(), "lazy": lambda arqs=arqs: pl.scan_parquet(arqs).collect(engine="in-memory").rechunk(),
+            "streaming": lambda arqs=arqs: pl.scan_parquet(arqs).collect(engine="streaming").rechunk(),
+            "mao sem estatísticas": lambda arqs=arqs: pl.scan_parquet(arqs, use_statistics=False, glob=False).collect(engine="streaming").rechunk(),
+            "mao esquema dado": lambda arqs=arqs: pl.scan_parquet(arqs, schema={"k": pl.Int64, "v": pl.Float64, "w": pl.Int64}, glob=False).collect(
+                engine="streaming").rechunk(),
+            "mao um a um": lambda arqs=arqs: pl.concat([pl.read_parquet(a) for a in arqs], rechunk=True),
+            "mao threads do Python": lambda arqs=arqs: pl.concat(list(fio.map(pl.read_parquet, arqs)), rechunk=True),
+        }, lambda d: (d.height, d["v"].sum()))
     return qs
 
 
@@ -310,6 +422,12 @@ def acha_crua(ldf, pronta):
 def consultas(parte, pasta, saida):
     if parte.startswith("ordem_"):
         return ordem(pasta, *parte.split("_")[1:])
+    if parte.startswith("janelas_"):
+        return janelas(pasta, parte.split("_")[1])
+    if parte == "conhecidas":
+        return conhecidas(pasta, saida)
+    if parte == "arquivos":
+        return arquivos(pasta)
     return fluxo(pasta, saida) if parte == "fluxo" else pequenas(pasta)
 
 
@@ -363,6 +481,8 @@ def comando(a, lado, exe, ths):
     if lado == "polars":
         return [sys.executable, "-I", "-X", "utf8", __file__, "polars", str(a.pasta), a.parte, "--reps", str(a.reps), "--tmp", a.tmp,
                 *(["--so", *a.so] if a.so else [])], env
+    if a.parte == "conhecidas":
+        return [str(exe), str(a.pasta), str(zonas(a.tmp)), str(zonas(a.tmp).with_name("f32.parquet")), str(a.reps)], {**env, "API_BENCH_SO": ",".join(a.so or CONHECIDAS)}
     p, *resto = a.parte.split("_")
     if a.so:
         env["API_BENCH_SO"] = ",".join(a.so)
@@ -372,6 +492,9 @@ def comando(a, lado, exe, ths):
 def roda(a):
     with tempfile.TemporaryDirectory() as tmp, open(a.saida, "a", encoding="utf8") as saida:
         a.tmp = tmp
+        if a.parte == "conhecidas":
+            import bench
+            bench.argumentos(argparse.Namespace(dados="taxi", onde=str(a.pasta)), tmp)
         for r in range(a.rodadas):
             lados = [("tabulean", e) for e in a.exe] + [("polars", None)]
             for ths in a.threads:
@@ -391,31 +514,47 @@ def roda(a):
 
 
 def tabela(a):
+    """`nós` é o melhor tempo de todos os executáveis; a faixa ao lado da razão vai do melhor ao pior deles (cada um com o seu
+    melhor tempo). Só há vitória firme se a faixa inteira fica abaixo de 1."""
     rs = [json.loads(li) for f in a.arquivos for li in open(f, encoding="utf8")]
     ths = sorted({r["threads"] for r in rs})
     chaves = list(dict.fromkeys((r["parte"], r["q"]) for r in rs))
-    print("| Parte | Consulta | " + " | ".join(f"nós {t}t | polars {t}t | razão {t}t" for t in ths) + " | razão, qualquer nº | melhor forma do polars |")
-    print("|---|---|" + "---:|" * (3 * len(ths) + 1) + "---|")
+    print("| Parte | Consulta | " + " | ".join(f"nós {t}t | polars {t}t | razão {t}t" for t in ths) + " | razão, qualquer nº | sem `+` nem `mao` | melhor forma do polars |")
+    print("|---|---|" + "---:|" * (3 * len(ths) + 2) + "---|")
     for parte, q in chaves:
         d = [r for r in rs if (r["parte"], r["q"]) == (parte, q)]
-        tam = q.startswith(("grava", "fluxo", "disco"))   # a soma é o tamanho do arquivo, que difere
+        tam = "grava" in q or "fluxo" in q   # a soma é o tamanho do arquivo, que difere
         ref = d[0]
         for r in d:
             if r["linhas"] != ref["linhas"] or not tam and not confere((ref["linhas"], ref["soma"]), (r["linhas"], r["soma"])):
                 print(f"DIFERE: {parte} {q}: {ref} x {r}", file=sys.stderr)
-        so_motor = lambda r: r["forma"] != "lote"
 
-        def melhor(lado, t=None):
-            x = [r for r in d if r["lado"] == lado and (t is None or r["threads"] == t) and so_motor(r)]
+        def nossos(t=None):
+            """O melhor tempo de cada executável, em ordem."""
+            x = {}
+            for r in d:
+                if r["lado"] == "tabulean" and t in (None, r["threads"]) and r["forma"] != "lote":
+                    x[r["exe"]] = min(x.get(r["exe"], 1e99), r["t"])
+            return sorted(x.values())
+
+        def deles(t=None, comuns=False):
+            x = [r for r in d if r["lado"] == "polars" and t in (None, r["threads"]) and r["forma"] != "lote"
+                 and not (comuns and ("+" in r["forma"] or r["forma"].startswith("mao")))]
             return min(x, key=lambda r: r["t"]) if x else None
+
+        def raz(n, p):
+            x, y = f"{n[0] / p['t']:.2f}", f"{n[-1] / p['t']:.2f}"
+            return x if x == y else f"{x} a {y}"
+        if not nossos() or not deles():
+            continue
         cel = []
         for t in ths:
-            n, p = melhor("tabulean", t), melhor("polars", t)
-            cel += [f"{n['t']:.2f}" if n else "", f"{p['t']:.2f}" if p else "", f"{n['t'] / p['t']:.2f}" if n and p else ""]
-        n, p = melhor("tabulean"), melhor("polars")
-        print(f"| {parte} | {q} | " + " | ".join(cel) + f" | {n['t'] / p['t']:.2f} | {p['forma']}, {p['threads']}t |" if n and p else "")
+            n, p = nossos(t), deles(t)
+            cel += [f"{n[0]:.2f}", f"{p['t']:.2f}", raz(n, p)] if n and p else ["", "", ""]
+        p = deles()
+        print(f"| {parte} | {q} | " + " | ".join(cel) + f" | {raz(nossos(), p)} | {raz(nossos(), deles(comuns=True))} | {p['forma']}, {p['threads']}t |")
         if a.formas:
-            for lado in ("tabulean", "polars"):
+            for lado in ("tabulean", "polars"):   # inclui `lote`
                 fs = {}
                 for r in d:
                     if r["lado"] == lado:
