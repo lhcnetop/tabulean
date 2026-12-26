@@ -52,6 +52,8 @@ def contaK {σ : Schema} (v : String) [HasIdx σ "k" .utf8] (df : DataFrame σ) 
 /-- As colunas que `scan_filter` e `scan_group_by` usam. -/
 abbrev Lidas : Schema := [("PULocationID", .int64), ("trip_distance", .float64), ("total_amount", .float64)]
 
+/-- As de `filter_group_by_few` e `filter_group_by_most`. -/
+abbrev DeGrupo : Schema := [("PULocationID", .int64), ("trip_distance", .float64), ("fare_amount", .float64), ("total_amount", .float64)]
 /-- As de `filter_agg` e as de `filter_mean`. -/
 abbrev Usadas : Schema := [("trip_distance", .float64), ("fare_amount", .float64), ("tip_amount", .float64)]
 /-- As de `filter_select`. -/
@@ -198,6 +200,16 @@ def main (args : List String) : IO UInt32 := do
     ("eager", fun _ => (((df.selectCols comZona).filterE longa).groupBy ["PULocationID"]).agg aggs![n := len, s := (col "total_amount").sum]),
     ("lazy", fun _ => (((df.selectCols comZona).lazy.filter longa).groupBy ["PULocationID"]).agg
       aggs![n := len, s := (col "total_amount").sum] |>.run)] (somaF "s")
+  let grupo (d : DataFrame Trips) (e : Expr Trips .bool) (e' : Expr DeGrupo .bool) := [
+    ("eager", fun (_ : Nat) => (((d.selectCols ["PULocationID", "trip_distance", "fare_amount", "total_amount"]).filterE e').groupBy ["PULocationID"]).agg
+      aggs![n := len, s := (col "total_amount").sum]),
+    ("lazy", fun _ => ((d.lazy.filter e).groupBy ["PULocationID"]).agg aggs![n := len, s := (col "total_amount").sum] |>.run)]
+  medirModos "filter_group_by_few" reps (grupo df poucas (col "trip_distance" >. 20.0)) (somaF "s")
+  medirModos "filter_group_by_most" reps (grupo df quaseTodas (col "fare_amount" >. 0.0)) (somaF "s")
+  let grupo2 (d : DataFrame Trips) (e : Expr Trips .bool) := [
+    ("eager", fun (_ : Nat) => ((d.filterE e).groupBy ["PULocationID", "DOLocationID"]).agg aggs![n := len, s := (col "total_amount").sum]),
+    ("lazy", fun _ => ((d.lazy.filter e).groupBy ["PULocationID", "DOLocationID"]).agg aggs![n := len, s := (col "total_amount").sum] |>.run)]
+  medirModos "filter_group_by_2_keys" reps (grupo2 df quaseTodas) (somaF "s")
   medirTeto "filter_group_by" reps (fun _ => tetoFiltroGrupo df 16) (fun r => (r.size, r.foldl (· + ·.2) 0))
   medirModos "group_by_top_10" reps [
     ("eager", fun _ => ((df.groupBy ["PULocationID"]).agg aggs![n := len, s := (col "total_amount").sum]).topK 10 [key (col "s")]),

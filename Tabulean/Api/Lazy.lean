@@ -1,5 +1,6 @@
 import Tabulean.Api.Join
 import Tabulean.Api.AggPicked
+import Tabulean.Api.GroupPicked
 
 /-! # LazyFrame mínimo: plano lógico, denotação, otimizador provado
 
@@ -96,22 +97,6 @@ def Aggs.names {σ : Schema} : {α : Schema} → Aggs σ α → List String
   | _, .nil => []
   | _, .cons nm _ as => nm :: as.names
 
-/-- As linhas de `group_by(key).agg(as)`: uma por grupo, na ordem da 1ª ocorrência. Cada linha leva a posição dela,
-de que a soma de `float64` em blocos depende. -/
-def groupRows {σ κ α ρ : Schema} (key : Row σ → Row κ) (as : Aggs σ α) (A : SAppend κ α ρ) (rows : List (Row σ)) : List (Row ρ) :=
-  (groupList (key ·.1) rows.zipIdx).map fun g => A.row g.1 (as.eval g.2)
-
-/-- Agrupar linhas transformadas, com chaves e agregações que veem os mesmos valores. -/
-theorem groupRows_map {σ σ' κ α ρ : Schema} (g : Row σ → Row σ') (key : Row σ → Row κ) (key' : Row σ' → Row κ) (as : Aggs σ α)
-    (as' : Aggs σ' α) (A : SAppend κ α ρ) (hk : ∀ r, key' (g r) = key r)
-    (ha : ∀ rs : List (Row σ × Nat), as'.eval (rs.map fun r => (g r.1, r.2)) = as.eval rs) (rows : List (Row σ)) :
-    groupRows key' as' A (rows.map g) = groupRows key as A rows := by
-  unfold groupRows
-  rw [show (rows.map g).zipIdx = rows.zipIdx.map fun r => (g r.1, r.2) from List.zipIdx_map .., groupList_map_val, List.map_map]
-  simp only [hk]
-  apply List.map_congr_left; intro e _
-  exact congrArg (A.row e.1) (ha e.2)
-
 /-- De onde vem cada coluna de `P`, para escrever as chaves de `group_by` como expressões. -/
 class ProjectSrc {σ : Schema} {ks : List String} {κ : Schema} (P : Project σ ks κ) where
   src : {t : DType} → Idx κ t → Idx σ t
@@ -135,18 +120,6 @@ instance ProjectSrc.cons {σ κ : Schema} {k : String} {ks : List String} {t : D
     | here => rfl
     | there ix => exact Q.src_spec ix r
 
-/-- `group_by` por expressões. -/
-def DataFrame.groupByE {σ κ : Schema} (df : DataFrame σ) (ks : Exprs σ κ) : GroupBy σ κ :=
-  ⟨df, ks.evalRow, ks.evalColsT df 16, fun i => ks.row_evalColsT df 16 i⟩
-
-/-- `agg` com o `SAppend` explícito. Assim o compilador gera uma cópia especializada do kernel, como na chamada direta; a genérica
-leva até 50% mais tempo quando há muitos grupos. -/
-def GroupBy.aggBy {σ κ α ρ : Schema} (g : GroupBy σ κ) (as : Aggs σ α) (A : SAppend κ α ρ) : DataFrame ρ := g.agg as
-
-theorem DataFrame.toRows_groupByE {σ κ α ρ : Schema} (df : DataFrame σ) (ks : Exprs σ κ) (as : Aggs σ α) [A : SAppend κ α ρ] :
-    ((df.groupByE ks).agg as).toRows = groupRows ks.evalRow as A df.toRows := by
-  rw [GroupBy.toRows_agg, show Row.canon (σ := ρ) = id from funext Row.canon_id, List.map_id]; rfl
-
 namespace PlanOf
 variable {S : Schema → Type} {σ : Schema}
 
@@ -163,7 +136,7 @@ def denote : {σ : Schema} → Plan σ → List (Row σ)
 
 mutual
 /-- Execução. Um filtro entrega à operação seguinte a tabela de origem e um bit por linha (`picked`), e as linhas são copiadas só no
-fim ou antes de uma operação que ainda não lê os bits: `sort`, `slice` e `groupAgg`. -/
+fim ou antes de uma operação que não lê os bits: `sort` e `slice`. -/
 def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .scan df => df
   | _, .filter p e => ((picked p).filter e).force
@@ -171,10 +144,10 @@ def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .withCols p es U => @DataFrame.withColumns _ _ _ (collect p) es 16 U
   | _, .sort p ks => (collect p).sort ks
   | _, .slice p o n => (collect p).slice o n
-  | _, .groupAgg p ks as A => ((collect p).groupByE ks).aggBy as A
+  | _, .groupAgg p ks as A => (picked p).groupAgg ks as A
   | _, .agg p as => (picked p).agg as
 
-/-- O resultado do plano para uma operação que lê os bits: `filter`, `select`, `withCols` ou `agg`. -/
+/-- O resultado do plano para uma operação que lê os bits: `filter`, `select`, `withCols`, `groupAgg` ou `agg`. -/
 def picked : {σ : Schema} → Plan σ → Picked σ
   | _, .scan df => .of df
   | _, .filter p e => (picked p).filter e
@@ -182,7 +155,7 @@ def picked : {σ : Schema} → Plan σ → Picked σ
   | _, .withCols p es U => (picked p).withColumns es U
   | _, .sort p ks => .of ((collect p).sort ks)
   | _, .slice p o n => .of ((collect p).slice o n)
-  | _, .groupAgg p ks as A => .of (((collect p).groupByE ks).aggBy as A)
+  | _, .groupAgg p ks as A => .of ((picked p).groupAgg ks as A)
   | _, .agg p as => .of ((picked p).agg as)
 end
 
@@ -195,10 +168,7 @@ theorem toRows_exec (p : Plan σ) : (collect p).toRows = denote p ∧ (picked p)
   | withCols p es U ih => simp only [collect, picked, denote, DataFrame.toRows_withColumns, Picked.toRows_withColumns, ih, and_self]
   | sort p ks ih => simp only [collect, picked, denote, Picked.toRows_of, DataFrame.toRows_sort, ih, and_self]
   | slice p o n ih => simp only [collect, picked, denote, Picked.toRows_of, DataFrame.toRows_slice, ih, and_self]
-  | groupAgg p ks as A ih =>
-    have h : (((collect p).groupByE ks).aggBy as A).toRows = groupRows ks.evalRow as A (denote p) := by
-      rw [← ih.1]; exact DataFrame.toRows_groupByE _ ks as
-    simp only [collect, picked, denote, Picked.toRows_of, h, and_self]
+  | groupAgg p ks as A ih => simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_groupAgg, ih, and_self]
   | agg p as ih => simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_agg, ih, and_self]
 
 /-- **Executar = denotar.** -/
