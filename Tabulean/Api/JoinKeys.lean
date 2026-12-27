@@ -278,12 +278,14 @@ theorem pairs_spec {E : Type} (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :
 /-- O par de cada linha esquerda, como `lookOf?`. -/
 def look? (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size) (T : Nat) :
     Option (Buf UInt32 nl) :=
-  withKeys cl cr hl hr (lookRun hl (by omega) T)
+  if !tentaCadeia nl nr then none else withKeys cl cr hl hr (lookRun hl (by omega) T)
 
 theorem look?_spec (cl : Cols ((k, t) :: κ) nl) (cr : Cols ((k, t) :: κ) nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size)
     (T : Nat) (hr32 : nr < 2 ^ 32 - 1) {b : Buf UInt32 nl} (h : look? cl cr hl hr T = some b) (i : Fin nl) :
     ((List.finRange nr).filter fun r => rel (cl.row i) (cr.row r)) = Chain.rowsOf nr (b.get i) := by
   unfold look? at h
+  split at h
+  · cases h
   obtain ⟨vl, vr, ha, hb, eq, K, e⟩ := withKeys_spec cl cr hl hr (lookRun hl (by omega) T)
   rw [e] at h
   have S : Chain.Sides (validOf vr) hb ha eq := ⟨by omega, by omega, K.hash⟩
