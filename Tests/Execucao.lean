@@ -184,6 +184,107 @@ def testaJoin (p : IO.Ref Placar) (t : DType) (nl nr m : Nat) (nulosL nulosR : B
     let b := joinPairsOf (l.cols.getIdx (HasIdx.idx "k")) (r.cols.getIdx (HasIdx.idx "k")) (fun r => r.val) (some nr) h.1 h.2 5
     confere p s!"pares T=1 e T=5 {nome}" (a.1 == b.1 && a.2 == b.2)
 
+/-- A busca que o join de uma chave que não é texto usa: a tabela por valor, ou os pares, com os bits antes da cadeia, o mapa dos hashes antes da
+cadeia, ou só a cadeia. É a escolha de `lookU64` e de `pairsU64` (`Api/GroupChain.lean`), e serve para saber que cada caso de `testaBusca` passa por onde devia. -/
+def caminho {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr) (tem : Fin nl → Bool)
+    (hr : nr < USize.size) (T : Nat) : String :=
+  let o := if nr ≤ 16 * nl then KeyTab.faixa? vr cr (KeyTab.limBits nl nr) T else none
+  if let some F := KeyTab.densa nl o then if !tentaCadeia nl nr && KeyTab.repete F then "repetidas" else "tabela" else
+  let o := if 65536 ≤ nl && tentaCadeia nl nr then o else none
+  match KeyTab.peneira o vl cl hr T with
+  | .bits .. => "bits"
+  | .nada => if (Chain.filtro o.isNone tem (validOf vr) (fun r => cr.get r)).size != 0 then "mapa" else "cadeia"
+
+/-- As buscas de `semiJoin`, `antiJoin` e `join` por uma chave, contra uma tabela comum (`Std.HashMap`), em tamanhos em que a definição, quadrática,
+não cabe. `kl` e `kr` dão a chave de cada linha, ou nulo. `via` é o caminho esperado (`caminho`), e `faixa`, se a direita tem de caber nos bits. -/
+def testaBusca (p : IO.Ref Placar) (nome : String) (t : DType) (nl nr : Nat) (kl kr : Nat → Option t.Val) (via : String) (faixa : Bool) : IO Unit := do
+  if h : nl * 8 < USize.size ∧ nr * 8 < USize.size then
+    let cl := Column.ofFn nl (fun i => kl i.val) h.1
+    let cr := Column.ofFn nr (fun i => kr i.val) h.2
+    let txt := fun (x : t.Val) => match t.enc x with | .inl a => toString a | .inr s => "s" ++ s
+    let mut linhas : Std.HashMap String (Array Nat) := {}
+    for r in [0:nr] do
+      if let some x := kr r then linhas := linhas.alter (txt x) fun a => some ((a.getD #[]).push r)
+    let ref : Array (Array Nat) := Array.ofFn (n := nl) fun i => match kl i.val with | none => #[] | some x => linhas.getD (txt x) #[]
+    let nome := s!"{nome} {nomeTipo t} {nl}x{nr}"
+    if t != .utf8 then
+      let a := cl.codes h.1
+      let b := cr.codes h.2
+      have hr : nr < USize.size := by omega
+      let c := caminho cl.valid a cr.valid b (fun i => ref[i.val]!.size != 0) hr 16
+      confere p s!"caminho {nome}: {c}" (c == via)
+      confere p s!"faixa {nome}" ((KeyTab.faixa? cr.valid b (KeyTab.limBits nl nr) 16).isSome == faixa)
+    for T in [1, 3, 16] do
+      for nul in [false, true] do
+        for keep in [true, false] do
+          let quer := (Array.range nl).filter fun i => (if (kl i).isSome then ref[i]!.size != 0 else nul) == keep
+          confere p s!"linhas nul={nul} keep={keep} T={T} {nome}" ((matchIdxN cl cr nul keep h.1 h.2 T).map (·.val) == quer)
+      match lookOf? cl cr h.1 h.2 T with
+      | some b => confere p s!"uma linha T={T} {nome}" ((List.finRange nl).all fun i => (Chain.rowsOf nr (b.get i)).map (·.val) == ref[i.val]!.toList)
+      | none => confere p s!"uma linha T={T} {nome}: desistiu sem repetidas" (ref.any (·.size > 1) || (!tentaCadeia nl nr && via != "tabela"))
+      let a := joinPairsOf cl cr (fun r => r.val) (some nr) h.1 h.2 T
+      let quer := (Array.range nl).flatMap fun i => if ref[i]!.isEmpty then #[(i, nr)] else ref[i]!.map fun r => (i, r)
+      confere p s!"pares left T={T} {nome}" ((a.1.map (·.val)).zip a.2 == quer && a.1.size == a.2.size)
+      let a := joinPairsOf cl cr (fun r => r) none h.1 h.2 T
+      let quer := (Array.range nl).flatMap fun i => ref[i]!.map fun r => (i, r)
+      confere p s!"pares inner T={T} {nome}" ((a.1.map (·.val)).zip (a.2.map (·.val)) == quer && a.1.size == a.2.size)
+    -- a API, com e sem `nullsEqual`
+    let l : DataFrame [("k", t), ("v", .int64)] := ⟨nl, .cons "k" cl (.cons "v" (Column.ofFnDense nl (fun i => Int64.ofNat i.val) h.1) .nil), h.1⟩
+    let d : DataFrame [("k", t), ("w", .int64)] := ⟨nr, .cons "k" cr (.cons "w" (Column.ofFnDense nr (fun i => Int64.ofNat i.val) h.2) .nil), h.2⟩
+    let nuloD := (Array.range nr).any fun r => (kr r).isNone
+    let quais := fun (x : DataFrame [("k", t), ("v", .int64)]) => (List.finRange x.nrows).map fun i => (x.col "v").get i
+    let quer := fun (igual b : Bool) => ((List.range nl).filter fun i => (if (kl i).isSome then ref[i]!.size != 0 else igual && nuloD) == b).map
+      fun i => some (Int64.ofNat i)
+    confere p s!"semiJoin {nome}" (quais (l.semiJoin d "k") == quer false true)
+    confere p s!"antiJoin {nome}" (quais (l.antiJoin d "k") == quer false false)
+    confere p s!"semiJoin nullsEqual {nome}" (quais (l.semiJoin d "k" (nullsEqual := true)) == quer true true)
+    confere p s!"antiJoin nullsEqual {nome}" (quais (l.antiJoin d "k" (nullsEqual := true)) == quer true false)
+
+/-- Os casos de `testaBusca`: os limites de `Compute/KeyTab.lean` e de `Compute/ChainFilter.lean`, dos dois lados. -/
+def testaBuscas (p : IO.Ref Placar) : IO Unit := do
+  let i64 := fun (f : Nat → Int) (i : Nat) => some (Int64.ofInt (f i))
+  let nulos := fun {α : Type} (f : Nat → Option α) (i : Nat) => if mistura i 5 3 == 0 then none else f i
+  let menor : Int := -(2 ^ 63)
+  let maior : Int := 2 ^ 63 - 1
+  -- uma chave em cada 97 é um extremo do inteiro: fora da faixa, e a subtração dá a volta
+  let ext := fun (f : Nat → Int) (i : Nat) => if i % 97 == 5 then (if i % 2 == 0 then menor else maior) else f i
+  let em := fun (lo : Int) (m sem : Nat) (i : Nat) => lo + mistura i m sem
+  let busca := testaBusca p
+  busca "negativos" .int64 1000 300 (i64 (ext (em (-500) 1000 3))) (i64 fun r => (r : Int) * 3 - 450) "tabela" true
+  busca "negativos, nulos" .int64 1000 300 (nulos (i64 (ext (em (-500) 1000 3)))) (nulos (i64 fun r => (r : Int) * 3 - 450)) "tabela" true
+  busca "no menor" .int64 1000 300 (i64 (ext (em menor 400 3))) (i64 fun r => menor + r) "tabela" true
+  busca "no maior" .int64 1000 300 (i64 (ext (em (maior - 400) 400 3))) (i64 fun r => maior - r) "tabela" true
+  busca "menor e maior" .int64 1000 300 (i64 (ext (em menor 400 3))) (i64 (ext fun r => menor + r)) "cadeia" false
+  busca "repetidas" .int64 1000 300 (i64 (ext (em (-10) 60 3))) (i64 (em (-10) 40 5)) "cadeia" true
+  busca "uma linha" .int64 1000 1 (i64 (em (-3) 7 3)) (i64 fun _ => -1) "tabela" true
+  busca "só nulos" .int64 1000 50 (nulos (i64 (em 0 7 3))) (fun _ => none) "cadeia" true
+  busca "direita vazia" .int64 1000 0 (nulos (i64 (em 0 7 3))) (fun _ => none) "tabela" true
+  busca "esquerda vazia" .int64 0 300 (fun _ => none) (i64 fun r => r) "cadeia" true
+  busca "tudo vazio" .int64 0 0 (fun _ => none) (fun _ => none) "cadeia" false
+  -- acima de 2^63 o código é negativo: junto de 2^63 a faixa dá a volta no inteiro com sinal
+  let u64 := fun (f : Nat → Nat) (i : Nat) => some (UInt64.ofNat (f i))
+  busca "perto do fim" .uint64 1000 300 (u64 fun i => if i % 97 == 5 then i else 2 ^ 64 - 1 - mistura i 400 3) (u64 fun r => 2 ^ 64 - 1 - r) "tabela" true
+  busca "em volta de 2^63" .uint64 1000 300 (u64 fun i => 2 ^ 63 - 200 + mistura i 400 3) (u64 fun r => 2 ^ 63 - 150 + r) "cadeia" false
+  busca "extremos" .int32 1000 300 (fun i => some (Int32.ofInt (-(2 ^ 31) + mistura i 400 3))) (fun r => some (Int32.ofInt (-(2 ^ 31) + r))) "tabela" true
+  busca "dias" .date 1000 300 (fun i => some ⟨Int32.ofInt (mistura i 400 3 - 200)⟩) (fun r => some ⟨Int32.ofInt (r - 150)⟩) "tabela" true
+  busca "lógico" .bool 1000 1 (nulos fun i => some (mistura i 2 3 == 0)) (fun _ => some true) "tabela" true
+  busca "zeros e NaN" .float64 1000 9 (fun i => some (valor .float64 (mistura i 12 3))) (fun r => some (valor .float64 r)) "cadeia" false
+  -- com tarefas
+  busca "tabela" .int64 150000 80000 (nulos (i64 (ext (em (-40000) 100000 3)))) (nulos (i64 fun r => (r : Int) - 40000)) "tabela" true
+  busca "tabela, repetidas" .int64 150000 30000 (i64 (em 0 200000 3)) (i64 (em 0 100000 5)) "tabela" true
+  busca "repetidas, direita grande" .int64 150000 70000 (i64 (em 0 200000 3)) (i64 (em 0 100000 5)) "repetidas" true
+  busca "em ordem, repetidas" .int64 90000 150000 (i64 fun i => i) (i64 fun r => ((r / 2) * 6 : Nat)) "repetidas" true
+  busca "bits" .int64 150000 1000 (nulos (i64 (ext (em (-1000000) 2000000 3)))) (nulos (i64 fun r => (r : Int) * 2000 - 1000000)) "bits" true
+  busca "bits, repetidas" .int64 150000 30000 (i64 (ext (em 0 1000000 3))) (i64 (em 0 20000 5)) "bits" true
+  busca "bits, muitos pares" .int64 150000 1000 (i64 fun i => ((em 0 1000 3 i : Int) * 2000)) (i64 fun r => (r : Int) * 2000) "cadeia" true
+  busca "mapa" .int64 150000 1000 (nulos (i64 (ext fun i => (em 0 30000 3 i : Int) * 1000000007))) (nulos (i64 fun r => (r : Int) * 1000000007)) "mapa" false
+  busca "mapa, repetidas" .int64 150000 70000 (i64 (ext fun i => (em 0 1000000 3 i : Int) * 1000000007)) (i64 fun r => (em 0 50000 5 r : Int) * 1000000007) "mapa" false
+  busca "espalhadas, muitos pares" .int64 150000 1000 (i64 fun i => (em 0 1000 3 i : Int) * 1000000007) (i64 fun r => (r : Int) * 1000000007) "cadeia" false
+  busca "direita maior" .int64 5000 150000 (nulos (i64 (ext (em (-70000) 200000 3)))) (nulos (i64 fun r => (r : Int) - 70000)) "cadeia" true
+  busca "direita maior, até 16 vezes" .int64 12000 150000 (i64 (ext (em (-70000) 200000 3))) (i64 fun r => (r : Int) - 70000) "tabela" true
+  busca "mapa" .utf8 150000 1000 (nulos fun i => some s!"chave-{mistura i 30000 3}") (nulos fun r => some s!"chave-{r}") "" false
+  busca "muitos pares" .utf8 70000 100 (fun i => some s!"chave-{mistura i 120 3}") (fun r => some s!"chave-{r % 90}") "" false
+
 /-- `semiJoin` e `antiJoin` de texto, que comparam bytes, contra a definição: tamanhos 0 a 40, iguais ou com um byte trocado, e buffers em que
 o trecho de uma linha corta um caractere ao meio (`corte`) ou não é UTF-8 (`sujo`). -/
 def testaSemiTexto (p : IO.Ref Placar) : IO Unit := do
@@ -377,12 +478,14 @@ def testaJoinUm (p : IO.Ref Placar) (t : DType) (nl nr ini : Nat) (nulosL nulosR
       for T in [1, 3, 16] do
         confere p s!"join um {if how == .inner then "inner" else "left"} T={T} {nome}" (tudoIgual (l.joinT r "k" how T).toRows ref)
       confere p s!"join um [k] {nome}" (tudoIgual (l.joinT r ["k"] how 5).toRows ref)
-    -- a busca dá resultado quando deve, e desiste quando há dois pares
+    -- a busca dá resultado quando deve, e desiste quando há dois pares. Com a direita maior que um quarto da esquerda, ela pode não tentar
     let J : JoinOn (Esq t) _ "k" := inferInstanceAs (JoinOn (Esq t) [("i", .int32), ("k", t), ("w", .bool), ("f", .float64), ("g", .float32), ("d", .timestamp), ("v", .int64), ("s", .utf8), ("z", .utf8)] "k")
     if t != .bool && ini ≥ 8 then
       for T in [1, 5] do
         let um := (J.one? l.cols r.cols h.1 h.2 T).isSome
-        confere p s!"busca um T={T} {nome}" (um == (tarde.isNone || nl ≤ tarde.getD 0))
+        confere p s!"busca um T={T} {nome}" (
+          let cabe := tarde.isNone || nl ≤ tarde.getD 0
+          if tentaCadeia nl nr then um == cabe else !um || cabe)
 
 /-! ## unique e value_counts -/
 
@@ -2364,6 +2467,7 @@ def testes : IO UInt32 := do
     testaQuantisPartes p n m true
     testaQuantisPartes p n m false
   testaSemiTexto p
+  testaBuscas p
   testaAbsClip p
   testaNaN p
   for (n, m, v) in [(0, 1, 1), (1, 1, 1), (40, 1, 1), (600, 5, 3), (600, 30, 30), (600, 600, 2), (5000, 3, 300), (70000, 20, 60), (70000, 3000, 9), (70000, 60000, 2)] do
