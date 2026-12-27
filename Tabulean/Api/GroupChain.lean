@@ -1,5 +1,5 @@
 import Tabulean.Proof.ChainBlocks
-import Tabulean.Compute.ChainSide
+import Tabulean.Compute.KeyTab
 import Tabulean.Api.AggFast
 import Tabulean.Compute.TextHash
 
@@ -89,12 +89,6 @@ theorem Column.get_codes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
   refine this ?_
   rw [← t.beq_ofRaw, t.ofRaw_toRaw', t.load_eq]
   exact t.beq_self _
-
-/-- Validade sem `Column` (um objeto a menos nos laços). -/
-@[inline] def validOf {n : Nat} (v : Option (Bitmap n)) (i : Fin n) : Bool :=
-  match v with
-  | none => true
-  | some b => b.get i
 
 theorem validOf_eq {t : DType} {n : Nat} (c : Column t n) : validOf c.valid = c.validAt := rfl
 
@@ -204,8 +198,30 @@ Uma linha esquerda nula vale `nul`: `false` se nulo não casa, e se há nulo à 
 
 @[inline] def matchIdxU64 {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
     (nul keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
-  Chain.selS (validOf vl) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k) hr T fun i b =>
-    (b || (nul && !validOf vl i)) == keep
+  match KeyTab.faixa? vr cr (KeyTab.limBits nl nr) T with
+  | some F =>
+    let b := KeyTab.bitsDe F hr T
+    let RU := UInt64.ofNat F.R
+    DataFrame.selIdxT nl (fun i => ((validOf vl i && KeyTab.temBit F b RU F.toNat_R (cl.get i)) || (nul && !validOf vl i)) == keep) T
+  | none =>
+    Chain.selS (validOf vl) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k) hr T fun i b =>
+      (b || (nul && !validOf vl i)) == keep
+
+theorem matchIdxU64_eq {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) {vr : Option (Bitmap nr)} {cr : Buf UInt64 nr}
+    (S : Chain.Sides (validOf vr) (fun r => cr.get r) (fun k : UInt64 => k) (fun k r => cr.get r == k)) (nul keep : Bool) (hr : nr < USize.size) (T : Nat) :
+    matchIdxU64 vl cl vr cr nul keep hr T = DataFrame.selIdx nl fun i =>
+      ((!(Chain.matchesOf (validOf vl) (fun i => cl.get i) (validOf vr) (fun k r => cr.get r == k) i).isEmpty) || (nul && !validOf vl i)) == keep := by
+  unfold matchIdxU64
+  split
+  · simp only [DataFrame.selIdxT_eq]
+    congr 1; funext i
+    congr 2
+    rw [KeyTab.temBit_eq]
+    unfold Chain.matchesOf
+    cases validOf vl i with
+    | false => rfl
+    | true => rw [Bool.true_and, KeyTab.any_filter]; rfl
+  · exact Chain.selS_eq S _ _ _ _ _
 
 /-- Os textos são comparados pelos bytes, sem criar `String`. -/
 @[inline] def matchIdxBytes {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : TextBuf nl) (vr : Option (Bitmap nr)) (cr : TextBuf nr)
@@ -262,8 +278,7 @@ theorem matchIdxN_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
       simp only [validOf_eq cr, validOf_eq cl]
       rw [matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k) (fun _ _ => rfl)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
   · rename_i ht
-    unfold matchIdxU64
-    rw [Chain.selS_eq (sidesU64 cr hr hr32)]
+    rw [matchIdxU64_eq _ _ (sidesU64 cr hr hr32)]
     congr 1; funext i
     simp only [validOf_eq cr, validOf_eq cl]
     rw [matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
