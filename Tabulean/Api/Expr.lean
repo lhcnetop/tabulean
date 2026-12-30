@@ -1,6 +1,7 @@
 import Tabulean.Api.Core
 import Tabulean.Proof.Float32Key
 import Tabulean.Proof.Float64Key
+import Tabulean.Proof.FloatNeg
 import Tabulean.Compute.BitTest
 import Tabulean.Compute.TextEq
 import Tabulean.Compute.IntFloat
@@ -211,7 +212,7 @@ instance : NumT .float64 where
   subK := (Kern2.total (t := .float64) (u := .float64) (v := .float64) (· - ·)).fused .sub
   mulK := (Kern2.total (t := .float64) (u := .float64) (v := .float64) (· * ·)).fused .mul
   divK := .total (t := .float64) (u := .float64) (v := .float64) (fun x y => x / y)
-  negK := .total (t := .float64) (u := .float64) (fun x => -x)
+  negK := .bits64 (· ^^^ 0x8000000000000000) (fun x => -x) FloatNeg.ofBits_flip
 
 /-- Troca, na condição e no resultado, a conta do tipo pela de `Int`. -/
 theorem guard_eq {α : Type} [BEq α] [OfNat α 0] (y : α) (toInt : α → Int) (h0 : (y == 0) = true ↔ toInt y = 0) {a b : α}
