@@ -46,10 +46,10 @@ variable {σ : Schema} {t : DType}
 
 /-- `ceil()`: o menor inteiro que não é menor que o valor. -/
 def ceil (a : Expr σ .float64) : Expr σ .float64 :=
-  .mapK (t := .float64) (u := .float64) "ceil" (fun x => some (CeilBits.ceilF x)) (.bits64 CeilBits.ceilB _ CeilBits.ofBits_ceilB) a
+  .mapK (t := .float64) (u := .float64) "ceil" (fun x => some (CeilBits.ceilF x)) (.bits64 CeilBits.ceilW _ CeilBits.ofBits_ceilW) a
 /-- `truncate()`: tira a parte fracionária. -/
 def truncate (a : Expr σ .float64) : Expr σ .float64 :=
-  .mapK (t := .float64) (u := .float64) "truncate" (fun x => some (CeilBits.truncF x)) (.bits64 CeilBits.truncB _ CeilBits.ofBits_truncB) a
+  .mapK (t := .float64) (u := .float64) "truncate" (fun x => some (CeilBits.truncF x)) (.bits64 CeilBits.truncW _ CeilBits.ofBits_truncW) a
 /-- `cbrt()`: raiz cúbica. -/
 def cbrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "cbrt" (fun x => some (Float.cbrt x)) (floatK Float.cbrt) a
 /-- `sign()`: -1, 0 ou 1. Em floats, `NaN` e os dois zeros ficam como estão. -/

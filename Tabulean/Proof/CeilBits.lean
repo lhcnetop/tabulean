@@ -407,6 +407,156 @@ theorem truncB_nonfin (b : UInt64) (h : ¬ Fin64 b) : truncB b = b := by
   · exact ceilB_nonfin b h
   · exact floorB_nonfin b h
 
+/-! ## As versões sem desvio são as mesmas funções -/
+
+theorem sel_eq (c : Bool) (a b : UInt64) : sel c a b = if c then a else b := by
+  cases c
+  · show b ^^^ ((a ^^^ b) &&& 0) = b
+    rw [UInt64.and_zero, UInt64.xor_zero]
+  · show b ^^^ ((a ^^^ b) &&& (-1)) = a
+    rw [UInt64.and_neg_one, UInt64.xor_comm a b, ← UInt64.xor_assoc, UInt64.xor_self, UInt64.zero_xor]
+
+theorem keep_eq (p q : Bool) (x : UInt64) : keep p q x = if p && q then x else 0 := by
+  cases p <;> cases q
+  · exact UInt64.and_zero
+  · exact UInt64.and_zero
+  · exact UInt64.and_zero
+  · exact UInt64.and_neg_one
+
+/-- Apagar os bits de `m` é subtraí-los. -/
+theorem and_not (b m : UInt64) : b &&& ~~~m = b - (b &&& m) := by
+  have h : (b &&& m) + (b &&& ~~~m) = b := by
+    apply UInt64.toBitVec_inj.mp
+    show (b.toBitVec &&& m.toBitVec) + (b.toBitVec &&& ~~~m.toBitVec) = b.toBitVec
+    rw [BitVec.add_eq_or_of_and_eq_zero]
+    · ext i hi; simp only [BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]; cases b.toBitVec[i] <;> cases m.toBitVec[i] <;> rfl
+    · ext i hi; simp only [BitVec.getElem_and, BitVec.getElem_not, BitVec.getElem_zero]; cases b.toBitVec[i] <;> cases m.toBitVec[i] <;> rfl
+  generalize b &&& m = x at *
+  generalize b &&& ~~~m = y at *
+  rw [← h, UInt64.add_comm, UInt64.add_sub_cancel]
+
+theorem sub_ne_self (b r : UInt64) : b - r ≠ b ↔ r ≠ 0 := by
+  constructor
+  · rintro h rfl; exact h (UInt64.sub_zero b)
+  · intro h k; apply h
+    have k := congrArg UInt64.toBitVec k
+    apply UInt64.toBitVec_inj.mp
+    rw [UInt64.toBitVec_sub] at k
+    show r.toBitVec = 0#64
+    bv_omega
+
+theorem flip_add (b : UInt64) : b ^^^ 0x8000000000000000 = b + 0x8000000000000000 := by
+  have hb := b.toNat_lt
+  apply UInt64.toNat_inj.mp
+  rw [toNat_flip, UInt64.toNat_add, show (0x8000000000000000 : UInt64).toNat = 2 ^ 63 from rfl]
+  split <;> omega
+
+theorem flip_neg (b : UInt64) : 0x8000000000000000 ≤ b ^^^ 0x8000000000000000 ↔ ¬ 0x8000000000000000 ≤ b := by
+  have hb := b.toNat_lt
+  rw [UInt64.le_iff_toNat_le, UInt64.le_iff_toNat_le, toNat_flip, show (0x8000000000000000 : UInt64).toNat = 2 ^ 63 from rfl]
+  split <;> omega
+
+theorem expo_flip (b : UInt64) : expo (b ^^^ 0x8000000000000000) = expo b := by
+  have hb := b.toNat_lt
+  apply UInt64.toNat_inj.mp
+  rw [toNat_expo, toNat_expo, toNat_flip]; split <;> omega
+
+theorem frac_flip {b e : UInt64} (h1 : 1023 ≤ e.toNat) (h2 : e.toNat < 1075) : frac (b ^^^ 0x8000000000000000) e = frac b e := by
+  apply UInt64.toNat_inj.mp
+  rw [toNat_frac h1 h2, toNat_frac h1 h2, toNat_flip]
+  have h63 : 2 ^ 63 = 2 ^ (1075 - e.toNat) * 2 ^ (63 - (1075 - e.toNat)) := by
+    rw [← Nat.pow_add, show 1075 - e.toNat + (63 - (1075 - e.toNat)) = 63 by omega]
+  have hb := b.toNat_lt
+  split
+  · rw [h63, Nat.add_mul_mod_self_left]
+  · exact mod_sub _ _ _ (2 ^ (63 - (1075 - e.toNat))) (by rw [← h63]; omega)
+
+/-- O valor cortado, abaixo de 1: o zero do mesmo sinal. -/
+theorem cut_small (b : UInt64) : b &&& ~~~(0x7FFFFFFFFFFFFFFF : UInt64) = if 0x8000000000000000 ≤ b then 0x8000000000000000 else 0 := by
+  have hb := b.toNat_lt
+  have hm := Float64Key.toNat_mag b
+  have e : (0x8000000000000000 : UInt64).toNat = 2 ^ 63 := rfl
+  rw [and_not]
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hm]
+  split
+  · rename_i h; have h := UInt64.le_iff_toNat_le.mp h; omega
+  · rename_i h; have h := mt UInt64.le_iff_toNat_le.mpr h
+    rw [show (0 : UInt64).toNat = 0 from rfl]; omega
+
+theorem ceilW_eq (b : UInt64) : ceilW b = ceilB b := by
+  unfold ceilW ceilB cut step
+  simp only [sel_eq, keep_eq, decide_eq_true_eq, Bool.and_eq_true, ← UInt64.not_le]
+  split
+  · rfl
+  · split
+    · rw [cut_small]
+      by_cases hs : 0x8000000000000000 ≤ b
+      · simp only [hs, ite_true, not_true, and_false, ite_false]; rfl
+      · simp only [hs, ite_false, not_false_eq_true, and_true]
+        by_cases h0 : b = 0
+        · subst h0; rfl
+        · rw [ite_eq_left (Ne.symm h0), ite_eq_right h0]; rfl
+    · rw [and_not]
+      show b - frac b (expo b) + _ = _
+      rw [show (b &&& (0x000FFFFFFFFFFFFF : UInt64) >>> (expo b - 1023)) = frac b (expo b) from rfl]
+      simp only [sub_ne_self]
+      by_cases hr : frac b (expo b) = 0
+      · simp only [hr, ne_eq, not_true, false_and, ite_false, ite_true, UInt64.sub_zero, UInt64.add_zero]
+      · by_cases hs : 0x8000000000000000 ≤ b
+        · simp only [hr, hs, ne_eq, not_true, and_false, ite_false, ite_true, UInt64.add_zero]
+        · simp only [hr, hs, ne_eq, not_false_eq_true, and_true, ite_false, ite_true, UInt64.add_assoc]
+
+theorem floorW_eq (b : UInt64) : floorW b = floorB b := by
+  unfold floorB ceilB floorW cut step
+  simp only [sel_eq, keep_eq, decide_eq_true_eq, Bool.and_eq_true, expo_flip, flip_neg]
+  have he := toNat_expo b
+  split
+  · exact (flip_flip b).symm
+  · rename_i h1
+    split
+    · rw [cut_small]
+      by_cases hs : 0x8000000000000000 ≤ b
+      · simp only [hs, ite_true, not_true, ite_false, and_true]
+        by_cases h0 : b = 0x8000000000000000
+        · subst h0; rfl
+        · have : b ^^^ 0x8000000000000000 ≠ 0 := fun k => h0 (by rw [← flip_flip b, k]; rfl)
+          rw [ite_eq_left (Ne.symm h0), ite_eq_right this]; rfl
+      · simp only [hs, ite_false, not_false_eq_true, and_false, ite_true]; rfl
+    · rename_i h2
+      have h1 := mt UInt64.le_iff_toNat_le.mpr h1
+      have h2 := mt UInt64.lt_iff_toNat_lt.mpr h2
+      rw [show (1075 : UInt64).toNat = 1075 from rfl] at h1
+      rw [show (1023 : UInt64).toNat = 1023 from rfl] at h2
+      rw [frac_flip (by omega) (by omega), and_not,
+        show (b &&& (0x000FFFFFFFFFFFFF : UInt64) >>> (expo b - 1023)) = frac b (expo b) from rfl]
+      simp only [sub_ne_self]
+      by_cases hr : frac b (expo b) = 0
+      · simp only [hr, ne_eq, not_true, false_and, ite_false, ite_true, UInt64.sub_zero, UInt64.add_zero, flip_flip]
+      · generalize (0x000FFFFFFFFFFFFF : UInt64) >>> (expo b - 1023) = m
+        generalize frac b (expo b) = r at *
+        by_cases hs : 0x8000000000000000 ≤ b
+        · simp only [hr, hs, ne_eq, not_false_eq_true, not_true, and_true, ite_false, ite_true, flip_add]
+          apply UInt64.toBitVec_inj.mp
+          simp only [UInt64.toBitVec_add, UInt64.toBitVec_sub, UInt64.toBitVec_ofNat]
+          bv_omega
+        · simp only [hr, hs, ne_eq, not_false_eq_true, and_false, ite_false, ite_true, flip_add]
+          apply UInt64.toBitVec_inj.mp
+          simp only [UInt64.toBitVec_add, UInt64.toBitVec_sub, UInt64.toBitVec_ofNat]
+          bv_omega
+
+theorem truncW_eq (b : UInt64) : truncW b = truncB b := by
+  unfold truncB
+  split
+  · rename_i hs
+    rw [← ceilW_eq]
+    unfold truncW ceilW
+    simp only [keep_eq, ← UInt64.not_le, hs, not_true, decide_false, Bool.and_false, Bool.false_eq_true, ite_false, UInt64.add_zero]
+  · rename_i hs
+    rw [← floorW_eq]
+    unfold truncW floorW
+    simp only [keep_eq, hs, decide_false, Bool.and_false, Bool.false_eq_true, ite_false, UInt64.add_zero]
+
 /-! ## Dos bits para `Float` -/
 
 theorem fin64_iff (b : UInt64) : Fin64 b ↔ (Float.ofBits b).isFinite = true := by
@@ -429,9 +579,12 @@ theorem ofBits_lift (w : UInt64 → UInt64) (hw : ∀ b, ¬ Fin64 b → w b = b)
   · rw [toBits_ofBits h]
   · rw [hw b h, hw _ (fun k => h (by rw [fin64_toBits] at k; exact (fin64_iff b).mpr k)), Float.ofBits_toBits]
 
-theorem ofBits_ceilB (b : UInt64) : Float.ofBits (ceilB b) = ceilF (Float.ofBits b) := ofBits_lift _ ceilB_nonfin b
-theorem ofBits_floorB (b : UInt64) : Float.ofBits (floorB b) = floorF (Float.ofBits b) := ofBits_lift _ floorB_nonfin b
-theorem ofBits_truncB (b : UInt64) : Float.ofBits (truncB b) = truncF (Float.ofBits b) := ofBits_lift _ truncB_nonfin b
+theorem ofBits_ceilW (b : UInt64) : Float.ofBits (ceilW b) = ceilF (Float.ofBits b) := by
+  rw [ceilW_eq]; exact ofBits_lift _ ceilB_nonfin b
+theorem ofBits_floorW (b : UInt64) : Float.ofBits (floorW b) = floorF (Float.ofBits b) := by
+  rw [floorW_eq]; exact ofBits_lift _ floorB_nonfin b
+theorem ofBits_truncW (b : UInt64) : Float.ofBits (truncW b) = truncF (Float.ofBits b) := by
+  rw [truncW_eq]; exact ofBits_lift _ truncB_nonfin b
 
 /-! ## O valor exato -/
 
