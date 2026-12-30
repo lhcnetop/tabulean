@@ -1,0 +1,435 @@
+diff --git a/Tabulean/Compute/Blocks.lean b/Tabulean/Compute/Blocks.lean
+index aaa6f22..259cddd 100644
+--- a/Tabulean/Compute/Blocks.lean
++++ b/Tabulean/Compute/Blocks.lean
+@@ -12,50 +12,10 @@ a mesma coluna calculada de uma vez. `seq` só é usada se `catT?` recusar (text
+ 
+ namespace Tabulean
+ 
+-theorem extract_parts (a : ByteArray) {i j : Nat} (h : i ≤ j) (hj : j ≤ a.size) :
+-    a = a.extract 0 i ++ (a.extract i j ++ a.extract j a.size) := by
+-  rw [← ByteArray.append_assoc, ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _), Nat.max_eq_right h,
+-    ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _), Nat.max_eq_right hj, ByteArray.extract_zero_size]
+-
+ theorem ofFn_fun {β : Type} {n : Nat} {f g : Fin n → β} (h : List.ofFn f = List.ofFn g) (i : Fin n) : f i = g i := by
+   have e := congrArg (fun l : List β => l[i.val]?) h
+   simpa using e
+ 
+-namespace Buf
+-variable {α : Type} [Word α]
+-
+-/-- As palavras `lo … lo + len - 1`, por cópia de bytes. -/
+-def slice {n : Nat} (b : Buf α n) (lo len : Nat) (h : lo + len ≤ n) : Buf α len where
+-  bytes := b.bytes.extract (lo * Word.width α) ((lo + len) * Word.width α)
+-  size_eq := by
+-    have := Nat.mul_le_mul_right (Word.width α) h
+-    rw [ByteArray.size_extract, b.size_eq, Nat.min_eq_left this, Nat.add_mul, Nat.add_sub_cancel_left]
+-  lt_usize := by
+-    have := b.lt_usize
+-    rw [ByteArray.size_extract]; omega
+-
+-theorem get_slice [Cat.WordAppend α] {n : Nat} (b : Buf α n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
+-    (b.slice lo len h).get i = b.get ⟨lo + i.val, by omega⟩ := by
+-  have hw := Nat.mul_le_mul_right (Word.width α) h
+-  have e := extract_parts b.bytes (i := lo * Word.width α) (j := (lo + len) * Word.width α)
+-    (Nat.mul_le_mul_right _ (Nat.le_add_right _ _)) (by rw [b.size_eq]; exact hw)
+-  have hs := b.lt_usize
+-  have hi : i.val * Word.width α + Word.width α ≤ (b.slice lo len h).bytes.size := by
+-    rw [(b.slice lo len h).size_eq, ← Nat.succ_mul]; exact Nat.mul_le_mul_right _ i.isLt
+-  show Word.read (b.slice lo len h).bytes i.val = Word.read b.bytes (lo + i.val)
+-  have hs' := hs
+-  rw [e] at hs' ⊢
+-  have h0 : (b.bytes.extract 0 (lo * Word.width α)).size = lo * Word.width α := by
+-    have := Nat.mul_le_mul_right (Word.width α) (Nat.le_trans (Nat.le_add_right lo len) h)
+-    rw [ByteArray.size_extract, b.size_eq]; omega
+-  have hs2 := hs'
+-  rw [ByteArray.size_append] at hs2
+-  rw [Cat.WordAppend.right _ _ lo i.val h0 (by
+-      rw [ByteArray.size_append]; exact Nat.le_trans hi (Nat.le_add_right _ _)) hs']
+-  exact (Cat.WordAppend.left _ _ _ hi (Nat.lt_of_le_of_lt (Nat.le_add_left _ _) hs2)).symm
+-
+-end Buf
+-
+ /-- Os bits `8 * q … 8 * q + len - 1`. -/
+ def Bitmap.slice {n : Nat} (b : Bitmap n) (q len : Nat) (h : 8 * q + len ≤ n) : Bitmap len :=
+   Buf.slice b q ((len + 7) / 8) (by omega)
+diff --git a/Tabulean/Compute/Lanes.lean b/Tabulean/Compute/Lanes.lean
+index e088388..494184a 100644
+--- a/Tabulean/Compute/Lanes.lean
++++ b/Tabulean/Compute/Lanes.lean
+@@ -1,4 +1,4 @@
+-import Tabulean.Compute.Concat
++import Tabulean.Compute.TextPar
+ import Tabulean.Compute.Agg
+ 
+ /-! # Blocos calculados em `T` filas e juntados à medida que ficam prontos
+@@ -75,12 +75,13 @@ where
+     | .w16, ts => catT? (α := UInt16) ts m
+     | .w32, ts => catT? (α := UInt32) ts m
+     | .w64, ts => catT? (α := UInt64) ts m
+-    | l, ts => storeL? l (ts.map Task.get) m
++    | .str, ts => catStrP? (ts.map Task.get) m
++    | .bit, ts => storeL? .bit (ts.map Task.get) m
+ 
+ theorem storeT?_eq (t : DType) (ts : List (Task ((n : Nat) × t.Store n))) (m : Nat) :
+     storeT? t ts m = store? t (ts.map Task.get) m := by
+   have key : ∀ (l : Layout) (ts : List (Task ((n : Nat) × l.Store n))), storeT?.go m l ts = storeL? l (ts.map Task.get) m := fun l ts => by
+-    cases l <;> first | rfl | exact catT?_eq ts m
++    cases l <;> first | rfl | exact catStrP?_eq _ m | exact catT?_eq ts m
+   exact key _ ts
+ 
+ /-- `catBits?` lido de outra lista com os mesmos tamanhos e bytes. -/
+diff --git a/Tabulean/Compute/TextPar.lean b/Tabulean/Compute/TextPar.lean
+new file mode 100644
+index 0000000..4de8c4f
+--- /dev/null
++++ b/Tabulean/Compute/TextPar.lean
+@@ -0,0 +1,348 @@
++import Tabulean.Compute.Concat
++
++/-! # Juntar textos com os offsets prontos
++
++`Cat.catText?` anda por todos os offsets numa thread só, somando a cada um o começo do texto da peça. `Cat.catTextP?` faz essa soma numa
++tarefa por peça (`Cat.rebase`): quem junta só copia bytes. **`catTextP?_eq`**: se ela dá um resultado, é o mesmo buffer de `catText?`. -/
++
++namespace Tabulean
++
++theorem extract_parts (a : ByteArray) {i j : Nat} (h : i ≤ j) (hj : j ≤ a.size) :
++    a = a.extract 0 i ++ (a.extract i j ++ a.extract j a.size) := by
++  rw [← ByteArray.append_assoc, ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _), Nat.max_eq_right h,
++    ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _), Nat.max_eq_right hj, ByteArray.extract_zero_size]
++
++namespace Buf
++variable {α : Type} [Word α]
++
++/-- As palavras `lo … lo + len - 1`, por cópia de bytes. -/
++def slice {n : Nat} (b : Buf α n) (lo len : Nat) (h : lo + len ≤ n) : Buf α len where
++  bytes := b.bytes.extract (lo * Word.width α) ((lo + len) * Word.width α)
++  size_eq := by
++    have := Nat.mul_le_mul_right (Word.width α) h
++    rw [ByteArray.size_extract, b.size_eq, Nat.min_eq_left this, Nat.add_mul, Nat.add_sub_cancel_left]
++  lt_usize := by
++    have := b.lt_usize
++    rw [ByteArray.size_extract]; omega
++
++theorem get_slice [Cat.WordAppend α] {n : Nat} (b : Buf α n) (lo len : Nat) (h : lo + len ≤ n) (i : Fin len) :
++    (b.slice lo len h).get i = b.get ⟨lo + i.val, by omega⟩ := by
++  have hw := Nat.mul_le_mul_right (Word.width α) h
++  have e := extract_parts b.bytes (i := lo * Word.width α) (j := (lo + len) * Word.width α)
++    (Nat.mul_le_mul_right _ (Nat.le_add_right _ _)) (by rw [b.size_eq]; exact hw)
++  have hs := b.lt_usize
++  have hi : i.val * Word.width α + Word.width α ≤ (b.slice lo len h).bytes.size := by
++    rw [(b.slice lo len h).size_eq, ← Nat.succ_mul]; exact Nat.mul_le_mul_right _ i.isLt
++  show Word.read (b.slice lo len h).bytes i.val = Word.read b.bytes (lo + i.val)
++  have hs' := hs
++  rw [e] at hs' ⊢
++  have h0 : (b.bytes.extract 0 (lo * Word.width α)).size = lo * Word.width α := by
++    have := Nat.mul_le_mul_right (Word.width α) (Nat.le_trans (Nat.le_add_right lo len) h)
++    rw [ByteArray.size_extract, b.size_eq]; omega
++  have hs2 := hs'
++  rw [ByteArray.size_append] at hs2
++  rw [Cat.WordAppend.right _ _ lo i.val h0 (by
++      rw [ByteArray.size_append]; exact Nat.le_trans hi (Nat.le_add_right _ _)) hs']
++  exact (Cat.WordAppend.left _ _ _ hi (Nat.lt_of_le_of_lt (Nat.le_add_left _ _) hs2)).symm
++
++end Buf
++
++/-- Palavras de 32 bits iguais, bytes iguais. -/
++theorem W32.bytes_of_read {a b : ByteArray} {i : Nat} (ha : i * 4 + 4 ≤ a.size) (hb : i * 4 + 4 ≤ b.size) (has : a.size < USize.size) (hbs : b.size < USize.size)
++    (h : W32.read a i = W32.read b i) (j : Nat) (hj : j < 4) : a[i * 4 + j]'(by omega) = b[i * 4 + j]'(by omega) := by
++  have join : ∀ (x : Fin 4 → UInt8) (k : Fin 4), (((x 0).toUInt32 ||| (x 1).toUInt32 <<< 8 ||| (x 2).toUInt32 <<< 16 ||| (x 3).toUInt32 <<< 24) >>>
++      (8 * UInt32.ofNat k.val)).toUInt8 = x k := by
++    intro x k
++    apply UInt8.eq_of_toBitVec_eq
++    apply BitVec.eq_of_getLsbD_eq
++    intro i hi
++    have big : ∀ (y : UInt8) (m : Nat), 8 ≤ m → y.toBitVec.getLsbD m = false := fun y m h => BitVec.getLsbD_of_ge _ _ h
++    obtain ⟨k, hk⟩ := k
++    have key : ∀ m, m = 8 * k + i → (((x 0).toUInt32 ||| (x 1).toUInt32 <<< 8 ||| (x 2).toUInt32 <<< 16 ||| (x 3).toUInt32 <<< 24).toBitVec.getLsbD m) =
++        (x ⟨k, hk⟩).toBitVec.getLsbD i := by
++      intro m hm
++      simp only [UInt32.toBitVec_or, UInt32.toBitVec_shiftLeft, UInt8.toBitVec_toUInt32, BitVec.getLsbD_or, BitVec.shiftLeft_eq']
++      match k, hk with
++      | 0, _ | 1, _ | 2, _ | 3, _ =>
++        subst hm
++        match i, hi with
++        | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => simp [big]
++    have hs : ((8 * UInt32.ofNat k).toBitVec % 32#32).toNat = 8 * k := by
++      match k, hk with
++      | 0, _ | 1, _ | 2, _ | 3, _ => rfl
++    rw [UInt32.toBitVec_toUInt8, BitVec.getLsbD_setWidth, UInt32.toBitVec_shiftRight, BitVec.ushiftRight_eq', BitVec.getLsbD_ushiftRight]
++    simp only [hi, decide_true, Bool.true_and]
++    exact key _ (by rw [← hs]; rfl)
++  have ei := toNat_ofNat_lt (show i * 4 < USize.size by omega)
++  unfold W32.read at h
++  rw [dite_eq_left ⟨ha, has⟩, dite_eq_left ⟨hb, hbs⟩] at h
++  unfold ByteArray.ugetUInt32LE at h
++  simp only [ei] at h
++  have e1 := join (fun k => a[i * 4 + k.val]'(by omega)) ⟨j, hj⟩
++  have e2 := join (fun k => b[i * 4 + k.val]'(by omega)) ⟨j, hj⟩
++  rw [← e1, ← e2]
++  exact congrArg (fun w : UInt32 => (w >>> (8 * UInt32.ofNat j)).toUInt8) h
++
++/-- Dois buffers de 32 bits com as mesmas palavras têm os mesmos bytes. -/
++theorem W32.ext {a b : ByteArray} {k : Nat} (ha : a.size = k * 4) (hb : b.size = k * 4) (hs : k * 4 < USize.size)
++    (h : ∀ i < k, W32.read a i = W32.read b i) : a = b := by
++  apply ByteArray.ext_getElem (by omega)
++  intro i h1 h2
++  have := W32.bytes_of_read (a := a) (b := b) (i := i / 4) (by omega) (by omega) (by omega) (by omega) (h _ (by omega)) (i % 4) (by omega)
++  have e : i / 4 * 4 + i % 4 = i := by omega
++  simpa only [e] using this
++
++namespace Cat
++
++theorem offsGo_ok (src : ByteArray) (nU : USize) (lo hi delta : UInt32) (pos : USize) (hsrc : src.size < USize.size) :
++    ∀ (i : USize) (out : ByteArray), out.size ≠ 0 →
++      (∀ j, i.toNat < j → j ≤ nU.toNat → lo.toNat ≤ (W32.read src j).toNat ∧ (W32.read src j).toNat ≤ hi.toNat) →
++      (offsGo src nU lo hi delta pos i out).size ≠ 0 := by
++  intro i out
++  induction i, out using offsGo.induct (src := src) (nU := nU) (lo := lo) (hi := hi) (delta := delta) (pos := pos) with
++  | case1 i out h v hv ih =>
++    intro ho hj
++    have hlt := USize.lt_iff_toNat_lt.mp h
++    have hi1 := usize_toNat_succ i nU h
++    rw [offsGo, dite_eq_left h]
++    simp only [v] at hv
++    simp only [hv, ite_true]
++    exact ih (by simpa using ho) fun j h1 h2 => hj j (by omega) h2
++  | case2 i out h v hv =>
++    intro _ hj
++    have hlt := USize.lt_iff_toNat_lt.mp h
++    have hi1 := usize_toNat_succ i nU h
++    have hv' : v = W32.read src (i.toNat + 1) := by rw [← hi1]; exact Raw.rd32_eq _ _ hsrc
++    have := hj (i.toNat + 1) (by omega) (by omega)
++    rw [← hv'] at this
++    exact absurd (by simpa [UInt32.le_iff_toNat_le] using this) hv
++  | case3 i out h => intro ho _; rw [offsGo, dite_eq_right h]; exact ho
++
++/-- Os offsets `1 … n` de uma peça cujo texto vai para a posição `base`, e se eles estão em ordem dentro do texto dela. -/
++def rebase (p : (n : Nat) × TextBuf n) (base : Nat) : Bool × Buf UInt32 p.1 :=
++  have hs : p.1 * Word.width UInt32 < USize.size := by
++    have h1 : p.2.offsets.bytes.size = (p.1 + 1) * 4 := p.2.offsets.size_eq
++    have := p.2.offsets.lt_usize
++    show p.1 * 4 < _; omega
++  let src := p.2.offsets.bytes
++  let lo := W32.read src 0
++  let hi := W32.read src p.1
++  if lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ p.2.data.size ∧ base + (hi.toNat - lo.toNat) < 2 ^ 31 then
++    let r := offsGo src (USize.ofNat p.1) lo hi (base.toUInt32 - lo) 0 0 (Raw.zeros32 (p.1 + 1))
++    if h : r.size = (p.1 + 1) * Word.width UInt32 ∧ r.size < USize.size then
++      (true, (⟨r, h.1, h.2⟩ : Buf UInt32 (p.1 + 1)).slice 1 p.1 (by omega))
++    else (false, Buf.ofFn _ (fun _ => 0) hs)
++  else (false, Buf.ofFn _ (fun _ => 0) hs)
++
++theorem rebase_ok {p : (n : Nat) × TextBuf n} {base : Nat} (h : (rebase p base).1 = true) :
++    let src := p.2.offsets.bytes
++    let lo := W32.read src 0
++    let hi := W32.read src p.1
++    (lo.toNat ≤ hi.toNat ∧ hi.toNat ≤ p.2.data.size ∧ base + (hi.toNat - lo.toNat) < 2 ^ 31) ∧
++      ∀ j : Fin p.1, (lo.toNat ≤ (W32.read src (j.val + 1)).toNat ∧ (W32.read src (j.val + 1)).toNat ≤ hi.toNat) ∧
++        (rebase p base).2.get j = W32.read src (j.val + 1) + (base.toUInt32 - lo) := by
++  simp only
++  unfold rebase at h ⊢
++  simp only at h ⊢
++  split at h
++  case isFalse => cases h
++  rename_i hc
++  split at h
++  case isFalse => cases h
++  rename_i hr
++  refine ⟨hc, fun j => ?_⟩
++  rw [ite_eq_left hc, dite_eq_left hr]
++  have h1 : p.2.offsets.bytes.size = (p.1 + 1) * 4 := p.2.offsets.size_eq
++  have h2 := p.2.offsets.lt_usize
++  have hnU : (USize.ofNat p.1).toNat = p.1 := toNat_ofNat_lt (by omega)
++  have key := offsGo_spec p.2.offsets.bytes (USize.ofNat p.1) (W32.read p.2.offsets.bytes 0) (W32.read p.2.offsets.bytes p.1)
++    (base.toUInt32 - W32.read p.2.offsets.bytes 0) 0 p.1 h2 (by omega) (by simp [hnU]) 0 (Raw.zeros32 (p.1 + 1)) (Buf.size_replicate _ _) (by simp)
++  simp only [hnU, USize.toNat_zero, Nat.zero_add] at key
++  rcases key with key | ⟨_, k2, _⟩
++  · have : (p.1 + 1) * 4 = 0 := hr.1.symm.trans key
++    omega
++  · obtain ⟨a1, a2, a3⟩ := k2 (j.val + 1) (by omega) (by have := j.isLt; omega)
++    refine ⟨⟨a1, a2⟩, ?_⟩
++    refine (Buf.get_slice _ 1 p.1 (by omega) j).trans (Eq.trans ?_ a3)
++    exact congrArg (W32.read _) (Nat.add_comm 1 j.val)
++
++/-- Cada peça com a posição em que o texto dela começa. -/
++def withBase : Pieces TextBuf → Nat → List (((n : Nat) × TextBuf n) × Nat)
++  | [], _ => []
++  | p :: ps, b => (p, b) :: withBase ps (b + strUsed p)
++
++/-- O texto de uma peça depois do que já foi juntado. -/
++@[inline] def addUsed (a : ByteArray) (p : (n : Nat) × TextBuf n) : ByteArray :=
++  p.2.data.copySlice (W32.read p.2.offsets.bytes 0).toNat a a.size (strUsed p) false
++
++/-- `catText?` com uma tarefa por peça para os offsets, e uma para o texto. `none` também quando `catText?` aceitaria: quem chama tenta por ela. -/
++def catTextP? (ps : Pieces TextBuf) (m : Nat) : Option (TextBuf m) :=
++  let ts := (withBase ps 0).map fun q => Task.spawn fun _ => (⟨q.1.1, rebase q.1 q.2⟩ : (n : Nat) × (Bool × Buf UInt32 n))
++  let d := Task.spawn fun _ => ps.foldl addUsed (ByteArray.emptyWithCapacity (min (ps.foldl (fun a p => a + strUsed p) 0) (2 ^ 31)))
++  let zero : Buf UInt32 1 := Buf.ofFn 1 (fun _ => 0) (Nat.lt_of_lt_of_le (by decide) USize.le_size)
++  let bytes := ts.foldl (fun (a : ByteArray) t => a ++ t.get.2.2.bytes) (ByteArray.emptyWithCapacity ((m + 1) * Word.width UInt32) ++ zero.bytes)
++  if h : ts.all (fun t => t.get.2.1) = true ∧ bytes.size = (m + 1) * Word.width UInt32 ∧ bytes.size < USize.size then
++    some { offsets := ⟨bytes, h.2.1, h.2.2⟩, data := d.get }
++  else none
++
++/-- O estado de `strStep` tem as palavras `l` até onde já juntou. -/
++structure Upto (m : Nat) (s : StrSt) (l : List UInt32) : Prop where
++  size : s.offs.size = (m + 1) * 4
++  len : l.length = s.pos + 1
++  vals : ∀ i (h : i < l.length), W32.read s.offs i = l[i]
++
++theorem strStep_rebase {m : Nat} (hm : (m + 1) * 4 < USize.size) {s : StrSt} {l : List UInt32} (hu : Upto m s l) (p : (n : Nat) × TextBuf n)
++    (hr : (rebase p s.data.size).1 = true) (hp : s.pos + p.1 ≤ m) :
++    Upto m (strStep m s p) (l ++ bufL (rebase p s.data.size).2) ∧ (strStep m s p).pos = s.pos + p.1 ∧ (strStep m s p).data = addUsed s.data p := by
++  obtain ⟨hc, hv⟩ := rebase_ok hr
++  generalize hbuf : (rebase p s.data.size).2 = r at hv ⊢
++  obtain ⟨offs, data, pos⟩ := s
++  obtain ⟨u1, u2, u3⟩ := hu
++  simp only at hc hv hp u1 u2 u3 ⊢
++  have h1 : p.2.offsets.bytes.size = (p.1 + 1) * 4 := p.2.offsets.size_eq
++  have h2 := p.2.offsets.lt_usize
++  have hnU : (USize.ofNat p.1).toNat = p.1 := toNat_ofNat_lt (by omega)
++  have hpU : (USize.ofNat pos).toNat = pos := toNat_ofNat_lt (by omega)
++  have hrange : ∀ j, (0 : USize).toNat < j → j ≤ (USize.ofNat p.1).toNat → (W32.read p.2.offsets.bytes 0).toNat ≤ (W32.read p.2.offsets.bytes j).toNat ∧
++      (W32.read p.2.offsets.bytes j).toNat ≤ (W32.read p.2.offsets.bytes p.1).toNat := by
++    intro j h0 hj
++    rw [hnU] at hj
++    simp only [USize.toNat_zero] at h0
++    have := (hv ⟨j - 1, by omega⟩).1
++    simpa only [Nat.sub_add_cancel (show 1 ≤ j from h0)] using this
++  have ok := offsGo_ok p.2.offsets.bytes (USize.ofNat p.1) (W32.read p.2.offsets.bytes 0) (W32.read p.2.offsets.bytes p.1)
++    (data.size.toUInt32 - W32.read p.2.offsets.bytes 0) (USize.ofNat pos) h2 0 offs (by omega) hrange
++  have key := offsGo_spec p.2.offsets.bytes (USize.ofNat p.1) (W32.read p.2.offsets.bytes 0) (W32.read p.2.offsets.bytes p.1)
++    (data.size.toUInt32 - W32.read p.2.offsets.bytes 0) (USize.ofNat pos) m h2 hm (by omega) 0 offs u1 (by simp)
++  simp only [hnU, hpU, USize.toNat_zero, Nat.add_zero] at key
++  rcases key with key | ⟨k1, k2, k3⟩
++  · exact absurd key ok
++  have es : strStep m ⟨offs, data, pos⟩ p = ⟨offsGo p.2.offsets.bytes (USize.ofNat p.1) (W32.read p.2.offsets.bytes 0) (W32.read p.2.offsets.bytes p.1)
++      (data.size.toUInt32 - W32.read p.2.offsets.bytes 0) (USize.ofNat pos) 0 offs, addUsed data p, pos + p.1⟩ := by
++    unfold strStep
++    simp only
++    rw [ite_eq_left ⟨by omega, hp, hc.1, hc.2.1, hc.2.2⟩]; rfl
++  rw [es]
++  refine ⟨⟨k1, by simp [bufL, u2]; omega, fun i hi => ?_⟩, rfl, rfl⟩
++  by_cases hl : i < l.length
++  · rw [List.getElem_append_left hl, ← u3 i hl]
++    exact k3 i (by omega)
++  · have hi' : i - l.length < p.1 := by simp [bufL] at hi; omega
++    rw [List.getElem_append_right (by omega)]
++    simp only [bufL, List.getElem_ofFn]
++    rw [(hv ⟨i - l.length, hi'⟩).2]
++    have := (k2 (i - l.length + 1) (by omega) (by omega)).2.2
++    rwa [show pos + (i - l.length + 1) = i by omega] at this
++
++theorem size_addUsed {p : (n : Nat) × TextBuf n} {a : ByteArray} (h : (rebase p a.size).1 = true) : (addUsed a p).size = a.size + strUsed p := by
++  obtain ⟨⟨h1, h2, _⟩, _⟩ := rebase_ok h
++  unfold addUsed strUsed
++  rw [ByteArray.copySlice_eq_append, Nat.add_sub_cancel' h1]
++  simp only [ByteArray.size_append, ByteArray.size_extract, ByteArray.size_data]
++  omega
++
++theorem fold_rebase {m : Nat} (hm : (m + 1) * 4 < USize.size) : ∀ (ps : Pieces TextBuf) (s : StrSt) (l : List UInt32), Upto m s l →
++    (∀ q ∈ withBase ps s.data.size, (rebase q.1 q.2).1 = true) → s.pos + (ps.map (·.1)).sum ≤ m →
++    Upto m (ps.foldl (strStep m) s) (l ++ (withBase ps s.data.size).flatMap fun q => bufL (rebase q.1 q.2).2) ∧
++      (ps.foldl (strStep m) s).pos = s.pos + (ps.map (·.1)).sum ∧ (ps.foldl (strStep m) s).data = ps.foldl addUsed s.data
++  | [], s, l, hu, _, _ => by simpa [withBase] using hu
++  | p :: ps, s, l, hu, hq, hp => by
++    simp only [List.map_cons, List.sum_cons] at hp
++    have h0 : (rebase p s.data.size).1 = true := hq (p, s.data.size) (List.mem_cons_self ..)
++    obtain ⟨a, b, c⟩ := strStep_rebase hm hu p h0 (by omega)
++    have hd : (strStep m s p).data.size = s.data.size + strUsed p := by rw [c]; exact size_addUsed h0
++    obtain ⟨a', b', c'⟩ := fold_rebase hm ps _ _ a (fun q h => hq q (List.mem_cons_of_mem _ (by rwa [hd] at h))) (by omega)
++    rw [hd] at a'
++    refine ⟨?_, ?_, ?_⟩
++    · simpa only [List.foldl_cons, withBase, List.flatMap_cons, List.append_assoc] using a'
++    · rw [List.foldl_cons, b', b, List.map_cons, List.sum_cons]; omega
++    · rw [List.foldl_cons, c', c, List.foldl_cons]
++
++theorem sum_withBase : ∀ (ps : Pieces TextBuf) (b : Nat), ((withBase ps b).flatMap fun q => bufL (rebase q.1 q.2).2).length = (ps.map (·.1)).sum
++  | [], _ => rfl
++  | p :: ps, b => by simp only [withBase, List.flatMap_cons, List.length_append, sum_withBase ps, List.map_cons, List.sum_cons]; simp [bufL]
++
++/-- **`catTextP?` dá o mesmo buffer de `catText?`**, offsets e bytes. -/
++theorem catTextP?_eq {ps : Pieces TextBuf} {m : Nat} {b : TextBuf m} (h : catTextP? ps m = some b) : catText? ps m = some b := by
++  unfold catTextP? at h
++  simp only [List.foldl_map, List.all_map, Task.spawn, Function.comp_def] at h
++  split at h
++  case isFalse => cases h
++  rename_i hc
++  obtain ⟨hall, hsz, hus⟩ := hc
++  cases h
++  have hm : (m + 1) * 4 < USize.size := hsz ▸ hus
++  have hw := foldl_inv (Words (α := UInt32)) (fun (a : ByteArray) (q : ((n : Nat) × TextBuf n) × Nat) => a ++ (rebase q.1 q.2).2.bytes)
++    (fun q => bufL (rebase q.1 q.2).2) (fun s l q hi => words_append _ hi) (withBase ps 0)
++    (ByteArray.emptyWithCapacity ((m + 1) * Word.width UInt32) ++ (Buf.ofFn 1 (fun _ => (0 : UInt32)) (Nat.lt_of_lt_of_le (by decide) USize.le_size)).bytes)
++    ([] ++ bufL (Buf.ofFn 1 (fun _ => (0 : UInt32)) (Nat.lt_of_lt_of_le (by decide) USize.le_size)))
++    (words_append _ ⟨by simp [size_emptyCap], fun _ i hi => by simp at hi⟩)
++  have hz : ([] ++ bufL (Buf.ofFn 1 (fun _ => (0 : UInt32)) (Nat.lt_of_lt_of_le (by decide) USize.le_size))) = [0] := by
++    simp [bufL, Buf.get_ofFn]
++  rw [hz] at hw
++  have hsum : (ps.map (·.1)).sum = m := by
++    have := hw.1.symm.trans hsz
++    have := Nat.eq_of_mul_eq_mul_right (Word.width_pos (α := UInt32)) this
++    rw [List.length_append, sum_withBase, List.length_singleton] at this
++    omega
++  unfold catText?
++  simp only [foldFree_eq]
++  generalize min (_ : Nat) _ = cap
++  have key := fold_rebase hm ps ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity cap, 0⟩ [0] ⟨Buf.size_replicate _ _, rfl, fun i hi => by
++      have : i = 0 := by simpa using hi
++      subst this
++      have := Raw.rd32_zeros (m + 1) 0 hm
++      rw [Raw.rd32_eq _ _ (by rw [Raw.zeros32, Buf.size_replicate]; exact hm)] at this
++      rw [USize.toNat_zero] at this; exact this⟩
++    (fun q hq => List.all_eq_true.mp hall q hq) (by simp [hsum])
++  obtain ⟨⟨k1, k2, k3⟩, kp, kd⟩ := key
++  simp only [size_emptyCap] at k2 k3
++  have hpos : (ps.foldl (strStep m) ⟨Raw.zeros32 (m + 1), ByteArray.emptyWithCapacity cap, 0⟩).pos = m := by rw [kp, hsum]; exact Nat.zero_add _
++  unfold strDone
++  rw [dite_eq_left ⟨hpos, k1, by rw [k1]; exact hm⟩]
++  have hi : ∀ i, i < m + 1 → i < ([(0 : UInt32)] ++ (withBase ps 0).flatMap fun q => bufL (rebase q.1 q.2).2).length := fun i hi => by
++    rw [List.length_append, sum_withBase, hsum, List.length_singleton]; omega
++  have he := W32.ext (k := m + 1) k1 hsz hm fun i h => (k3 i (hi i h)).trans (hw.2 hus i (hi i h)).symm
++  refine congrArg some ?_
++  have mk : ∀ (o o' : ByteArray) (d d' : ByteArray) h1 h2 h1' h2', o = o' → d = d' →
++      (⟨(⟨o, h1, h2⟩ : Buf UInt32 (m + 1)), d, .unknown⟩ : TextBuf m) = ⟨⟨o', h1', h2'⟩, d', .unknown⟩ := by
++    intro o o' d d' _ _ _ _ e e'; subst e; subst e'; rfl
++  exact mk _ _ _ _ _ _ _ _ he kd
++
++/-- `catF?` por `catTextP?`. Com poucas linhas, as tarefas custam mais do que a soma. -/
++def catFP? (ps : Pieces TextBuf) (m : Nat) : Option (TextBuf m) :=
++  if m < 262144 then catF? ps m
++  else
++    let f := factsAll ps
++    match h : catTextP? ps m with
++    | some b => some (b.withFacts (f.cast (catText_data (catTextP?_eq h))))
++    | none => catF? ps m
++
++theorem catFP?_eq (ps : Pieces TextBuf) (m : Nat) : catFP? ps m = catF? ps m := by
++  unfold catFP?
++  split
++  · rfl
++  · simp only
++    split
++    · rename_i b h
++      have e := catTextP?_eq h
++      unfold catF?
++      split
++      · rename_i b' h'; cases e.symm.trans h'; rfl
++      · rename_i h'; cases e.symm.trans h'
++    · rfl
++
++/-- `catStr?` por `catTextP?`. -/
++def catStrP? (ps : Pieces StrBuf) (m : Nat) : Option (StrBuf m) :=
++  match texts? ps with
++  | some bs => (catFP? bs m).map .plain
++  | none => none
++
++theorem catStrP?_eq (ps : Pieces StrBuf) (m : Nat) : catStrP? ps m = catStr? ps m := by
++  unfold catStrP? catStr?
++  cases texts? ps with
++  | none => rfl
++  | some bs => simp only [catFP?_eq]
++
++end Cat
++end Tabulean

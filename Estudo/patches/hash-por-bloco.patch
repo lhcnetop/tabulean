@@ -1,0 +1,197 @@
+diff --git a/Tabulean/Api/GroupCode.lean b/Tabulean/Api/GroupCode.lean
+index 2065b25..4d5fb34 100644
+--- a/Tabulean/Api/GroupCode.lean
++++ b/Tabulean/Api/GroupCode.lean
+@@ -3,6 +3,7 @@ import Tabulean.IO.Bytes
+ import Tabulean.Compute.TextCode
+ import Tabulean.Compute.KeyMax
+ import Tabulean.Compute.TextHash
++import Tabulean.Compute.GatherPar
+ import Tabulean.Compute.GroupFind
+ 
+ /-! # Número de grupo por linha, conferido
+@@ -410,13 +411,49 @@ theorem get_addHash (z : UInt64) (h : n * 8 < USize.size) (acc : Option (Buf UIn
+     (w.addHash z h acc T).get i = match acc with | none => w.val z i | some a => Chain.mix (a.get i ^^^ z) + w.val z i := by
+   cases acc <;> cases w <;> rename_i v <;> cases v <;> simp only [addHash, val, validOf, Buf.get_ofFnT, ite_true] <;> rfl
+ 
+-/-- Linhas que somam o mesmo ao mesmo hash continuam iguais. -/
+-theorem addHash_congr (z : UInt64) (h : n * 8 < USize.size) (acc : Option (Buf UInt64 n)) (w : KeyView n) (T : Nat) (i j : Fin n)
+-    (ha : ∀ a, acc = some a → a.get i = a.get j) (hw : w.val z i = w.val z j) : (w.addHash z h acc T).get i = (w.addHash z h acc T).get j := by
+-  rw [get_addHash, get_addHash, hw]
++/-- `addHash` só nas linhas `lo … lo + len - 1`: `acc` tem o hash delas, e `v` é o que a coluna soma a cada uma. -/
++@[inline] def foldAt (z : UInt64) (h : n * 8 < USize.size) (lo len : Nat) (hl : lo + len ≤ n) (acc : Option (Buf UInt64 len)) (v : Fin n → UInt64) :
++    Buf UInt64 len :=
++  match acc with
++  | none => Buf.ofFnAt v lo len hl h
++  | some a =>
++    let oU := USize.ofNat lo
++    Buf.ofFnIx len (fun k hk => Chain.mix (a.getOff 0 (USize.ofNat 0) rfl k (by omega) ^^^ z) + v ⟨(oU + k).toNat, by
++      have e : oU.toNat = lo := toNat_ofNat_lt (by omega)
++      rw [usize_toNat_add_lt _ _ (by omega), e]; omega⟩) (by show len * 8 < _; omega)
++
++theorem get_foldAt (z : UInt64) (h : n * 8 < USize.size) (lo len : Nat) (hl : lo + len ≤ n) (acc : Option (Buf UInt64 len)) (v : Fin n → UInt64) (i : Fin len) :
++    (foldAt z h lo len hl acc v).get i = match acc with
++      | none => v ⟨lo + i.val, by omega⟩
++      | some a => Chain.mix (a.get i ^^^ z) + v ⟨lo + i.val, by omega⟩ := by
+   cases acc with
+-  | none => rfl
+-  | some a => simp only [ha a rfl]
++  | none => exact Buf.get_ofFnAt v lo len hl h i
++  | some a =>
++    unfold foldAt
++    simp only
++    rw [Buf.ofFnIx_eq _ _ (fun i : Fin len => Chain.mix (a.get i ^^^ z) + v ⟨lo + i.val, by omega⟩), Buf.get_ofFn]
++    intro k hk
++    have e : (USize.ofNat lo).toNat = lo := toNat_ofNat_lt (by omega)
++    rw [Buf.getOff_eq]
++    congr 3
++    · congr 1; exact Fin.ext (Nat.zero_add _)
++    · show (USize.ofNat lo + k).toNat = lo + k.toNat
++      rw [usize_toNat_add_lt _ _ (by omega), e]
++
++/-- `addHash` nas linhas `lo … lo + len - 1`, com um laço por representação. -/
++def addHashAt (z : UInt64) (h : n * 8 < USize.size) (lo len : Nat) (hl : lo + len ≤ n) (acc : Option (Buf UInt64 len)) (w : KeyView n) : Buf UInt64 len :=
++  match w with
++  | .code b none => foldAt z h lo len hl acc fun i => b.get i
++  | .code b (some v) => foldAt z h lo len hl acc fun i => if v.get i then b.get i else nullCode ^^^ z
++  | .text s none => foldAt z h lo len hl acc fun i => textHash z s i
++  | .text s (some v) => foldAt z h lo len hl acc fun i => if v.get i then textHash z s i else nullCode ^^^ z
++  | .boxes .. => foldAt z h lo len hl acc fun _ => 0
++
++theorem get_addHashAt (z : UInt64) (h : n * 8 < USize.size) (lo len : Nat) (hl : lo + len ≤ n) (acc : Option (Buf UInt64 len)) (w : KeyView n) (i : Fin len) :
++    (w.addHashAt z h lo len hl acc).get i = match acc with
++      | none => w.val z ⟨lo + i.val, by omega⟩
++      | some a => Chain.mix (a.get i ^^^ z) + w.val z ⟨lo + i.val, by omega⟩ := by
++  cases w <;> rename_i v <;> cases v <;> simp only [addHashAt, get_foldAt] <;> rfl
+ 
+ /-- Os bytes da linha `i` são os do texto dela. -/
+ theorem load_bytes (s : TextBuf n) (i : Fin n) (hv : (String.fromUTF8? (s.slice i)).isSome = true) :
+@@ -593,23 +630,58 @@ theorem Cols.same_views {n : Nat} (h : n * 8 < USize.size) (T : Nat) {κ : Schem
+     · exact c.same_view h T i j e1
+     · exact ih h i j e2 w hw
+ 
+-/-- O hash das linhas, coluna a coluna. -/
+-def hashViews (z : UInt64) {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List (KeyView n)) : Option (Buf UInt64 n) :=
+-  ws.foldl (fun a w => some (w.addHash z h a T)) none
++/-- O hash da linha `i`: o da primeira coluna, com o das outras. -/
++def hashRow (z : UInt64) {n : Nat} (w : KeyView n) (ws : List (KeyView n)) (i : Fin n) : UInt64 :=
++  ws.foldl (fun a w => Chain.mix (a ^^^ z) + w.val z i) (w.val z i)
++
++/-- O hash das linhas. Com mais de uma coluna, um bloco de linhas passa por todas antes de ser copiado para o resultado: só o hash final
++vira uma coluna inteira. -/
++def hashViews (z : UInt64) {n : Nat} (h : n * 8 < USize.size) (T : Nat) : List (KeyView n) → Option (Buf UInt64 n)
++  | [] => none
++  | [w] => some (w.addHash z h none T)
++  | w :: ws => some (Buf.joinBy gatherBlock n
++      (fun lo len hl => ws.foldl (fun a w => w.addHashAt z h lo len hl (some a)) (w.addHashAt z h lo len hl none)) T
++      fun _ => ws.foldl (fun a w => w.addHash z h (some a) T) (w.addHash z h none T))
++
++/-- **Especificação de `hashViews`**: nem os blocos nem o número de tarefas mudam o hash de uma linha. -/
++theorem get_hashViews (z : UInt64) {n : Nat} (h : n * 8 < USize.size) (T : Nat) (w : KeyView n) (ws : List (KeyView n)) :
++    ∃ a, hashViews z h T (w :: ws) = some a ∧ ∀ i, a.get i = hashRow z w ws i := by
++  have seq : ∀ (ws : List (KeyView n)) (a : Buf UInt64 n) (i : Fin n),
++      (ws.foldl (fun a w => w.addHash z h (some a) T) a).get i = ws.foldl (fun a w => Chain.mix (a ^^^ z) + w.val z i) (a.get i) := by
++    intro ws
++    induction ws with
++    | nil => intro a i; rfl
++    | cons w ws ih => intro a i; rw [List.foldl_cons, ih, KeyView.get_addHash]; rfl
++  have part : ∀ (lo len : Nat) (hl : lo + len ≤ n) (ws : List (KeyView n)) (a : Buf UInt64 len) (i : Fin len),
++      (ws.foldl (fun a w => w.addHashAt z h lo len hl (some a)) a).get i =
++        ws.foldl (fun a w => Chain.mix (a ^^^ z) + w.val z ⟨lo + i.val, by omega⟩) (a.get i) := by
++    intro lo len hl ws
++    induction ws with
++    | nil => intro a i; rfl
++    | cons w ws ih => intro a i; rw [List.foldl_cons, ih, KeyView.get_addHashAt]; rfl
++  cases ws with
++  | nil => exact ⟨_, rfl, fun i => KeyView.get_addHash ..⟩
++  | cons w' ws =>
++    refine ⟨_, rfl, fun i => Buf.get_joinBy _ _ _ _ _ (hashRow z w (w' :: ws)) (fun lo len hl i => ?_) (fun i => ?_) i⟩
++    · rw [part, KeyView.get_addHashAt]; rfl
++    · rw [seq, KeyView.get_addHash]; rfl
++
++theorem foldl_congr_mem {α β : Type} (f g : β → α → β) (l : List α) (h : ∀ x ∈ l, ∀ b, f b x = g b x) (b : β) : l.foldl f b = l.foldl g b := by
++  induction l generalizing b with
++  | nil => rfl
++  | cons x l ih => rw [List.foldl_cons, List.foldl_cons, h x (List.mem_cons_self ..), ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
+ 
+ theorem hashViews_congr (z : UInt64) {n : Nat} (h : n * 8 < USize.size) (T : Nat) (ws : List (KeyView n)) (i j : Fin n) (hw : ∀ w ∈ ws, w.val z i = w.val z j)
+     {a : Buf UInt64 n} (e : hashViews z h T ws = some a) : a.get i = a.get j := by
+-  have key : ∀ (ws : List (KeyView n)) (acc : Option (Buf UInt64 n)), (∀ w ∈ ws, w.val z i = w.val z j) → (∀ a, acc = some a → a.get i = a.get j) →
+-      ∀ a, ws.foldl (fun a w => some (w.addHash z h a T)) acc = some a → a.get i = a.get j := by
+-    intro ws
+-    induction ws with
+-    | nil => intro acc _ ha a e; exact ha a e
+-    | cons w ws ih =>
+-      intro acc hw ha a e
+-      refine ih _ (fun w h => hw w (List.mem_cons_of_mem _ h)) (fun b hb => ?_) a e
+-      cases hb
+-      exact w.addHash_congr z h acc T i j ha (hw w (List.mem_cons_self ..))
+-  exact key ws none hw (fun _ h => by cases h) a e
++  match ws, hw, e with
++  | [], _, e => cases e
++  | w :: ws, hw, e =>
++    obtain ⟨b, hb, g⟩ := get_hashViews z h T w ws
++    have hab : b = a := Option.some.inj (hb.symm.trans e)
++    rw [← hab, g, g]
++    unfold hashRow
++    rw [hw w (List.mem_cons_self ..)]
++    exact foldl_congr_mem _ _ ws (fun x hx b => by rw [hw x (List.mem_cons_of_mem _ hx)]) _
+ 
+ /-! ## Os números de grupo -/
+ 
+diff --git a/Tabulean/Compute/GatherPar.lean b/Tabulean/Compute/GatherPar.lean
+index 452de67..f820350 100644
+--- a/Tabulean/Compute/GatherPar.lean
++++ b/Tabulean/Compute/GatherPar.lean
+@@ -50,17 +50,19 @@ theorem by_le {n B : Nat} (hB : 0 < B) (b : Fin ((n + B - 1) / B)) : b.val * B +
+   have h := (Nat.le_div_iff_mul_le hB).mp (show b.val + 1 ≤ _ from b.isLt)
+   rw [Nat.succ_mul] at h; omega
+ 
+-/-- `ofFn` em blocos de `B` palavras, com `T` tarefas. -/
+-@[specialize] def ofFnBy [Cat.WordAppend α] (B n : Nat) (f : Fin n → α) (h : n * Word.width α < USize.size) (T : Nat) : Buf α n :=
++/-- `n` palavras em blocos de `B`, com `T` tarefas: `r o len` dá as palavras `o … o + len - 1`. `seq` é o mesmo de uma vez, para uma tarefa só. -/
++@[inline] def joinBy [Cat.WordAppend α] (B n : Nat) (r : (o len : Nat) → o + len ≤ n → Buf α len) (T : Nat) (seq : Unit → Buf α n) : Buf α n :=
+   if hB : 1 < T ∧ B < n ∧ 0 < B then
+-    match Cat.catT? (lanes ((n + B - 1) / B) T fun b => (⟨_, ofFnAt f (b.val * B) _ (by_le hB.2.2 b) h⟩ : (m : Nat) × Buf α m)) n with
++    match Cat.catT? (lanes ((n + B - 1) / B) T fun b => (⟨_, r (b.val * B) _ (by_le hB.2.2 b)⟩ : (m : Nat) × Buf α m)) n with
+     | some b => b
+-    | none => ofFn n f h
+-  else ofFn n f h
+-
+-/-- **Especificação de `ofFnBy`**. -/
+-@[simp] theorem get_ofFnBy [Cat.WordAppend α] (B n : Nat) (f : Fin n → α) (h) (T : Nat) (i : Fin n) : (ofFnBy B n f h T).get i = f i := by
+-  unfold ofFnBy
++    | none => seq ()
++  else seq ()
++
++/-- **Especificação de `joinBy`**: se cada bloco e `seq` têm os valores de `f`, o resultado também tem. -/
++theorem get_joinBy [Cat.WordAppend α] (B n : Nat) (r : (o len : Nat) → o + len ≤ n → Buf α len) (T : Nat) (seq : Unit → Buf α n) (f : Fin n → α)
++    (hr : ∀ o len h (i : Fin len), (r o len h).get i = f ⟨o + i.val, by omega⟩) (hs : ∀ i, (seq ()).get i = f i) (i : Fin n) :
++    (joinBy B n r T seq).get i = f i := by
++  unfold joinBy
+   split
+   · rename_i hB
+     split
+@@ -75,11 +77,19 @@ theorem by_le {n B : Nat} (hB : 0 < B) (b : Fin ((n + B - 1) / B)) : b.val * B +
+           apply List.ext_getElem
+           · simp [Cat.bufL]
+           · intro i h1 h2
+-            simp only [Cat.bufL, List.getElem_ofFn, get_ofFnAt, List.getElem_take, List.getElem_drop])
++            simp only [Cat.bufL, List.getElem_ofFn, hr, List.getElem_take, List.getElem_drop])
+       have e := congrArg (fun l : List α => l[i.val]?) e
+       simpa [Cat.bufL] using e
+-    · exact get_ofFn n f h i
+-  · exact get_ofFn n f h i
++    · exact hs i
++  · exact hs i
++
++/-- `ofFn` em blocos de `B` palavras, com `T` tarefas. -/
++@[specialize] def ofFnBy [Cat.WordAppend α] (B n : Nat) (f : Fin n → α) (h : n * Word.width α < USize.size) (T : Nat) : Buf α n :=
++  joinBy B n (fun o len ho => ofFnAt f o len ho h) T fun _ => ofFn n f h
++
++/-- **Especificação de `ofFnBy`**. -/
++@[simp] theorem get_ofFnBy [Cat.WordAppend α] (B n : Nat) (f : Fin n → α) (h) (T : Nat) (i : Fin n) : (ofFnBy B n f h T).get i = f i :=
++  get_joinBy _ _ _ _ _ f (fun o len ho i => get_ofFnAt f o len ho h i) (fun i => get_ofFn n f h i) i
+ 
+ end Buf
+ 

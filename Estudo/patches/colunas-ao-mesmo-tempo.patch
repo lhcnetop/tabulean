@@ -1,0 +1,167 @@
+diff --git a/Tabulean/Api/JoinOne.lean b/Tabulean/Api/JoinOne.lean
+index a68c76f..d8b3a7d 100644
+--- a/Tabulean/Api/JoinOne.lean
++++ b/Tabulean/Api/JoinOne.lean
+@@ -28,7 +28,12 @@ def innerOne (df : DataFrame σ) (right : Cols τ nr) (b : Buf UInt32 df.nrows)
+       if h : m ≤ df.nrows then
+         have hm : m * 8 < USize.size := by have := df.small; omega
+         { nrows := m, small := hm
+-          cols := A.cols (df.cols.takeFn (selAt h0.1 s) hm T) (right.takeFn (fun j => partner h0.2 b (selAt h0.1 s j)) hm T) }
++          cols :=
++            -- os dois lados ao mesmo tempo; a direita é lida fora de ordem
++            let l := Task.spawn fun _ => df.cols.takeUp (selAt h0.1 s) hm T
++            let r := if nr ≤ 131072 then right.takeUp (fun j => partner h0.2 b (selAt h0.1 s j)) hm T
++              else right.takeFn (fun j => partner h0.2 b (selAt h0.1 s j)) hm T
++            A.cols l.get r }
+       else seq ()
+     | none => seq ()
+   else seq ()
+@@ -36,7 +41,7 @@ def innerOne (df : DataFrame σ) (right : Cols τ nr) (b : Buf UInt32 df.nrows)
+ /-- `keep`: as linhas sem par ficam, com nulos à direita. -/
+ def joinOne (df : DataFrame σ) (right : Cols τ nr) (b : Buf UInt32 df.nrows) (keep : Bool) (T : Nat) [A : SAppend σ τ ρ] : DataFrame ρ :=
+   let full := Chain.allT (fun j => (b.get j - 1).toNat < nr) T
+-  let all : Unit → DataFrame ρ := fun _ => { nrows := df.nrows, small := df.small, cols := A.cols df.cols (right.takeLook b full df.small T) }
++  let all : Unit → DataFrame ρ := fun _ => { nrows := df.nrows, small := df.small, cols := A.cols df.cols (right.takeLookT b full df.small T) }
+   if keep || full then all () else df.innerOne right b T all rfl
+ 
+ theorem toRows_joinOne (df : DataFrame σ) (right : Cols τ nr) (b : Buf UInt32 df.nrows) (keep : Bool) (T : Nat) [A : SAppend σ τ ρ] :
+@@ -49,11 +54,11 @@ theorem toRows_joinOne (df : DataFrame σ) (right : Cols τ nr) (b : Buf UInt32
+   unfold joinOne
+   simp only
+   generalize hF : Chain.allT (fun j => decide ((b.get j - 1).toNat < nr)) T = full at hfull
+-  let all : DataFrame ρ := { nrows := df.nrows, small := df.small, cols := A.cols df.cols (right.takeLook b full df.small T) }
++  let all : DataFrame ρ := { nrows := df.nrows, small := df.small, cols := A.cols df.cols (right.takeLookT b full df.small T) }
+   have hrow : ∀ j : Fin df.nrows, all.row j =
+       A.row (df.row j) (match Chain.rowsOf nr (b.get j) with | r :: _ => right.row r | [] => Row.nulls τ) := fun j => by
+     show (A.cols _ _).row j = _
+-    rw [A.row_cols, Cols.row_takeLook _ _ _ hfull]; rfl
++    rw [A.row_cols, Cols.row_takeLookT _ _ _ hfull]; rfl
+   split
+   · rename_i hk
+     rw [show DataFrame.toRows _ = (List.finRange df.nrows).map all.row by
+@@ -107,7 +112,8 @@ theorem toRows_joinOne (df : DataFrame σ) (right : Cols τ nr) (b : Buf UInt32
+           rw [← hsel, ← selBuf?_spec h0.1 hs, List.map_ofFn]
+           show List.ofFn (fun j => (A.cols _ _).row j) = _
+           congr 1; funext j
+-          rw [A.row_cols, Cols.row_takeFn, Cols.row_takeFn]; rfl
++          simp only [A.row_cols, Task.spawn, Cols.row_takeUp]
++          split <;> (first | rw [Cols.row_takeUp] | rw [Cols.row_takeFn]) <;> rfl
+         · exact hseq
+       · exact hseq
+     · exact hseq
+diff --git a/Tabulean/Api/TakeFrame.lean b/Tabulean/Api/TakeFrame.lean
+index 9bf0c2c..b7270d1 100644
+--- a/Tabulean/Api/TakeFrame.lean
++++ b/Tabulean/Api/TakeFrame.lean
+@@ -61,9 +61,46 @@ theorem Cols.row_takeFn {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m
+     simp only
+     split <;> (show (_, _) = _; rw [ih]; simp only [Task.spawn, Column.get_takeFn]; rfl)
+ 
++/-- As linhas `idx 0, idx 1, …`, com todas as colunas ao mesmo tempo, cada uma em `q` tarefas. -/
++@[specialize] def Cols.takeAtOnce : {σ : Schema} → {n m : Nat} → Cols σ n → (Fin m → Fin n) → m * 8 < USize.size → Nat → Cols σ m
++  | [], _, _, .nil, _, _, _ => .nil
++  | _ :: _, _, _, .cons nm c rest, idx, h, q =>
++    let tk := Task.spawn fun _ => c.takeFn idx h q
++    let rest' := rest.takeAtOnce idx h q
++    .cons nm tk.get rest'
++
++theorem Cols.row_takeAtOnce {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m → Fin n) (h) (q : Nat) (j : Fin m) :
++    (cs.takeAtOnce idx h q).row j = cs.row (idx j) := by
++  induction cs with
++  | nil => rfl
++  | cons nm c rest ih => show (_, _) = _; rw [ih]; simp only [Task.spawn, Column.get_takeFn]; rfl
++
++/-- `Cols.takeFn` para posições em ordem crescente, ou numa tabela que cabe no cache. Numa tabela grande, juntar os pedaços de uma coluna
++por vez deixava as outras tarefas paradas; aqui as colunas são feitas ao mesmo tempo. Fora de ordem isso não compensa: cada coluna
++lê a origem inteira ao acaso, e várias juntas não cabem no cache. -/
++@[inline] def Cols.takeUp {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m → Fin n) (h : m * 8 < USize.size) (T : Nat) : Cols σ m :=
++  if T ≤ 1 ∨ m ≤ takeWhole ∨ σ.length ≤ 1 then cs.takeFn idx h T else cs.takeAtOnce idx h (colTasks T σ.length)
++
++theorem Cols.row_takeUp {σ : Schema} {n m : Nat} (cs : Cols σ n) (idx : Fin m → Fin n) (h) (T : Nat) (j : Fin m) :
++    (cs.takeUp idx h T).row j = cs.row (idx j) := by
++  unfold takeUp; split
++  · exact row_takeFn ..
++  · exact row_takeAtOnce ..
++
+ namespace DataFrame
+ variable {σ : Schema}
+ 
++/-- As linhas `idx 0, idx 1, …`, em ordem crescente (`Cols.takeUp`), com até `T` tarefas. -/
++@[inline] def takeUp (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) (T : Nat) : DataFrame σ :=
++  { nrows := m, cols := df.cols.takeUp idx h T, small := h }
++
++theorem toRows_takeUp (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h) (T : Nat) :
++    (df.takeUp idx h T).toRows = (List.ofFn idx).map df.row := by
++  rw [List.map_ofFn]
++  show List.ofFn (fun j => (df.cols.takeUp idx _ T).row j) = _
++  congr 1; funext j
++  exact Cols.row_takeUp ..
++
+ /-- As linhas `idx 0, idx 1, …`, com até `T` tarefas. -/
+ @[inline] def takeFn (df : DataFrame σ) {m : Nat} (idx : Fin m → Fin df.nrows) (h : m * 8 < USize.size) (T : Nat) : DataFrame σ :=
+   { nrows := m, cols := df.cols.takeFn idx h T, small := h }
+@@ -97,7 +134,7 @@ os índices vão num `Array`. Se todas as linhas ficam, nada é copiado. -/
+   if hn : 0 < df.nrows then
+     match r with
+     | some ⟨m, b⟩ =>
+-      if h : m < df.nrows then df.takeFn (selAt hn b) (by have := df.small; omega) T else df
++      if h : m < df.nrows then df.takeUp (selAt hn b) (by have := df.small; omega) T else df
+     | none => seq ()
+   else seq ()
+ 
+@@ -116,7 +153,7 @@ theorem toRows_takePicked (df : DataFrame σ) (p : Fin df.nrows → Bool) (r : O
+       have hb := hr hn m b rfl
+       rw [filterIdx, toRows_take, ofFn_getElem_map, ← hb]
+       split
+-      · rw [toRows_takeFn]
++      · rw [toRows_takeUp]
+       · rename_i hm
+         have hl := congrArg List.length hb
+         rw [selIdx, Array.toList_filter] at hb hl
+diff --git a/Tabulean/Api/TakeLook.lean b/Tabulean/Api/TakeLook.lean
+index 1dac117..f969e0c 100644
+--- a/Tabulean/Api/TakeLook.lean
++++ b/Tabulean/Api/TakeLook.lean
+@@ -1,3 +1,4 @@
++import Tabulean.Compute.GatherPar
+ import Tabulean.Api.Take
+ import Tabulean.Compute.Blocks
+ import Tabulean.Compute.ChainOne
+@@ -226,6 +227,24 @@ def takeLook : {σ : Schema} → {n m : Nat} → Cols σ n → Buf UInt32 m →
+     let c' := c.takeLook b full h T
+     .cons nm c' (rest.takeLook b full h T)
+ 
++/-- `takeLook` com todas as colunas ao mesmo tempo, cada uma em `q` tarefas. -/
++def takeLookAtOnce : {σ : Schema} → {n m : Nat} → Cols σ n → Buf UInt32 m → Bool → m * 8 < USize.size → Nat → Cols σ m
++  | [], _, _, .nil, _, _, _, _ => .nil
++  | _ :: _, _, _, .cons nm c rest, b, full, h, q =>
++    let tk := Task.spawn fun _ => c.takeLook b full h q
++    let rest' := rest.takeLookAtOnce b full h q
++    .cons nm tk.get rest'
++
++theorem takeLookAtOnce_eq {σ : Schema} {n m : Nat} (cs : Cols σ n) (b : Buf UInt32 m) (full : Bool) (h) (q : Nat) :
++    cs.takeLookAtOnce b full h q = cs.takeLook b full h q := by
++  induction cs with
++  | nil => rfl
++  | cons nm c rest ih => show Cols.cons nm _ _ = Cols.cons nm _ _; rw [ih]; rfl
++
++/-- `takeLook`, com as colunas ao mesmo tempo quando `cs` cabe no cache e o resultado é grande. -/
++def takeLookT {σ : Schema} {n m : Nat} (cs : Cols σ n) (b : Buf UInt32 m) (full : Bool) (h : m * 8 < USize.size) (T : Nat) : Cols σ m :=
++  if T ≤ 1 ∨ m ≤ 262144 ∨ 131072 < n ∨ σ.length ≤ 1 then cs.takeLook b full h T else cs.takeLookAtOnce b full h (colTasks T σ.length)
++
+ theorem row_takeLook {σ : Schema} {n m : Nat} (cs : Cols σ n) (b : Buf UInt32 m) (full : Bool)
+     (hf : full = true → ∀ j, (b.get j - 1).toNat < n) (h) (T : Nat) (j : Fin m) :
+     (cs.takeLook b full h T).row j = match Chain.rowsOf n (b.get j) with | r :: _ => cs.row r | [] => Row.nulls σ := by
+@@ -238,5 +257,12 @@ theorem row_takeLook {σ : Schema} {n m : Nat} (cs : Cols σ n) (b : Buf UInt32
+     rw [ih hf, Column.get_takeLook _ _ _ hf]
+     by_cases hv : (b.get j - 1).toNat < n₀ <;> simp only [hv, dite_true, dite_false] <;> rfl
+ 
++theorem row_takeLookT {σ : Schema} {n m : Nat} (cs : Cols σ n) (b : Buf UInt32 m) (full : Bool)
++    (hf : full = true → ∀ j, (b.get j - 1).toNat < n) (h) (T : Nat) (j : Fin m) :
++    (cs.takeLookT b full h T).row j = match Chain.rowsOf n (b.get j) with | r :: _ => cs.row r | [] => Row.nulls σ := by
++  unfold takeLookT; split
++  · exact row_takeLook cs b full hf h T j
++  · rw [takeLookAtOnce_eq]; exact row_takeLook cs b full hf h _ j
++
+ end Cols
+ end Tabulean

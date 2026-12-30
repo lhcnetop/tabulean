@@ -94,6 +94,19 @@ lean_lib ApiBenchConsultas where
   roots := #[]
   globs := #[.submodules `Tests.ApiBench]
 
+-- estudo de cópias (`Estudo/`): fora da biblioteca
+lean_exe «estudo-escrita» where
+  root := `Estudo.Escrita
+
+lean_exe «estudo-colunas» where
+  root := `Estudo.Colunas
+
+lean_lib Estudo where
+  roots := #[`Estudo.Vistas, `Estudo.Meio]
+
+lean_exe «estudo-pedacos» where
+  root := `Estudo.Pedacos
+
 lean_exe «join-bench» where
   root := `Tests.JoinBench
 
@@ -103,3 +116,9 @@ lean_exe «conc-bench» where
 -- roda planos em JSON sobre arquivos Parquet: é o que o pacote Python usa
 lean_exe «tabulean-engine» where
   root := `Engine.Main
+
+lean_exe «estudo-meio» where
+  root := `Estudo.MeioBench
+
+lean_exe «estudo-ruins» where
+  root := `Estudo.Ruins

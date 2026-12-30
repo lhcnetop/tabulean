@@ -101,6 +101,14 @@ def nosso(nome):
     return "abulean" in nome
 
 
+def junta(nome):
+    """Junta pedaços? Com `--dono-da-junta`, quem conta é a função que pediu a junta, a seguinte na pilha."""
+    return DONO_DA_JUNTA and ("Tabulean_Cat_" in nome or "Column_catT" in nome or "Column_cat_" in nome)
+
+
+DONO_DA_JUNTA = False
+
+
 class Modulos:
     def __init__(self, proc, exe):
         hs, falta = (ctypes.c_void_p * 512)(), D()
@@ -188,12 +196,14 @@ def perfila(cmd, env, exe):
     conta = collections.Counter()
     for (rip, topo), n in vistas.items():
         folha = mods.nome(rip)
-        dono = folha if nosso(folha) else None
+        dono = folha if nosso(folha) and not junta(folha) else None
         if not dono:
             for (x,) in struct.iter_unpack("<Q", topo[:len(topo) // 8 * 8]):
-                if mods.exe[0] < x < mods.fim and nosso(s := mods.nome(x)) and "_initialize" not in s:
+                if mods.exe[0] < x < mods.fim and nosso(s := mods.nome(x)) and "_initialize" not in s and not junta(s):
                     dono = s
                     break
+        if DONO_DA_JUNTA and any(junta(mods.nome(x)) for x in [rip] + [y for (y,) in struct.iter_unpack("<Q", topo[:len(topo) // 8 * 8]) if mods.exe[0] < y < mods.fim][:6]):
+            folha = "JUNTA " + folha
         conta[folha, dono or "?"] += n
     _, _, reps, ms = fim[0].split(";")
     return int(reps), float(ms), conta
@@ -212,7 +222,10 @@ def main():
     p.add_argument("--segundos", type=int, default=2)
     p.add_argument("--linhas", type=int, default=12, help="quantas funções mostrar de cada consulta")
     p.add_argument("--json")
+    p.add_argument("--dono-da-junta", action="store_true", help="atribui a junta dos pedaços a quem a pediu")
     a = p.parse_args()
+    global DONO_DA_JUNTA
+    DONO_DA_JUNTA = a.dono_da_junta
     a.tamanho, a.reps, tudo = a.tamanho or bench.DADOS[a.dados][1][0], 1, []
     with tempfile.TemporaryDirectory() as tmp:
         nossos, _ = bench.argumentos(a, tmp)
