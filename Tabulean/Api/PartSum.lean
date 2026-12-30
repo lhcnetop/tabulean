@@ -1,6 +1,7 @@
 import Tabulean.Api.PartFold
 import Tabulean.Compute.GroupOp
-import Tabulean.Proof.AccRep
+import Tabulean.Proof.SumFloat
+import Tabulean.Compute.FloatZeros
 
 /-! # Soma em blocos por partição
 
@@ -58,23 +59,40 @@ theorem mem_seg (p : Parts n) (lo m x : Nat) (i : Fin n) (h : i ∈ p.seg lo m x
 
 /-! ## Uma tabela por bloco -/
 
-/-- As linhas `[k, hi)`, em pares `[soma, tocada]` por partição. -/
-@[specialize] def sumBGo (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hi : USize) (hhi : hi.toNat ≤ n) (k : USize) (st : ByteArray) :
-    ByteArray :=
+theorem off2 (p : Parts n) (i : Fin n) (hs : p.ng * 2 < USize.size) :
+    ((p.gid.get i).toUSize * 2).toNat = p.g i * 2 ∧ ((p.gid.get i).toUSize * 2 + 1).toNat = p.g i * 2 + 1 := by
+  have hg : (p.gid.get i).toNat < p.ng := p.lt i
+  have ho : ((p.gid.get i).toUSize * 2).toNat = p.g i * 2 := by
+    rw [usize_toNat_mul_lt _ _ (by simp only [UInt32.toNat_toUSize, show (2 : USize).toNat = 2 by simp]; omega), UInt32.toNat_toUSize]; simp [Parts.g]
+  refine ⟨ho, ?_⟩
+  rw [usize_toNat_add_lt _ _ (by rw [ho, show (1 : USize).toNat = 1 by simp]; unfold Parts.g; omega), ho]; simp
+
+/-- As linhas `[k, hi)`, em pares `[soma, tocada]` por partição. As duas ficam em `Float`, e nenhuma linha passa por bits. -/
+@[specialize] def sumBGo (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hi : USize) (hhi : hi.toNat ≤ n) (k : USize) (st : FloatArray)
+    (hs : st.size = p.ng * 2) (hs' : p.ng * 2 < USize.size) : FloatArray :=
   if h : k < hi then
     let i : Fin n := ⟨k.toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi⟩
     let o := (p.gid.get i).toUSize * 2
+    have ho := p.off2 i hs'
     if vv i then
-      let s := rd64 st o
-      sumBGo p vv vx hi hhi (k + 1) (wr64 (wr64 st o (addF s (vx i))) (o + 1) 1)
-    else sumBGo p vv vx hi hhi (k + 1) (wr64 st (o + 1) 1)
+      let s := st.uget o (by have := p.lt i; rw [hs, ho.1]; unfold Parts.g; omega)
+      sumBGo p vv vx hi hhi (k + 1) ((st.uset o (s + FloatDecode.decode (vx i)) (by have := p.lt i; rw [hs, ho.1]; unfold Parts.g; omega)).uset (o + 1) 1
+        (by have := p.lt i; rw [GAgg.size_uset, hs, ho.2]; unfold Parts.g; omega)) (by rw [GAgg.size_uset, GAgg.size_uset, hs]) hs'
+    else sumBGo p vv vx hi hhi (k + 1) (st.uset (o + 1) 1 (by have := p.lt i; rw [hs, ho.2]; unfold Parts.g; omega)) (by rw [GAgg.size_uset, hs]) hs'
   else st
 termination_by hi.toNat - k.toNat
 decreasing_by all_goals (rw [usize_toNat_succ k hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
+theorem size_sumBGo (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hi : USize) (hhi) (k : USize) (st : FloatArray) (hs hs') :
+    (sumBGo p vv vx hi hhi k st hs hs').size = p.ng * 2 := by
+  induction k, st, hs using sumBGo.induct (p := p) (vv := vv) (vx := vx) (hi := hi) (hhi := hhi) (hs' := hs') with
+  | case1 k st hs h i o ho hv s ih => rw [sumBGo, dite_eq_left h, ite_eq_left (show vv ⟨k.toNat, _⟩ = true from hv)]; exact ih
+  | case2 k st hs h i o ho hv ih => rw [sumBGo, dite_eq_left h, ite_eq_right (show ¬ vv ⟨k.toNat, _⟩ = true from hv)]; exact ih
+  | case3 k st hs h => rw [sumBGo, dite_eq_right h]; exact hs
+
 /-- O que a tabela de um bloco diz da partição `x`, com as linhas `l`. -/
-def RepB (st : ByteArray) (x : Nat) (l : List (Option UInt64 × Nat)) : Prop :=
-  W64.read st (x * 2) = (Op.sumF.run l).1 ∧ W64.read st (x * 2 + 1) = if l = [] then 0 else 1
+def RepB (st : FloatArray) (x : Nat) (l : List (Option UInt64 × Nat)) : Prop :=
+  (fat st (x * 2)).toBits = (Op.sumF.run l).1 ∧ fat st (x * 2 + 1) = if l = [] then 0 else 1
 
 theorem run_snoc (op : Op) (l : List (Option UInt64 × Nat)) (e) : op.run (l ++ [e]) = op.addO (op.run l) e := by
   unfold Op.run; rw [List.foldl_append]; rfl
@@ -85,75 +103,63 @@ theorem rw64 (a : ByteArray) (i j : Nat) (v : UInt64) (hs : a.size < USize.size)
   · rename_i h; subst h; exact W64.read_write_self a _ v (by omega) hs
   · rename_i h; exact W64.read_write_ne a _ _ v h
 
-theorem sumBGo_spec (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hi : USize) (hhi) (lo : Nat) (k : USize) (st : ByteArray)
-    (hs : st.size = p.ng * 2 * 8) (hs' : p.ng * 16 < USize.size) (hk : lo ≤ k.toNat) (hkh : k.toNat ≤ hi.toNat)
-    (H : ∀ x < p.ng, RepB st x ((p.seg lo k.toNat x).map (ent vv vx))) :
-    ∀ x < p.ng, RepB (sumBGo p vv vx hi hhi k st) x ((p.seg lo hi.toNat x).map (ent vv vx)) := by
-  induction k, st using sumBGo.induct (p := p) (vv := vv) (vx := vx) (hi := hi) (hhi := hhi) with
-  | case1 k st h i o hv s ih =>
-    rw [sumBGo, dite_eq_left h]
+theorem sumBGo_spec (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hi : USize) (hhi) (lo : Nat) (k : USize) (st : FloatArray)
+    (hs hs') (hk : lo ≤ k.toNat) (hkh : k.toNat ≤ hi.toNat) (H : ∀ x < p.ng, RepB st x ((p.seg lo k.toNat x).map (ent vv vx))) :
+    ∀ x < p.ng, RepB (sumBGo p vv vx hi hhi k st hs hs') x ((p.seg lo hi.toNat x).map (ent vv vx)) := by
+  induction k, st, hs using sumBGo.induct (p := p) (vv := vv) (vx := vx) (hi := hi) (hhi := hhi) (hs' := hs') with
+  | case1 k st hs h i o ho hv s ih =>
+    rw [sumBGo, dite_eq_left h, ite_eq_left (show vv ⟨k.toNat, _⟩ = true from hv)]
     have e1 := usize_toNat_succ k hi h
     have hkl := USize.lt_iff_toNat_lt.mp h
-    have hg := p.lt i
-    have ho : o.toNat = p.g i * 2 := by
-      show ((p.gid.get i).toUSize * 2).toNat = _
-      rw [usize_toNat_mul_lt _ _ (by simp only [UInt32.toNat_toUSize, show (2 : USize).toNat = 2 by simp]; omega), UInt32.toNat_toUSize]; simp [Parts.g]
-    have ho1 : (o + 1).toNat = p.g i * 2 + 1 := by
-      rw [usize_toNat_add_lt _ _ (by rw [ho, show (1 : USize).toNat = 1 by simp]; unfold Parts.g; omega), ho]; simp
-    have hg' : p.g i < p.ng := hg
-    rw [ite_eq_left (show vv ⟨k.toNat, _⟩ = true from hv)]
-    refine ih (by simp [hs]) (by omega) (by omega) fun x hx => ?_
+    refine ih (by omega) (by omega) fun x hx => ?_
     have e2 := p.seg_succ lo x i hk
     rw [e1, show k.toNat = i.val from rfl, e2]
     have H := H x hx
     unfold RepB at H ⊢
-    rw [wr64_eq _ _ _ (by simp [hs]; omega), wr64_eq _ _ _ (by omega), ho, ho1]
-    rw [rw64 _ _ _ _ (by rw [W64.size_write]; omega) (by rw [W64.size_write]; omega), rw64 _ _ _ _ (by omega) (by omega),
-      rw64 _ _ _ _ (by rw [W64.size_write]; omega) (by rw [W64.size_write]; omega), rw64 _ _ _ _ (by omega) (by omega)]
+    have o1 : o.toNat = p.g i * 2 := ho.1
+    have o2 : (o + 1).toNat = p.g i * 2 + 1 := ho.2
+    have es : s = fat st (p.g i * 2) := (uget_fat ..).trans (congrArg _ o1)
+    simp only [fat_uset, FloatDecode.decode_eq, o1, o2, es]
     by_cases e : p.g i = x
     · rw [ite_eq_left e, ite_eq_right (by omega), ite_eq_left (by omega), ite_eq_left (by omega), List.map_append, List.map_singleton, run_snoc]
       refine ⟨?_, by simp⟩
-      show addF (rd64 st o) _ = _
-      rw [rd64_eq _ _ (by omega), ho, e, H.1]
-      simp only [ent, Op.addO, hv, ite_true]; rfl
+      simp only [ent, Op.addO, hv, ite_true, Op.add, Op.addS, e]
+      rw [← H.1, Float.ofBits_toBits]
     · rw [ite_eq_right e, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), List.append_nil]
       exact H
-  | case2 k st h i o hv ih =>
-    rw [sumBGo, dite_eq_left h]
+  | case2 k st hs h i o ho hv ih =>
+    rw [sumBGo, dite_eq_left h, ite_eq_right (show ¬ vv ⟨k.toNat, _⟩ = true from hv)]
     have e1 := usize_toNat_succ k hi h
     have hkl := USize.lt_iff_toNat_lt.mp h
-    have hg' : p.g i < p.ng := p.lt i
-    have ho1 : (o + 1).toNat = p.g i * 2 + 1 := by
-      have ho : o.toNat = p.g i * 2 := by
-        show ((p.gid.get i).toUSize * 2).toNat = _
-        rw [usize_toNat_mul_lt _ _ (by simp only [UInt32.toNat_toUSize, show (2 : USize).toNat = 2 by simp]; unfold Parts.g at hg'; omega), UInt32.toNat_toUSize]; simp [Parts.g]
-      rw [usize_toNat_add_lt _ _ (by rw [ho, show (1 : USize).toNat = 1 by simp]; omega), ho]; simp
-    rw [ite_eq_right (show ¬ vv ⟨k.toNat, _⟩ = true from hv)]
-    refine ih (by simp [hs]) (by omega) (by omega) fun x hx => ?_
+    refine ih (by omega) (by omega) fun x hx => ?_
     have e2 := p.seg_succ lo x i hk
     rw [e1, show k.toNat = i.val from rfl, e2]
     have H := H x hx
     unfold RepB at H ⊢
-    rw [wr64_eq _ _ _ (by omega), ho1, rw64 _ _ _ _ (by omega) (by omega), rw64 _ _ _ _ (by omega) (by omega)]
+    have o2 : (o + 1).toNat = p.g i * 2 + 1 := ho.2
+    simp only [fat_uset, o2]
     by_cases e : p.g i = x
     · rw [ite_eq_left e, ite_eq_right (by omega), ite_eq_left (by omega), List.map_append, List.map_singleton, run_snoc]
       refine ⟨?_, by simp⟩
       rw [H.1]; simp only [ent, Op.addO, hv, ite_false, Bool.false_eq_true]; rfl
     · rw [ite_eq_right e, ite_eq_right (by omega), ite_eq_right (by omega), List.append_nil]
       exact H
-  | case3 k st h =>
+  | case3 k st hs h =>
     rw [sumBGo, dite_eq_right h]
     have : k.toNat = hi.toNat := by have : ¬ k.toNat < hi.toNat := fun h' => h (USize.lt_iff_toNat_lt.mpr h'); omega
     rw [← this]; exact H
 
+/-- Junta à soma `a` a da partição `g` num bloco, se ele tiver alguma linha dela. -/
+@[inline] def juntaB (p : Parts n) (a : UInt64) (t : FloatArray) (g : Fin p.ng) : UInt64 :=
+  let o := USize.ofNat (g.val * 2)
+  if fatU t (o + 1) == 0 then a else (Float.ofBits a + fatU t o).toBits
+
 /-- A soma, com uma tabela por bloco. -/
-@[specialize] def sumB (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (T : Nat) : Buf UInt64 p.ng :=
+@[specialize] def sumB (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hs : p.ng * 2 < USize.size) (T : Nat) : Buf UInt64 p.ng :=
   parCombine (nBlocks n) (fun b =>
     let hi := USize.ofNat (min ((b.val + 1) * blockSize) n)
-    if hhi : hi.toNat ≤ n then sumBGo p vv vx hi hhi (USize.ofNat (b.val * blockSize)) (zeros64 (p.ng * 2)) else .empty)
-    (fun (a : Buf UInt64 p.ng) t => Buf.ofFn p.ng (fun g =>
-      let o := USize.ofNat (g.val * 2)
-      if rd64 t (o + 1) == 0 then a.get g else addF (a.get g) (rd64 t o)) p.small) (Buf.ofFn p.ng (fun _ => 0) p.small) T
+    if hhi : hi.toNat ≤ n then sumBGo p vv vx hi hhi (USize.ofNat (b.val * blockSize)) (fzeros (p.ng * 2)) (size_fzeros _) hs else .empty)
+    (fun (a : Buf UInt64 p.ng) t => Buf.ofFn p.ng (fun g => juntaB p (a.get g) t g) p.small) (Buf.ofFn p.ng (fun _ => 0) p.small) T
 
 theorem read_zeros64 (k i : Nat) (hs : k * 8 < USize.size) : W64.read (zeros64 k) i = 0 := by
   by_cases h : i * 8 + 8 ≤ k * 8
@@ -161,15 +167,13 @@ theorem read_zeros64 (k i : Nat) (hs : k * 8 < USize.size) : W64.read (zeros64 k
     rwa [rd64_eq _ _ (by simpa using hs), toNat_ofNat_lt (by omega)] at this
   · unfold W64.read; rw [dite_eq_right (by simp; omega)]
 
-theorem get_sumB (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hs : p.ng * 16 < USize.size) (hn : n < USize.size) (T : Nat) (x : Fin p.ng) :
-    (p.sumB vv vx T).get x = (Op.sumF.blocks ((p.rowsOf x.val).map (ent vv vx))).1 := by
+theorem get_sumB (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hs : p.ng * 2 < USize.size) (hn : n < USize.size) (T : Nat) (x : Fin p.ng) :
+    (p.sumB vv vx hs T).get x = (Op.sumF.blocks ((p.rowsOf x.val).map (ent vv vx))).1 := by
   unfold sumB
   rw [parCombine_eq]
-  have key : ∀ b, b ≤ nBlocks n → (foldR (n := nBlocks n) (fun (acc : Buf UInt64 p.ng) b => Buf.ofFn p.ng (fun g =>
-      let t := (let hi := USize.ofNat (min ((b.val + 1) * blockSize) n)
-        if hhi : hi.toNat ≤ n then sumBGo p vv vx hi hhi (USize.ofNat (b.val * blockSize)) (zeros64 (p.ng * 2)) else ByteArray.empty)
-      let o := USize.ofNat (g.val * 2)
-      if rd64 t (o + 1) == 0 then acc.get g else addF (acc.get g) (rd64 t o)) p.small) 0 b (Buf.ofFn p.ng (fun _ => 0) p.small)).get x =
+  have key : ∀ b, b ≤ nBlocks n → (foldR (n := nBlocks n) (fun (acc : Buf UInt64 p.ng) b => Buf.ofFn p.ng (fun g => juntaB p (acc.get g)
+      (let hi := USize.ofNat (min ((b.val + 1) * blockSize) n)
+        if hhi : hi.toNat ≤ n then sumBGo p vv vx hi hhi (USize.ofNat (b.val * blockSize)) (fzeros (p.ng * 2)) (size_fzeros _) hs else .empty) g) p.small) 0 b (Buf.ofFn p.ng (fun _ => 0) p.small)).get x =
       (Op.sumF.blocks ((p.seg 0 (b * blockSize) x.val).map (ent vv vx))).1 := by
     intro b hb
     induction b with
@@ -183,30 +187,25 @@ theorem get_sumB (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (hs
       have hhi : (USize.ofNat (min ((b + 1) * blockSize) n)).toNat ≤ n := by omega
       simp only [dite_eq_left hhi]
       have hle : b * blockSize ≤ min ((b + 1) * blockSize) n := by rw [Nat.succ_mul]; omega
-      have R := p.sumBGo_spec vv vx _ hhi (b * blockSize) (USize.ofNat (b * blockSize)) (zeros64 (p.ng * 2)) (by simp) hs (by omega) (by omega)
-        (fun x hx => by rw [hl, seg_self]; exact ⟨read_zeros64 _ _ (by omega), read_zeros64 _ _ (by omega)⟩) x.val x.isLt
-      have hz : (sumBGo p vv vx _ hhi (USize.ofNat (b * blockSize)) (zeros64 (p.ng * 2))).size < USize.size := by
-        have : ∀ k st, (sumBGo p vv vx _ hhi k st).size = st.size := by
-          intro k st
-          induction k, st using sumBGo.induct (p := p) (vv := vv) (vx := vx) (hi := USize.ofNat (min ((b + 1) * blockSize) n)) (hhi := hhi) with
-          | case1 k st h i o hv s ih => rw [sumBGo, dite_eq_left h, ite_eq_left (show vv ⟨k.toNat, _⟩ = true from hv)]; exact ih.trans (by simp)
-          | case2 k st h i o hv ih => rw [sumBGo, dite_eq_left h, ite_eq_right (show ¬ vv ⟨k.toNat, _⟩ = true from hv)]; exact ih.trans (by simp)
-          | case3 k st h => rw [sumBGo, dite_eq_right h]
-        rw [this]; simp; omega
+      have R := p.sumBGo_spec vv vx _ hhi (b * blockSize) (USize.ofNat (b * blockSize)) (fzeros (p.ng * 2)) (size_fzeros _) hs (by omega) (by omega)
+        (fun x hx => by rw [hl, seg_self]; exact ⟨by rw [fat_fzeros]; exact GAggRep.zeroBits, fat_fzeros _ _⟩) x.val x.isLt
+      have hz := p.size_sumBGo vv vx _ hhi (USize.ofNat (b * blockSize)) (fzeros (p.ng * 2)) (size_fzeros _) hs
       have hx := x.isLt
       have ho : (USize.ofNat (x.val * 2)).toNat = x.val * 2 := toNat_ofNat_lt (by omega)
       have ho1 : (USize.ofNat (x.val * 2) + 1).toNat = x.val * 2 + 1 := by
         rw [usize_toNat_add_lt _ _ (by rw [ho, show (1 : USize).toNat = 1 by simp]; omega), ho]; simp
-      rw [rd64_eq _ _ hz, rd64_eq _ _ hz, ho, ho1, R.1, R.2, hh]
+      unfold juntaB
+      simp only
+      rw [fatU_eq _ _ (by omega), fatU_eq _ _ (by omega), ho, ho1, R.2, ← Float.ofBits_toBits (fat _ (x.val * 2)), R.1, hh]
       have es : p.seg 0 ((b + 1) * blockSize) x.val = p.seg 0 (min ((b + 1) * blockSize) n) x.val := by
         rcases Nat.le_total ((b + 1) * blockSize) n with h | h
         · rw [Nat.min_eq_left h]
         · rw [Nat.min_eq_right h, seg_all _ _ _ h, seg_all _ _ _ (Nat.le_refl _)]
       rw [es, p.seg_split _ _ _ hle, List.map_append]
       by_cases e : p.seg (b * blockSize) (min ((b + 1) * blockSize) n) x.val = []
-      · rw [e]; simp
+      · rw [e]; simp [zeroEq]
       · rw [Op.blocks_append _ _ _ b _ _ (by simpa using e)]
-        · simp only [List.map_eq_nil_iff, e, ite_false]; rfl
+        · simp only [List.map_eq_nil_iff, e, ite_false, oneNe, Bool.false_eq_true]; rfl
         · intro a ha
           obtain ⟨i, hi, rfl⟩ := List.mem_map.mp ha
           have := p.mem_seg _ _ _ i hi
@@ -487,7 +486,7 @@ theorem get_sumP (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (h 
 /-- A soma em blocos: por blocos de linhas, se as tabelas deles ocuparem até 4 bytes por linha; senão, por partição. Cada tarefa a mais relê o
 número de todas as linhas, e com mais de 8 não se ganha. -/
 @[inline] def sumF (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (h : n * 8 < USize.size) (T : Nat) : Buf UInt64 p.ng :=
-  if 4 * p.ng ≤ blockSize then p.sumB vv vx T else p.sumP vv vx h (min (foldBits T) 3) T
+  if 4 * p.ng ≤ blockSize then p.sumB vv vx (by have := p.small; omega) T else p.sumP vv vx h (min (foldBits T) 3) T
 
 /-- **É a soma por blocos de linhas da definição.** -/
 theorem get_sumF (p : Parts n) (vv : Fin n → Bool) (vx : Fin n → UInt64) (h : n * 8 < USize.size) (hs : (p.ng + 1) * 32 < USize.size) (T : Nat) (x : Fin p.ng) :

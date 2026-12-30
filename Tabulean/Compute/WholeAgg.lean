@@ -1,4 +1,5 @@
 import Tabulean.Compute.GroupOp
+import Tabulean.Compute.FloatDecode
 
 /-! # Agregação do frame todo, sem tabela de grupos
 
@@ -105,7 +106,7 @@ variable {n : Nat}
 @[inline] def rowsS (op : Op) (vv : Fin n → Bool) (vx : Fin n → UInt64) (lo hi : Nat) : UInt64 :=
   match op with
   | .count => 0
-  | .sumF => (foldR (fun (a : Float) i => if vv i then a + Float.ofBits (vx i) else a) lo hi (Float.ofBits 0)).toBits
+  | .sumF => (foldR (fun (a : Float) i => if vv i then a + FloatDecode.decode (vx i) else a) lo hi (Float.ofBits 0)).toBits
   | .sumI => foldR (fun s i => if vv i then Op.sumI.addS s 0 (vx i) else s) lo hi 0
   | .maxU => foldR (fun s i => if vv i then Op.maxU.addS s 0 (vx i) else s) lo hi 0
   | .minU => foldR (fun s i => if vv i then Op.minU.addS s 0 (vx i) else s) lo hi 0
@@ -146,7 +147,7 @@ theorem rowsS_eq (op : Op) (vv : Fin n → Bool) (vx : Fin n → UInt64) (w : Fi
     exact (this _ _).symm
   | sumF =>
     unfold rowsS
-    simp only
+    simp only [FloatDecode.decode_eq]
     rw [foldR_seg]
     have : ∀ (l : List (Fin n)) (a : Float),
         (l.foldl (fun (a : Float) i => if vv i then a + Float.ofBits (vx i) else a) a).toBits =

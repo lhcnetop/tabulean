@@ -176,7 +176,7 @@ variable {n : Nat}
 @[inline] def rowsW (op : Op) (w : Bitmap n) (vx : (k : USize) → k.toNat < n → UInt64) (lo hi : Nat) (hhi : hi ≤ n) (hn : n < USize.size) : UInt64 :=
   match op with
   | .count => 0
-  | .sumF => (bitFold w (fun (a : Float) k h => a + Float.ofBits (vx k h)) lo hi hhi hn (Float.ofBits 0)).toBits
+  | .sumF => (bitFold w (fun (a : Float) k h => a + FloatDecode.decode (vx k h)) lo hi hhi hn (Float.ofBits 0)).toBits
   | .sumI => bitFold w (fun s k h => Op.sumI.addS s 0 (vx k h)) lo hi hhi hn 0
   | .maxU => bitFold w (fun s k h => Op.maxU.addS s 0 (vx k h)) lo hi hhi hn 0
   | .minU => bitFold w (fun s k h => Op.minU.addS s 0 (vx k h)) lo hi hhi hn 0
@@ -188,7 +188,7 @@ theorem rowsW_eq (op : Op) (w : Bitmap n) (vx : (k : USize) → k.toNat < n → 
   unfold rowsW rowsS
   cases op with
   | count => rfl
-  | sumF => simp only; rw [bitFold_eq w _ (fun (a : Float) i => a + Float.ofBits (g i)) (fun a k h => by rw [e]) lo hi hlo]
+  | sumF => simp only; rw [bitFold_eq w _ (fun (a : Float) i => a + FloatDecode.decode (g i)) (fun a k h => by rw [e]) lo hi hlo]
   | sumI => simp only; rw [bitFold_eq w _ (fun s i => Op.sumI.addS s 0 (g i)) (fun a k h => by rw [e]) lo hi hlo]
   | maxU => simp only; rw [bitFold_eq w _ (fun s i => Op.maxU.addS s 0 (g i)) (fun a k h => by rw [e]) lo hi hlo]
   | minU => simp only; rw [bitFold_eq w _ (fun s i => Op.minU.addS s 0 (g i)) (fun a k h => by rw [e]) lo hi hlo]
