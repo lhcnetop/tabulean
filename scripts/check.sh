@@ -56,6 +56,8 @@ passo "compilar a biblioteca" lake build
 passo "axiomas e construções proibidas" lake env lean scripts/Axiomas.lean
 # `read_write_all` vale para todo tipo: axiomas e enunciados conferidos com scripts/ida-e-volta.txt
 passo "guarda da ida e volta do Parquet" lake env lean scripts/IdaEVolta.lean
+# estruturas, definições e enunciados públicos: conferidos com contratos/
+passo "guarda dos contratos" lake env lean scripts/Contratos.lean
 passo "inventário dos usos de tarefas" lake env lean scripts/Tarefas.lean
 passo "compilar os testes" lake build tabulean-tests mem-check api-tests api-teoremas taxi-read taxi-bench \
   regressoes parquet-copy schema-test taxi-example api-bench gpu-custo tabulean-engine $EXTRAS
