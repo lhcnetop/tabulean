@@ -21,9 +21,6 @@ open Float.Model Float.Model.UnpackedFloat FloatKey FloatLt
 /-- O valor com sinal que a chave guarda. -/
 def rank (b : UInt64) : Int := if b.toNat < 2 ^ 63 then b.toNat else 2 ^ 63 - b.toNat
 
-theorem toNat_mag (b : UInt64) : (b &&& 0x7FFFFFFFFFFFFFFF).toNat = b.toNat % 2 ^ 63 := by
-  rw [UInt64.toNat_and]; exact Nat.and_two_pow_sub_one_eq_mod b.toNat 63
-
 theorem okey_nan {b : UInt64} (nan : UInt64) (h : isNan64 b) : okey nan b = nan := by
   simp only [okey, (nanTest64 b).mpr h, ite_true]
 
@@ -99,14 +96,6 @@ theorem tkey_bits (b : UInt64) (h : ¬ isNan64 b) : ∃ c e m : Int, tkey (Unpac
       refine ⟨_, _, _, ?_, _, _, rfl, rfl, _, rfl, .inr (.inr (.inr ⟨mt (expZero64 b).mpr h0, by omega, rfl, rfl, rfl⟩))⟩
       rw [unf]
       split <;> simp only [tkey, key, UnpackedFloat.isNaN, hj, hE, hbias] <;> simp <;> omega
-
-theorem unpack_ofBits {b : UInt64} (h : ¬ isNan64 b) :
-    (Float.ofBits b).toModel.unpack = UnpackedFloat.unpack Format.binary64 b.toBitVec := by
-  classical
-  have := bits_ofBits64 b
-  rw [ite_eq_right h] at this
-  show UnpackedFloat.unpack Format.binary64 (Float.ofBits b).toBits.toBitVec = _
-  rw [this]
 
 theorem isNaN_ofBits (b : UInt64) : (Float.ofBits b).isNaN = true ↔ isNan64 b := by
   classical

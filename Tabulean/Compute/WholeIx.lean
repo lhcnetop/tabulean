@@ -74,7 +74,7 @@ theorem block_toNat {n : Nat} (hn : n < USize.size) (b : Fin (nBlocks n)) :
 /-- A soma de `float64`: a de `whole .sumF`. -/
 @[inline] def sumIx (vv : Fin n → Bool) (vx : (k : USize) → k.toNat < n → UInt64) (hn : n < USize.size) (T : Nat) : UInt64 :=
   parCombine (nBlocks n) (fun b =>
-      (foldIx (fun (a : Float) k h => if vv ⟨k.toNat, h⟩ then a + Float.ofBits (vx k h) else a)
+      (foldIx (fun (a : Float) k h => if vv ⟨k.toNat, h⟩ then a + FloatDecode.decode (vx k h) else a)
         (USize.ofNat (b.val * blockSize)) (USize.ofNat (min ((b.val + 1) * blockSize) n)) (by rw [(block_toNat hn b).2]; omega) (Float.ofBits 0)).toBits)
     (fun s s' => Op.sumF.mrgS s 0 s' 0) 0 T
 
@@ -82,7 +82,7 @@ theorem sumIx_eq (vv : Fin n → Bool) (vx : (k : USize) → k.toNat < n → UIn
     (hn : n < USize.size) (T : Nat) : sumIx vv vx hn T = whole .sumF vv g T := by
   unfold sumIx whole rowsS
   congr 1; funext b
-  rw [foldIx_eq _ (fun (a : Float) i => if vv i then a + Float.ofBits (g i) else a) (fun a k h => by rw [e]), (block_toNat hn b).1, (block_toNat hn b).2]
+  rw [foldIx_eq _ (fun (a : Float) i => if vv i then a + FloatDecode.decode (g i) else a) (fun a k h => by rw [e]), (block_toNat hn b).1, (block_toNat hn b).2]
 
 /-- O maior (`mx`) ou o menor `float64`: o de `whole .maxF` ou `whole .minF`. O começo é o `NaN` de bits todos ligados, que perde de todos. -/
 @[inline] def extIx (mx : Bool) (vv : Fin n → Bool) (vx : (k : USize) → k.toNat < n → UInt64) (hn : n < USize.size) (T : Nat) : UInt64 :=
