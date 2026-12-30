@@ -250,6 +250,11 @@ def main (args : List String) : IO UInt32 := do
     (fun d => (d.nrows, (somaI "PULocationID" (d.head' 1000000)).2))
   medirModos "filter_text" reps (filtra! porNome (col "zone" ==. lit "Zone 132")) (somaF "total_amount")
   medir "concat" reps (fun _ => concat [df, df]) (somaF "total_amount")
+  medirModos "slice" reps (os_dois! df p (p.slice 1000 (df.nrows / 2))) (somaF "total_amount")
+  medirModos "filter_slice" reps [("eager", fun _ => (df.filterE (col "fare_amount" >. 0.0)).slice 1000 1000),
+    ("lazy", fun _ => ((df.lazy.filter (col "fare_amount" >. 0.0)).slice 1000 1000).run)] (somaF "total_amount")
+  medirModos "filter_sort" reps [("eager", fun _ => (df.filterE (col "fare_amount" >. 10.0)).sort [desc (col "total_amount")]),
+    ("lazy", fun _ => ((df.lazy.filter (col "fare_amount" >. 10.0)).sort [desc (col "total_amount")]).run)] (somaF "total_amount")
   medirModos "str_len" reps (os_dois! df p (p.select sel![k := (col "store_and_fwd_flag").str.lenChars])) (somaI "k")
   medirModos "str_contains" reps (os_dois! porNome p (p.select sel![k := (col "zone").str.contains "13"])) contaB
   medirModos "str_lower_acento" reps (os_dois! regioes p (p.select sel![k := (col "regiao").str.toLowercase]))
@@ -272,7 +277,6 @@ def main (args : List String) : IO UInt32 := do
   medirModos "filter_is_in" reps (filtra! df ((col "PULocationID").isIn [132, 138, 161, 162, 230, 237])) (somaF "tip_amount")
   medir "agg_min_max_f32" reps (fun _ => f32.agg aggs![mn := (col "x").min, mx := (col "x").max])
     (fun d => (d.nrows, match d.toRows with | [(some a, some b, ())] => a.toFloat + b.toFloat | _ => 0))
-  -- o plano não tem `topK`: ordena tudo e corta
   medirModos "top_k" reps [("eager", fun _ => df.topK 1000 [key (col "total_amount")]),
     ("lazy", fun _ => ((df.lazy.sort [desc (col "total_amount")]).head 1000).run)] (somaF "total_amount")
   medir "unpivot" reps (fun _ => df.unpivot ["fare_amount", "tip_amount", "total_amount"] (index := ["PULocationID"])) (somaF "value")
