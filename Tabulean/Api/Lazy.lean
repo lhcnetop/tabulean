@@ -1,6 +1,7 @@
 import Tabulean.Api.Join
 import Tabulean.Api.AggPicked
 import Tabulean.Api.GroupPicked
+import Tabulean.Api.PickedSort
 
 /-! # LazyFrame mínimo: plano lógico, denotação, otimizador provado
 
@@ -136,14 +137,15 @@ def denote : {σ : Schema} → Plan σ → List (Row σ)
 
 mutual
 /-- Execução. Um filtro entrega à operação seguinte a tabela de origem e um bit por linha (`picked`), e as linhas são copiadas só no
-fim ou antes de uma operação que não lê os bits: `sort` e `slice`. -/
+fim. -/
 def collect : {σ : Schema} → Plan σ → DataFrame σ
   | _, .scan df => df
   | _, .filter p e => ((picked p).filter e).force
   | _, .select p es => (picked p).selectDF es
   | _, .withCols p es U => @DataFrame.withColumns _ _ _ (collect p) es 16 U
-  | _, .sort p ks => (collect p).sort ks
-  | _, .slice p o n => (collect p).slice o n
+  | _, .sort p ks => (picked p).sort ks
+  | _, .slice (.sort p ks) o n => (picked p).sortSlice ks o n
+  | _, .slice p o n => (picked p).slice o n
   | _, .groupAgg p ks as A => (picked p).groupAgg ks as A
   | _, .agg p as => (picked p).agg as
 
@@ -153,23 +155,36 @@ def picked : {σ : Schema} → Plan σ → Picked σ
   | _, .filter p e => (picked p).filter e
   | _, .select p es => (picked p).select es
   | _, .withCols p es U => (picked p).withColumns es U
-  | _, .sort p ks => .of ((collect p).sort ks)
-  | _, .slice p o n => .of ((collect p).slice o n)
+  | _, .sort p ks => .of ((picked p).sort ks)
+  | _, .slice (.sort p ks) o n => .of ((picked p).sortSlice ks o n)
+  | _, .slice p o n => .of ((picked p).slice o n)
   | _, .groupAgg p ks as A => .of ((picked p).groupAgg ks as A)
   | _, .agg p as => .of ((picked p).agg as)
 end
 
 /-- Os dois modos de executar um plano dão as linhas da denotação. -/
-theorem toRows_exec (p : Plan σ) : (collect p).toRows = denote p ∧ (picked p).toRows = denote p := by
-  induction p with
-  | scan df => exact ⟨rfl, Picked.toRows_of df⟩
-  | filter p e ih => simp only [collect, picked, denote, Picked.toRows_force, Picked.toRows_filter, ih, and_self]
-  | select p es ih => simp only [collect, picked, denote, Picked.toRows_selectDF, Picked.toRows_select, ih, and_self]
-  | withCols p es U ih => simp only [collect, picked, denote, DataFrame.toRows_withColumns, Picked.toRows_withColumns, ih, and_self]
-  | sort p ks ih => simp only [collect, picked, denote, Picked.toRows_of, DataFrame.toRows_sort, ih, and_self]
-  | slice p o n ih => simp only [collect, picked, denote, Picked.toRows_of, DataFrame.toRows_slice, ih, and_self]
-  | groupAgg p ks as A ih => simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_groupAgg, ih, and_self]
-  | agg p as ih => simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_agg, ih, and_self]
+theorem toRows_exec : {σ : Schema} → (p : Plan σ) → (collect p).toRows = denote p ∧ (picked p).toRows = denote p
+  | _, .scan df => ⟨rfl, Picked.toRows_of df⟩
+  | _, .filter p e => by simp only [collect, picked, denote, Picked.toRows_force, Picked.toRows_filter, toRows_exec p, and_self]
+  | _, .select p es => by simp only [collect, picked, denote, Picked.toRows_selectDF, Picked.toRows_select, toRows_exec p, and_self]
+  | _, .withCols p es U => by
+    simp only [collect, picked, denote, DataFrame.toRows_withColumns, Picked.toRows_withColumns, toRows_exec p, and_self]
+  | _, .sort p ks => by simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_sort, toRows_exec p, and_self]
+  | _, .slice (.sort p ks) o n => by simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_sortSlice, toRows_exec p, and_self]
+  | _, .slice (.scan df) o n => by simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_slice, and_self]
+  | _, .slice (.filter p e) o n => slice_exec (.filter p e) o n (toRows_exec (.filter p e)) (by simp only [collect]) (by simp only [picked])
+  | _, .slice (.select p es) o n => slice_exec (.select p es) o n (toRows_exec (.select p es)) (by simp only [collect]) (by simp only [picked])
+  | _, .slice (.withCols p es U) o n => slice_exec (.withCols p es U) o n (toRows_exec (.withCols p es U)) (by simp only [collect]) (by simp only [picked])
+  | _, .slice (.slice p o' n') o n => slice_exec (.slice p o' n') o n (toRows_exec (.slice p o' n')) (by simp only [collect]) (by simp only [picked])
+  | _, .slice (.groupAgg p ks as A) o n => slice_exec (.groupAgg p ks as A) o n (toRows_exec (.groupAgg p ks as A)) (by simp only [collect]) (by simp only [picked])
+  | _, .slice (.agg p as) o n => slice_exec (.agg p as) o n (toRows_exec (.agg p as)) (by simp only [collect]) (by simp only [picked])
+  | _, .groupAgg p ks as A => by simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_groupAgg, toRows_exec p, and_self]
+  | _, .agg p as => by simp only [collect, picked, denote, Picked.toRows_of, Picked.toRows_agg, toRows_exec p, and_self]
+where
+  slice_exec {σ : Schema} (p : Plan σ) (o n : Nat) (h : (collect p).toRows = denote p ∧ (picked p).toRows = denote p)
+      (e1 : collect (.slice p o n) = (picked p).slice o n) (e2 : picked (.slice p o n) = .of ((picked p).slice o n)) :
+      (collect (.slice p o n)).toRows = denote (.slice p o n) ∧ (picked (.slice p o n)).toRows = denote (.slice p o n) := by
+    rw [e1, e2, Picked.toRows_of, Picked.toRows_slice, h.2]; exact ⟨rfl, rfl⟩
 
 /-- **Executar = denotar.** -/
 theorem toRows_collect (p : Plan σ) : (collect p).toRows = denote p := (toRows_exec p).1

@@ -14,6 +14,8 @@ As linhas só são copiadas no fim (`force`), e só nas colunas que saem.
 | `Picked.select`, `Picked.withColumns` | contas sobre a origem, com os mesmos bits | `toRows_select`, `toRows_withColumns` |
 | `Picked.selectDF` | `select` como último passo | `toRows_selectDF` |
 | `Picked.force` | copia as linhas escolhidas | `toRows_force` |
+| `Picked.slice` | copia só a faixa pedida das linhas escolhidas | `toRows_slice` |
+| `Picked.sort` (`Api/PickedSort.lean`) | ordena as chaves escolhidas e copia as linhas uma vez | `toRows_sort` |
 
 **Quando se copia antes.** Uma conta sobre a origem também passa pelas linhas descartadas. Quando ficam poucas (`Sel.under`), copiá-las
 primeiro sai mais barato. A escolha só muda o tempo: os dois lados têm o mesmo contrato. -/
@@ -71,6 +73,49 @@ def force : Picked σ → DataFrame σ
   obtain ⟨df, _ | m⟩ := v
   · exact (toRows_of df).symm
   · exact df.toRows_keepBits m 16
+
+/-- As linhas `o … o + len - 1` das escolhidas. As que o filtro deixou fora da faixa não são copiadas. -/
+def slice (v : Picked σ) (o len : Nat) : DataFrame σ :=
+  match v with
+  | ⟨df, .all⟩ => df.slice o len
+  | ⟨df, .mask m⟩ =>
+    -- em tabelas pequenas, copiar as linhas custa menos do que listar os índices
+    if hn : 8192 ≤ df.nrows then
+      have hn : 0 < df.nrows := by omega
+      match selBits? m (if df.nrows < 65536 then 1 else 16) with
+      | some ⟨k, b⟩ =>
+        if h : min len (k - o) * 8 < USize.size then
+          df.takeFn (m := min len (k - o)) (fun j => selAt hn b ⟨o + j.val, by omega⟩) h 16
+        else (force ⟨df, .mask m⟩).slice o len
+      | none => (force ⟨df, .mask m⟩).slice o len
+    else (force ⟨df, .mask m⟩).slice o len
+
+/-- **Especificação de `Picked.slice`**: cortar as linhas escolhidas = copiar todas e depois cortar. -/
+theorem toRows_slice (v : Picked σ) (o len : Nat) : (v.slice o len).toRows = (v.toRows.drop o).take len := by
+  obtain ⟨df, _ | m⟩ := v
+  · rw [← toRows_force]; exact df.toRows_slice o len
+  · have key : ((force ⟨df, .mask m⟩).slice o len).toRows = ((toRows ⟨df, .mask m⟩).drop o).take len := by
+      rw [DataFrame.toRows_slice, toRows_force]
+    unfold slice
+    simp only
+    split
+    · rename_i hn
+      split
+      · rename_i k b hb
+        split
+        · rename_i h
+          have e := selBits?_spec (by omega : 0 < df.nrows) hb
+          have e2 : (DataFrame.selIdx df.nrows fun i => m.get i).toList = (List.finRange df.nrows).filter m.get := by
+            rw [DataFrame.selIdx, Array.toList_filter]; congr 1; simp [Array.finRange, List.finRange]
+          rw [DataFrame.toRows_takeFn]
+          show _ = ((((List.finRange df.nrows).filter m.get).map df.row).drop o).take len
+          rw [← e2, ← e]
+          apply List.ext_getElem
+          · simp
+          · intro i h1 h2; simp
+        · exact key
+      · exact key
+    · exact key
 
 /-- Copia já as linhas, se são poucas. Todas as colunas seriam copiadas, e por isso o limite cai com o número delas. -/
 def settle (v : Picked σ) : Picked σ := if v.sel.under (max 2 σ.length) then of v.force else v
