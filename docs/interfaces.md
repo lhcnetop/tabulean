@@ -56,7 +56,8 @@ Elemento a elemento; nulo dá nulo. Todas têm versão por coluna, com a prova d
 | `.abs()` | `a.abs` | `abs` de `-0.0` é `0.0`, como no polars |
 | `.clip(lo, hi)` | `a.clip lo hi` | pede os dois limites; no polars cada um é opcional |
 | `.is_in([...])` | `a.isIn [1, 2]` | `vs.contains x` |
-| `.ceil()`, `.truncate()`, `.sign()`, `.cbrt()` | `a.ceil`, `a.truncate`, `a.sign`, `a.cbrt` | `eval_ceil`, `eval_truncate`, `eval_sign`, `eval_cbrt`. `sign` vale também para inteiros; as outras, só para `float64` |
+| `.ceil()`, `.floor()`, `.truncate()` | `a.ceil`, `a.floor`, `a.truncate` | só para `float64`. `eval_ceil`, `eval_floor`, `eval_truncate`: a conta é nossa, nos bits. O significado é provado sobre `CeilBits.value`, o número exato do `Float`: o menor inteiro que não é menor (`CeilBits.ceilF_spec`), o maior que não é maior (`floorF_spec`), o inteiro na direção do zero (`truncF_spec`). Infinitos e `NaN` ficam (`ceilF_nonfinite` e irmãos) e o bit de sinal também: `-0.5` dá `-0.0` (`ceilF_sign` e irmãos) |
+| `.sign()`, `.cbrt()` | `a.sign`, `a.cbrt` | `eval_sign`, `eval_cbrt`. `sign` vale também para inteiros; `cbrt`, só para `float64` |
 | `.is_finite()`, `.is_infinite()`, `.is_not_nan()` | `a.isFinite`, `a.isInfinite`, `a.isNotNan` | `eval_isFinite`, `eval_isInfinite`, `eval_isNotNan` |
 | `.fill_nan(v)` | `a.fillNan v` | `eval_fillNan`: troca `NaN` por um número; o nulo continua nulo |
 
