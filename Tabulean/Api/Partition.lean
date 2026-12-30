@@ -158,23 +158,11 @@ decreasing_by have := USize.lt_iff_toNat_lt.mp h; rw [usize_toNat_succ j k h]; o
     (hR : R * 8 < USize.size) (hR' : R < 2 ^ 32) (T : Nat) : Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (slot i == slot j) } :=
   if cru && decide (4 * (R * R) ≤ n) then some (direta slot R hs h hR hR' T) else dense slot R hs h hn hR hR' T
 
-/-- O menor e o maior código das linhas válidas, na ordem dos inteiros com sinal. -/
-def range {n : Nat} (b : Buf UInt64 n) (v : Option (Bitmap n)) (T : Nat) : UInt64 × UInt64 :=
-  let bloco (f : (hi : USize) → hi.toNat ≤ n → USize → UInt64 × UInt64) (q : Fin T) : UInt64 × UInt64 :=
-    let hi := USize.ofNat (cut n T (q.val + 1))
-    if hhi : hi.toNat ≤ n then f hi hhi (USize.ofNat (cut n T q.val)) else (0xFFFFFFFFFFFFFFFF, 0)
-  let junta (a r : UInt64 × UInt64) : UInt64 × UInt64 := (if r.1 < a.1 then r.1 else a.1, if a.2 < r.2 then r.2 else a.2)
-  match v with
-  | none => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i ^^^ 0x8000000000000000) (fun _ => true) lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
-      junta (0xFFFFFFFFFFFFFFFF, 0) T
-  | some v => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i ^^^ 0x8000000000000000) v.get lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
-      junta (0xFFFFFFFFFFFFFFFF, 0) T
-
 /-- A numeração de uma coluna de inteiros, se a faixa dos valores for pequena perto do número de linhas. Os nulos ficam numa posição só. -/
 def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) :
     Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
   let b := c.codes h
-  let (mn, mx) := range b c.valid T
+  let (mn, mx) := KeyTab.range b c.valid T
   let r := mx - mn + 1
   let mn := mn ^^^ 0x8000000000000000
   let R := r.toNat + 1

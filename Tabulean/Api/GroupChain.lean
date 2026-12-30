@@ -1,5 +1,5 @@
 import Tabulean.Proof.ChainBlocks
-import Tabulean.Compute.ChainSide
+import Tabulean.Compute.KeyTab
 import Tabulean.Api.AggFast
 import Tabulean.Compute.TextHash
 
@@ -90,12 +90,6 @@ theorem Column.get_codes {t : DType} {n : Nat} (c : Column t n) (h : n * 8 < USi
   rw [← t.beq_ofRaw, t.ofRaw_toRaw', t.load_eq]
   exact t.beq_self _
 
-/-- Validade sem `Column` (um objeto a menos nos laços). -/
-@[inline] def validOf {n : Nat} (v : Option (Bitmap n)) (i : Fin n) : Bool :=
-  match v with
-  | none => true
-  | some b => b.get i
-
 theorem validOf_eq {t : DType} {n : Nat} (c : Column t n) : validOf c.valid = c.validAt := rfl
 
 /-! ## Join -/
@@ -120,9 +114,16 @@ theorem matchesOf_eq {t : DType} {nl nr : Nat} {K : Type} (cl : Column t nl) (cr
     rw [Column.get_eq_validAt, h]
     cases cr.validAt r <;> rfl
 
+/-- A direita é bem menor? Só então compensa tentar a cadeia de `lookOf?`, que é montada de novo se há chaves repetidas, e procurar a faixa de um join
+de muitos para muitos: com a direita maior que isso, em geral há pares demais para os bits ajudarem. -/
+@[inline] def tentaCadeia (nl nr : Nat) : Bool := decide (4 * nr ≤ nl)
+
 @[inline] def pairsU64 {E : Type} {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
     (inj : Fin nr → E) (miss : Option E) (hl : nl < USize.size) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) × Array E :=
-  Chain.pairsS (validOf vl) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k) inj miss hr hl T
+  let o := if 65536 ≤ nl && tentaCadeia nl nr then KeyTab.faixa? vr cr (KeyTab.limBits nl nr) T else none
+  let p := KeyTab.peneira o vl cl hr T
+  Chain.pairsS (fun i => validOf vl i && p.passa (cl.get i)) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k)
+    inj miss hr hl T o.isNone
 
 @[inline] def pairsStr {E : Type} {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : StrBuf nl) (vr : Option (Bitmap nr)) (cr : StrBuf nr)
     (inj : Fin nr → E) (miss : Option E) (hl : nl < USize.size) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) × Array E :=
@@ -160,15 +161,41 @@ theorem joinPairsOf_spec {E : Type} {t : DType} {nl nr : Nat} (cl : Column t nl)
       (fun _ _ => rfl)] at this
     exact this
   · rename_i ht
-    have := Chain.pairsS_spec (sidesU64 cr hr hr32) (validOf cl.valid) (fun i => (cl.codes hl).get i) inj miss
-      (by omega) (by omega) T
+    unfold pairsU64
+    have := fun p b => Chain.pairsS_spec (sidesU64 cr hr hr32) p (fun i => (cl.codes hl).get i) inj miss (by omega) (by omega) T b
+    have := this (fun i => validOf cl.valid i && (KeyTab.peneira (if 65536 ≤ nl && tentaCadeia nl nr then
+      KeyTab.faixa? cr.valid (cr.codes hr) (KeyTab.limBits nl nr) T else none) cl.valid (cl.codes hl) (by omega) T).passa ((cl.codes hl).get i))
+      (if 65536 ≤ nl && tentaCadeia nl nr then KeyTab.faixa? cr.valid (cr.codes hr) (KeyTab.limBits nl nr) T else none).isNone
+    simp only [KeyTab.matchesOf_peneira] at this
     simp only [validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
       (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
     exact this
 
 @[inline] def lookU64 {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
     (hl : nl * 8 < USize.size) (hr : nr < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
-  Chain.lookS? (validOf vl) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k) hr hl T
+  let o := if nr ≤ 16 * nl then KeyTab.faixa? vr cr (KeyTab.limBits nl nr) T else none
+  match KeyTab.densa nl o with
+  | some F => if !tentaCadeia nl nr && KeyTab.repete F then none else KeyTab.look? F (validOf vl) (fun i => cl.get i) hr hl T
+  | none =>
+    if !tentaCadeia nl nr then none else
+    let p := KeyTab.peneira o vl cl hr T
+    Chain.lookS? (fun i => validOf vl i && p.passa (cl.get i)) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k)
+      (fun k r => cr.get r == k) hr hl T o.isNone
+
+theorem lookU64_spec {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) {vr : Option (Bitmap nr)} {cr : Buf UInt64 nr}
+    (S : Chain.Sides (validOf vr) (fun r => cr.get r) (fun k : UInt64 => k) (fun k r => cr.get r == k)) (hr32 : nr < 2 ^ 32 - 1)
+    (hl : nl * 8 < USize.size) (hr : nr < USize.size) (T : Nat) {b : Buf UInt32 nl} (h : lookU64 vl cl vr cr hl hr T = some b) (i : Fin nl) :
+    Chain.matchesOf (validOf vl) (fun i => cl.get i) (validOf vr) (fun k r => cr.get r == k) i = Chain.rowsOf nr (b.get i) := by
+  unfold lookU64 at h
+  simp only at h
+  split at h
+  · split at h
+    · cases h
+    · exact KeyTab.look?_spec _ _ _ hr hr32 hl T h i
+  · split at h
+    · cases h
+    rw [← KeyTab.matchesOf_peneira _ vl cl hr T i]
+    exact Chain.lookS?_spec S hr32 _ _ hr hl T h i
 
 @[inline] def lookStr {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : StrBuf nl) (vr : Option (Bitmap nr)) (cr : StrBuf nr)
     (hl : nl * 8 < USize.size) (hr : nr < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
@@ -178,6 +205,7 @@ theorem joinPairsOf_spec {E : Type} {t : DType} {nl nr : Nat} (cl : Column t nl)
 def lookOf? {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t nr) (hl : nl * 8 < USize.size) (hr : nr * 8 < USize.size)
     (T : Nat) : Option (Buf UInt32 nl) :=
   if ht : t = .utf8 then
+    if !tentaCadeia nl nr then none else
     lookStr cl.valid (ht ▸ cl.data : DType.Store .utf8 nl) cr.valid (ht ▸ cr.data : DType.Store .utf8 nr) hl (by omega) T
   else lookU64 cl.valid (cl.codes hl) cr.valid (cr.codes hr) hl (by omega) T
 
@@ -188,13 +216,14 @@ theorem lookOf?_spec {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
   split at h
   · rename_i ht
     subst ht
+    split at h
+    · cases h
     have := Chain.lookS?_spec (sidesStr cr.valid cr.data hr (by omega)) hr32 (validOf cl.valid) (fun i => StrBuf.load cl.data i)
       (by omega) hl T h i
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k)
       (fun _ _ => rfl)] at this
   · rename_i ht
-    have := Chain.lookS?_spec (sidesU64 cr hr (by omega)) hr32 (validOf cl.valid) (fun i => (cl.codes hl).get i)
-      (by omega) hl T h i
+    have := lookU64_spec cl.valid (cl.codes hl) (sidesU64 cr hr (by omega)) hr32 hl (by omega) T h i
     rwa [validOf_eq, validOf_eq, matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)
       (fun i r => by simp only [Column.get_codes]; exact t.code_eq ht _ _)] at this
 
@@ -204,8 +233,30 @@ Uma linha esquerda nula vale `nul`: `false` se nulo não casa, e se há nulo à 
 
 @[inline] def matchIdxU64 {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) (vr : Option (Bitmap nr)) (cr : Buf UInt64 nr)
     (nul keep : Bool) (hr : nr < USize.size) (T : Nat) : Array (Fin nl) :=
-  Chain.selS (validOf vl) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k) hr T fun i b =>
-    (b || (nul && !validOf vl i)) == keep
+  match KeyTab.faixa? vr cr (KeyTab.limBits nl nr) T with
+  | some F =>
+    let b := KeyTab.bitsDe F hr T
+    let RU := UInt64.ofNat F.R
+    DataFrame.selIdxT nl (fun i => ((validOf vl i && KeyTab.temBit F b RU F.toNat_R (cl.get i)) || (nul && !validOf vl i)) == keep) T
+  | none =>
+    Chain.selS (validOf vl) (fun i => cl.get i) (validOf vr) (fun r => cr.get r) (fun k => k) (fun k r => cr.get r == k) hr T fun i b =>
+      (b || (nul && !validOf vl i)) == keep
+
+theorem matchIdxU64_eq {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : Buf UInt64 nl) {vr : Option (Bitmap nr)} {cr : Buf UInt64 nr}
+    (S : Chain.Sides (validOf vr) (fun r => cr.get r) (fun k : UInt64 => k) (fun k r => cr.get r == k)) (nul keep : Bool) (hr : nr < USize.size) (T : Nat) :
+    matchIdxU64 vl cl vr cr nul keep hr T = DataFrame.selIdx nl fun i =>
+      ((!(Chain.matchesOf (validOf vl) (fun i => cl.get i) (validOf vr) (fun k r => cr.get r == k) i).isEmpty) || (nul && !validOf vl i)) == keep := by
+  unfold matchIdxU64
+  split
+  · simp only [DataFrame.selIdxT_eq]
+    congr 1; funext i
+    congr 2
+    rw [KeyTab.temBit_eq]
+    unfold Chain.matchesOf
+    cases validOf vl i with
+    | false => rfl
+    | true => rw [Bool.true_and, KeyTab.any_filter]; rfl
+  · exact Chain.selS_eq S _ _ _ _ _
 
 /-- Os textos são comparados pelos bytes, sem criar `String`. -/
 @[inline] def matchIdxBytes {nl nr : Nat} (vl : Option (Bitmap nl)) (cl : TextBuf nl) (vr : Option (Bitmap nr)) (cr : TextBuf nr)
@@ -262,8 +313,7 @@ theorem matchIdxN_eq {t : DType} {nl nr : Nat} (cl : Column t nl) (cr : Column t
       simp only [validOf_eq cr, validOf_eq cl]
       rw [matchesOf_eq cl cr (fun i => StrBuf.load cl.data i) (fun k r => StrBuf.load cr.data r == k) (fun _ _ => rfl)]; exact congrArg (· == keep) (has_matchRows cl cr nul i)
   · rename_i ht
-    unfold matchIdxU64
-    rw [Chain.selS_eq (sidesU64 cr hr hr32)]
+    rw [matchIdxU64_eq _ _ (sidesU64 cr hr hr32)]
     congr 1; funext i
     simp only [validOf_eq cr, validOf_eq cl]
     rw [matchesOf_eq cl cr (fun i => (cl.codes hl).get i) (fun k r => (cr.codes hr).get r == k)

@@ -97,8 +97,9 @@ theorem pos_of_sub_lt (nU s : USize) (h : nU - s < nU) : 0 < s.toNat := by
   if valid then (rd32 R.head (slot R.mask h)).toUSize else 0
 
 /-- Pares das linhas `[i, hi)`: a linha `i` está na entrada `s` da cadeia, com chave `k`; `hit` diz
-se já teve par. Sem par, sai `(i, miss)`, se houver `miss` (left join). -/
-@[specialize] def pairsGo {K E : Type} {nl nr : Nat} (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
+se já teve par. Sem par, sai `(i, miss)`, se houver `miss` (left join). `valid` recebe o hash da chave: se o calculasse de
+novo, o compilador criaria um objeto por linha. -/
+@[specialize] def pairsGo {K E : Type} {nl nr : Nat} (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (hash : K → UInt64) (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E)
     (nU : USize) (hn : nU.toNat ≤ nr) (hi : USize) (hhi : hi.toNat ≤ nl) (i : USize) (h : i < hi) (k : K) (s : USize) (hit : Bool)
     (li : Array (Fin nl)) (ri : Array E) : Array (Fin nl) × Array E :=
@@ -116,14 +117,16 @@ se já teve par. Sem par, sai `(i, miss)`, se houver `miss` (left join). -/
       if hj : j < hi then
         let fj : Fin nl := ⟨j.toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩
         let k := key fj
-        pairsGo R valid key hash same inj miss nU hn hi hhi j hj k (R.start (valid fj) (hash k)) false
+        let c := hash k
+        pairsGo R valid key hash same inj miss nU hn hi hhi j hj k (R.start (valid fj c) c) false
           (li.push ⟨i.toNat, hi'⟩) (ri.push e)
       else (li.push ⟨i.toNat, hi'⟩, ri.push e)
     | _, _ =>
       if hj : j < hi then
         let fj : Fin nl := ⟨j.toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩
         let k := key fj
-        pairsGo R valid key hash same inj miss nU hn hi hhi j hj k (R.start (valid fj) (hash k)) false li ri
+        let c := hash k
+        pairsGo R valid key hash same inj miss nU hn hi hhi j hj k (R.start (valid fj c) c) false li ri
       else (li, ri)
 termination_by (nl - i.toNat, s.toNat)
 decreasing_by
@@ -133,7 +136,7 @@ decreasing_by
   · exact Prod.Lex.left _ _ (by show nl - (i + 1).toNat < _; rw [usize_toNat_succ i hi h]; omega)
 
 /-- Pares das linhas `[lo, hi)`. -/
-@[specialize] def pairsRange {K E : Type} {nl nr : Nat} (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
+@[specialize] def pairsRange {K E : Type} {nl nr : Nat} (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (hash : K → UInt64) (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E)
     (hr : nr < USize.size) (hl : nl < USize.size) (lo hi : Nat) : Array (Fin nl) × Array E :=
   let hi := min hi nl
@@ -142,13 +145,14 @@ decreasing_by
     have hlo : (USize.ofNat lo).toNat = lo := toNat_ofNat_lt (by omega)
     let f : Fin nl := ⟨lo, by omega⟩
     let k := key f
+    let c := hash k
     pairsGo R valid key hash same inj miss (USize.ofNat nr) (Nat.le_of_eq (toNat_ofNat_lt hr)) (USize.ofNat hi)
-      (by omega) (USize.ofNat lo) (USize.lt_iff_toNat_lt.mpr (by omega)) k (R.start (valid f) (hash k)) false
+      (by omega) (USize.ofNat lo) (USize.lt_iff_toNat_lt.mpr (by omega)) k (R.start (valid f c) c) false
       (Array.emptyWithCapacity (hi - lo)) (Array.emptyWithCapacity (hi - lo))
   else (#[], #[])
 
 /-- Todos os pares: um intervalo só com uma tarefa, senão blocos em `T` tarefas. -/
-@[specialize] def pairs {K E : Type} {nl nr : Nat} (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
+@[specialize] def pairs {K E : Type} {nl nr : Nat} (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (hash : K → UInt64) (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E)
     (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat) : Array (Fin nl) × Array E :=
   if T ≤ 1 then pairsRange R valid key hash same inj miss hr hl 0 nl

@@ -73,11 +73,6 @@ theorem anyNull_eq {n : Nat} (v : Option (Bitmap n)) : anyNull v = (List.finRang
   | none => exact (List.any_eq_false.mpr fun i _ => by simp [validOf]).symm
   | some b => show foldR _ 0 n false = _; rw [foldR_full, key, Bool.false_or]; rfl
 
-theorem any_filter {α : Type} (p : α → Bool) (l : List α) : l.any p = !(l.filter p).isEmpty := by
-  induction l with
-  | nil => rfl
-  | cons r l ih => rw [List.any_cons, List.filter_cons]; cases p r <;> simp [ih]
-
 theorem relN_some (e : Bool) (x : t.Val) (b : Option t.Val) : relN (κ := [(k, t)]) e (some x, ()) (b, ()) = (b == some x) := by
   have h : (some x == b && true) = (b == some x) := by
     rw [Bool.and_true]
@@ -133,7 +128,7 @@ theorem keyIdx_eq (nullsEqual : Bool) (cl : Cols ((k, t) :: κ) nl) (cr : Cols (
           rw [d.get_eq_validAt, ← validOf_eq]
           cases validOf d.valid r <;> rfl
         simp only [e, Bool.true_and]
-        exact any_filter _ _
+        exact KeyTab.any_filter _ _
   · split
     · rename_i h
       rw [(Bool.and_eq_true_iff.mp h).1]; exact idxN_eq _ _ keep hl hr hr32 T

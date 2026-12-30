@@ -97,10 +97,11 @@ theorem oneGo_spec (R : Right) (p : Fin nr → Bool) (nU : USize) (hn : nU.toNat
       · simp
 
 /-- Código da linha esquerda `i`. -/
-@[inline] def oneAt (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K) (hash : K → UInt64) (same : K → Fin nr → Bool)
+@[inline] def oneAt (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K) (hash : K → UInt64) (same : K → Fin nr → Bool)
     (hr : nr < USize.size) (i : Fin nl) : UInt32 :=
   let k := key i
-  oneGo R (fun r => same k r) (USize.ofNat nr) (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (valid i) (hash k)) 0
+  let c := hash k
+  oneGo R (fun r => same k r) (USize.ofNat nr) (Nat.le_of_eq (toNat_ofNat_lt hr)) (R.start (valid i c) c) 0
 
 /-- `p` vale nas linhas `[lo, hi)`. -/
 @[specialize] def allGo (p : Fin nl → Bool) (lo hi : Nat) : Bool := foldR (fun ok i => ok && p i) lo hi true
@@ -123,7 +124,7 @@ theorem allT_iff (p : Fin nl → Bool) (T : Nat) : allT p T = true ↔ ∀ i, p 
   exact ⟨fun h i => h i (List.mem_finRange i), fun h i _ => h i⟩
 
 /-- Os códigos de todas as linhas, em `T` tarefas; `none` se alguma tem mais de um par. -/
-@[specialize] def look? (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K) (hash : K → UInt64) (same : K → Fin nr → Bool)
+@[specialize] def look? (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K) (hash : K → UInt64) (same : K → Fin nr → Bool)
     (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
   let step := nl / 1024
   if allGo (nl := 1024) (fun i =>
@@ -138,10 +139,10 @@ theorem allT_iff (p : Fin nl → Bool) (T : Nat) : allT p T = true ↔ ∀ i, p 
 
 /-- **Os códigos são os pares da definição.** -/
 theorem look?_spec {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K → UInt64} {same : K → Fin nr → Bool}
-    (S : Sides validR hashR hash same) (hr32 : nr < 2 ^ 32 - 1) (validL : Fin nl → Bool) (key : Fin nl → K)
+    (S : Sides validR hashR hash same) (hr32 : nr < 2 ^ 32 - 1) (validL : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (M : Nat) (hM : 0 < M) (hMs : M * 4 < USize.size) (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) {b : Buf UInt32 nl}
     (h : look? (build validR hashR M hr) validL key hash same hr hl T = some b) (i : Fin nl) :
-    matchesOf validL key validR same i = rowsOf nr (b.get i) := by
+    matchesOf (fun i => validL i (hash (key i))) key validR same i = rowsOf nr (b.get i) := by
   unfold look? at h
   simp only at h
   split at h
@@ -150,7 +151,7 @@ theorem look?_spec {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash 
       cases h
       have hi := bne_iff_ne.mp ((allT_iff _ _).mp hd i)
       rw [Buf.get_ofFnT] at hi ⊢
-      obtain ⟨h1, h2⟩ := start_spec S hr M hM hMs (validL i) (key i)
+      obtain ⟨h1, h2⟩ := start_spec S hr M hM hMs (validL i (hash (key i))) (key i)
       have := oneGo_spec _ _ _ (toNat_ofNat_lt hr) (Nat.le_of_eq (toNat_ofNat_lt hr)) hr hr32 _ h1 0 hi
       rw [ite_eq_left rfl] at this
       exact h2.symm.trans this

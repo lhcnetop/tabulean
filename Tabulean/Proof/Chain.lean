@@ -295,14 +295,14 @@ theorem Rep.push {li : Array (Fin nl)} {ri : Array E} {l : List (Fin nl × E)} (
   obtain ⟨h1, h2⟩ := H
   exact ⟨by simpa using h1, by simpa using h2⟩
 
-theorem pairsGo_spec (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
+theorem pairsGo_spec (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (hash : K → UInt64) (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E)
     (nU : USize) (hn : nU.toNat ≤ nr) (hnU : nU.toNat = nr) (hns : nr < USize.size) (hi : USize) (hhi : hi.toNat ≤ nl)
-    (hst : ∀ j, (R.start (valid j) (hash (key j))).toNat ≤ nr) :
+    (hst : ∀ j, (R.start (valid j (hash (key j))) (hash (key j))).toNat ≤ nr) :
     ∀ (i : USize) (h : i < hi) (hi' : i.toNat < nl) (k : K) (s : USize) (_ : s.toNat ≤ nr) (hit : Bool)
       (li : Array (Fin nl)) (ri : Array E) (l : List (Fin nl × E)) (_ : Rep (li, ri) l),
       Rep (pairsGo R valid key hash same inj miss nU hn hi hhi i h k s hit li ri)
-        (foldR (fun acc j => acc ++ fullOut R valid key hash same inj miss j) (i.toNat + 1) hi.toNat
+        (foldR (fun acc j => acc ++ fullOut R (fun j => valid j (hash (key j))) key hash same inj miss j) (i.toNat + 1) hi.toNat
           (l ++ rowOut same inj miss ⟨i.toNat, hi'⟩ k hit (R.rows nr s.toNat))) := by
   intro i
   induction ei : nl - i.toNat using Nat.strongRecOn generalizing i with
@@ -333,10 +333,11 @@ theorem pairsGo_spec (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
             Rep (if hj : i + 1 < hi then
                 pairsGo R valid key hash same inj miss nU hn hi hhi (i + 1) hj
                   (key ⟨(i + 1).toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩)
-                  (R.start (valid ⟨(i + 1).toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩)
+                  (R.start (valid ⟨(i + 1).toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩
+                      (hash (key ⟨(i + 1).toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩)))
                     (hash (key ⟨(i + 1).toNat, Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp hj) hhi⟩))) false li ri
               else (li, ri))
-              (foldR (fun acc j => acc ++ fullOut R valid key hash same inj miss j) (i.toNat + 1) hi.toNat l) := by
+              (foldR (fun acc j => acc ++ fullOut R (fun j => valid j (hash (key j))) key hash same inj miss j) (i.toNat + 1) hi.toNat l) := by
           intro li ri l H
           split
           · rename_i hj
@@ -360,14 +361,14 @@ theorem pairsGo_spec (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
             have := next _ _ _ (H.push ⟨i.toNat, hi'⟩ e)
             simpa [rowOut] using this
 
-theorem pairsRange_spec (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
+theorem pairsRange_spec (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (hash : K → UInt64) (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E)
     (hr : nr < USize.size) (hl : nl < USize.size)
-    (hst : ∀ j, (R.start (valid j) (hash (key j))).toNat ≤ nr) (lo hi : Nat) :
+    (hst : ∀ j, (R.start (valid j (hash (key j))) (hash (key j))).toNat ≤ nr) (lo hi : Nat) :
     Rep (pairsRange R valid key hash same inj miss hr hl lo hi)
-      (foldR (fun acc j => acc ++ fullOut R valid key hash same inj miss j) lo hi []) := by
-  have hcap : foldR (fun acc j => acc ++ fullOut R valid key hash same inj miss j) lo hi [] =
-      foldR (fun acc j => acc ++ fullOut R valid key hash same inj miss j) lo (min hi nl) [] := by
+      (foldR (fun acc j => acc ++ fullOut R (fun j => valid j (hash (key j))) key hash same inj miss j) lo hi []) := by
+  have hcap : foldR (fun acc j => acc ++ fullOut R (fun j => valid j (hash (key j))) key hash same inj miss j) lo hi [] =
+      foldR (fun acc j => acc ++ fullOut R (fun j => valid j (hash (key j))) key hash same inj miss j) lo (min hi nl) [] := by
     by_cases h : hi ≤ nl
     · rw [Nat.min_eq_left h]
     · rw [Nat.min_eq_right (by omega), foldR_cap _ _ _ _ (by omega)]
@@ -412,14 +413,14 @@ theorem foldR_rep {nb : Nat} (g : Fin nb → Array (Fin nl) × Array E) (G : Fin
     · rw [foldR_stop _ lo hi _ (by omega), foldR_stop _ lo hi _ (by omega)]; exact H
 
 /-- Os pares do kernel, em termos das cadeias. -/
-theorem pairs_chain (R : Right) (valid : Fin nl → Bool) (key : Fin nl → K)
+theorem pairs_chain (R : Right) (valid : Fin nl → UInt64 → Bool) (key : Fin nl → K)
     (hash : K → UInt64) (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E)
     (hr : nr < USize.size) (hl : nl < USize.size)
-    (hst : ∀ j, (R.start (valid j) (hash (key j))).toNat ≤ nr) (T : Nat) :
+    (hst : ∀ j, (R.start (valid j (hash (key j))) (hash (key j))).toNat ≤ nr) (T : Nat) :
     Rep (pairs R valid key hash same inj miss hr hl T)
-      ((List.finRange nl).flatMap (fullOut R valid key hash same inj miss)) := by
-  have full : (List.finRange nl).flatMap (fullOut R valid key hash same inj miss) =
-      foldR (fun acc j => acc ++ fullOut R valid key hash same inj miss j) 0 nl [] := by
+      ((List.finRange nl).flatMap (fullOut R (fun j => valid j (hash (key j))) key hash same inj miss)) := by
+  have full : (List.finRange nl).flatMap (fullOut R (fun j => valid j (hash (key j))) key hash same inj miss) =
+      foldR (fun acc j => acc ++ fullOut R (fun j => valid j (hash (key j))) key hash same inj miss j) 0 nl [] := by
     rw [foldR_full, foldl_append_flatMap]; rfl
   rw [full]
   unfold pairs
@@ -471,28 +472,28 @@ def matchesOf (validL : Fin nl → Bool) (key : Fin nl → K) (validR : Fin nr �
 /-- **Pares do join**: para cada linha esquerda, em ordem, as linhas direitas que casam, em ordem
 (ou `miss`, se não há nenhuma). Vale para todo número de tarefas. -/
 theorem pairs_spec {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K → UInt64} {same : K → Fin nr → Bool}
-    (S : Sides validR hashR hash same) (validL : Fin nl → Bool) (key : Fin nl → K) (inj : Fin nr → E) (miss : Option E)
+    (S : Sides validR hashR hash same) (validL : Fin nl → UInt64 → Bool) (key : Fin nl → K) (inj : Fin nr → E) (miss : Option E)
     (M : Nat) (hM : 0 < M) (hMs : M * 4 < USize.size) (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat) :
     Rep (pairs (build validR hashR M hr) validL key hash same inj miss hr hl T)
       ((List.finRange nl).flatMap fun i =>
-        let ms := matchesOf validL key validR same i
+        let ms := matchesOf (fun i => validL i (hash (key i))) key validR same i
         if ms.isEmpty then miss.toList.map (fun e => (i, e)) else ms.map fun r => (i, inj r)) := by
   have := pairs_chain (build validR hashR M hr) validL key hash same inj miss hr hl
-    (fun j => (start_spec S hr M hM hMs (validL j) (key j)).1) T
-  have e : fullOut (build validR hashR M hr) validL key hash same inj miss = fun i =>
-        let ms := matchesOf validL key validR same i
+    (fun j => (start_spec S hr M hM hMs (validL j (hash (key j))) (key j)).1) T
+  have e : fullOut (build validR hashR M hr) (fun i => validL i (hash (key i))) key hash same inj miss = fun i =>
+        let ms := matchesOf (fun i => validL i (hash (key i))) key validR same i
         if ms.isEmpty then miss.toList.map (fun e => (i, e)) else ms.map fun r => (i, inj r) := by
     funext i
-    have h2 := (start_spec S hr M hM hMs (validL i) (key i)).2
+    have h2 := (start_spec S hr M hM hMs (validL i (hash (key i))) (key i)).2
     unfold fullOut rowOut
     have ha : ∀ l : List (Fin nr), l.any (same (key i)) = !(l.filter (same (key i))).isEmpty := by
       intro l; induction l with
       | nil => rfl
       | cons a l ih => cases h : same (key i) a <;> simp [h, ih]
     rw [ha, h2]
-    show _ = (let ms := matchesOf validL key validR same i; _)
+    show _ = (let ms := matchesOf (fun i => validL i (hash (key i))) key validR same i; _)
     unfold matchesOf
-    generalize (if validL i = true then _ else _ : List (Fin nr)) = ms
+    generalize (if validL i (hash (key i)) = true then _ else _ : List (Fin nr)) = ms
     cases ms <;> simp
   rw [← e]; exact this
 

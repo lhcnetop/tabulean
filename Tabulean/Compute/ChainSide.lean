@@ -1,9 +1,9 @@
-import Tabulean.Compute.ChainOne
+import Tabulean.Compute.ChainFilter
 
-/-! # Join em que o lado esquerdo é bem menor
+/-! # As três buscas do join, e o lado que vai para a tabela
 
 A tabela do join (`Chain.build`) guarda o lado direito, e montá-la é um laço só. Quando o lado esquerdo é bem menor, quase todas as linhas
-direitas não têm par, e guardá-las é trabalho perdido. Aqui um mapa de bits marca os hashes das linhas esquerdas, e só as direitas de hash
+direitas não têm par, e guardá-las é trabalho perdido. Aqui um mapa de bits (`ChainFilter.lean`) marca os hashes das linhas esquerdas, e só as direitas de hash
 marcado entram na tabela. Achá-las é um passo em paralelo (`selIdxT`), e a ordem do resultado não muda: elas seguem em ordem.
 
 Um bit marcado por engano só custa uma linha a mais na tabela. O contrário não acontece (`tem_marcas`): uma linha com par nunca fica fora.
@@ -15,100 +15,6 @@ open Raw
 
 namespace Chain
 variable {K : Type} {nl nr : Nat}
-
-/-! ## O mapa de bits -/
-
-/-- O bit de um hash na palavra dele. Os 6 bits usados não entram em `slot`. -/
-@[inline] def bit (h : UInt64) : UInt64 := (1 : UInt64) <<< (mix h >>> 58)
-
-/-- Marca o hash `h`. -/
-@[inline] def marca (mask : USize) (a : ByteArray) (h : UInt64) : ByteArray :=
-  let w := slot mask h
-  let x := rd64 a w
-  wr64 a w (x ||| bit h)
-
-/-- O hash `h` está marcado? -/
-@[inline] def tem (mask : USize) (a : ByteArray) (h : UInt64) : Bool := rd64 a (slot mask h) &&& bit h == bit h
-
-/-- Palavras do mapa: ao menos 16 bits por linha, até 2^30 bits. -/
-def palavras (n : Nat) : Nat := min (buckets (n / 4)) (2 ^ 24)
-
-/-- O mapa dos hashes das linhas em que `valid` vale. -/
-@[specialize] def marcas {n : Nat} (valid : Fin n → Bool) (hash : Fin n → UInt64) : ByteArray :=
-  foldR (fun a i => if valid i then marca (USize.ofNat (palavras n - 1)) a (hash i) else a) 0 n (zeros64 (palavras n))
-
-theorem or_tem (x b : UInt64) : (x ||| b) &&& b = b := by
-  apply UInt64.eq_of_toBitVec_eq
-  ext i
-  simp only [UInt64.toBitVec_and, UInt64.toBitVec_or, BitVec.getElem_and, BitVec.getElem_or]
-  cases x.toBitVec[i] <;> cases b.toBitVec[i] <;> rfl
-
-theorem or_mantem (x b c : UInt64) (h : x &&& c = c) : (x ||| b) &&& c = c := by
-  have h := congrArg UInt64.toBitVec h
-  apply UInt64.eq_of_toBitVec_eq
-  ext i hi
-  have h := congrArg (fun v : BitVec 64 => v[i]) h
-  simp only [UInt64.toBitVec_and, UInt64.toBitVec_or, BitVec.getElem_and, BitVec.getElem_or] at h ⊢
-  revert h
-  cases x.toBitVec[i] <;> cases b.toBitVec[i] <;> cases c.toBitVec[i] <;> simp
-
-theorem palavras_pos (n : Nat) : 0 < palavras n := by have := buckets_pos (n / 4); unfold palavras; omega
-
-theorem palavras_lt (n : Nat) : palavras n * 8 < USize.size := by have := USize.le_size; unfold palavras; omega
-
-theorem slot_palavras (n : Nat) (h : UInt64) : (slot (USize.ofNat (palavras n - 1)) h).toNat * 8 + 8 ≤ palavras n * 8 := by
-  have := palavras_lt n
-  have := slot_lt (palavras n) (palavras_pos n) (by omega) h
-  omega
-
-/-- **Toda linha marcada é achada.** -/
-theorem tem_marcas {n : Nat} (valid : Fin n → Bool) (hash : Fin n → UInt64) (i : Fin n) (hi : valid i = true) :
-    tem (USize.ofNat (palavras n - 1)) (marcas valid hash) (hash i) = true := by
-  have hp := palavras_lt n
-  have key : ∀ (l : List (Fin n)) (a : ByteArray), a.size = palavras n * 8 →
-      ∀ h, (tem (USize.ofNat (palavras n - 1)) a h = true ∨ ∃ j ∈ l, valid j = true ∧ hash j = h) →
-        tem (USize.ofNat (palavras n - 1)) (l.foldl (fun a i => if valid i then marca (USize.ofNat (palavras n - 1)) a (hash i) else a) a) h = true := by
-    intro l
-    induction l with
-    | nil =>
-      intro a _ h hh
-      rcases hh with hh | ⟨_, hj, _⟩
-      · exact hh
-      · cases hj
-    | cons x l ih =>
-      intro a ha h hh
-      rw [List.foldl_cons]
-      have hx := slot_palavras n (hash x)
-      refine ih _ (by split <;> simp [marca, ha]) h ?_
-      by_cases hv : valid x = true
-      · rw [ite_eq_left hv]
-        have velho : tem (USize.ofNat (palavras n - 1)) a h = true → tem (USize.ofNat (palavras n - 1)) (marca (USize.ofNat (palavras n - 1)) a (hash x)) h = true := by
-          intro h1
-          unfold tem marca at *
-          rw [beq_iff_eq] at h1 ⊢
-          by_cases e : slot (USize.ofNat (palavras n - 1)) (hash x) = slot (USize.ofNat (palavras n - 1)) h
-          · rw [← e] at h1 ⊢
-            rw [rd64_wr64_self _ _ _ (by omega) (by omega)]
-            exact or_mantem _ _ _ h1
-          · rw [rd64_wr64_ne _ _ _ _ (by omega) e]; exact h1
-        rcases hh with hh | ⟨j, hj, hvj, e⟩
-        · exact .inl (velho hh)
-        · rcases List.mem_cons.mp hj with rfl | hj
-          · refine .inl ?_
-            rw [← e]
-            unfold tem marca
-            rw [beq_iff_eq, rd64_wr64_self _ _ _ (by omega) (by omega)]
-            exact or_tem _ _
-          · exact .inr ⟨j, hj, hvj, e⟩
-      · rw [ite_eq_right hv]
-        rcases hh with hh | ⟨j, hj, hvj, e⟩
-        · exact .inl hh
-        · rcases List.mem_cons.mp hj with rfl | hj
-          · exact absurd hvj hv
-          · exact .inr ⟨j, hj, hvj, e⟩
-  unfold marcas
-  rw [foldR_full]
-  exact key _ _ (by simp) _ (.inr ⟨i, List.mem_finRange i, hi, rfl⟩)
 
 /-! ## As linhas que restam -/
 
@@ -179,77 +85,106 @@ theorem Sides.row {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash :
 
 /-! ## Os três usos -/
 
-/-- `pairs` com as linhas direitas `row j`. -/
+/-- A linha `i` tem par entre as direitas `row j`? -/
+@[inline] def temPar (validL : Fin nl → Bool) (key : Fin nl → K) (hash : K → UInt64) (same : K → Fin nr → Bool) (hr : nr < USize.size)
+    (m : Nat) (hm : m ≤ nr) (row : Fin m → Fin nr) (R : Right) (i : Fin nl) : Bool :=
+  let k := key i
+  anyGo R (fun j => same k (row j)) (USize.ofNat m) (Nat.le_of_eq (toNat_ofNat_lt (Nat.lt_of_le_of_lt hm hr))) (R.start (validL i) (hash k))
+
+/-- `pairs` com as linhas direitas `row j`. `filtra`: pode usar o mapa dos hashes delas. -/
 @[inline] def pairsAt {E : Type} (validL : Fin nl → Bool) (key : Fin nl → K) (hashR : Fin nr → UInt64) (hash : K → UInt64)
     (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E) (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat)
-    (m : Nat) (hm : m ≤ nr) (row : Fin m → Fin nr) (valid' : Fin m → Bool) : Array (Fin nl) × Array E :=
+    (filtra : Bool) (m : Nat) (hm : m ≤ nr) (row : Fin m → Fin nr) (valid' : Fin m → Bool) : Array (Fin nl) × Array E :=
   let R := build valid' (fun j => hashR (row j)) (buckets m) (Nat.lt_of_le_of_lt hm hr)
-  pairs R validL key hash (fun k j => same k (row j)) (fun j => inj (row j)) miss (Nat.lt_of_le_of_lt hm hr) hl T
+  let a := filtro filtra (temPar validL key hash same hr m hm row R) valid' (fun j => hashR (row j))
+  let usa := a.size != 0
+  let mask := USize.ofNat (palavras m - 1)
+  pairs R (fun i c => validL i && pode usa mask a c) key hash (fun k j => same k (row j)) (fun j => inj (row j)) miss (Nat.lt_of_le_of_lt hm hr) hl T
 
 /-- `pairs` com a tabela do lado que compensa. -/
 @[inline] def pairsS {E : Type} (validL : Fin nl → Bool) (key : Fin nl → K) (validR : Fin nr → Bool) (hashR : Fin nr → UInt64) (hash : K → UInt64)
-    (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E) (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat) :
+    (same : K → Fin nr → Bool) (inj : Fin nr → E) (miss : Option E) (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat) (filtra : Bool := true) :
     Array (Fin nl) × Array E :=
   if menor nl nr then
     let sel := restam validL (fun i => hash (key i)) validR hashR T
-    pairsAt validL key hashR hash same inj miss hr hl T sel.size (restam_le ..) (fun j => sel[j]) (fun _ => true)
-  else pairsAt validL key hashR hash same inj miss hr hl T nr (Nat.le_refl _) (fun r => r) validR
+    pairsAt validL key hashR hash same inj miss hr hl T filtra sel.size (restam_le ..) (fun j => sel[j]) (fun _ => true)
+  else pairsAt validL key hashR hash same inj miss hr hl T filtra nr (Nat.le_refl _) (fun r => r) validR
 
 theorem pairsS_spec {E : Type} {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K → UInt64} {same : K → Fin nr → Bool}
     (S : Sides validR hashR hash same) (validL : Fin nl → Bool) (key : Fin nl → K) (inj : Fin nr → E) (miss : Option E)
-    (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat) :
-    Rep (pairsS validL key validR hashR hash same inj miss hr hl T)
+    (hr : nr < USize.size) (hl : nl < USize.size) (T : Nat) (filtra : Bool := true) :
+    Rep (pairsS validL key validR hashR hash same inj miss hr hl T filtra)
       ((List.finRange nl).flatMap fun i =>
         let ms := matchesOf validL key validR same i
         if ms.isEmpty then miss.toList.map (fun e => (i, e)) else ms.map fun r => (i, inj r)) := by
   obtain ⟨m, hm, row, valid', _, C, e⟩ := withSide_spec validL key S T fun m hm row valid' _ =>
-    pairsAt validL key hashR hash same inj miss hr hl T m hm row valid'
-  rw [show pairsS validL key validR hashR hash same inj miss hr hl T = _ from e]
-  have := pairs_spec (S.row hm row valid') validL key (fun j => inj (row j)) miss (buckets m) (buckets_pos _) (buckets_lt _) (Nat.lt_of_le_of_lt hm hr) hl T
+    pairsAt validL key hashR hash same inj miss hr hl T filtra m hm row valid'
+  rw [show pairsS validL key validR hashR hash same inj miss hr hl T filtra = _ from e]
   have e2 : ∀ i, (if (matchesOf validL key validR same i).isEmpty then miss.toList.map (fun e => (i, e)) else (matchesOf validL key validR same i).map fun r => (i, inj r)) =
       if (matchesOf validL key valid' (fun k j => same k (row j)) i).isEmpty then miss.toList.map (fun e => (i, e))
         else (matchesOf validL key valid' (fun k j => same k (row j)) i).map fun j => (i, inj (row j)) := fun i => by
     rw [← C.eq i, List.isEmpty_map, List.map_map]; rfl
   simp only [e2]
+  unfold pairsAt
+  have H := matchesOf_pode filtra (temPar validL key hash same hr m hm row (build valid' (fun j => hashR (row j)) (buckets m) (Nat.lt_of_le_of_lt hm hr)))
+    validL key (S.row hm row valid')
+  simp only
+  generalize filtro filtra _ valid' _ = a at H ⊢
+  have := pairs_spec (S.row hm row valid') (fun i c => validL i && pode (a.size != 0) (USize.ofNat (palavras m - 1)) a c) key (fun j => inj (row j)) miss (buckets m)
+    (buckets_pos _) (buckets_lt _) (Nat.lt_of_le_of_lt hm hr) hl T
+  simp only [H] at this
   exact this
 
 /-- As linhas esquerdas em que `g i b` vale, com `b` dizendo se a linha `i` tem par entre as direitas `row j`. -/
 @[inline] def selAt (validL : Fin nl → Bool) (key : Fin nl → K) (hashR : Fin nr → UInt64) (hash : K → UInt64)
-    (same : K → Fin nr → Bool) (hr : nr < USize.size) (T : Nat) (g : Fin nl → Bool → Bool)
+    (same : K → Fin nr → Bool) (hr : nr < USize.size) (T : Nat) (g : Fin nl → Bool → Bool) (filtra : Bool)
     (m : Nat) (hm : m ≤ nr) (row : Fin m → Fin nr) (valid' : Fin m → Bool) : Array (Fin nl) :=
   let R := build valid' (fun j => hashR (row j)) (buckets m) (Nat.lt_of_le_of_lt hm hr)
+  let a := filtro filtra (temPar validL key hash same hr m hm row R) valid' (fun j => hashR (row j))
+  let usa := a.size != 0
+  let mask := USize.ofNat (palavras m - 1)
   let mU := USize.ofNat m
   DataFrame.selIdxT nl (fun i =>
     let k := key i
-    g i (anyGo R (fun j => same k (row j)) mU (Nat.le_of_eq (toNat_ofNat_lt (Nat.lt_of_le_of_lt hm hr))) (R.start (validL i) (hash k)))) T
+    let c := hash k
+    g i (anyGo R (fun j => same k (row j)) mU (Nat.le_of_eq (toNat_ofNat_lt (Nat.lt_of_le_of_lt hm hr))) (R.start (validL i && pode usa mask a c) c))) T
 
 /-- As linhas esquerdas em que `g i b` vale, com `b` dizendo se a linha `i` tem par. -/
 @[inline] def selS (validL : Fin nl → Bool) (key : Fin nl → K) (validR : Fin nr → Bool) (hashR : Fin nr → UInt64) (hash : K → UInt64)
-    (same : K → Fin nr → Bool) (hr : nr < USize.size) (T : Nat) (g : Fin nl → Bool → Bool) : Array (Fin nl) :=
+    (same : K → Fin nr → Bool) (hr : nr < USize.size) (T : Nat) (g : Fin nl → Bool → Bool)
+    (filtra : Bool := true) : Array (Fin nl) :=
   if menor nl nr then
     let sel := restam validL (fun i => hash (key i)) validR hashR T
-    selAt validL key hashR hash same hr T g sel.size (restam_le ..) (fun j => sel[j]) (fun _ => true)
-  else selAt validL key hashR hash same hr T g nr (Nat.le_refl _) (fun r => r) validR
+    selAt validL key hashR hash same hr T g filtra sel.size (restam_le ..) (fun j => sel[j]) (fun _ => true)
+  else selAt validL key hashR hash same hr T g filtra nr (Nat.le_refl _) (fun r => r) validR
 
 theorem selS_eq {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K → UInt64} {same : K → Fin nr → Bool}
-    (S : Sides validR hashR hash same) (validL : Fin nl → Bool) (key : Fin nl → K) (hr : nr < USize.size) (T : Nat) (g : Fin nl → Bool → Bool) :
-    selS validL key validR hashR hash same hr T g = DataFrame.selIdx nl fun i => g i (!(matchesOf validL key validR same i).isEmpty) := by
+    (S : Sides validR hashR hash same) (validL : Fin nl → Bool) (key : Fin nl → K) (hr : nr < USize.size) (T : Nat) (g : Fin nl → Bool → Bool)
+    (filtra : Bool := true) :
+    selS validL key validR hashR hash same hr T g filtra = DataFrame.selIdx nl fun i => g i (!(matchesOf validL key validR same i).isEmpty) := by
   obtain ⟨m, hm, row, valid', _, C, e⟩ := withSide_spec validL key S T fun m hm row valid' _ =>
-    selAt validL key hashR hash same hr T g m hm row valid'
-  rw [show selS validL key validR hashR hash same hr T g = _ from e]
+    selAt validL key hashR hash same hr T g filtra m hm row valid'
+  rw [show selS validL key validR hashR hash same hr T g filtra = _ from e]
   unfold selAt
+  have H := matchesOf_pode filtra (temPar validL key hash same hr m hm row (build valid' (fun j => hashR (row j)) (buckets m) (Nat.lt_of_le_of_lt hm hr)))
+    validL key (S.row hm row valid')
   simp only [DataFrame.selIdxT_eq]
+  generalize filtro filtra _ valid' _ = a at H ⊢
   congr 1; funext i
-  have := anyGo_matches (S.row hm row valid') validL key (buckets m) (buckets_pos _) (buckets_lt _) (Nat.lt_of_le_of_lt hm hr) i
+  have := anyGo_matches (S.row hm row valid') (fun i => validL i && pode (a.size != 0) (USize.ofNat (palavras m - 1)) a (hash (key i))) key (buckets m) (buckets_pos _)
+    (buckets_lt _) (Nat.lt_of_le_of_lt hm hr) i
   simp only at this
-  rw [this, ← C.eq i, List.isEmpty_map]
+  rw [this, H, ← C.eq i, List.isEmpty_map]
 
 /-- `look?` nas linhas `row j`. -/
 @[inline] def lookRow (validL : Fin nl → Bool) (key : Fin nl → K) (hashR : Fin nr → UInt64) (hash : K → UInt64) (same : K → Fin nr → Bool)
-    (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) (m : Nat) (hm : m ≤ nr) (row : Fin m → Fin nr) (valid' : Fin m → Bool) (todas : Bool) :
-    Option (Buf UInt32 nl) :=
+    (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) (filtra : Bool) (m : Nat) (hm : m ≤ nr) (row : Fin m → Fin nr) (valid' : Fin m → Bool)
+    (todas : Bool) : Option (Buf UInt32 nl) :=
   let R := build valid' (fun j => hashR (row j)) (buckets m) (Nat.lt_of_le_of_lt hm hr)
-  match look? R validL key hash (fun k j => same k (row j)) (Nat.lt_of_le_of_lt hm hr) hl T with
+  let a := filtro filtra (temPar validL key hash same hr m hm row R) valid' (fun j => hashR (row j))
+  let usa := a.size != 0
+  let mask := USize.ofNat (palavras m - 1)
+  match look? R (fun i c => validL i && pode usa mask a c) key hash (fun k j => same k (row j)) (Nat.lt_of_le_of_lt hm hr) hl T with
   | none => none
   | some b => if todas then some b else
     -- os códigos são posições entre as linhas que restaram
@@ -259,24 +194,30 @@ theorem selS_eq {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K
 
 /-- `look?` com a tabela do lado que compensa. -/
 @[inline] def lookS? (validL : Fin nl → Bool) (key : Fin nl → K) (validR : Fin nr → Bool) (hashR : Fin nr → UInt64) (hash : K → UInt64)
-    (same : K → Fin nr → Bool) (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) : Option (Buf UInt32 nl) :=
+    (same : K → Fin nr → Bool) (hr : nr < USize.size) (hl : nl * 8 < USize.size) (T : Nat) (filtra : Bool := true) :
+    Option (Buf UInt32 nl) :=
   if menor nl nr then
     let sel := restam validL (fun i => hash (key i)) validR hashR T
-    lookRow validL key hashR hash same hr hl T sel.size (restam_le ..) (fun j => sel[j]) (fun _ => true) false
-  else lookRow validL key hashR hash same hr hl T nr (Nat.le_refl _) (fun r => r) validR true
+    lookRow validL key hashR hash same hr hl T filtra sel.size (restam_le ..) (fun j => sel[j]) (fun _ => true) false
+  else lookRow validL key hashR hash same hr hl T filtra nr (Nat.le_refl _) (fun r => r) validR true
 
 theorem lookS?_spec {validR : Fin nr → Bool} {hashR : Fin nr → UInt64} {hash : K → UInt64} {same : K → Fin nr → Bool}
     (S : Sides validR hashR hash same) (hr32 : nr < 2 ^ 32 - 1) (validL : Fin nl → Bool) (key : Fin nl → K) (hr : nr < USize.size)
-    (hl : nl * 8 < USize.size) (T : Nat) {b : Buf UInt32 nl} (h : lookS? validL key validR hashR hash same hr hl T = some b) (i : Fin nl) :
+    (hl : nl * 8 < USize.size) (T : Nat) {filtra : Bool} {b : Buf UInt32 nl} (h : lookS? validL key validR hashR hash same hr hl T filtra = some b) (i : Fin nl) :
     matchesOf validL key validR same i = rowsOf nr (b.get i) := by
-  obtain ⟨m, hm, row, valid', todas, C, e⟩ := withSide_spec validL key S T (lookRow validL key hashR hash same hr hl T)
-  rw [show lookS? validL key validR hashR hash same hr hl T = _ from e] at h
+  obtain ⟨m, hm, row, valid', todas, C, e⟩ := withSide_spec validL key S T (lookRow validL key hashR hash same hr hl T filtra)
+  rw [show lookS? validL key validR hashR hash same hr hl T filtra = _ from e] at h
   unfold lookRow at h
+  have H := matchesOf_pode filtra (temPar validL key hash same hr m hm row (build valid' (fun j => hashR (row j)) (buckets m) (Nat.lt_of_le_of_lt hm hr)))
+    validL key (S.row hm row valid')
   simp only at h
+  generalize filtro filtra _ valid' _ = a at H h
   split at h
   · cases h
   rename_i b' hb'
-  have L := look?_spec (S.row hm row valid') (by omega) validL key (buckets m) (buckets_pos _) (buckets_lt _) (Nat.lt_of_le_of_lt hm hr) hl T hb' i
+  have L := look?_spec (S.row hm row valid') (by omega) (fun i c => validL i && pode (a.size != 0) (USize.ofNat (palavras m - 1)) a c) key (buckets m)
+    (buckets_pos _) (buckets_lt _) (Nat.lt_of_le_of_lt hm hr) hl T hb' i
+  rw [H] at L
   rw [← C.eq i, L]
   split at h
   · rename_i ht

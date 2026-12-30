@@ -94,6 +94,9 @@ lean_lib ApiBenchConsultas where
   roots := #[]
   globs := #[.submodules `Tests.ApiBench]
 
+lean_exe «join-bench» where
+  root := `Tests.JoinBench
+
 lean_exe «conc-bench» where
   root := `Tests.ConcBench
 
