@@ -366,17 +366,16 @@ Mesma medição provisória da seção anterior, em ms:
 | texto | 627 | 144 | 29 | 445 | 39 | 39 |
 | `float32` | 430 | 145 | 27 | 255 | 19 | 19 |
 
-## `sort` da API: radix com a permutação conferida
+## `sort` da API: radix provado
 
-`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
-de `Compute/Sort.lean` e, depois, confere numa passada linear que cada linha está estritamente antes da
-seguinte, com a posição original como desempate. Nada se supõe sobre o radix: `n` posições em ordem
-estrita são distintas, logo são a permutação estável, que é única (`ofFn_eq_mergeSort`, `checkPerm_spec`).
-Se a conferência falhasse, o `sort` cairia no merge sort (`sortMerge`). O enunciado de `toRows_sort` não mudou.
+`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortPerm.lean`) ordena da última chave para a primeira com o radix
+de `Compute/Sort.lean`. A permutação não é conferida: `sortPerm_spec` prova que ela é a do `mergeSort`. Cada
+passada é estável (`Proof/Stable.lean`), e isso vale para o radix em série, em paralelo e para o de texto
+(`Proof/RadixSeq.lean`, `RadixPar.lean`, `RadixText.lean`). Até dezembro de 2026 uma passada linear conferia a
+ordem; os tempos de "conferência" abaixo são dessa época. O enunciado de `toRows_sort` não mudou.
 
-A conferência percorre uma chave por vez, com um bitmap dos pares ainda empatados, para cada laço ser
-especializado no tipo. Uma closure por linha custava mais com 16 tarefas do que com uma (86 contra 37 ms):
-os contadores de referência são atômicos e disputados.
+Só em textos há uma pergunta antes de ordenar: os bytes são UTF-8 válido, e cada linha é um trecho deles
+(`TextBuf.sortable`)? Se não, a ordem dos bytes não é a dos valores, e o merge sort (`sortMerge`) assume.
 
 1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
 
@@ -391,8 +390,7 @@ Só a conferência e a cópia das colunas são paralelas; o radix é em série.
 
 **Texto** (`Compute/SortText.lean`). A ordem de `String` é a dos bytes UTF-8, então cada 8 bytes viram uma
 chave de 64 bits. As linhas são postas em ordem de comprimento e o radix vai do último pedaço para o
-primeiro, só com as linhas que chegam a ele. Com bytes fora de UTF-8 a ordem pode ser outra: a conferência
-recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos, em ms:
+primeiro, só com as linhas que chegam a ele. Em 1 milhão de linhas, com 265 ou 250 mil textos, em ms:
 
 | parte | tempo |
 |---|---:|
@@ -406,9 +404,8 @@ A cópia agora é em bytes e em blocos (`Api/TakeFrame.lean`, sobre o `StrBuf.ta
 
 **Em paralelo** (`Compute/SortPar.lean`). Com mais de uma tarefa e 65536 linhas, uma amostra das chaves dá 31
 cortes; cada tarefa separa um trecho nas 32 faixas, e cada faixa é ordenada pelo radix em série. Se a faixa de
-valores cabe numa passada (2048 valores), uma passada só é mais barata e o radix continua em série. Nada disso
-precisa de prova: a conferência da permutação é a mesma. Na conferência, o texto é comparado pelos bytes
-(`SortCol.withCmpT`, provado igual), com a validação do UTF-8 feita uma vez por coluna.
+valores cabe numa passada (2048 valores), uma passada só é mais barata e o radix continua em série. A prova
+(`Proof/RadixPar.lean`) vale para quaisquer cortes e qualquer número de tarefas.
 
 3 milhões de linhas do táxi, dez colunas, em ms, provisório:
 

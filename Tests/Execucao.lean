@@ -1,4 +1,5 @@
 import Tabulean
+import Tests.Conferencia
 
 /-! # Testes da execução por hash contra a definição
 
@@ -2226,8 +2227,7 @@ def testaDatas (p : IO.Ref Placar) : IO Unit := do
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
-confere também que o caminho por radix foi aceito: se a conferência falhasse, o resultado ainda
-estaria certo, mas só pelo merge sort. -/
+confere também que `sortPerm` serve, com uma conferência independente da prova (`Tests/Conferencia.lean`). -/
 def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let d : DataFrame [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] :=
@@ -2257,8 +2257,7 @@ def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
           confere p s!"topK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.topK q ks).toRows (ref true))
           confere p s!"bottomK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.bottomK q ks).toRows (ref false))
 
-/-- A conferência do `sort` pelos códigos (`SortCol.withPairs`), contra a comparação das linhas: a ordem do radix passa, e trocas e repetições
-são recusadas, com uma, duas e três chaves. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+/-- A conferência dos testes (`checkPerm`), contra a comparação das linhas: a ordem do radix passa, e trocas e repetições são recusadas, com uma, duas e três chaves. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
 def testaConfereCodigos (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
@@ -2379,8 +2378,7 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
           let cs := ks.map fun k => k.col d
           confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
 
-/-- A conferência do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort` e em ordens erradas, que têm de
-ser recusadas. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+/-- As ligações do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort`. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
 def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
@@ -2400,18 +2398,12 @@ def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO 
           let certo (a : ByteArray) (q : Nat) (hq : q + 1 < n) : UInt8 :=
             let i : Fin n := permAt a ⟨q, by omega⟩
             let j : Fin n := permAt a ⟨q + 1, hq⟩
-            if pt.g i < pt.g j then 2 else if pt.g j < pt.g i then 3 else
-              match SortCol.cmpOpt t d true (c.get i) (c.get j) with
-              | .lt => 1 | .gt => 3 | .eq => if i.val < j.val then 0 else 3
+            if pt.g i != pt.g j then 2 else match SortCol.cmpOpt t d true (c.get i) (c.get j) with | .eq => 0 | _ => 1
           let bom := (sortPerm [RankKern.gkey pt, k] 1).getD .empty
-          let troca (a : ByteArray) (x y : Nat) : ByteArray := Raw.wr32 (Raw.wr32 a (USize.ofNat x) (Raw.rd32 a (USize.ofNat y))) (USize.ofNat y) (Raw.rd32 a (USize.ofNat x))
-          let repetida := if n > 1 then Raw.wr32 bom (USize.ofNat (n / 2)) (Raw.rd32 bom (USize.ofNat (n / 2 - 1))) else bom
-          for (rot, a, ok) in [("sort", bom, true), ("trocada", troca bom 0 (n - 1), n ≤ 1), ("vizinhas", if n > 1 then troca bom (n / 2 - 1) (n / 2) else bom, n ≤ 1), ("repetida", repetida, n ≤ 1)] do
-            for T in [1, 3, 16] do
-              let b := RankKern.marks c d pt a h T
-              let iguais := (List.range (n - 1)).all fun q => if hq : q + 1 < n then Bytes.get b q == certo a q hq else true
-              confere p s!"{nome} {rot} T={T}" (b.size == n && iguais)
-              confere p s!"{nome} {rot} recusa T={T}" (allRows (fun q : Fin n => Bytes.get b q.val != 3) T == ok)
+          for T in [1, 3, 16] do
+            let b := RankKern.marks c d pt bom h T
+            let iguais := (List.range (n - 1)).all fun q => if hq : q + 1 < n then Bytes.get b q == certo bom q hq else true
+            confere p s!"{nome} T={T}" (b.size == n && iguais)
           for T in [1, 16] do confere p s!"{nome} ordem T={T}" (RankKern.ordered c d pt h T).isSome
 
 /-- A conferência recusa permutações erradas: fora de ordem, instável, com repetição e fora de faixa. -/

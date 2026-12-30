@@ -21,7 +21,7 @@ variable {m n : Nat}
 /-- Dá para copiar os bytes das linhas `b[j]`: o texto está no layout Arrow, é UTF-8 válido e as linhas começam e terminam entre caracteres. -/
 @[inline] def Column.pickOk (c : Column .utf8 n) (b : Buf UInt32 m) (hb : ∀ j, (b.get j).toNat < n) (T : Nat) : Bool :=
   match StrBuf.text? c.data with
-  | some s => pickBytes s m && TextBest.cleanT s T && allRows (fun j => !c.validAt (pickRow b hb j) || s.rowOk (pickRow b hb j)) T
+  | some s => pickBytes s m && TextBuf.cleanT s T && allRows (fun j => !c.validAt (pickRow b hb j) || s.rowOk (pickRow b hb j)) T
   | none => false
 
 /-- Os textos das linhas `b[0], b[1], …`. -/

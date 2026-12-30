@@ -54,7 +54,7 @@ def usos : List Uso := [
   ⟨``Chain.firsts, 1, ``forkJoin_yields, .igual ``Chain.firsts_spec⟩,
   ⟨``GAgg.partTabs, 1, ``forkJoin_yields, .igual ``GAggRep.build_spec⟩,
   ⟨``Parquet.encodeGroups, 1, ``forkJoin_yields, .igual ``Parquet.encodeGroups_eq⟩,
-  ⟨``allT, 1, ``forkJoin_yields, .conferido ``DataFrame.toRows_sort⟩,
+  ⟨``allT, 1, ``forkJoin_yields, .igual ``allT_spec⟩,
   ⟨``Parts.candidatos, 1, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
   ⟨``GroupFind.build, 2, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
   ⟨``Dyn.Wire.mapT, 1, ``forkJoin_yields, .igual ``Dyn.Wire.mapT_eq⟩,
@@ -65,7 +65,7 @@ def usos : List Uso := [
   ⟨``AggStream.streamGo, 1, ``Graph.spec, .igual ``AggStream.streamAgg_spec⟩,
   ⟨``AggStream.streamAgg, 1, ``Graph.spec, .igual ``AggStream.streamAgg_spec⟩,
   -- duas levas
-  ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .conferido ``DataFrame.toRows_sort⟩,
+  ⟨``Radix.sortPairs, 2, ``twoPhase_yields, .igual ``sortPerm_spec⟩,
   ⟨``Split.plan, 1, ``twoPhase_yields, .conferido ``Split.run_ok⟩,
   -- leitura de Parquet
   ⟨``Parquet.spawnIf, 1, ``pages_yields, .igual ``Parquet.spawnIf_get⟩,

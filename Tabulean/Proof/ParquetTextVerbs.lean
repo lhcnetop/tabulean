@@ -150,9 +150,7 @@ theorem dfWF_sort (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (threads : N
   split
   · exact hd
   split
-  · split
-    · exact dfWF_takeFn hd ..
-    · exact dfWF_take ..
+  · exact dfWF_takeFn hd ..
   · exact dfWF_take ..
 
 theorem dfWF_sortHead (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (k threads : Nat) : DfWF (df.sortHead ks k threads) := by
@@ -489,7 +487,7 @@ theorem colWF_pickB {t : DType} {m n : Nat} (c : Column t n) (b : Buf UInt32 m) 
     have hv : ∀ s, StrBuf.text? c.data = some s → ∀ j, c.validAt (pickRow b hb j) = true → (s.data.extract (s.start (pickRow b hb j)) (s.stop (pickRow b hb j))).IsValidUTF8 := fun s hs j hj => by
       rw [hs] at hk
       simp only [Bool.and_eq_true] at hk
-      have hcl := TextBest.clean_of_cleanT hk.1.2
+      have hcl := TextBuf.clean_of_cleanT hk.1.2
       have := allRows_spec _ _ hk.2 j
       rw [hj] at this
       rw [← TextBuf.toByteArray_load hcl (by simpa using this)]

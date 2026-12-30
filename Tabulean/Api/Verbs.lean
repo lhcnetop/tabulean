@@ -1,5 +1,6 @@
 import Tabulean.Api.Expr
 import Tabulean.Api.Schema
+import Tabulean.Api.SortPerm
 import Tabulean.Api.SortSkip
 import Tabulean.Api.TakeFrame
 
@@ -250,18 +251,15 @@ theorem toRows_sortMerge (df : DataFrame σ) (ks : List (SortKey σ)) :
   intro i _ j _
   simp only [SortKey.leRows, SortKey.lexCmp_cols]
 
-/-- `sort`: ordenação estável por várias chaves, com radix sort e a permutação conferida
-(`Api/SortFast.lean`). Se as linhas já estão em ordem, devolve a própria tabela, sem copiar
-(`Api/SortSkip.lean`). Se a conferência falhar, por exemplo em texto com bytes fora de UTF-8, usa o merge
-sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
+/-- `sort`: ordenação estável por várias chaves, com um radix sort provado (`Api/SortPerm.lean`). Se as linhas já
+estão em ordem, devolve a própria tabela, sem copiar (`Api/SortSkip.lean`). Se `sortPerm` não serve, por exemplo em
+texto com bytes fora de UTF-8, usa o merge sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
   let cs := (ks.map fun k => k.col df).map SortCol.plain
   let T := if df.nrows < 65536 then 1 else threads
   if inOrder cs T then df else
   match sortPerm cs T with
-  | some perm =>
-    if checkPerm cs perm T then df.takeFn (permAt perm) df.small T
-    else df.sortMerge ks
+  | some perm => df.takeFn (permAt perm) df.small T
   | none => df.sortMerge ks
 
 /-- **Especificação de `sort`**: é o `mergeSort` (estável) das linhas pela ordem das chaves. -/
@@ -283,13 +281,11 @@ theorem toRows_sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat 
     rw [toRows_eq_map]
     exact (congrArg (List.map df.row) h).trans (List.map_mergeSort fun i _ j _ => rfl)
   split
-  · split
-    · rename_i perm _ h
-      have h := checkPerm_spec _ perm _ h
-      rw [e] at h
-      rw [toRows_takeFn, h, toRows_eq_map]
-      exact List.map_mergeSort fun i _ j _ => rfl
-    · exact toRows_sortMerge df ks
+  · rename_i perm h
+    have h := sortPerm_spec _ _ df.small h
+    rw [e] at h
+    rw [toRows_takeFn, h, toRows_eq_map]
+    exact List.map_mergeSort fun i _ j _ => rfl
   · exact toRows_sortMerge df ks
 
 /-- **O resultado de `sort` está ordenado**: cada linha é `≤` todas as seguintes, com qualquer lista

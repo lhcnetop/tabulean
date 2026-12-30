@@ -126,4 +126,31 @@ def blockSize : Nat := 65536
 theorem nBlocks_cover (n : Nat) : n ≤ nBlocks n * blockSize := by
   unfold nBlocks blockSize; omega
 
+/-! ## `∀ linha, p linha`, em paralelo -/
+
+/-- `p` vale em todas as linhas, por blocos em `T` tarefas. -/
+@[specialize] def allRows {n : Nat} (p : Fin n → Bool) (T : Nat) : Bool :=
+  parCombine (nBlocks n) (fun b => foldR (fun acc i => acc && p i) (b.val * blockSize) ((b.val + 1) * blockSize) true)
+    (fun a b => a && b) true T
+
+theorem allRows_spec {n : Nat} (p : Fin n → Bool) (T : Nat) (h : allRows p T = true) (i : Fin n) : p i = true := by
+  unfold allRows at h
+  rw [parCombine_eq, foldR_blocks (fun acc i => acc && p i) true blockSize (nBlocks n) (nBlocks_cover n) (fun a b => a && b)
+    (fun acc lo hi => (foldR_hom (fun a b => a && b) true p Bool.and_assoc Bool.true_and Bool.and_true lo hi acc).symm),
+    foldR_full] at h
+  have key : ∀ (l : List (Fin n)) (a : Bool), l.foldl (fun acc i => acc && p i) a = true → ∀ i ∈ l, p i = true := by
+    intro l
+    induction l with
+    | nil => intro _ _ i hi; cases hi
+    | cons x l ih =>
+      intro a ha i hi
+      have hx : ∀ (l : List (Fin n)) (a : Bool), l.foldl (fun acc i => acc && p i) a = true → a = true := by
+        intro l; induction l with
+        | nil => intro a h; exact h
+        | cons y l ih => intro a h; exact (Bool.and_eq_true_iff.mp (ih _ h)).1
+      rcases List.mem_cons.mp hi with rfl | hi
+      · exact (Bool.and_eq_true_iff.mp (hx l _ ha)).2
+      · exact ih _ ha i hi
+  exact key _ _ h i (List.mem_finRange i)
+
 end Tabulean
