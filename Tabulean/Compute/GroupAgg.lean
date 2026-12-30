@@ -1,5 +1,6 @@
 import Tabulean.Compute.GroupBy
 import Tabulean.Compute.GroupOp
+import Tabulean.Compute.FloatDecode
 
 /-! Group-by com agregação parcial (ideia do duckdb): agrupar e agregar numa passada, sem
 id de grupo por linha.
@@ -140,6 +141,61 @@ decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNa
 termination_by n - i.toNat
 decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
 
+theorem lt_usizeF {fs : FloatArray} {g : USize} (h : g < fs.usize) : g.toNat < fs.size := by
+  have := USize.lt_iff_toNat_lt.mp h
+  simp only [FloatArray.usize, Nat.toUSize, USize.toNat_ofNat'] at this
+  exact Nat.lt_of_lt_of_le this (Nat.mod_le _ _)
+
+/-- A soma do grupo `g`, mais `x`. -/
+@[inline] def somaEm (fs : FloatArray) (g : USize) (x : Float) : FloatArray :=
+  if h : g < fs.usize then fs.uset g (fs.uget g (lt_usizeF h) + x) (lt_usizeF h) else fs
+
+/-- As contagens de `upd`, sem a soma. -/
+@[inline] def conta (acc : ByteArray) (g : USize) (hasV : Bool) : ByteArray :=
+  let b := g * 5
+  let acc := wr64 acc (b + 2) (rd64 acc (b + 2) + 1)
+  if hasV then
+    let c := rd64 acc (b + 4)
+    wr64 acc (b + 4) (c + 1)
+  else acc
+
+/-- Grava em `acc` as somas dos grupos `[g, ng)`. -/
+def gravaSomas (fs : FloatArray) (g ng : USize) (acc : ByteArray) : ByteArray :=
+  if h : g < ng then gravaSomas fs (g + 1) ng (wr64 acc (g * 5 + 3) (if h : g < fs.usize then fs.uget g (lt_usizeF h) else 0).toBits)
+  else acc
+termination_by ng.toNat - g.toNat
+decreasing_by rw [usize_toNat_succ g ng h]; have := USize.lt_iff_toNat_lt.mp h; omega
+
+/-- `aggDirect` de somas, com a soma de cada grupo num `FloatArray` (`aggFloat_good`): ela só passa a bits no fim do bloco, e não a cada linha.
+A palavra da soma em `acc` fica em zero até lá. -/
+@[specialize] def aggFloat {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (vv : Fin n → Bool) (vx : Fin n → UInt64) (mn : UInt64)
+    (i hi : USize) (hhi : hi.toNat ≤ n) (slots : ByteArray) (acc : ByteArray) (fs : FloatArray) (ng nullG : USize) (hasNull : Bool) : Tbl :=
+  if h : i < hi then
+    have hi' : i.toNat < n := Nat.lt_of_lt_of_le (USize.lt_iff_toNat_lt.mp h) hhi
+    let fi : Fin n := ⟨i.toNat, hi'⟩
+    if valid fi then
+      let k := key fi
+      let p := (k - mn).toUSize
+      let s := rd32 slots p
+      if s == 0 then
+        let acc := conta (newGroup acc ng k i.toUInt64) ng (vv fi)
+        let fs := fs.push (if vv fi then 0 + FloatDecode.decode (vx fi) else 0)
+        aggFloat key valid vv vx mn (i + 1) hi hhi (wr32 slots p (ng + 1).toUInt32) acc fs (ng + 1) nullG hasNull
+      else
+        let g := s.toUSize - 1
+        if vv fi then aggFloat key valid vv vx mn (i + 1) hi hhi slots (conta acc g true) (somaEm fs g (FloatDecode.decode (vx fi))) ng nullG hasNull
+        else aggFloat key valid vv vx mn (i + 1) hi hhi slots (conta acc g false) fs ng nullG hasNull
+    else if hasNull then
+      if vv fi then aggFloat key valid vv vx mn (i + 1) hi hhi slots (conta acc nullG true) (somaEm fs nullG (FloatDecode.decode (vx fi))) ng nullG hasNull
+      else aggFloat key valid vv vx mn (i + 1) hi hhi slots (conta acc nullG false) fs ng nullG hasNull
+    else
+      let acc := conta (newGroup acc ng 0 i.toUInt64) ng (vv fi)
+      let fs := fs.push (if vv fi then 0 + FloatDecode.decode (vx fi) else 0)
+      aggFloat key valid vv vx mn (i + 1) hi hhi slots acc fs (ng + 1) ng true
+  else { acc := gravaSomas fs 0 ng acc, ng, nullG, hasNull }
+termination_by n - i.toNat
+decreasing_by all_goals (rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
+
 /-- Grava as contagens `r`, `c` e a soma `x` do grupo `g`. -/
 @[inline] def grava (acc : ByteArray) (g : USize) (r : UInt64) (x : Float) (c : UInt64) : ByteArray :=
   wr64 (wr64 (wr64 acc (g * 5 + 2) r) (g * 5 + 3) x.toBits) (g * 5 + 4) c
@@ -154,7 +210,7 @@ em registradores, e a soma fica em `Float`: passar por bits a cada linha custa u
     let fi : Fin n := ⟨i.toNat, hi'⟩
     if junto then
       if valid fi && key fi == ck then
-        if vv fi then aggSum key valid vv vx mn hi hhi slots true (i + 1) acc ng nullG hasNull g ck (r + 1) (x + Float.ofBits (vx fi)) (c + 1)
+        if vv fi then aggSum key valid vv vx mn hi hhi slots true (i + 1) acc ng nullG hasNull g ck (r + 1) (x + FloatDecode.decode (vx fi)) (c + 1)
         else aggSum key valid vv vx mn hi hhi slots true (i + 1) acc ng nullG hasNull g ck (r + 1) x c
       else aggSum key valid vv vx mn hi hhi slots false i (grava acc g r x c) ng nullG hasNull 0 0 0 0 0
     else if valid fi then
@@ -182,7 +238,7 @@ decreasing_by all_goals (first
   | (apply Prod.Lex.left; rw [usize_toNat_succ i hi h]; have := USize.lt_iff_toNat_lt.mp h; omega)
   | (simp_all; apply Prod.Lex.right; decide))
 
-/-- Nas primeiras linhas do bloco, a chave costuma repetir a da linha anterior? Só decide entre `aggSum` e `aggDirect`, que dão o mesmo. -/
+/-- Nas primeiras linhas do bloco, a chave costuma repetir a da linha anterior? Só decide entre `aggSum` e `aggFloat`, que dão o mesmo. -/
 def repete {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (lo : Nat) : Bool :=
   let iguais := (List.range 64).foldl (fun c k => if h : lo + k + 1 < n then
     if valid ⟨lo + k, by omega⟩ && valid ⟨lo + k + 1, h⟩ && key ⟨lo + k, by omega⟩ == key ⟨lo + k + 1, h⟩ then c + 1 else c else c) 0
@@ -197,7 +253,7 @@ def repete {n : Nat} (key : Fin n → UInt64) (valid : Fin n → Bool) (lo : Nat
     match op with
     | .sumF =>
       if repete key valid lo.toNat then aggSum key valid vv vx mn hi hhi slots false lo (zeros64 320) 0 0 false 0 0 0 0 0
-      else aggDirect .sumF key valid vv vx mn lo hi hhi slots (zeros64 320) 0 0 false
+      else aggFloat key valid vv vx mn lo hi hhi slots (zeros64 320) (.emptyWithCapacity 64) 0 0 false
     | op => aggDirect op key valid vv vx mn lo hi hhi slots (zeros64 320) 0 0 false
   else
     aggHash op key valid vv vx lo hi hhi (zeros32 1024) 1023 (zeros64 320) 0 0 false

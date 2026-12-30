@@ -177,7 +177,7 @@ theorem aggSum_eq {n : Nat} (key : Fin n → UInt64) (valid vv : Fin n → Bool)
     refine ⟨F acc, fun g ck r x c H hz hg => ?_⟩
     unfold aggSum
     rw [dite_eq_left hlt]
-    simp only [ite_true]
+    simp only [ite_true, FloatDecode.decode_eq]
     split
     · rename_i hk
       simp only [Bool.and_eq_true, beq_iff_eq] at hk

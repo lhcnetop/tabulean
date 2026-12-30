@@ -68,7 +68,11 @@ def isNotNan (a : Expr σ .float64) : Expr σ .bool :=
 /-- `fill_nan(value)`: troca `NaN` por `v`. Nulo continua nulo. -/
 def fillNan (a : Expr σ .float64) (v : Float) : Expr σ .float64 :=
   .mapK (t := .float64) (u := .float64) s!"fill_nan[{v}]" (fun x => some (if Float.isNaN x then v else x))
-    (.total (t := .float64) (u := .float64) (fun x => if Float.isNaN x then v else x)) a
+    (let w := v.toBits
+     .bits64 (fun b => if nanB b then w else b) _ fun b => by
+      rw [nanB_eq]; cases (Float.ofBits b).isNaN
+      · rfl
+      · exact Float.ofBits_toBits v) a
 
 /-! ## O valor de uma linha -/
 

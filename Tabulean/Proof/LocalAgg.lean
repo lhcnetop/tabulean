@@ -1,5 +1,6 @@
 import Tabulean.Proof.SlotRep
 import Tabulean.Proof.SumLoop
+import Tabulean.Proof.SumFloat
 
 /-! # Um bloco: `aggHash` e `aggDirect` calculam a tabela da especificação
 
@@ -516,6 +517,126 @@ theorem aggDirect_good (lo : Nat) (hi : USize) (hhi : hi.toNat ≤ n) (hn : 128 
         · rw [hs, hsucc]; exact A'
         · rw [hs, hsucc, hks]; exact D.addNull
 
+/-- No fim, as somas voltam a `acc`, que fica igual, palavra por palavra, ao acumulador `a`. -/
+theorem Par.fin {rows : List Nat} {acc a : ByteArray} {fs : FloatArray} {ng nullG : USize} {hasNull : Bool} (P : Par acc fs a ng.toNat)
+    (hs : a.size < USize.size) (A : Good .sumF key valid vv vx rows { acc := a, ng, nullG, hasNull }) :
+    Good .sumF key valid vv vx rows { acc := gravaSomas fs 0 ng acc, ng, nullG, hasNull } := by
+  have hlen : (ltbl .sumF (kkN key valid) (vvN vv) (vxN vx) rows).length = ng.toNat := by rw [ltbl_len]; exact A.ngEq.symm
+  have hc := A.rep.cap
+  rw [hlen] at hc
+  dsimp only at hc
+  obtain ⟨z, R⟩ := gravaSomas_spec fs ng P.fsz _ 0 acc rfl (by rw [P.sz]; exact hc) (by rw [P.sz]; exact hs)
+  have e : ∀ w, W64.read (gravaSomas fs 0 ng acc) w = W64.read a w := by
+    intro w
+    rw [R, P.rd w]
+    have h0 : (0 : USize).toNat = 0 := by simp
+    by_cases h3 : w % 5 = 3
+    · rw [ite_eq_left h3]
+      by_cases h : w / 5 < ng.toNat
+      · rw [ite_eq_left (by omega)]
+      · rw [ite_eq_right (by omega), P.z w h3, fat_oob _ _ (by rw [P.fsz]; omega), zeroBits]
+    · rw [ite_eq_right h3, ite_eq_right (by omega)]
+  have R := A.rep
+  dsimp only at R
+  exact ⟨⟨by rw [z, P.sz]; exact R.al, by rw [z, P.sz]; exact R.sz, by rw [z, P.sz]; exact R.cap, fun j h => by rw [e]; exact R.key j h,
+    fun j h => by rw [e]; exact R.first j h, fun j h => by rw [e]; exact R.len j h, fun j h => by rw [e]; exact R.s j h,
+    fun j h => by rw [e]; exact R.c j h, fun w h => by rw [e]; exact R.zero w h⟩, A.ngEq, A.nul, A.nulG⟩
+
+/-- **O laço com as somas em `FloatArray` calcula a tabela da especificação**, como `aggDirect_good`. -/
+theorem aggFloat_good (lo : Nat) (hi : USize) (hhi : hi.toNat ≤ n) (hn : 128 * n + 16384 < USize.size) (hn32 : n < 2 ^ 31)
+    (mn mx : UInt64) (hkr : ∀ i (h : i < n), lo ≤ i → i < hi.toNat → valid ⟨i, h⟩ = true → mn ≤ key ⟨i, h⟩ ∧ key ⟨i, h⟩ ≤ mx) :
+    ∀ (r : Nat) (i : USize) (slots acc : ByteArray) (fs : FloatArray) (a : ByteArray) (ng nullG : USize) (hasNull : Bool),
+      hi.toNat - i.toNat = r → lo ≤ i.toNat → i.toNat ≤ hi.toNat →
+      Good .sumF key valid vv vx (rowsTo lo i.toNat) { acc := a, ng, nullG, hasNull } → Par acc fs a ng.toNat →
+      DIdx slots mn mx (lks (kkN key valid) (rowsTo lo i.toNat)) →
+      Good .sumF key valid vv vx (rowsTo lo hi.toNat) (aggFloat key valid vv vx mn i hi hhi slots acc fs ng nullG hasNull) := by
+  intro r
+  induction r with
+  | zero =>
+    intro i slots acc fs a ng nullG hasNull hr _ hih A P _
+    have hs : a.size < USize.size := Acc.lt A (by have := lks_len_le (kkN key valid) (rowsTo lo i.toNat); have : (rowsTo lo i.toNat).length = i.toNat - lo := by simp
+                                                  omega)
+    unfold aggFloat
+    rw [dite_eq_right_of_eq_false (eq_false (by rw [USize.lt_iff_toNat_lt]; omega))]
+    rw [show hi.toNat = i.toNat by omega]
+    exact P.fin key valid vv vx hs A
+  | succ r ih =>
+    intro i slots acc fs a ng nullG hasNull hr hlo hih A P D
+    have hlt : i < hi := by rw [USize.lt_iff_toNat_lt]; omega
+    have hin : i.toNat < n := by omega
+    have hs := usize_toNat_succ i hi hlt
+    have hrl : (rowsTo lo i.toNat).length = i.toNat - lo := by simp
+    have hsucc := rowsTo_succ lo i.toNat hlo
+    have hle := lks_len_le (kkN key valid) (rowsTo lo i.toNat)
+    have hvv : vv ⟨i.toNat, hin⟩ = vvN vv i.toNat := by simp [vvN, hin]
+    have hvx : vx ⟨i.toNat, hin⟩ = vxN vx i.toNat := by simp [vxN, hin]
+    unfold Good at A
+    dsimp only at A
+    have KI := A.keysIn (by omega)
+    have hs' : a.size < USize.size := A.lt (by omega)
+    have hlen := ltbl_len .sumF (kkN key valid) (vvN vv) (vxN vx) (rowsTo lo i.toNat)
+    have hng := A.ngEq
+    have hcp := A.rep.cap
+    unfold aggFloat
+    rw [dite_eq_left_of_eq_true (eq_true hlt)]
+    simp only [hvv, hvx, FloatDecode.decode_eq]
+    by_cases hv : valid ⟨i.toNat, hin⟩ = true
+    · simp only [hv, ite_true]
+      have hki : kkN key valid i.toNat = some (key ⟨i.toNat, hin⟩) := by simp [kkN, hin, hv]
+      obtain ⟨hk1, hk2⟩ := hkr i.toNat hin hlo (by omega) hv
+      generalize key ⟨i.toNat, hin⟩ = k at hki hk1 hk2
+      have hl32 : 2 ^ 32 ≤ USize.size := USize.le_size
+      have hrg := D.rng; have hdsz := D.size; have hol := off_le hk1 hk2
+      have hrd : (rd32 slots (k - mn).toUSize).toNat = slotS slots (k - mn).toNat := by
+        rw [rd32_eq _ _ (by omega), off_usize (by omega)]; rfl
+      simp only [u32_beq_zero, decide_eq_true_eq]
+      have hok := D.ok k hk1 hk2
+      by_cases h0 : slotS slots (k - mn).toNat = 0
+      · rw [ite_eq_left (by rw [hrd]; exact h0)]
+        have hmem := hok.1 h0
+        have A' := Acc.newKey A (by omega) i.toNat i.toUInt64 (u64_row i) hki hmem
+        have hks := lks_snoc_new (kkN key valid) (rowsTo lo i.toNat) i.toNat (by rw [hki]; exact hmem)
+        rw [hki] at hks
+        have hng' := A'.ngEq
+        have hlen : (lks (kkN key valid) (rowsTo lo i.toNat ++ [i.toNat])).length =
+            (lks (kkN key valid) (rowsTo lo i.toNat)).length + 1 := by rw [hks]; simp
+        refine ih _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by rw [hs, hsucc]; exact A') ?_ ?_
+        · rw [hng', hlen, ← hng]; exact P.new A.rep (by omega) (by omega) k i.toUInt64 (vvN vv i.toNat) (vxN vx i.toNat)
+        · rw [hs, hsucc, hks]
+          exact D.insert hk1 hk2 _ (by rw [USize.toNat_toUInt32, hng', hlen]; exact Nat.mod_eq_of_lt (by omega))
+      · rw [ite_eq_right (by rw [hrd]; exact h0)]
+        obtain ⟨hj, hjk⟩ := hok.2 h0
+        have hc := KI.cap; have hl := KI.lt
+        have hg := (slot_idx a (rd32 slots (k - mn).toUSize) (by omega) (by rw [hrd]; omega) hl).1
+        rw [hrd] at hg
+        have A' := Acc.old A (by omega) i.toNat _ (by rw [hg]; exact hj) (by rw [hg, hjk, hki])
+        have hmem : some k ∈ lks (kkN key valid) (rowsTo lo i.toNat) := mem_iff_keyAt.mpr ⟨_, hj, hjk⟩
+        have hks := lks_snoc_mem (kkN key valid) (rowsTo lo i.toNat) i.toNat (by rw [hki]; exact hmem)
+        have P' := P.upd ((rd32 slots (k - mn).toUSize).toUSize - 1) (by rw [hng]; rw [hg]; exact hj) (vvN vv i.toNat) (vxN vx i.toNat) (by omega) hs' (by omega)
+        cases hv1 : vvN vv i.toNat <;> rw [hv1] at P' A' <;> simp only [Bool.false_eq_true, ite_true, ite_false] at P' ⊢ <;>
+          exact ih _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by rw [hs, hsucc]; exact A') P' (by rw [hs, hsucc, hks]; exact D)
+    · simp only [hv, Bool.false_eq_true, ite_false]
+      have hki : kkN key valid i.toNat = none := by simp [kkN, hin, hv]
+      by_cases hnl : hasNull = true
+      · simp only [hnl, ite_true]
+        have hN := A.nulG hnl
+        have hmem := A.nul.mp hnl
+        have A' := Acc.old A (by omega) i.toNat nullG hN.1 (by rw [hN.2, hki])
+        have hks := lks_snoc_mem (kkN key valid) (rowsTo lo i.toNat) i.toNat (by rw [hki]; exact hmem)
+        simp only [hnl] at A'
+        have P' := P.upd nullG (by rw [hng]; exact hN.1) (vvN vv i.toNat) (vxN vx i.toNat) (by omega) hs' (by omega)
+        cases hv1 : vvN vv i.toNat <;> rw [hv1] at P' A' <;> simp only [Bool.false_eq_true, ite_true, ite_false] at P' ⊢ <;>
+          exact ih _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by rw [hs, hsucc]; exact A') P' (by rw [hs, hsucc, hks]; exact D)
+      · simp only [hnl, Bool.false_eq_true, ite_false]
+        have hmem : none ∉ lks (kkN key valid) (rowsTo lo i.toNat) := fun h => hnl (A.nul.mpr h)
+        have A' := Acc.newNull A (by omega) i.toNat i.toUInt64 (u64_row i) hki hmem
+        have hks := lks_snoc_new (kkN key valid) (rowsTo lo i.toNat) i.toNat (by rw [hki]; exact hmem)
+        rw [hki] at hks
+        refine ih _ _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by rw [hs, hsucc]; exact A') ?_ ?_
+        · have hng' := A'.ngEq
+          rw [hng', hks, List.length_append, ← hng]; exact P.new A.rep (by omega) (by omega) 0 i.toUInt64 (vvN vv i.toNat) (vxN vx i.toNat)
+        · rw [hs, hsucc, hks]; exact D.addNull
+
 /-- `keyRange` cobre as chaves válidas do intervalo (e só alarga a faixa inicial). -/
 theorem keyRange_spec (hi : USize) (hhi : hi.toNat ≤ n) :
     ∀ (r : Nat) (i : USize) (mn mx : UInt64), hi.toNat - i.toNat = r →
@@ -575,21 +696,17 @@ theorem aggBlock_good (lo hi : USize) (hhi : hi.toNat ≤ n) (hle : lo.toNat ≤
   · rename_i hc
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
     have hr : (mx - mn).toNat < 65536 := by have := UInt64.lt_iff_toNat_lt.mp hc.2; simpa using this
-    have e : (match (generalizing := false) op with
-        | .sumF =>
-          if repete key valid lo.toNat then aggSum key valid vv vx mn hi hhi (zeros32 ((mx - mn).toNat + 1)) false lo (zeros64 320) 0 0 false 0 0 0 0 0
-          else aggDirect .sumF key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false
-        | op => aggDirect op key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false) =
-        aggDirect op key valid vv vx mn lo hi hhi (zeros32 ((mx - mn).toNat + 1)) (zeros64 320) 0 0 false := by
-      cases op <;> try rfl
+    have D := aggDirect_good op key valid vv vx lo.toNat hi hhi hn hn32 mn mx
+      (fun i h h1 h2 hv => hkr i h h1 h2 hv) _ lo (zeros32 ((mx - mn).toNat + 1)) _ _ _ _ rfl (Nat.le_refl _) hle E
+      (by rw [h0, hk0]; exact didx_empty mn mx hr)
+    cases op with
+    | sumF =>
       dsimp only
       split
-      · exact (aggSum_eq key valid vv vx mn hi hhi _ lo _ _ _ _ _ rfl).1 ..
-      · rfl
-    refine (congrArg (Good op key valid vv vx _) e).mpr ?_
-    apply aggDirect_good op key valid vv vx lo.toNat hi hhi hn hn32 mn mx
-      (fun i h h1 h2 hv => hkr i h h1 h2 hv) _ lo _ _ _ _ _ rfl (Nat.le_refl _) hle E
-    rw [h0, hk0]; exact didx_empty mn mx hr
+      · rw [(aggSum_eq key valid vv vx mn hi hhi _ lo _ _ _ _ _ rfl).1]; exact D
+      · exact aggFloat_good key valid vv vx lo.toNat hi hhi hn hn32 mn mx (fun i h h1 h2 hv => hkr i h h1 h2 hv) _ lo _ _ _ _ _ _ _ rfl
+          (Nat.le_refl _) hle E par_empty (by rw [h0, hk0]; exact didx_empty mn mx hr)
+    | _ => exact D
   · apply aggHash_good op key valid vv vx lo.toNat hi hhi hn hn32 _ lo _ _ _ _ _ _ rfl (Nat.le_refl _) hle E
     rw [h0, hk0]
     have e : (1023 : USize).toNat = 1023 := by simp

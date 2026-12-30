@@ -1494,6 +1494,33 @@ def colIgual {σ : Schema} {t : DType} (d : DataFrame σ) (e : Expr σ t) : Bool
   let f := e.evalFn d
   (List.finRange d.nrows).all fun i => (c.get i).map (bits t) == (f i).map (bits t)
 
+/-- As contas de `float64` que se juntam num laço (`Compute/Fuse.lean`), `-x` e `fill_nan` contra a conta da linha, bit a bit: as 18 combinações,
+com colunas, literais e nulos, no frame inteiro e em blocos. -/
+def testaFuse (p : IO.Ref Placar) (n : Nat) (nulos : Bool) : IO Unit := do
+  let d64 : Array UInt64 := #[0, 0x8000000000000000, 1, 0x8000000000000001, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x3FF0000000000000,
+    0xBFF0000000000000, 0x4059000000000000, 0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF, 0x7FF0000000000000, 0xFFF0000000000000,
+    0x7FF8000000000000, 0xFFF8000000000000, 0x7FF0000000000001, 0xFFFFFFFFFFFFFFFF]
+  if h : n * 8 < USize.size then
+    let c := fun (s : Nat) =>
+      let b := fun (i : Nat) => if i < 17 * 17 * 17 then d64[i / s % 17]?.getD 0 else (((i + s) * 7919 % 100003).toFloat / 100 - 300).toBits
+      (⟨(Buf.ofFn n (fun i => b i.val) h : Buf UInt64 n), if nulos then some (Bitmap.ofFn n (fun i => (i.val / s) % 5 != 3) h) else none⟩ : Column .float64 n)
+    let d : DataFrame [("x", .float64), ("y", .float64), ("z", .float64)] := ⟨n, .cons "x" (c 1) (.cons "y" (c 17) (.cons "z" (c 289) .nil)), h⟩
+    let E := Expr [("x", .float64), ("y", .float64), ("z", .float64)] .float64
+    let x : E := col "x"; let y : E := col "y"; let z : E := col "z"
+    let l : E := Expr.lit (some (0.1 : Float)); let nul : E := Expr.lit none
+    let ops : List (String × (E → E → E)) := [("+", (· + ·)), ("-", (· - ·)), ("*", (· * ·))]
+    let bate := fun (e : E) =>
+      let f := e.evalFn d
+      [1, 3].all fun T => let c := e.evalColT d T; (List.finRange n).all fun i => (c.get i).map Float.toBits == (f i).map Float.toBits
+    for (o1, f) in ops do
+      for (o2, g) in ops do
+        for (nome, a, b, k) in [("xyz", x, y, z), ("lyz", l, y, z), ("xlz", x, l, z), ("xyl", x, y, l), ("lly", l, l, y), ("nyz", nul, y, z), ("xxx", x, x, x)] do
+          confere p s!"a {o1} (b {o2} c) {nome} n={n} nulos={nulos}" (bate (f a (g b k)))
+          confere p s!"(b {o2} c) {o1} a {nome} n={n} nulos={nulos}" (bate (f (g b k) a))
+        confere p s!"(x {o2} y) {o1} (y {o2} z) n={n} nulos={nulos}" (bate (f (g x y) (g y z)))
+    confere p s!"-x n={n} nulos={nulos}" (bate (-x))
+    confere p s!"fill_nan n={n} nulos={nulos}" (bate (x.fillNan 2.5) && bate (x.fillNan (0.0 / 0.0)))
+
 abbrev Exp (t : DType) : Schema := [("a", t), ("b", t), ("p", .bool), ("q", .bool)]
 
 /-- Colunas `a`, `b`, `p`, `q`; `na` e `nb` dizem quais têm nulos. -/
@@ -2469,6 +2496,8 @@ def testes : IO UInt32 := do
   testaSemiTexto p
   testaBuscas p
   testaAbsClip p
+  for nulos in [false, true] do
+    for n in [0, 1, 9, 4913, 9001] do testaFuse p n nulos
   testaNaN p
   for (n, m, v) in [(0, 1, 1), (1, 1, 1), (40, 1, 1), (600, 5, 3), (600, 30, 30), (600, 600, 2), (5000, 3, 300), (70000, 20, 60), (70000, 3000, 9), (70000, 60000, 2)] do
     testaPresenca p n m v true
