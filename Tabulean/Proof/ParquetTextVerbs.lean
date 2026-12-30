@@ -139,7 +139,7 @@ theorem dfWF_withColumns (hd : DfWF df) {τ ρ : Schema} {es : Exprs σ τ} (h :
 
 theorem dfWF_filterE (hd : DfWF df) (e : Expr σ .bool) (threads : Nat) : DfWF (df.filterE e threads) := dfWF_keepBits hd ..
 
-theorem dfWF_slice (hd : DfWF df) (offset len : Nat) : DfWF (df.slice offset len) := dfWF_takeFn hd ..
+theorem dfWF_slice (hd : DfWF df) (offset len : Nat) : DfWF (df.slice offset len) := dfWF_takeRange hd ..
 theorem dfWF_head' (hd : DfWF df) (k : Nat) : DfWF (df.head' k) := dfWF_slice hd ..
 theorem dfWF_tail (hd : DfWF df) (k : Nat) : DfWF (df.tail k) := dfWF_slice hd ..
 
@@ -1011,24 +1011,87 @@ theorem dfWF_pickedGroup {κ α ρ : Schema} (ks : Exprs σ κ) (as : Aggs σ α
 
 end
 
+theorem dfWF_pickedSlice {σ : Schema} {v : Picked σ} (hv : DfWF v.base) (o len : Nat) : DfWF (v.slice o len) := by
+  obtain ⟨df, _ | m⟩ := v
+  · exact dfWF_slice hv ..
+  · unfold Picked.slice
+    simp only
+    repeat' split
+    all_goals first | exact dfWF_takeFn hv .. | exact dfWF_slice (dfWF_force (v := ⟨df, .mask m⟩) hv) ..
+
+theorem dfWF_pickedSort {σ : Schema} {v : Picked σ} (hv : DfWF v.base) (ks : List (DataFrame.SortKey σ)) : DfWF (v.sort ks) := by
+  obtain ⟨df, _ | m⟩ := v
+  · exact dfWF_sort hv ..
+  · have h0 : DfWF ((Picked.force ⟨df, .mask m⟩).sort ks) := dfWF_sort (dfWF_force (v := ⟨df, .mask m⟩) hv) ..
+    have h1 : ∀ {hn : 0 < df.nrows} {k : Nat} {b : Buf UInt32 k} {h T r}, df.sortPicked? hn b h ks T = some r → DfWF r := by
+      intro hn k b h T r e
+      unfold DataFrame.sortPicked? at e
+      simp only at e
+      split at e
+      · cases e; exact dfWF_takeFn hv ..
+      split at e
+      · split at e
+        · cases e; exact dfWF_takeFn hv ..
+        · cases e
+      · cases e
+    unfold Picked.sort
+    simp only
+    split
+    · split
+      · split
+        · generalize hr : df.sortPicked? _ _ _ ks _ = r
+          cases r with
+          | none => exact h0
+          | some r => exact h1 hr
+        · exact h0
+      · exact h0
+    · exact h0
+
+theorem dfWF_sortTop {σ : Schema} {df : DataFrame σ} (hd : DfWF df) (ks : List (DataFrame.SortKey σ)) (k : Nat) : DfWF (df.sortTop ks k) := by
+  unfold DataFrame.sortTop
+  split
+  · exact dfWF_sortHead hd ..
+  · split <;> exact dfWF_sortHead hd ..
+
+theorem dfWF_sortSlice {σ : Schema} {v : Picked σ} (hv : DfWF v.base) (ks : List (DataFrame.SortKey σ)) (o len : Nat) : DfWF (v.sortSlice ks o len) := by
+  unfold Picked.sortSlice
+  split
+  · exact dfWF_slice (dfWF_sortTop (dfWF_force hv) ..) ..
+  · exact dfWF_slice (dfWF_pickedSort hv _) ..
+
 /-- As duas execuções de um plano dão tabelas bem formadas. -/
-theorem dfWF_exec {σ : Schema} (p : Plan σ) : PlanWF p → DfWF p.collect ∧ DfWF p.picked.base := by
-  induction p with
-  | scan _ => intro h; exact ⟨h, h⟩
-  | filter p e ih =>
-    intro h
-    have h' : DfWF ((p.picked).filter e).base := dfWF_settle (ih h).2
+theorem dfWF_exec : {σ : Schema} → (p : Plan σ) → PlanWF p → DfWF p.collect ∧ DfWF p.picked.base
+  | _, .scan _, h => ⟨h, h⟩
+  | _, .filter p e, h => by
+    have h' : DfWF ((p.picked).filter e).base := dfWF_settle (dfWF_exec p h).2
     simp only [PlanOf.collect, PlanOf.picked]
     exact ⟨dfWF_force h', h'⟩
-  | select p es ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_selectDF (ih h.1).2 h.2, dfWF_pickedSelect (ih h.1).2 h.2⟩
-  | withCols p es U ih =>
-    intro h
+  | _, .select p es, h => by
+    have ih := (dfWF_exec p h.1).2
+    simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_selectDF ih h.2, dfWF_pickedSelect ih h.2⟩
+  | _, .withCols p es U, h => by
+    have ih := dfWF_exec p h.1
     simp only [PlanOf.collect, PlanOf.picked]
-    exact ⟨@dfWF_withColumns _ _ (ih h.1).1 _ _ _ h.2.1 16 U h.2.2, @dfWF_withColumns _ _ (dfWF_settle (ih h.1).2) _ _ _ h.2.1 16 U h.2.2⟩
-  | sort p ks ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_sort (ih h).1 .., dfWF_sort (ih h).1 ..⟩
-  | slice p o n ih => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_slice (ih h).1 .., dfWF_slice (ih h).1 ..⟩
-  | groupAgg p ks as A _ => intro h; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedGroup ks as A h.2, dfWF_pickedGroup ks as A h.2⟩
-  | agg p as _ => intro _; simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedAgg as, dfWF_pickedAgg as⟩
+    exact ⟨@dfWF_withColumns _ _ ih.1 _ _ _ h.2.1 16 U h.2.2, @dfWF_withColumns _ _ (dfWF_settle ih.2) _ _ _ h.2.1 16 U h.2.2⟩
+  | _, .sort p ks, h => by
+    have ih := (dfWF_exec p h).2
+    simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedSort ih _, dfWF_pickedSort ih _⟩
+  | _, .slice (.sort p ks) o n, h => by
+    have ih := (dfWF_exec p h).2
+    simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_sortSlice ih .., dfWF_sortSlice ih ..⟩
+  | _, .slice (.scan df) o n, h => by simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedSlice (v := .of df) h .., dfWF_pickedSlice (v := .of df) h ..⟩
+  | _, .slice (.filter p e) o n, h => slice_wf _ o n (dfWF_exec (.filter p e) h).2 (by simp only [PlanOf.collect]) (by simp only [PlanOf.picked])
+  | _, .slice (.select p es) o n, h => slice_wf _ o n (dfWF_exec (.select p es) h).2 (by simp only [PlanOf.collect]) (by simp only [PlanOf.picked])
+  | _, .slice (.withCols p es U) o n, h => slice_wf _ o n (dfWF_exec (.withCols p es U) h).2 (by simp only [PlanOf.collect]) (by simp only [PlanOf.picked])
+  | _, .slice (.slice p o' n') o n, h => slice_wf _ o n (dfWF_exec (.slice p o' n') h).2 (by simp only [PlanOf.collect]) (by simp only [PlanOf.picked])
+  | _, .slice (.groupAgg p ks as A) o n, h => slice_wf _ o n (dfWF_exec (.groupAgg p ks as A) h).2 (by simp only [PlanOf.collect]) (by simp only [PlanOf.picked])
+  | _, .slice (.agg p as) o n, h => slice_wf _ o n (dfWF_exec (.agg p as) h).2 (by simp only [PlanOf.collect]) (by simp only [PlanOf.picked])
+  | _, .groupAgg p ks as A, h => by simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedGroup ks as A h.2, dfWF_pickedGroup ks as A h.2⟩
+  | _, .agg p as, _ => by simp only [PlanOf.collect, PlanOf.picked]; exact ⟨dfWF_pickedAgg as, dfWF_pickedAgg as⟩
+where
+  slice_wf {σ : Schema} (p : Plan σ) (o n : Nat) (h : DfWF p.picked.base) (e1 : (PlanOf.slice p o n).collect = p.picked.slice o n)
+      (e2 : (PlanOf.slice p o n).picked = .of (p.picked.slice o n)) : DfWF (PlanOf.slice p o n).collect ∧ DfWF (PlanOf.slice p o n).picked.base := by
+    rw [e1, e2]; exact ⟨dfWF_pickedSlice h .., dfWF_pickedSlice h ..⟩
 
 theorem dfWF_collect {σ : Schema} (p : Plan σ) (h : PlanWF p) : DfWF p.collect := (dfWF_exec p h).1
 
