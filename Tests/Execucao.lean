@@ -1521,6 +1521,48 @@ def testaFuse (p : IO.Ref Placar) (n : Nat) (nulos : Bool) : IO Unit := do
     confere p s!"-x n={n} nulos={nulos}" (bate (-x))
     confere p s!"fill_nan n={n} nulos={nulos}" (bate (x.fillNan 2.5) && bate (x.fillNan (0.0 / 0.0)))
 
+/-- `ceil`, `floor` e `truncate` de uma coluna contra `Float.ceil`, `Float.floor` e o `truncate` antigo, nos bits **guardados**: iguais em todo valor
+que não é `NaN`. Um `NaN` sai com os bits com que entrou, sem virar o canônico; lido como `Float`, é o mesmo valor. -/
+def confereCeil (p : IO.Ref Placar) (nome : String) (n : Nat) (b : Nat → UInt64) (T : Nat) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let c : Column .float64 n := ⟨(Buf.ofFn n (fun i => b i.val) h : Buf UInt64 n), none⟩
+    let d : DataFrame [("x", .float64)] := ⟨n, .cons "x" c .nil, h⟩
+    let x : Expr [("x", .float64)] .float64 := col "x"
+    let antigo := fun (x : Float) => if x < 0 then x.ceil else x.floor
+    for (op, e, f) in [("ceil", x.ceil, Float.ceil), ("floor", x.floor, Float.floor), ("truncate", x.truncate, antigo)] do
+      let r := e.evalColT d T
+      let guardado : Buf UInt64 n := r.data
+      confere p s!"{op} nos bits, {nome} T={T}" ((List.finRange n).all fun i =>
+        let e := Buf.get c.data i
+        let v := f (Float.ofBits e)
+        Buf.get guardado i == (if v.isNaN then e else v.toBits) && (r.get i).map Float.toBits == some v.toBits)
+
+def testaCeil (p : IO.Ref Placar) : IO Unit := do
+  -- bordas: cada valor, os 3 vizinhos de cada lado e o sinal trocado
+  let centros : Array UInt64 := #[0, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x3FE0000000000000, 0x3FF0000000000000, 0x3FF8000000000000,
+    0x4000000000000000, 0x4004000000000000, 0x4320000000000000, 0x4330000000000000, 0x4340000000000000, 0x43E0000000000000,
+    0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000, 0x7FF4000000000000, 0x7FF8000000000000, 0x7FFFFFFFFFFFFFFC]
+  let bordas := centros.flatMap fun c => #[c - 3, c - 2, c - 1, c, c + 1, c + 2, c + 3].flatMap fun b => #[b, b ^^^ 0x8000000000000000]
+  -- em cada expoente com fração: a mantissa só com zeros, só com uns, e um bit só
+  let mant : Array UInt64 := (#[0, 0x000FFFFFFFFFFFFF] : Array UInt64) ++ ((Array.range 52).map fun k => (1 : UInt64) <<< k.toUInt64 : Array UInt64)
+  let campos : Array UInt64 := (Array.range 60).flatMap fun e => mant.flatMap fun m =>
+    let ex : UInt64 := (e + 1018).toUInt64 <<< (52 : UInt64); let b : UInt64 := ex ||| m; #[b, b ^^^ 0x8000000000000000]
+  for T in [1, 3] do
+    confereCeil p "bordas" bordas.size (fun i => bordas[i]?.getD 0) T
+    confereCeil p "campos" campos.size (fun i => campos[i]?.getD 0) T
+  -- aleatórios (splitmix64): 64 bits quaisquer, e expoentes de 1018 a 1077, onde a conta corta a fração
+  let sorteia : Nat → Nat → UInt64 := fun s i =>
+    let z : UInt64 := (s * 1000003 + i + 1).toUInt64 * 0x9E3779B97F4A7C15
+    let z := (z ^^^ (z >>> 30)) * 0xBF58476D1CE4E5B9
+    let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
+    z ^^^ (z >>> 31)
+  for s in List.range 5 do
+    confereCeil p s!"aleatórios {s}" 200000 (sorteia s) 3
+    confereCeil p s!"aleatórios com fração {s}" 200000 (fun i =>
+      let z := sorteia (s + 5) i
+      let ex : UInt64 := (1018 : UInt64) + (z >>> 52) % 60
+      (z &&& 0x800FFFFFFFFFFFFF) ||| (ex <<< (52 : UInt64))) 3
+
 abbrev Exp (t : DType) : Schema := [("a", t), ("b", t), ("p", .bool), ("q", .bool)]
 
 /-- Colunas `a`, `b`, `p`, `q`; `na` e `nb` dizem quais têm nulos. -/
@@ -2498,6 +2540,7 @@ def testes : IO UInt32 := do
   testaAbsClip p
   for nulos in [false, true] do
     for n in [0, 1, 9, 4913, 9001] do testaFuse p n nulos
+  testaCeil p
   testaNaN p
   for (n, m, v) in [(0, 1, 1), (1, 1, 1), (40, 1, 1), (600, 5, 3), (600, 30, 30), (600, 600, 2), (5000, 3, 300), (70000, 20, 60), (70000, 3000, 9), (70000, 60000, 2)] do
     testaPresenca p n m v true

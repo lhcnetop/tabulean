@@ -1425,6 +1425,7 @@ def numericas : IO Bool := do
   let mut ok := true
   let cf (x : Float) : String := toString x
   ok := (← checkCol "ceil" (fx.select sel![m := (col "x").ceil]) [cf (1.0), cf (2.0), cf (-2.0), cf (-0.0), cf (3.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
+  ok := (← checkCol "floor" (fx.select sel![m := (col "x").floor]) [cf (0.0), cf (1.0), cf (-3.0), cf (-1.0), cf (2.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
   ok := (← checkCol "truncate" (fx.select sel![m := (col "x").truncate]) [cf (0.0), cf (1.0), cf (-2.0), cf (-0.0), cf (2.0), cf (1e+300), cf (0.0 / 0.0), cf (1.0 / 0.0), cf (-1.0 / 0.0), "null", cf (-0.0), cf (0.0), cf (27.0)]) && ok
   ok := (← checkCol "sign" (fx.select sel![m := (col "x").sign]) [cf (1.0), cf (1.0), cf (-1.0), cf (-1.0), cf (1.0), cf (1.0), cf (0.0 / 0.0), cf (1.0), cf (-1.0), "null", cf (-0.0), cf (0.0), cf (1.0)]) && ok
   ok := (← checkCol "isFinite" (fx.select sel![m := (col "x").isFinite]) ["true", "true", "true", "true", "true", "true", "false", "false", "false", "null", "true", "true", "true"]) && ok
@@ -1661,7 +1662,17 @@ def juncoesOpcoes : IO Bool := do
 #print axioms DataFrame.toRows_unpivot
 #print axioms DataFrame.toRows_crossJoin
 #print axioms Expr.eval_ceil
+#print axioms Expr.eval_floor
 #print axioms Expr.eval_truncate
+#print axioms CeilBits.ceilF_spec
+#print axioms CeilBits.ceilF_nonfinite
+#print axioms CeilBits.ceilF_sign
+#print axioms CeilBits.floorF_spec
+#print axioms CeilBits.floorF_nonfinite
+#print axioms CeilBits.floorF_sign
+#print axioms CeilBits.truncF_spec
+#print axioms CeilBits.truncF_nonfinite
+#print axioms CeilBits.truncF_sign
 #print axioms Expr.eval_cbrt
 #print axioms Expr.eval_sign
 #print axioms Expr.eval_isFinite
