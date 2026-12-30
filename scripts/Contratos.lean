@@ -442,7 +442,7 @@ def leSemContrato (src : String) : Array (String × List Name) := Id.run do
 
 def cercado (s : String) : String := s!"```lean\n{s}\n```\n\n"
 
-/-- A primeira diferença entre dois textos, com um pouco do que vem antes. -/
+/-- Onde dois textos começam a diferir e as linhas que só um deles tem. Se as linhas são as mesmas em outra ordem, mostra o trecho todo. -/
 def diferenca (a b : String) : String := Id.run do
   let x := (a.splitOn "\n").toArray
   let y := (b.splitOn "\n").toArray
@@ -450,11 +450,16 @@ def diferenca (a b : String) : String := Id.run do
   while i < x.size && i < y.size && x[i]! == y[i]! do i := i + 1
   let mut p := 0
   while p < x.size - i && p < y.size - i && x[x.size - 1 - p]! == y[y.size - 1 - p]! do p := p + 1
-  let corta (v : Array String) (s : String) : List String :=
-    let m := (v.extract i (v.size - p)).toList
+  let mx := (x.extract i (x.size - p)).toList
+  let my := (y.extract i (y.size - p)).toList
+  let sx := Std.HashSet.ofList mx
+  let sy := Std.HashSet.ofList my
+  let (dx, dy) := (mx.filter (!sy.contains ·), my.filter (!sx.contains ·))
+  let (dx, dy) := if dx.isEmpty && dy.isEmpty then (mx, my) else (dx, dy)
+  let corta (m : List String) (s : String) : List String :=
     (m.take 25).map (s ++ ·) ++ (if m.length > 25 then [s!"{s}… e mais {m.length - 25} linhas"] else [])
   let antes := ((x.extract (i - 3) i).toList).map ("  " ++ ·)
-  return "\n".intercalate (s!"  linha {i + 1}:" :: antes ++ corta x "- " ++ corta y "+ ")
+  return "\n".intercalate (s!"  linha {i + 1}:" :: antes ++ corta dx "- " ++ corta dy "+ ")
 
 def ler (p : System.FilePath) : IO String := return (← IO.FS.readFile p).replace "\r\n" "\n"
 
