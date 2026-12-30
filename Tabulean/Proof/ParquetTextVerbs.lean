@@ -139,7 +139,7 @@ theorem dfWF_withColumns (hd : DfWF df) {τ ρ : Schema} {es : Exprs σ τ} (h :
 
 theorem dfWF_filterE (hd : DfWF df) (e : Expr σ .bool) (threads : Nat) : DfWF (df.filterE e threads) := dfWF_keepBits hd ..
 
-theorem dfWF_slice (hd : DfWF df) (offset len : Nat) : DfWF (df.slice offset len) := dfWF_takeFn hd ..
+theorem dfWF_slice (hd : DfWF df) (offset len : Nat) : DfWF (df.slice offset len) := dfWF_takeRange hd ..
 theorem dfWF_head' (hd : DfWF df) (k : Nat) : DfWF (df.head' k) := dfWF_slice hd ..
 theorem dfWF_tail (hd : DfWF df) (k : Nat) : DfWF (df.tail k) := dfWF_slice hd ..
 
