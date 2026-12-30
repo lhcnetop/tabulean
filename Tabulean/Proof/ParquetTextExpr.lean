@@ -5,6 +5,7 @@ import Tabulean.Api.Horizontal
 import Tabulean.Api.StrReplace
 import Tabulean.Text.Normalize
 import Tabulean.Api.TakeLook
+import Tabulean.Api.TakeRange
 
 /-! # Textos das expressões
 
@@ -44,6 +45,26 @@ theorem view_wf {n : Nat} {b : TextBuf n} {w : Option (Bitmap n)} (hc : TextWF (
     show (b.data.extract ((b.offsets.slice lo (len + 1) (by omega)).get _).toNat ((b.offsets.slice lo (len + 1) (by omega)).get _).toNat).IsValidUTF8
     rw [Buf.get_slice, Buf.get_slice]; exact this
 
+theorem sub_wf {n : Nat} {b : TextBuf n} {w : Option (Bitmap n)} (hc : TextWF (⟨.plain b, w⟩ : Column .utf8 n)) (lo len : Nat) (h : lo + len ≤ n) (v : Option (Bitmap len))
+    (hv : ∀ (d : StrBuf len) (j : Fin len), (⟨d, v⟩ : Column .utf8 len).validAt j = true → (⟨.plain b, w⟩ : Column .utf8 n).validAt ⟨lo + j.val, by omega⟩ = true) :
+    TextWF (⟨.plain (b.sub lo len h), v⟩ : Column .utf8 len) := by
+  have hw := view_wf hc lo len h v hv
+  unfold TextBuf.sub
+  cases e : Cat.catF? [⟨len, b.view lo len h⟩] len with
+  | none => exact hw
+  | some r =>
+    have hm : (len + 1) * 4 < USize.size := by
+      have h1 : b.offsets.bytes.size = (n + 1) * 4 := b.offsets.size_eq
+      have := b.offsets.lt_usize
+      omega
+    refine catF_wf hm (fun p hp => ?_) e _ fun i hi x hx => ?_
+    · rw [List.mem_singleton.1 hp]; exact inOrder_of hw rfl
+    · simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at hx
+      rw [List.getElem?_eq_getElem (by simp)] at hx
+      cases hx
+      rw [List.getElem_ofFn]
+      exact (hw.arrow _ rfl).2.2.2.2 i hi
+
 theorem colWF_slice {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (q len : Nat) (h : 8 * q + len ≤ n) : ColWF t len (c.slice q len h) := by
   cases t <;> try exact trivial
   obtain ⟨cd, cv⟩ := c
@@ -65,23 +86,39 @@ theorem colWF_slice {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (q
       cases cv with
       | none => rfl
       | some b => simpa [Column.validAt, Bitmap.get_slice] using hj
-    have hw := view_wf hc (8 * q) len h _ hv
-    show TextWF (⟨.plain (b.sub (8 * q) len h), _⟩ : Column .utf8 len)
-    unfold TextBuf.sub
-    cases e : Cat.catF? [⟨len, b.view (8 * q) len h⟩] len with
-    | none => exact hw
-    | some r =>
-      have hm : (len + 1) * 4 < USize.size := by
-        have h1 : b.offsets.bytes.size = (n + 1) * 4 := b.offsets.size_eq
-        have := b.offsets.lt_usize
-        omega
-      refine catF_wf hm (fun p hp => ?_) e _ fun i hi x hx => ?_
-      · rw [List.mem_singleton.1 hp]; exact inOrder_of hw rfl
-      · simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at hx
-        rw [List.getElem?_eq_getElem (by simp)] at hx
-        cases hx
-        rw [List.getElem_ofFn]
-        exact (hw.arrow _ rfl).2.2.2.2 i hi
+    exact sub_wf hc (8 * q) len h _ hv
+
+/-! ## Linhas seguidas -/
+
+theorem colWF_range {t : DType} {n : Nat} {c : Column t n} (hc : ColWF t n c) (lo len : Nat) (h : lo + len ≤ n) (hn : n * 8 < USize.size) :
+    ColWF t len (c.range lo len h hn) := by
+  cases t <;> try exact trivial
+  obtain ⟨cd, cv⟩ := c
+  cases cd with
+  | plain b =>
+    refine sub_wf hc lo len h _ fun d j hj => ?_
+    cases cv with
+    | none => rfl
+    | some b => simpa [Column.validAt, Bitmap.get_range] using hj
+  | boxed a =>
+    have e : (⟨.boxed a, cv⟩ : Column .utf8 n).range lo len h hn = Column.takeFn _ (fun j : Fin len => (⟨lo + j.val, by omega⟩ : Fin n)) (by omega) 1 := rfl
+    rw [e]; exact colWF_takeFn hc _ _ _
+  | dict codes vals u =>
+    have e : (⟨.dict codes vals u, cv⟩ : Column .utf8 n).range lo len h hn = Column.takeFn _ (fun j : Fin len => (⟨lo + j.val, by omega⟩ : Fin n)) (by omega) 1 := rfl
+    rw [e]; exact colWF_takeFn hc _ _ _
+
+theorem colsWF_range {n : Nat} (lo len : Nat) (h : lo + len ≤ n) (hn : n * 8 < USize.size) (par : Bool) : ∀ {σ : Schema} {cs : Cols σ n},
+    EachCol ColWF cs → EachCol ColWF (cs.range lo len h hn par)
+  | [], .nil, _ => by unfold Cols.range; trivial
+  | _ :: _, .cons _ c rest, hc => by
+    rw [Cols.range.eq_def]
+    simp only
+    split <;> exact ⟨colWF_range hc.1 lo len h hn, colsWF_range lo len h hn par hc.2⟩
+
+theorem dfWF_takeRange {σ : Schema} {df : DataFrame σ} (hd : DfWF df) (lo len : Nat) (h : lo + len ≤ df.nrows) : DfWF (df.takeRange lo len h) :=
+  colsWF_range lo len h df.small _ hd
+
+/-! ## Expressões -/
 
 /-- O trecho de um operando, como coluna. -/
 theorem colWF_winCol {t : DType} {n N : Nat} {c : Column t N} (hc : ColWF t N c) (q : Nat) (h : 8 * q + n ≤ N) : ColWF t n (Opd.winCol c q h) := by

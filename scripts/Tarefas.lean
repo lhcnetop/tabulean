@@ -46,6 +46,7 @@ def usos : List Uso := [
   ⟨``Cols.takeEach, 1, ``eachCol_yields, .igual ``Cols.row_takeEach⟩,
   ⟨``Cols.takeOpt, 1, ``eachCol_yields, .igual ``Cols.row_takeOpt⟩,
   ⟨``Cols.repeatEach, 1, ``eachCol_yields, .igual ``Cols.row_repeatEach⟩,
+  ⟨``Cols.range, 1, ``eachCol_yields, .igual ``Cols.row_range⟩,
   ⟨``Cols.cat, 1, ``eachCol_yields, .igual ``Cols.rows_cat⟩,
   ⟨``Cols.unpivotCat, 2, ``eachCol_yields, .igual ``Cols.rows_unpivotCat⟩,
   -- n tarefas e junção em ordem
