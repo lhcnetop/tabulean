@@ -44,13 +44,12 @@ instance : SignT .float64 where
 namespace Expr
 variable {σ : Schema} {t : DType}
 
-/-- Parte inteira, na direção do zero. -/
-@[inline] def truncF (x : Float) : Float := if x < 0 then x.ceil else x.floor
-
 /-- `ceil()`: o menor inteiro que não é menor que o valor. -/
-def ceil (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "ceil" (fun x => some (Float.ceil x)) (floatK Float.ceil) a
+def ceil (a : Expr σ .float64) : Expr σ .float64 :=
+  .mapK (t := .float64) (u := .float64) "ceil" (fun x => some (CeilBits.ceilF x)) (.bits64 CeilBits.ceilB _ CeilBits.ofBits_ceilB) a
 /-- `truncate()`: tira a parte fracionária. -/
-def truncate (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "truncate" (fun x => some (truncF x)) (floatK truncF) a
+def truncate (a : Expr σ .float64) : Expr σ .float64 :=
+  .mapK (t := .float64) (u := .float64) "truncate" (fun x => some (CeilBits.truncF x)) (.bits64 CeilBits.truncB _ CeilBits.ofBits_truncB) a
 /-- `cbrt()`: raiz cúbica. -/
 def cbrt (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "cbrt" (fun x => some (Float.cbrt x)) (floatK Float.cbrt) a
 /-- `sign()`: -1, 0 ou 1. Em floats, `NaN` e os dois zeros ficam como estão. -/
@@ -80,9 +79,15 @@ theorem eval_mapK_some {u : DType} (nm : String) (f : t.Val → u.Val) (K : Kern
     (Expr.mapK nm (fun x => some (f x)) K a).eval r = (a.eval r).map f := by
   simp only [eval]; cases a.eval r <;> rfl
 
-theorem eval_ceil (a : Expr σ .float64) (r : Row σ) : a.ceil.eval r = (a.eval r).map (β := Float) Float.ceil := eval_mapK_some ..
-theorem eval_truncate (a : Expr σ .float64) (r : Row σ) :
-    a.truncate.eval r = (a.eval r).map (β := Float) fun x : Float => if x < 0 then x.ceil else x.floor := eval_mapK_some ..
+/-- **`ceil`**: `CeilBits.ceilF` de cada valor. O significado é provado: `CeilBits.ceilF_spec` (o menor inteiro que não é menor),
+`ceilF_nonfinite` (infinitos e `NaN` ficam) e `ceilF_sign` (o bit de sinal fica, então `-0.5` dá `-0.0`). -/
+theorem eval_ceil (a : Expr σ .float64) (r : Row σ) : a.ceil.eval r = (a.eval r).map (β := Float) CeilBits.ceilF := eval_mapK_some ..
+/-- **`floor`**: `CeilBits.floorF` de cada valor. O significado: `CeilBits.floorF_spec` (o maior inteiro que não é maior),
+`floorF_nonfinite` e `floorF_sign`. -/
+theorem eval_floor (a : Expr σ .float64) (r : Row σ) : a.floor.eval r = (a.eval r).map (β := Float) CeilBits.floorF := eval_mapK_some ..
+/-- **`truncate`**: `CeilBits.truncF` de cada valor. O significado: `CeilBits.truncF_spec` (o inteiro na direção do zero),
+`truncF_nonfinite` e `truncF_sign`. -/
+theorem eval_truncate (a : Expr σ .float64) (r : Row σ) : a.truncate.eval r = (a.eval r).map (β := Float) CeilBits.truncF := eval_mapK_some ..
 theorem eval_cbrt (a : Expr σ .float64) (r : Row σ) : a.cbrt.eval r = (a.eval r).map (β := Float) Float.cbrt := eval_mapK_some ..
 theorem eval_sign [SignT t] (a : Expr σ t) (r : Row σ) : a.sign.eval r = (a.eval r).map SignT.sign := eval_mapK_some ..
 theorem eval_isFinite (a : Expr σ .float64) (r : Row σ) : a.isFinite.eval r = (a.eval r).map (β := Bool) Float.isFinite := eval_mapK_some ..
