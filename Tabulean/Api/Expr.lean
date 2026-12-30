@@ -1,6 +1,7 @@
 import Tabulean.Api.Core
 import Tabulean.Proof.Float32Key
 import Tabulean.Proof.Float64Key
+import Tabulean.Proof.FloatNeg
 import Tabulean.Compute.BitTest
 import Tabulean.Compute.TextEq
 import Tabulean.Compute.IntFloat
@@ -8,6 +9,7 @@ import Tabulean.Compute.Blocks
 import Tabulean.Compute.IsIn
 import Tabulean.Compute.Round
 import Tabulean.Compute.TwoCols
+import Tabulean.Compute.Fuse
 import Tabulean.Compute.FloorDiv
 import Tabulean.Compute.DivConst
 import Tabulean.Compute.TextEqCols
@@ -206,11 +208,11 @@ instance : NumT .float64 where
   zero := 0
   ofNat n := Float.ofNat n
   toFloat x := x
-  addK := .total (t := .float64) (u := .float64) (v := .float64) (· + ·)
-  subK := .total (t := .float64) (u := .float64) (v := .float64) (· - ·)
-  mulK := .total (t := .float64) (u := .float64) (v := .float64) (· * ·)
+  addK := (Kern2.total (t := .float64) (u := .float64) (v := .float64) (· + ·)).fused .add
+  subK := (Kern2.total (t := .float64) (u := .float64) (v := .float64) (· - ·)).fused .sub
+  mulK := (Kern2.total (t := .float64) (u := .float64) (v := .float64) (· * ·)).fused .mul
   divK := .total (t := .float64) (u := .float64) (v := .float64) (fun x y => x / y)
-  negK := .total (t := .float64) (u := .float64) (fun x => -x)
+  negK := .bits64 (· ^^^ 0x8000000000000000) (fun x => -x) FloatNeg.ofBits_flip
 
 /-- Troca, na condição e no resultado, a conta do tipo pela de `Int`. -/
 theorem guard_eq {α : Type} [BEq α] [OfNat α 0] (y : α) (toInt : α → Int) (h0 : (y == 0) = true ↔ toInt y = 0) {a b : α}
@@ -1161,72 +1163,75 @@ def View.all (df : DataFrame σ) : View σ := ⟨df.nrows, df.small, fun ix => .
 def View.block (df : DataFrame σ) (q len : Nat) (h : 8 * q + len ≤ df.nrows) : View σ :=
   ⟨len, by have := df.small; omega, fun ix => .win (df.cols.getIdx ix) q h⟩
 
-/-- Avaliação por coluna, um nó de cada vez. Um literal fica literal (`Opd.lit`). -/
-def evalO : {t : DType} → Expr σ t → (v : View σ) → Opd t v.n
-  | _, .col ix, v => v.col ix
-  | _, .lit x, _ => .lit x
-  | _, .map _ f a, v => .col ((Kern1.slow f).run v.small ((a.evalO v).toCol v.small))
-  | _, .zip _ f a b, v => .col ((Kern2.slow f).run v.small (a.evalO v) (b.evalO v))
-  | _, .mapK _ f K a, v => match a.evalO v with
-    | .lit x => .lit (x.bind f)
-    | .win c q h => .col (K.run v.small (Opd.winCol c q h))
-  | _, .zipK _ _ K a b, v => .col (K.run v.small (a.evalO v) (b.evalO v))
-  | _, .zipOpt _ _ K a b, v => .col (K.run v.small (a.evalO v) (b.evalO v))
-  | _, .cmp (t := t) _ op _ _ a b, v => .col ((op.kern t).run v.small (a.evalO v) (b.evalO v))
-  | _, .and a b, v => .col (kandCol v.small ((a.evalO v).toCol v.small) ((b.evalO v).toCol v.small))
-  | _, .or a b, v => .col (korCol v.small ((a.evalO v).toCol v.small) ((b.evalO v).toCol v.small))
-  | _, .isNull a, v => .col (isNullCol v.small ((a.evalO v).toCol v.small))
+/-- Avaliação por coluna, um nó de cada vez. Um literal fica literal (`Opd.lit`), e uma conta de `float64` espera para se juntar à do nó de cima
+(`Pend`). -/
+def evalP : {t : DType} → Expr σ t → (v : View σ) → Pend t v.n
+  | _, .col ix, v => .done (v.col ix)
+  | _, .lit x, _ => .done (.lit x)
+  | _, .map _ f a, v => .done (.col ((Kern1.slow f).run v.small (((a.evalP v).force v.small).toCol v.small)))
+  | _, .zip _ f a b, v => .done (.col ((Kern2.slow f).run v.small ((a.evalP v).force v.small) ((b.evalP v).force v.small)))
+  | _, .mapK _ f K a, v => match (a.evalP v).force v.small with
+    | .lit x => .done (.lit (x.bind f))
+    | .win c q h => .done (.col (K.run v.small (Opd.winCol c q h)))
+  | _, .zipK _ _ K a b, v => .zip v.small K (a.evalP v) (b.evalP v)
+  | _, .zipOpt _ _ K a b, v => .done (.col (K.run v.small ((a.evalP v).force v.small) ((b.evalP v).force v.small)))
+  | _, .cmp (t := t) _ op _ _ a b, v => .done (.col ((op.kern t).run v.small ((a.evalP v).force v.small) ((b.evalP v).force v.small)))
+  | _, .and a b, v => .done (.col (kandCol v.small (((a.evalP v).force v.small).toCol v.small) (((b.evalP v).force v.small).toCol v.small)))
+  | _, .or a b, v => .done (.col (korCol v.small (((a.evalP v).force v.small).toCol v.small) (((b.evalP v).force v.small).toCol v.small)))
+  | _, .isNull a, v => .done (.col (isNullCol v.small (((a.evalP v).force v.small).toCol v.small)))
   | _, .fillNull a b, v =>
-    let c := (a.evalO v).toCol v.small
+    let c := ((a.evalP v).force v.small).toCol v.small
     match c.valid with
-    | none => .col c
-    | some m => .col (pickCol v.small m c ((b.evalO v).toCol v.small))
+    | none => .done (.col c)
+    | some m => .done (.col (pickCol v.small m c (((b.evalP v).force v.small).toCol v.small)))
   | _, .cond c a b, v =>
-    .col (pickCol v.small (trueBits v.small ((c.evalO v).toCol v.small)) ((a.evalO v).toCol v.small)
-      ((b.evalO v).toCol v.small))
+    .done (.col (pickCol v.small (trueBits v.small (((c.evalP v).force v.small).toCol v.small)) (((a.evalP v).force v.small).toCol v.small)
+      (((b.evalP v).force v.small).toCol v.small)))
 
-theorem get_evalO {t : DType} (e : Expr σ t) (v : View σ) (i : Fin v.n) (r : Row σ)
-    (hr : ∀ {t : DType} (ix : Idx σ t), (v.col ix).get i = r.getIdx ix) : (e.evalO v).get i = e.eval r := by
+theorem get_evalP {t : DType} (e : Expr σ t) (v : View σ) (i : Fin v.n) (r : Row σ)
+    (hr : ∀ {t : DType} (ix : Idx σ t), (v.col ix).get i = r.getIdx ix) : (e.evalP v).get i = e.eval r := by
   induction e with
   | col ix => exact hr ix
   | lit v => rfl
-  | map _ f a ih => refine (Opd.get_col _ i).trans ?_; show ((Kern1.slow f).run _ _).get i = _; rw [Kern1.ok, Opd.get_toCol, ih]; rfl
+  | map _ f a ih => simp only [evalP, Pend.get]; refine (Opd.get_col _ i).trans ?_; show ((Kern1.slow f).run _ _).get i = _; rw [Kern1.ok, Opd.get_toCol, Pend.get_force, ih]; rfl
   | zip _ f a b iha ihb =>
+    simp only [evalP, Pend.get]
     refine (Opd.get_col _ i).trans ?_; show ((Kern2.slow f).run _ _ _).get i = _
-    rw [Kern2.ok, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
+    rw [Kern2.ok, Pend.get_force, Pend.get_force, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
   | mapK _ f K a ih =>
-    simp only [evalO, eval, ← ih]
-    cases a.evalO v with
+    have ih : ((a.evalP v).force v.small).get i = a.eval r := by rw [Pend.get_force, ih]
+    simp only [evalP, eval, ← ih]
+    cases (a.evalP v).force v.small with
     | lit v => rfl
-    | win c q h => rw [Opd.get_col, K.ok, Opd.get_winCol]
+    | win c q h => simp only [Pend.get]; rw [Opd.get_col, K.ok, Opd.get_winCol]
   | zipK _ f K a b iha ihb =>
-    refine (Opd.get_col _ i).trans ?_; show (K.run _ _ _).get i = _
-    rw [K.ok, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
+    simp only [evalP]
+    rw [Pend.get_zip, iha, ihb]; simp only [eval]; cases a.eval r <;> cases b.eval r <;> rfl
   | zipOpt _ f K a b iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show (K.run _ _ _).get i = _
-    rw [K.ok, iha, ihb]; simp only [eval]
+    rw [K.ok, Pend.get_force, Pend.get_force, iha, ihb]; simp only [eval]
   | @cmp t _ op f hf a b iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show ((op.kern t).run _ _ _).get i = _
-    rw [Kern2.ok, iha, ihb]; simp only [eval]
+    rw [Kern2.ok, Pend.get_force, Pend.get_force, iha, ihb]; simp only [eval]
     cases a.eval r <;> cases b.eval r <;> first | rfl | exact (hf _ _).symm
   | and a b iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show (kandCol _ _ _).get i = _
-    rw [get_kandCol, Opd.get_toCol, Opd.get_toCol, iha, ihb]; simp only [eval]
+    rw [get_kandCol, Opd.get_toCol, Opd.get_toCol, Pend.get_force, Pend.get_force, iha, ihb]; simp only [eval]
     generalize a.eval r = x; generalize b.eval r = y
     rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
   | or a b iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show (korCol _ _ _).get i = _
-    rw [get_korCol, Opd.get_toCol, Opd.get_toCol, iha, ihb]; simp only [eval]
+    rw [get_korCol, Opd.get_toCol, Opd.get_toCol, Pend.get_force, Pend.get_force, iha, ihb]; simp only [eval]
     generalize a.eval r = x; generalize b.eval r = y
     rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
-  | isNull a ih => refine (Opd.get_col _ i).trans ?_; show (isNullCol _ _).get i = _; rw [get_isNullCol, Opd.get_toCol, ih]; rfl
+  | isNull a ih => simp only [evalP, Pend.get]; refine (Opd.get_col _ i).trans ?_; show (isNullCol _ _).get i = _; rw [get_isNullCol, Opd.get_toCol, Pend.get_force, ih]; rfl
   | fillNull a b iha ihb =>
-    have ha : ((a.evalO v).toCol v.small).get i = a.eval r := by rw [Opd.get_toCol, iha]
-    have hb : ((b.evalO v).toCol v.small).get i = b.eval r := by rw [Opd.get_toCol, ihb]
-    simp only [evalO, eval, ← ha, ← hb]
-    generalize (a.evalO v).toCol v.small = c
+    have ha : (((a.evalP v).force v.small).toCol v.small).get i = a.eval r := by rw [Opd.get_toCol, Pend.get_force, iha]
+    have hb : (((b.evalP v).force v.small).toCol v.small).get i = b.eval r := by rw [Opd.get_toCol, Pend.get_force, ihb]
+    simp only [evalP, eval, ← ha, ← hb]
+    generalize ((a.evalP v).force v.small).toCol v.small = c
     split
-    · rename_i h; rw [Opd.get_col, Column.get_eq_vget, h]; rfl
+    · rename_i h; simp only [Pend.get]; rw [Opd.get_col, Column.get_eq_vget, h]; rfl
     · rename_i b h
       refine (Opd.get_col _ i).trans ?_; show (pickCol _ _ _ _).get i = _
       rw [get_pickCol, Column.get_eq_vget c, h]; simp only [vget]
@@ -1235,9 +1240,16 @@ theorem get_evalO {t : DType} (e : Expr σ t) (v : View σ) (i : Fin v.n) (r : R
       · simp only [hv, if_false, Bool.false_eq_true]
   | cond c a b ihc iha ihb =>
     refine (Opd.get_col _ i).trans ?_; show (pickCol _ _ _ _).get i = _
-    rw [get_pickCol, get_trueBits, Opd.get_toCol, Opd.get_toCol, Opd.get_toCol, ihc, iha, ihb]; simp only [eval]
+    rw [get_pickCol, get_trueBits, Opd.get_toCol, Opd.get_toCol, Opd.get_toCol, Pend.get_force, Pend.get_force, Pend.get_force, ihc, iha, ihb]; simp only [eval]
     generalize c.eval r = x
     rcases x with _ | _ | _ <;> rfl
+
+/-- A expressão calculada, como operando. -/
+def evalO {t : DType} (e : Expr σ t) (v : View σ) : Opd t v.n := (e.evalP v).force v.small
+
+theorem get_evalO {t : DType} (e : Expr σ t) (v : View σ) (i : Fin v.n) (r : Row σ)
+    (hr : ∀ {t : DType} (ix : Idx σ t), (v.col ix).get i = r.getIdx ix) : (e.evalO v).get i = e.eval r := by
+  rw [evalO, Pend.get_force, get_evalP e v i r hr]
 
 def evalV {t : DType} (e : Expr σ t) (v : View σ) : Column t v.n := (e.evalO v).toCol v.small
 

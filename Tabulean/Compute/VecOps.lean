@@ -180,6 +180,16 @@ inductive Tag2 : {t u v : DType} → (t.Val → u.Val → Option v.Val) → Type
   | totalDays : Tag2 (t := .timestamp) (u := .timestamp) (v := .int64)
       (fun x y => some (((x : Timestamp).micros - (y : Timestamp).micros) / 86400000000))
 
+/-- As contas de `float64` que se juntam num laço só (`Compute/Fuse.lean`). O tipo garante que a etiqueta não mente. -/
+inductive FOp : (Float → Float → Option Float) → Type where
+  | add : FOp fun x y => some (x + y)
+  | sub : FOp fun x y => some (x - y)
+  | mul : FOp fun x y => some (x * y)
+
+/-- `f` é uma conta de `FOp`, e os três tipos são `float64`. -/
+inductive FOpT : {t u v : DType} → (t.Val → u.Val → Option v.Val) → Type where
+  | mk {f : Float → Float → Option Float} (p : FOp f) : FOpT (t := .float64) (u := .float64) (v := .float64) f
+
 /-- Versão por coluna de `f` (nulo ↦ nulo). -/
 structure Kern1 {t u : DType} (f : t.Val → Option u.Val) where
   run : {n : Nat} → n * 8 < USize.size → Column t n → Column u n
@@ -198,6 +208,8 @@ structure Kern2 {t u v : DType} (f : t.Val → u.Val → Option v.Val) where
     ∀ (i : Fin n) (_ : up ≤ i.val), f (t.load a i) (u.load b ⟨i.val - up, by omega⟩) = some (v.load d i) := by intro _ _ _ _ _ _ e; cases e
   /-- Que função é `f`, se ela é uma das conhecidas. -/
   tag : Option (Tag2 f) := none
+  /-- `f` junta-se a outra conta de `float64` num laço só? Só muda o tempo. -/
+  fop : Option (FOpT f) := none
   /-- Contra um valor fixo à direita, a conta sobre esta coluna ganha com blocos grandes, de `len` linhas? Só muda o tempo. -/
   wide : {n : Nat} → Column t n → (len : Nat) → Bool := fun _ _ => false
 
@@ -361,6 +373,10 @@ def Kern2.flip {t u v : DType} {f : t.Val → u.Val → Option v.Val} (K : Kern2
 
 /-- O mesmo núcleo, com a etiqueta. -/
 @[inline] def Kern1.tagged {t u : DType} {f : t.Val → Option u.Val} (K : Kern1 f) (g : Tag1 f) : Kern1 f := { K with tag := some g }
+
+/-- O mesmo núcleo, que se junta a outras contas de `float64`. -/
+@[inline] def Kern2.fused {f : Float → Float → Option Float} (K : Kern2 (t := .float64) (u := .float64) (v := .float64) f) (p : FOp f) :
+    Kern2 (t := .float64) (u := .float64) (v := .float64) f := { K with fop := some (.mk p) }
 
 /-- O mesmo núcleo para uma função igual. -/
 def Kern1.congr {t u : DType} {f g : t.Val → Option u.Val} (K : Kern1 f) (e : ∀ x, f x = g x) : Kern1 g where

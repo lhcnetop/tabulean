@@ -488,34 +488,61 @@ theorem colWF_pickCol {t : DType} {n : Nat} (h : n * 8 < USize.size) (m : Bitmap
 
 theorem opdWF_col {t : DType} {n : Nat} {c : Column t n} (h : ColWF t n c) : OpdWF (.col c) := h
 
-theorem opdWF_evalO {σ : Schema} {v : Expr.View σ} (hv : ∀ {t : DType} (ix : Idx σ t), OpdWF (v.col ix)) {t : DType} (e : Expr σ t) :
-    ExprWF e → OpdWF (e.evalO v) := by
+/-- `OpdWF` de um resultado talvez pendente. O que fica pendente é `float64`, que não é texto. -/
+def PendWF {t : DType} {n : Nat} : Pend t n → Prop
+  | .done a => OpdWF a
+  | .bin .. => True
+
+theorem opdWF_force {t : DType} {n : Nat} (h : n * 8 < USize.size) {a : Pend t n} (ha : PendWF a) : OpdWF (a.force h) := by
+  cases a with
+  | done a => exact ha
+  | bin => exact True.intro
+
+theorem pendWF_float {n : Nat} (a : Pend .float64 n) : PendWF a := by
+  cases a with
+  | done a => cases a with
+    | win => exact True.intro
+    | lit => trivial
+  | bin => trivial
+
+theorem pendWF_evalP {σ : Schema} {v : Expr.View σ} (hv : ∀ {t : DType} (ix : Idx σ t), OpdWF (v.col ix)) {t : DType} (e : Expr σ t) :
+    ExprWF e → PendWF (e.evalP v) := by
   induction e with
-  | col ix => intro _; unfold Expr.evalO; exact hv ix
-  | lit _ => intro _; unfold Expr.evalO; trivial
-  | map => intro _; unfold Expr.evalO; exact opdWF_col (colWF_ofFn _ _)
-  | zip => intro _; unfold Expr.evalO; exact opdWF_col (colWF_ofFn _ _)
+  | col ix => intro _; unfold Expr.evalP; exact hv ix
+  | lit _ => intro _; unfold Expr.evalP; trivial
+  | map => intro _; unfold Expr.evalP; exact opdWF_col (colWF_ofFn _ _)
+  | zip => intro _; unfold Expr.evalP; exact opdWF_col (colWF_ofFn _ _)
   | mapK _ f K a ih =>
     intro h
-    have ih := ih h.2
-    unfold Expr.evalO
+    have ih := opdWF_force v.small (ih h.2)
+    unfold Expr.evalP
     split
     · trivial
     · rename_i c q hq e; rw [e] at ih; exact opdWF_col (h.1 _ _ (colWF_winCol ih q hq))
-  | zipK => intro h; unfold Expr.evalO; exact opdWF_col (h.1 ..)
-  | zipOpt _ _ K a b iha ihb => intro h; unfold Expr.evalO; exact opdWF_col (h.1 _ _ _ (iha h.2.1) (ihb h.2.2))
-  | cmp => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)
-  | and => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)
-  | or => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)
-  | isNull => intro _; unfold Expr.evalO; exact opdWF_col (colWF_other (by decide) _)
+  | zipK _ _ K a b =>
+    intro h
+    unfold Expr.evalP Pend.zip
+    split
+    · exact opdWF_col (h.1 ..)
+    · rename_i g _
+      cases g with
+      | mk p => exact pendWF_float _
+  | zipOpt _ _ K a b iha ihb => intro h; unfold Expr.evalP; exact opdWF_col (h.1 _ _ _ (opdWF_force v.small (iha h.2.1)) (opdWF_force v.small (ihb h.2.2)))
+  | cmp => intro _; unfold Expr.evalP; exact True.intro
+  | and => intro _; unfold Expr.evalP; exact True.intro
+  | or => intro _; unfold Expr.evalP; exact True.intro
+  | isNull => intro _; unfold Expr.evalP; exact True.intro
   | fillNull a b iha _ =>
     intro h
-    unfold Expr.evalO
+    unfold Expr.evalP
     simp only
     split
-    · exact opdWF_col (colWF_toCol v.small (iha h.1))
+    · exact opdWF_col (colWF_toCol v.small (opdWF_force v.small (iha h.1)))
     · exact opdWF_col (colWF_pickCol ..)
-  | cond => intro _; unfold Expr.evalO; exact opdWF_col (colWF_pickCol ..)
+  | cond => intro _; unfold Expr.evalP; exact opdWF_col (colWF_pickCol ..)
+
+theorem opdWF_evalO {σ : Schema} {v : Expr.View σ} (hv : ∀ {t : DType} (ix : Idx σ t), OpdWF (v.col ix)) {t : DType} (e : Expr σ t)
+    (h : ExprWF e) : OpdWF (e.evalO v) := opdWF_force v.small (pendWF_evalP hv e h)
 
 theorem colWF_getIdx {t : DType} {n : Nat} : ∀ {σ : Schema} {cs : Cols σ n} (ix : Idx σ t), EachCol ColWF cs → ColWF t n (cs.getIdx ix)
   | _ :: _, .cons _ _ _, .here, h => h.1
