@@ -423,12 +423,15 @@ diferentes levam 118 ms em série; a mesma coluna nove vezes, 45. O limite ali �
 O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
 (`Api/GroupCode.lean`) dá a cada linha o número do seu grupo, e o kernel agrupa por esse número.
 
-* Os números saem de um hash de 64 bits da linha e de `GroupFind.build`. Nenhum dos dois é provado.
-* Três conferências bastam (`decides_of`): cada linha é igual à representante do seu grupo, os números
-  estão na faixa, e as representantes são diferentes entre si (`firstRows`, que é provado).
+* Os números saem de uma palavra de 64 bits por linha e de `GroupFind.build`. Está provado que a tabela acha toda chave e que números iguais têm
+  palavras iguais (`GroupFind.build_spec`, em `Proof/FindTab.lean` e `Proof/FindJoin.lean`), com qualquer número de tarefas.
+* Se as chaves cabem em 64 bits (`KeyView.exact?`), a palavra decide a igualdade das linhas e **nada é conferido**. É o caso de uma coluna de números
+  sem nulos, e de várias, com ou sem nulos, quando as faixas multiplicadas não chegam a 2⁶⁴. Que a faixa cobre todas as linhas está em `KeyTab.range_spec`.
+* Senão a palavra é um hash, e duas chaves diferentes podem ter o mesmo. Cada linha é comparada uma vez com a primeira do seu grupo
+  (`KeyView.check`): não é uma conferência do algoritmo, é parte dele. A primeira linha de cada grupo não é comparada consigo mesma.
 * Textos são comparados pelos bytes, sem alocar. As representantes precisam ser UTF-8 válido, porque
-  bytes inválidos diferentes podem dar o mesmo texto (U+FFFD).
-* Se uma conferência falha, por exemplo por colisão de hash, o caminho é o de antes (`aggHash`).
+  bytes inválidos diferentes podem dar o mesmo texto (U+FFFD). Quando a coluna já traz esse fato, nenhuma é decodificada.
+* Se duas chaves têm o mesmo hash, tenta-se outra semente e, por fim, o caminho de antes (`aggHash`).
 * Com menos de 512 linhas não compensa, e com menos de 262.144 a numeração usa uma tarefa só.
 
 1 milhão de linhas, soma de `float64` com nulos, em ms, provisório. "Antes" é em série:
@@ -568,7 +571,7 @@ depende de como se ordena. Se a conferência falhasse, o `agg` iria pelo caminho
 Tempos e limites de cada item estão na descrição do PR. Os enunciados `toRows_*` não mudaram.
 
 * **Blocos das expressões** (#96). A aritmética lê o trecho direto da coluna (`Opd`, forma `win`), e quem junta solta cada bloco depois de copiá-lo (`Compute/Lanes.lean`). As comparações ainda copiam o trecho. `Bitmap.ofFnB` (`Compute/BitLoop.lean`) testa o limite uma vez por byte. Provas: `lanes_get`, `catT?_eq`, `Bitmap.ofFnB_eq`.
-* **Faixas do radix sem desvio** (#101). `bucketOf` (`Compute/SortPar.lean`) acha a faixa com quatro comparações. Não há nada novo a provar, porque a permutação é conferida.
+* **Faixas do radix sem desvio** (#101). `bucketOf` (`Compute/SortPar.lean`) acha a faixa com quatro comparações. Quando entrou, a permutação era conferida; hoje `Proof/RadixPar.lean` prova a divisão em faixas.
 * **`min` e `max` do frame todo em paralelo** (#104). `Column.bestRow` junta a melhor linha de cada bloco (`bestMerge_foldl`). `float32` é comparado por uma chave inteira, na mesma ordem (`okey_lt`, `okey_gt`, `Proof/Float32Key.lean`).
 * **`join` com no máximo um par** (#109). A busca grava um `u32` por linha (`Chain.look?_spec`, `Compute/ChainOne.lean`) e desiste se alguma linha tiver dois pares. Só é tentada quando a direita tem até um quarto das linhas da esquerda e uma amostra de 1024 linhas não a descarta. Quando desiste, a tabela de hash é montada duas vezes.
 * **`join`, `semiJoin` e `antiJoin` por posição** (`Compute/KeyTab.lean`). Se os códigos da direita cabem numa faixa pequena, a posição da chave é `código - menor`: um bit por valor no semi e no anti (`temBit_eq`), um `u32` por valor no `join` (`linhaEm_spec`). `faixa?` confere que toda chave está na faixa, e a subtração de 64 bits dá a volta sem erro, então negativos e extremos não são casos à parte. A tabela do `join` é tentada também com a direita grande; `repete` olha 16 mil linhas para desistir cedo se há chaves repetidas.

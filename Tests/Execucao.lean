@@ -1307,6 +1307,37 @@ def testaGroupFind (p : IO.Ref Placar) (n m : Nat) : IO Unit := do
         vistos := vistos.insert k g
     confere p s!"números n={n} m={m} T={T}" (ok && F.ng == vistos.size)
 
+/-- Várias chaves inteiras numa palavra só (`KeyView.exact?`): a palavra decide a igualdade das linhas, e a recusa vem quando as faixas
+multiplicadas não cabem em 64 bits. `la` e `lb` são as larguras das faixas. -/
+def testaChaveJunta (p : IO.Ref Placar) (n : Nat) (la lb : Nat) (nulos : Bool) (cabe : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let nulo (i k : Nat) : Bool := nulos && i % k == 3
+    -- os extremos da faixa aparecem sempre; os outros valores se repetem de três em três linhas
+    let val (l i k : Nat) : Int64 := Int64.ofInt (-(Int.ofNat (l / 2)) + (if i == 0 then 0 else if i == 1 then Int.ofNat (l - 1) else Int.ofNat (mistura (i / 3) l k)))
+    let faz (l k s : Nat) : Column .int64 n := if nulos then Column.ofFn n (fun i => if nulo i.val k then none else some (val l i.val s)) h
+      else Column.ofFnDense n (fun i => val l i.val s) h
+    let a := faz la 7 3
+    let b := faz lb 11 5
+    let cs : Cols [("a", .int64), ("b", .int64)] n := .cons "a" a (.cons "b" b .nil)
+    let ref := ((List.finRange n).map fun i => (a.get i, b.get i)).toArray
+    for T in [1, 3, 16] do
+      let r := KeyView.exact? (cs.views h T) h T
+      confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: cabe" (r.isSome == cabe)
+      let igual (w : Fin n → UInt64) : Bool := Id.run do
+        let mut ida : Std.HashMap (Option Int64 × Option Int64) UInt64 := {}
+        let mut volta : Std.HashMap UInt64 (Option Int64 × Option Int64) := {}
+        for i in List.finRange n do
+          let k := ref[i.val]!
+          let x := w i
+          if ida.getD k x != x || volta.getD x k != k then return false
+          ida := ida.insert k x
+          volta := volta.insert x k
+        return true
+      if let some r := r then confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: palavras" (igual r.1.get)
+      match cs.gidCol h T with
+      | some c => confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: números" (igual fun i => ((c.1.get i).getD 0).toInt64.toUInt64)
+      | none => confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: números" (n == 0)
+
 /-- As agregações de `testaMuitosGrupos`. -/
 abbrev Varias : Schema := [("l", .int64), ("c", .int64), ("sx", .float64), ("mx", .float64), ("ma", .int32), ("mi", .float64), ("dp", .float64), ("md", .float64), ("pt", .utf8), ("pi", .int32), ("ul", .utf8), ("u", .int64)]
 
@@ -2538,6 +2569,15 @@ def testes : IO UInt32 := do
   testaSequencias p
   for (n, m) in [(1, 1), (100, 3), (70000, 100), (70000, 30000)] do testaMediaInteira p n m
   for (n, m) in [(0, 1), (1, 1), (700, 1), (5000, 4999), (70000, 12), (150000, 140000)] do testaGroupFind p n m
+  for nulos in [false, true] do
+    for n in [0, 1, 2, 700, 70003] do
+      testaChaveJunta p n 1000000 5000000000 nulos true
+      testaChaveJunta p n 1 1 nulos true
+    for n in [2, 700, 70003] do
+      testaChaveJunta p n (2 ^ 40) (2 ^ 40) nulos false
+      testaChaveJunta p n (2 ^ 64 - 1) 1 nulos (!nulos)
+      testaChaveJunta p n (2 ^ 32) (2 ^ 32) nulos false
+      testaChaveJunta p n (2 ^ 32) (2 ^ 32 - 1) nulos (!nulos)
   for (n, m) in [(600, 500), (9000, 9000), (150000, 140000)] do
     testaMuitosGrupos p n m true
     testaMuitosGrupos p n m false

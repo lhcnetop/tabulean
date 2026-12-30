@@ -44,6 +44,8 @@ import Tabulean.Proof.GroupAggSpec
 import Tabulean.Proof.HashInv
 import Tabulean.Proof.AccRep
 import Tabulean.Proof.SlotRep
+import Tabulean.Proof.FindTab
+import Tabulean.Proof.FindJoin
 import Tabulean.Proof.LocalAgg
 import Tabulean.Proof.MergeAgg
 import Tabulean.Proof.FloatKey

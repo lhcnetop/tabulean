@@ -56,7 +56,7 @@ def usos : List Uso := [
   ⟨``Parquet.encodeGroups, 1, ``forkJoin_yields, .igual ``Parquet.encodeGroups_eq⟩,
   ⟨``allT, 1, ``forkJoin_yields, .igual ``allT_spec⟩,
   ⟨``Parts.candidatos, 1, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
-  ⟨``GroupFind.build, 2, ``forkJoin_yields, .conferido ``GroupBy.toRows_agg⟩,
+  ⟨``GroupFind.build, 2, ``forkJoin_yields, .igual ``GroupFind.build_spec⟩,
   ⟨``Dyn.Wire.mapT, 1, ``forkJoin_yields, .igual ``Dyn.Wire.mapT_eq⟩,
   -- `group_by` durante a leitura: uma tarefa por pedaço ou por agregação, e a próxima janela enquanto a atual entra no estado
   ⟨``AggStream.partAll, 1, ``forkJoin_yields, .igual ``AggStream.streamAgg_spec⟩,
