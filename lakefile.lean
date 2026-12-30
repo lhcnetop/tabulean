@@ -103,3 +103,14 @@ lean_exe «conc-bench» where
 -- roda planos em JSON sobre arquivos Parquet: é o que o pacote Python usa
 lean_exe «tabulean-engine» where
   root := `Engine.Main
+
+/-- Estudo de `float64`: `ceil`, `floor` e `truncate` nos bits (`Study/`). -/
+lean_exe «ceil-bits» where
+  root := `Study.CeilBench
+
+/-- Estudo de `float64`: a coluna em `FloatArray` ou em bytes. -/
+lean_exe «storage-bench» where
+  root := `Study.StorageBench
+
+lean_lib Study where
+  globs := #[.one `Study.CeilBits]
