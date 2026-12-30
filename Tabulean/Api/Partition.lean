@@ -36,22 +36,30 @@ def maxId (gid : Buf UInt32 n) (T : Nat) : UInt32 :=
   parCombine (nBlocks n) (fun b => foldR (fun (a : UInt32) i => let x := gid.get i; if a < x then x else a)
     (b.val * blockSize) ((b.val + 1) * blockSize) 0) (fun a b => if a < b then b else a) 0 T
 
-/-- A partir dos números, com o limite conferido. -/
+theorem le_maxId (gid : Buf UInt32 n) (T : Nat) (i : Fin n) : (gid.get i).toNat ≤ (maxId gid T).toNat := by
+  have e : maxId gid T = foldR (fun (a : UInt32) i => let x := gid.get i; if a < x then x else a) 0 n 0 := by
+    unfold maxId
+    rw [parCombine_eq]
+    refine foldR_blocks (n := n) (fun (a : UInt32) i => let x := gid.get i; if a < x then x else a) 0 blockSize (nBlocks n) (nBlocks_cover n)
+      (fun a b => if a < b then b else a) (fun acc lo hi => ?_) 0
+    have M : ∀ a b : UInt32, (if a < b then b else a).toNat = max a.toNat b.toNat := fun a b => by
+      simp only [UInt32.lt_iff_toNat_lt]; split <;> omega
+    refine (foldR_hom (fun a b : UInt32 => if a < b then b else a) 0 gid.get (fun a b c => ?_) (fun a => ?_) (fun a => ?_) lo hi acc).symm <;>
+      (apply UInt32.toNat_inj.mp; simp only [M]; first | omega | simp)
+  rw [e]
+  refine foldR_all _ (fun (a : UInt32) i => (gid.get i).toNat ≤ a.toNat) (fun a i => ?_) (fun a i j h => ?_) 0 i <;>
+    simp only [UInt32.lt_iff_toNat_lt] <;> split <;> omega
+
+/-- A partir dos números: o limite é o maior deles mais um. -/
 def ofGid (gid : Buf UInt32 n) (T : Nat) : Option (Parts n) :=
-  let ng := (maxId gid T).toNat + 1
-  if hs : ng * 8 < USize.size then
-    if h : allRows (fun i => (gid.get i).toNat < ng) T = true then
-      some { ng, small := hs, gid, lt := fun i => by simpa using allRows_spec _ _ h i }
-    else none
-  else none
+  let m := (maxId gid T).toNat
+  if hs : (m + 1) * 8 < USize.size then some { ng := m + 1, small := hs, gid, lt := fun i => Nat.lt_succ_of_le (le_maxId gid T i) } else none
 
 theorem gid_ofGid {gid : Buf UInt32 n} {T : Nat} {p : Parts n} (e : ofGid gid T = some p) : p.gid = gid := by
   unfold ofGid at e
   simp only at e
   split at e
-  · split at e
-    · cases e; rfl
-    · cases e
+  · cases e; rfl
   · cases e
 
 end Parts
@@ -162,29 +170,32 @@ decreasing_by have := USize.lt_iff_toNat_lt.mp h; rw [usize_toNat_succ j k h]; o
 def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 < USize.size) (T : Nat) (cru : Bool := false) :
     Option { p : Parts n // ∀ i j, (p.g i == p.g j) = (c.get i == c.get j) } :=
   let b := c.codes h
-  let (mn, mx) := KeyTab.range b c.valid T
-  let r := mx - mn + 1
-  let mn := mn ^^^ 0x8000000000000000
+  let q := KeyTab.range b c.valid (max 1 T)
+  let r := (if q.1 ≤ q.2 then q.2 - q.1 else 0) + 1
+  let mn := q.1 + 0x8000000000000000
   let R := r.toNat + 1
-  if hR : n < 2 ^ 32 ∧ 16 * R ≤ n ∧ r.toNat < 2 ^ 32 then
+  if hR : n < 2 ^ 32 ∧ 16 * R ≤ n ∧ 0 < r.toNat then
+    have hb : ∀ i, validOf c.valid i = true → (b.get i - mn).toNat < r.toNat := fun i hi => by
+      have ⟨h1, h2⟩ := KeyTab.range_sub_le b c.valid (T := max 1 T) (by omega) i hi
+      have h2 : (b.get i - mn).toNat ≤ (q.2 - q.1).toNat := h2
+      have hr : r = q.2 - q.1 + 1 := by simp only [r, q, h1, ite_true]
+      have h3 : 0 < r.toNat := hR.2.2
+      rw [hr, UInt64.toNat_add] at h3 ⊢
+      have := (q.2 - q.1).toNat_lt
+      simp only [UInt64.reduceToNat] at h3 ⊢
+      omega
     have hcode : ∀ i j, c.validAt i = true → c.validAt j = true → (b.get i == b.get j) = (c.get i == c.get j) := fun i j hi hj => by
       simp only [b, Column.get_codes]
       rw [t.code_eq ht, c.get_eq_validAt, c.get_eq_validAt, hi, hj]; rfl
     match hv : c.valid with
     | none =>
-      if hb : allRows (fun i => b.get i - mn < r) T = true then
         (numera cru (fun i => b.get i - mn) R (fun i => by
-          have := UInt64.lt_iff_toNat_lt.mp (of_decide_eq_true (allRows_spec _ _ hb i)); omega) h hR.1 (by omega) (by omega) T).map fun p => ⟨p.1, fun i j => by
+          have := hb i (by rw [hv]; rfl); omega) h hR.1 (by omega) (by omega) T).map fun p => ⟨p.1, fun i j => by
             have hva : ∀ i, c.validAt i = true := fun i => by simp [Column.validAt, hv]
             rw [p.2, ← hcode i j (hva i) (hva j), Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
             exact UInt64.sub_left_inj _⟩
-      else none
     | some v =>
-      if hb : allRows (fun i => !v.get i || b.get i - mn < r) T = true then
-        have hb : ∀ i, v.get i = true → (b.get i - mn).toNat < r.toNat := fun i hi => by
-          have := allRows_spec _ _ hb i
-          rw [hi] at this
-          exact UInt64.lt_iff_toNat_lt.mp (by simpa using this)
+        have hb : ∀ i, v.get i = true → (b.get i - mn).toNat < r.toNat := fun i hi => hb i (by rw [hv]; exact hi)
         (numera cru (fun i => if v.get i then b.get i - mn else r) R (fun i => by
           split
           · rename_i hi; have := hb i hi; omega
@@ -204,7 +215,6 @@ def ofInts {t : DType} (ht : t ≠ .utf8) {n : Nat} (c : Column t n) (h : n * 8 
             · simp only [ite_true]
               rw [← hcode i j (by rw [hva, hi]) (by rw [hva, hj]), Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
               exact UInt64.sub_left_inj _⟩
-      else none
   else none
 
 /-- `ofInts`, para os tipos inteiros. -/
