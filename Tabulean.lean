@@ -35,6 +35,7 @@ import Tabulean.Proof.RawWords
 import Tabulean.Proof.Stable
 import Tabulean.Proof.RadixSeq
 import Tabulean.Proof.RadixPar
+import Tabulean.Proof.RadixText
 import Tabulean.Proof.GroupMerge
 import Tabulean.Proof.FloatOrder
 import Tabulean.Compute.GroupOp
