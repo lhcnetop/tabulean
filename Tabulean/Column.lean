@@ -370,9 +370,8 @@ theorem load_eq (t : DType) {n : Nat} (s : t.Store n) (i : Fin n) : t.load s i =
     t.load (t.gather s idx h) i = t.load s (idx i) := by
   rw [load_eq, load_eq, gather, Layout.load_gather]
 
-/-- Forma canônica de um valor após ida e volta pelo armazenamento. É a identidade,
-exceto em `float64`, onde é `Float.ofBits ∘ Float.toBits` (identidade em runtime, mas
-o Lean não tem esse lema porque `Float` é opaco). -/
+/-- Forma canônica de um valor após ida e volta pelo armazenamento. É a identidade em todo tipo (`DType.canon_id`, em
+`Proof/FloatKey.lean`). Em `float64` e `float32` ela passa pelos bits, por isso não é a identidade por definição. -/
 def canon : (t : DType) → t.Val → t.Val
   | .float64, x => Float.ofBits x.toBits
   | .float32, x => Float32.ofBits x.toBits
