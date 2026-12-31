@@ -125,7 +125,7 @@ structure Ordered (c : Column t n) (d : Bool) (p : Parts n) where
   before : ∀ j (hj : j + 1 < n), before (vcmp p (vkey c d).cmp) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true
   ok : Links (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm) (Bytes.get links)
 
-/-- As linhas ordenadas por partição e valor. `none` se `sortPerm` não serve, como em textos que não são UTF-8 válido. -/
+/-- As linhas ordenadas por partição e valor. `none` se `sortPerm` não serve, por exemplo com 2³² linhas ou mais. -/
 def ordered (c : Column t n) (d : Bool) (p : Parts n) (h8 : n * 8 < USize.size) (T : Nat) : Option (Ordered c d p) :=
   match e : sortPerm (if p.ng = 1 then [vkey c d] else [gkey p, vkey c d]) T with
   | none => none

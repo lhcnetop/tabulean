@@ -2382,7 +2382,7 @@ def testaTopK (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos muitos
               | none => false)
 
 /-- Textos que diferem só no comprimento, em zeros no fim ou depois do 8º byte, e bytes fora de UTF-8.
-Nesses últimos a ordem é a do texto decodificado, e o `sort` pode recorrer ao merge sort. -/
+Nesses últimos a ordem é a do texto decodificado, e o radix ordena por uma cópia dele. -/
 def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
   if h : n * 8 < USize.size then
     let letras := #['a', '\x00', 'b', 'é', '😀', '\x7f']
@@ -2392,7 +2392,7 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
     let sb : TextBuf n := buffers c.data h
     let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
     let ruim : Column .utf8 n := ⟨(.plain ⟨sb.offsets, bytes, .unknown⟩ : StrBuf n), c.valid⟩
-    for (nome, c, exige) in [("válido", c, true), ("inválido", ruim, false)] do
+    for (nome, c) in [("válido", c), ("inválido", ruim)] do
       let d : DataFrame [("k", .utf8), ("v", .int64)] := ⟨n, .cons "k" c (.cons "v" (coluna .int64 n 3 1 false h) .nil), h⟩
       let ls := d.toRows
       let k : Expr [("k", .utf8), ("v", .int64)] .utf8 := col "k"
@@ -2405,9 +2405,8 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
         let cmp := lexCmp (cs.map (·.cmp))
         confere p s!"sort texto {nome} em ordem n={n}" ((List.range (o.nrows - 1)).all fun j => if hj : j + 1 < o.nrows then cmp ⟨j, by omega⟩ ⟨j + 1, hj⟩ != .gt else true)
         for T in [1, 4] do confere p s!"sort texto {nome} de novo n={n} T={T}" (inOrder cs T && tudoIgual (o.sort ks T).toRows ref)
-        if exige then
-          let cs := ks.map fun k => k.col d
-          confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
+        let cs := ks.map fun k => k.col d
+        confere p s!"sort texto {nome} pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
 
 /-- As ligações do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort`. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
 def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do

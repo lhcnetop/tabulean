@@ -8,7 +8,8 @@ import Tabulean.Proof.RadixText
 (`code`, ou o comprimento do texto) com um radix LSD estável, e, em textos, ordena depois pelos bytes, 8 por vez.
 
 **Prova:** `sortPerm_spec`: o resultado é a permutação do `mergeSort` das linhas. Nada é conferido depois de ordenar. O que se confere antes,
-só em textos, é que os bytes são UTF-8 válido e que cada linha é um trecho deles (`TextBuf.sortable`): sem isso a ordem dos bytes não é a dos valores. -/
+só em textos, é que os bytes são UTF-8 válido e que cada linha é um trecho deles (`TextBuf.sortable`): sem isso a ordem dos bytes não
+é a dos valores, e `sortPerm` ordena por uma cópia decodificada do texto. -/
 
 namespace Tabulean
 
@@ -467,14 +468,14 @@ end SortCol
 
 /-! ## Todas as chaves -/
 
-/-- Permutação que ordena pelas chaves, da última para a primeira, em até `T` tarefas; `none` se não houver caminho rápido. -/
-def sortPerm {n : Nat} (ks : List (SortCol n)) (T : Nat := 1) : Option ByteArray :=
+/-- Permutação que ordena pelas chaves, da última para a primeira, em até `T` tarefas. `none` se algum texto não é UTF-8 válido. -/
+def sortValid {n : Nat} (ks : List (SortCol n)) (T : Nat := 1) : Option ByteArray :=
   if n < 2 ^ 32 then ks.foldr (fun k acc => match acc with | none => none | some p => (k.step p T).map some) (some none) |>.join
   else none
 
-theorem sortPerm_rows {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 < USize.size) {perm : ByteArray} (h : sortPerm ks T = some perm) :
+theorem sortValid_rows {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 < USize.size) {perm : ByteArray} (h : sortValid ks T = some perm) :
     ∃ Q : List (Fin n), Q.length = n ∧ Radix.RowsAre perm Q ∧ Q.Pairwise fun i j => before (lexCmp (ks.map (·.cmp))) i j = true := by
-  unfold sortPerm at h
+  unfold sortValid at h
   split at h
   · rename_i hn
     have key : ∀ (ks : List (SortCol n)) (a : Option ByteArray),
@@ -510,10 +511,10 @@ theorem sortPerm_rows {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 < 
   · cases h
 
 /-- **Cada linha da permutação vem estritamente antes da seguinte**: pelas chaves ou, se empatam, pela posição original. -/
-theorem sortPerm_before {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 < USize.size) {perm : ByteArray} (h : sortPerm ks T = some perm)
+theorem sortValid_before {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 < USize.size) {perm : ByteArray} (h : sortValid ks T = some perm)
     (j : Nat) (hj : j + 1 < n) : before (lexCmp (ks.map (·.cmp))) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true := by
-  have hn : n < 2 ^ 32 := by unfold sortPerm at h; split at h; assumption; cases h
-  obtain ⟨Q, q1, q2, q3⟩ := sortPerm_rows ks T h8 h
+  have hn : n < 2 ^ 32 := by unfold sortValid at h; split at h; assumption; cases h
+  obtain ⟨Q, q1, q2, q3⟩ := sortValid_rows ks T h8 h
   have at_ : ∀ i (h : i < n), permAt perm ⟨i, h⟩ = Q[i]'(by omega) := by
     intro i h
     have e : Raw.rd32 perm (USize.ofNat i) = UInt32.ofNat (Q[i]'(by omega)).val := q2 i (by omega)
@@ -522,6 +523,47 @@ theorem sortPerm_before {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 
     simp only [e, Radix.row_nat (Nat.le_of_lt hn), Fin.isLt, dite_true]
   rw [at_, at_]
   exact List.pairwise_iff_getElem.mp q3 j (j + 1) _ _ (by omega)
+
+/-- A mesma chave, com os textos decodificados e copiados: bytes fora de UTF-8 viram U+FFFD, e a cópia é UTF-8 válido. -/
+def SortCol.decoded {n : Nat} (k : SortCol n) (h : n * 8 < USize.size) : SortCol n :=
+  match k with
+  | ⟨(⟨s, v⟩ : Column .utf8 n), d, l⟩ => ⟨(⟨StrBuf.build n (fun i => DType.load .utf8 s i) h, v⟩ : Column .utf8 n), d, l⟩
+  | k => k
+
+theorem SortCol.cmp_decoded {n : Nat} (k : SortCol n) (h : n * 8 < USize.size) : (k.decoded h).cmp = k.cmp := by
+  obtain ⟨⟨s, v⟩, d, l⟩ := k
+  rename_i t
+  cases t <;> try rfl
+  funext i j
+  have e : ∀ i, (⟨StrBuf.build n (fun i => DType.load .utf8 s i) h, v⟩ : Column .utf8 n).get i = (⟨s, v⟩ : Column .utf8 n).get i := fun i => by
+    have := StrBuf.load_build n (fun i => DType.load .utf8 s i) h i
+    simp only [Column.get]
+    cases v with
+    | none => exact congrArg some this
+    | some v => show (if v.get i then some _ else none) = if v.get i then some _ else none; exact ite_congr rfl (fun _ => congrArg some this) fun _ => rfl
+  show SortCol.cmp ⟨_, d, l⟩ i j = _
+  rw [SortCol.cmp_eq, SortCol.cmp_eq]
+  exact congr (congrArg _ (e i)) (e j)
+
+/-- Permutação que ordena pelas chaves, em até `T` tarefas. Se algum texto não é UTF-8 válido, ordena por uma cópia decodificada dele. `none` se
+nem assim o radix serve, por exemplo com 2³² linhas ou mais. -/
+def sortPerm {n : Nat} (ks : List (SortCol n)) (T : Nat := 1) : Option ByteArray :=
+  match sortValid ks T with
+  | some p => some p
+  | none => if h : n * 8 < USize.size ∧ n < 2 ^ 32 then sortValid (ks.map (·.decoded h.1)) T else none
+
+theorem sortPerm_before {n : Nat} (ks : List (SortCol n)) (T : Nat) (h8 : n * 8 < USize.size) {perm : ByteArray} (h : sortPerm ks T = some perm)
+    (j : Nat) (hj : j + 1 < n) : before (lexCmp (ks.map (·.cmp))) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true := by
+  unfold sortPerm at h
+  split at h
+  · rename_i p e
+    cases h
+    exact sortValid_before ks T h8 e j hj
+  · split at h
+    · rename_i hn
+      have := sortValid_before _ T h8 h j hj
+      rwa [List.map_map, show ((·.cmp) ∘ (·.decoded hn.1) : SortCol n → _) = (·.cmp) from funext fun k => k.cmp_decoded hn.1] at this
+    · cases h
 
 /-- **A permutação de `sortPerm` é a do merge sort.** -/
 theorem sortPerm_spec {n : Nat} (ks : List (SortCol n)) [Std.TransCmp (lexCmp (ks.map (·.cmp)))] (T : Nat) (h8 : n * 8 < USize.size) {perm : ByteArray}

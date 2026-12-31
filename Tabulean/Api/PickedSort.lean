@@ -43,7 +43,7 @@ theorem lexCmp_pick {n m : Nat} (ks : List (SortCol n)) (f : Fin m → Fin n) (h
 namespace DataFrame
 variable {σ : Schema}
 
-/-- As linhas de índice `b[0], b[1], …`, ordenadas. `none` se `sortPerm` não serve, por exemplo em textos que não são UTF-8 válido. -/
+/-- As linhas de índice `b[0], b[1], …`, ordenadas. `none` se `sortPerm` não serve, por exemplo com 2³² linhas ou mais. -/
 def sortPicked? (df : DataFrame σ) (hn : 0 < df.nrows) {m : Nat} (b : Buf UInt32 m) (h : m * 8 < USize.size) (ks : List (SortKey σ)) (T : Nat) :
     Option (DataFrame σ) :=
   let cs := (ks.map fun k => (k.col df).pick (selAt hn b) h T).map SortCol.plain

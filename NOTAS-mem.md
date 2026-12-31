@@ -375,7 +375,8 @@ passada é estável (`Proof/Stable.lean`), e isso vale para o radix em série, e
 ordem; os tempos de "conferência" abaixo são dessa época. O enunciado de `toRows_sort` não mudou.
 
 Só em textos há uma pergunta antes de ordenar: os bytes são UTF-8 válido, e cada linha é um trecho deles
-(`TextBuf.sortable`)? Se não, a ordem dos bytes não é a dos valores, e o merge sort (`sortMerge`) assume.
+(`TextBuf.sortable`)? Se não, a ordem dos bytes não é a dos valores, e o radix ordena por uma cópia decodificada do texto
+(`SortCol.decoded`).
 
 1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
 

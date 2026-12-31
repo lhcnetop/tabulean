@@ -255,8 +255,9 @@ theorem toRows_sortMerge (df : DataFrame σ) (ks : List (SortKey σ)) :
   simp only [SortKey.leRows, SortKey.lexCmp_cols]
 
 /-- `sort`: ordenação estável por várias chaves, com um radix sort provado (`Api/SortPerm.lean`). Se as linhas já
-estão em ordem, devolve a própria tabela, sem copiar (`Api/SortSkip.lean`). Se `sortPerm` não serve, por exemplo em
-texto com bytes fora de UTF-8, usa o merge sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
+estão em ordem, devolve a própria tabela, sem copiar (`Api/SortSkip.lean`). Texto com bytes fora de
+UTF-8 é ordenado por uma cópia decodificada. Se `sortPerm` não serve, por exemplo com 2³² linhas ou mais, usa o merge
+sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`). -/
 def sort (df : DataFrame σ) (ks : List (SortKey σ)) (threads : Nat := 16) : DataFrame σ :=
   let cs := (ks.map fun k => k.col df).map SortCol.plain
   let T := if df.nrows < 65536 then 1 else threads

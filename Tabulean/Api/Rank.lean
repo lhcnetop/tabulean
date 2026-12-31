@@ -681,7 +681,7 @@ theorem fwd_spec {c : Column t n} {d : Bool} {p : Parts n} {k perm : ByteArray} 
     Option (Column u n) :=
   if hz : out.size = n * 8 then some ⟨hu ▸ (⟨out, hz, by rw [hz]; exact h8⟩ : Buf UInt64 n), c.valid⟩ else none
 
-/-- Postos inteiros. `none` se `ordered` não serve, por exemplo em textos que não são UTF-8 válido. -/
+/-- Postos inteiros. `none` se `ordered` não serve, por exemplo com 2³² linhas ou mais. -/
 def run (m : RankMethod) (d : Bool) (c : Column t n) (p : Parts n) (h8 : n * 8 < USize.size) (T : Nat) : Option (Column .int64 n) :=
   if h0 : 0 < n then
     match ordered c d p h8 (WinKern.tasks n T) with
