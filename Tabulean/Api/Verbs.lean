@@ -1,7 +1,7 @@
 import Tabulean.Api.Expr
 import Tabulean.Api.Schema
 import Tabulean.Api.SortSkip
-import Tabulean.Api.TakeFrame
+import Tabulean.Api.TakeRange
 
 /-! # Verbos de dataframe (modelo polars) com especificação em listas
 
@@ -83,18 +83,21 @@ theorem toRows_filterE_filterE (df : DataFrame σ) (a b : Expr σ .bool) :
 
 /-! ## slice / head / tail -/
 
-/-- `slice(offset, length)`. -/
+/-- `slice(offset, length)`. Fora da tabela, não há linhas. -/
 def slice (df : DataFrame σ) (offset len : Nat) : DataFrame σ :=
-  df.takeFn (m := min len (df.nrows - offset)) (fun j => ⟨offset + j.val, by have := j.isLt; omega⟩)
-    (by have := df.small; have : min len (df.nrows - offset) ≤ df.nrows := by omega
-        omega) 1
+  let lo := min offset df.nrows
+  df.takeRange lo (min len (df.nrows - lo)) (by omega)
 
 theorem toRows_slice (df : DataFrame σ) (offset len : Nat) :
     (df.slice offset len).toRows = (df.toRows.drop offset).take len := by
-  rw [slice, toRows_takeFn]
+  unfold slice
+  rw [toRows_takeRange]
   apply List.ext_getElem
-  · simp [length_toRows]
-  · intro i h1 h2; simp [toRows, row]
+  · simp [length_toRows]; omega
+  · intro i h1 h2
+    simp only [List.length_take, List.length_drop, length_toRows] at h1
+    simp only [List.getElem_take, List.getElem_drop]
+    congr 2; omega
 
 /-- Primeiras `k` linhas (`head`). -/
 def head' (df : DataFrame σ) (k : Nat := 5) : DataFrame σ := df.slice 0 k
