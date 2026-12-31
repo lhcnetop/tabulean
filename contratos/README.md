@@ -8,8 +8,8 @@ Um arquivo por nível, de baixo para cima, e um por porta para fora. Cada arquiv
 | [2-buffers.md](2-buffers.md) | Nível 2: buffers | 4 | 4 | 183 |
 | [3-tipos.md](3-tipos.md) | Nível 3: tipos | 6 | 4 | 510 |
 | [4-coluna.md](4-coluna.md) | Nível 4: coluna | 10 | 7 | 454 |
-| [5-tabela.md](5-tabela.md) | Nível 5: tabela | 8 | 5 | 562 |
-| [6-expressoes.md](6-expressoes.md) | Nível 6: expressões | 133 | 103 | 4742 |
+| [5-tabela.md](5-tabela.md) | Nível 5: tabela | 8 | 5 | 569 |
+| [6-expressoes.md](6-expressoes.md) | Nível 6: expressões | 143 | 104 | 4897 |
 | [7-operacoes.md](7-operacoes.md) | Nível 7: operações | 54 | 36 | 1654 |
 | [8-plano.md](8-plano.md) | Nível 8: plano lazy | 14 | 12 | 432 |
 | [porta-casos-esquecidos.md](porta-casos-esquecidos.md) | Porta: casos esquecidos | 1 | 1 | 183 |

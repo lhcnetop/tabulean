@@ -1,6 +1,6 @@
 # Nível 6: expressões
 
-@modulos Tabulean.Api.Expr Tabulean.Api.ExprNum Tabulean.Api.Horizontal Tabulean.Api.SmallInts Tabulean.Api.Str Tabulean.Api.StrCut Tabulean.Api.StrKern Tabulean.Api.StrReplace Tabulean.Api.StrDist Tabulean.Api.StrNormalize Tabulean.Api.Lower Tabulean.Api.Upper Tabulean.Api.Dt Tabulean.Api.DtParts Tabulean.Api.DtDate Tabulean.Api.DtDiff Tabulean.Api.DtTime Tabulean.Api.DtUnits Tabulean.Api.AggCore Tabulean.Api.Window Tabulean.Api.WindowScan Tabulean.Api.WindowRoll Tabulean.Api.Rank Tabulean.Text Tabulean.Compute
+@modulos Tabulean.Api.Expr Tabulean.Api.ExprNum Tabulean.Api.Horizontal Tabulean.Api.SmallInts Tabulean.Api.Str Tabulean.Api.StrCut Tabulean.Api.StrKern Tabulean.Api.StrReplace Tabulean.Api.StrDist Tabulean.Api.StrNormalize Tabulean.Api.Lower Tabulean.Api.Upper Tabulean.Api.Dt Tabulean.Api.DtParts Tabulean.Api.DtDate Tabulean.Api.DtDiff Tabulean.Api.DtTime Tabulean.Api.DtUnits Tabulean.Api.AggCore Tabulean.Api.Window Tabulean.Api.WindowScan Tabulean.Api.WindowRoll Tabulean.Api.Rank Tabulean.Text Tabulean.Compute Tabulean.Proof.CeilBits
 
 Uma expressão (`col "a" + 1`) é uma árvore. `e.eval r` diz o valor dela na linha `r`, ou `none` se é nulo.
 
@@ -35,13 +35,14 @@ Uma expressão (`col "a" + 1`) é uma árvore. `e.eval r` diz o valor dela na li
 
 ## Contas
 
-@def Expr.abs Expr.truediv Expr.clip Expr.floor Expr.sqrt Expr.exp Expr.log Expr.floordiv
+@def Expr.abs Expr.truediv Expr.clip Expr.sqrt Expr.exp Expr.log Expr.floordiv
 @contrato Expr.floorDiv := Expr.eval_floorDiv
 @contrato Expr.floorMod := Expr.eval_floorMod
 @contrato Expr.tdiv := Expr.eval_tdiv
 @contrato Expr.instModOfIntT := Expr.eval_mod
 @contrato Expr.round := Expr.eval_round
 @contrato Expr.ceil := Expr.eval_ceil
+@contrato Expr.floor := Expr.eval_floor
 @contrato Expr.truncate := Expr.eval_truncate
 @contrato Expr.sign := Expr.eval_sign
 @contrato Expr.cbrt := Expr.eval_cbrt
@@ -49,6 +50,12 @@ Uma expressão (`col "a" + 1`) é uma árvore. `e.eval r` diz o valor dela na li
 @contrato Expr.isInfinite := Expr.eval_isInfinite
 @contrato Expr.isNotNan := Expr.eval_isNotNan
 @contrato Expr.fillNan := Expr.eval_fillNan
+
+O que `ceil`, `floor` e `truncate` dão, no número exato que o `Float` representa (`CeilBits.value`). Infinitos e `NaN` ficam como estão, e o bit de sinal é o da entrada: `ceil` de `-0.5` dá `-0.0`.
+
+@teorema CeilBits.ceilF_spec CeilBits.floorF_spec CeilBits.truncF_spec
+@teorema CeilBits.ceilF_nonfinite CeilBits.floorF_nonfinite CeilBits.truncF_nonfinite
+@teorema CeilBits.ceilF_sign CeilBits.floorF_sign CeilBits.truncF_sign
 
 Nos inteiros de 8 e 16 bits e nos sem sinal, a conta que não cabe dá a volta:
 
