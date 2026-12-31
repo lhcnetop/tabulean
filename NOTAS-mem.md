@@ -366,17 +366,17 @@ Mesma medição provisória da seção anterior, em ms:
 | texto | 627 | 144 | 29 | 445 | 39 | 39 |
 | `float32` | 430 | 145 | 27 | 255 | 19 | 19 |
 
-## `sort` da API: radix com a permutação conferida
+## `sort` da API: radix provado
 
-`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortFast.lean`) ordena da última chave para a primeira com o radix
-de `Compute/Sort.lean` e, depois, confere numa passada linear que cada linha está estritamente antes da
-seguinte, com a posição original como desempate. Nada se supõe sobre o radix: `n` posições em ordem
-estrita são distintas, logo são a permutação estável, que é única (`ofFn_eq_mergeSort`, `checkPerm_spec`).
-Se a conferência falhasse, o `sort` cairia no merge sort (`sortMerge`). O enunciado de `toRows_sort` não mudou.
+`DataFrame.sort` (`Api/Verbs.lean`, `Api/SortPerm.lean`) ordena da última chave para a primeira com o radix
+de `Compute/Sort.lean`. A permutação não é conferida: `sortPerm_spec` prova que ela é a do `mergeSort`. Cada
+passada é estável (`Proof/Stable.lean`), e isso vale para o radix em série, em paralelo e para o de texto
+(`Proof/RadixSeq.lean`, `RadixPar.lean`, `RadixText.lean`). Até dezembro de 2026 uma passada linear conferia a
+ordem; os tempos de "conferência" abaixo são dessa época. O enunciado de `toRows_sort` não mudou.
 
-A conferência percorre uma chave por vez, com um bitmap dos pares ainda empatados, para cada laço ser
-especializado no tipo. Uma closure por linha custava mais com 16 tarefas do que com uma (86 contra 37 ms):
-os contadores de referência são atômicos e disputados.
+Só em textos há uma pergunta antes de ordenar: os bytes são UTF-8 válido, e cada linha é um trecho deles
+(`TextBuf.sortable`)? Se não, a ordem dos bytes não é a dos valores, e o radix ordena por uma cópia decodificada do texto
+(`SortCol.decoded`).
 
 1 milhão de linhas, em ms, provisório. "Antes" é o merge sort, que só usa uma tarefa:
 
@@ -391,8 +391,7 @@ Só a conferência e a cópia das colunas são paralelas; o radix é em série.
 
 **Texto** (`Compute/SortText.lean`). A ordem de `String` é a dos bytes UTF-8, então cada 8 bytes viram uma
 chave de 64 bits. As linhas são postas em ordem de comprimento e o radix vai do último pedaço para o
-primeiro, só com as linhas que chegam a ele. Com bytes fora de UTF-8 a ordem pode ser outra: a conferência
-recusa e o merge sort assume. Em 1 milhão de linhas, com 265 ou 250 mil textos, em ms:
+primeiro, só com as linhas que chegam a ele. Em 1 milhão de linhas, com 265 ou 250 mil textos, em ms:
 
 | parte | tempo |
 |---|---:|
@@ -406,9 +405,8 @@ A cópia agora é em bytes e em blocos (`Api/TakeFrame.lean`, sobre o `StrBuf.ta
 
 **Em paralelo** (`Compute/SortPar.lean`). Com mais de uma tarefa e 65536 linhas, uma amostra das chaves dá 31
 cortes; cada tarefa separa um trecho nas 32 faixas, e cada faixa é ordenada pelo radix em série. Se a faixa de
-valores cabe numa passada (2048 valores), uma passada só é mais barata e o radix continua em série. Nada disso
-precisa de prova: a conferência da permutação é a mesma. Na conferência, o texto é comparado pelos bytes
-(`SortCol.withCmpT`, provado igual), com a validação do UTF-8 feita uma vez por coluna.
+valores cabe numa passada (2048 valores), uma passada só é mais barata e o radix continua em série. A prova
+(`Proof/RadixPar.lean`) vale para quaisquer cortes e qualquer número de tarefas.
 
 3 milhões de linhas do táxi, dez colunas, em ms, provisório:
 
@@ -426,12 +424,15 @@ diferentes levam 118 ms em série; a mesma coluna nove vezes, 45. O limite ali �
 O kernel `groupAgg` agrupa por uma coluna de largura fixa. Para o resto, `Cols.gidCol`
 (`Api/GroupCode.lean`) dá a cada linha o número do seu grupo, e o kernel agrupa por esse número.
 
-* Os números saem de um hash de 64 bits da linha e de `GroupFind.build`. Nenhum dos dois é provado.
-* Três conferências bastam (`decides_of`): cada linha é igual à representante do seu grupo, os números
-  estão na faixa, e as representantes são diferentes entre si (`firstRows`, que é provado).
+* Os números saem de uma palavra de 64 bits por linha e de `GroupFind.build`. Está provado que a tabela acha toda chave e que números iguais têm
+  palavras iguais (`GroupFind.build_spec`, em `Proof/FindTab.lean` e `Proof/FindJoin.lean`), com qualquer número de tarefas.
+* Se as chaves cabem em 64 bits (`KeyView.exact?`), a palavra decide a igualdade das linhas e **nada é conferido**. É o caso de uma coluna de números
+  sem nulos, e de várias, com ou sem nulos, quando as faixas multiplicadas não chegam a 2⁶⁴. Que a faixa cobre todas as linhas está em `KeyTab.range_spec`.
+* Senão a palavra é um hash, e duas chaves diferentes podem ter o mesmo. Cada linha é comparada uma vez com a primeira do seu grupo
+  (`KeyView.check`): não é uma conferência do algoritmo, é parte dele. A primeira linha de cada grupo não é comparada consigo mesma.
 * Textos são comparados pelos bytes, sem alocar. As representantes precisam ser UTF-8 válido, porque
-  bytes inválidos diferentes podem dar o mesmo texto (U+FFFD).
-* Se uma conferência falha, por exemplo por colisão de hash, o caminho é o de antes (`aggHash`).
+  bytes inválidos diferentes podem dar o mesmo texto (U+FFFD). Quando a coluna já traz esse fato, nenhuma é decodificada.
+* Se duas chaves têm o mesmo hash, tenta-se outra semente e, por fim, o caminho de antes (`aggHash`).
 * Com menos de 512 linhas não compensa, e com menos de 262.144 a numeração usa uma tarefa só.
 
 1 milhão de linhas, soma de `float64` com nulos, em ms, provisório. "Antes" é em série:
@@ -571,7 +572,7 @@ depende de como se ordena. Se a conferência falhasse, o `agg` iria pelo caminho
 Tempos e limites de cada item estão na descrição do PR. Os enunciados `toRows_*` não mudaram.
 
 * **Blocos das expressões** (#96). A aritmética lê o trecho direto da coluna (`Opd`, forma `win`), e quem junta solta cada bloco depois de copiá-lo (`Compute/Lanes.lean`). As comparações ainda copiam o trecho. `Bitmap.ofFnB` (`Compute/BitLoop.lean`) testa o limite uma vez por byte. Provas: `lanes_get`, `catT?_eq`, `Bitmap.ofFnB_eq`.
-* **Faixas do radix sem desvio** (#101). `bucketOf` (`Compute/SortPar.lean`) acha a faixa com quatro comparações. Não há nada novo a provar, porque a permutação é conferida.
+* **Faixas do radix sem desvio** (#101). `bucketOf` (`Compute/SortPar.lean`) acha a faixa com quatro comparações. Quando entrou, a permutação era conferida; hoje `Proof/RadixPar.lean` prova a divisão em faixas.
 * **`min` e `max` do frame todo em paralelo** (#104). `Column.bestRow` junta a melhor linha de cada bloco (`bestMerge_foldl`). `float32` é comparado por uma chave inteira, na mesma ordem (`okey_lt`, `okey_gt`, `Proof/Float32Key.lean`).
 * **`join` com no máximo um par** (#109). A busca grava um `u32` por linha (`Chain.look?_spec`, `Compute/ChainOne.lean`) e desiste se alguma linha tiver dois pares. Só é tentada quando a direita tem até um quarto das linhas da esquerda e uma amostra de 1024 linhas não a descarta. Quando desiste, a tabela de hash é montada duas vezes.
 * **`join`, `semiJoin` e `antiJoin` por posição** (`Compute/KeyTab.lean`). Se os códigos da direita cabem numa faixa pequena, a posição da chave é `código - menor`: um bit por valor no semi e no anti (`temBit_eq`), um `u32` por valor no `join` (`linhaEm_spec`). `faixa?` confere que toda chave está na faixa, e a subtração de 64 bits dá a volta sem erro, então negativos e extremos não são casos à parte. A tabela do `join` é tentada também com a direita grande; `repete` olha 16 mil linhas para desistir cedo se há chaves repetidas.

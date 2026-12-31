@@ -253,9 +253,9 @@ def DataFrame.desc {σ : Schema} {t : DType} [OrdT t] (e : Expr σ t) (nullsLast
 def DataFrame.SortKey.leRows {σ : Schema} (ks : List (DataFrame.SortKey σ)) (r s : Row σ) : Bool := cmpRows ks r s != .gt
 ```
 
-`sort`: ordenação estável por várias chaves, com radix sort e a permutação conferida
-(`Api/SortFast.lean`). Se as linhas já estão em ordem, devolve a própria tabela, sem copiar
-(`Api/SortSkip.lean`). Se a conferência falhar, por exemplo em texto com bytes fora de UTF-8, usa o merge
+`sort`: ordenação estável por várias chaves, com um radix sort provado (`Api/SortPerm.lean`). Se as linhas já
+estão em ordem, devolve a própria tabela, sem copiar (`Api/SortSkip.lean`). Texto com bytes fora de
+UTF-8 é ordenado por uma cópia decodificada. Se `sortPerm` não serve, por exemplo com 2³² linhas ou mais, usa o merge
 sort. `threads` é o número de tarefas; o resultado não depende dele (`toRows_sort`).
 
 ```lean

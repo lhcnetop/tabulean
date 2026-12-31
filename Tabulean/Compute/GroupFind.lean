@@ -6,8 +6,8 @@ import Tabulean.Compute.GroupBy
 A tarefa `t` cuida só das chaves da parte `t`, numa tabela dela, e depois todas as linhas procuram o seu número ao mesmo tempo.
 Assim nada é fundido em série: com um grupo por linha, fundir levaria quase todo o tempo.
 
-**Nada se prova sobre a tabela**: quem usa (`Api/GroupCode.lean`) confere os números. O que ajuda a prova é `find` ser uma função:
-chaves iguais têm o mesmo número, qualquer que seja a tabela. -/
+Que números iguais são de chaves iguais, e que todos ficam abaixo de `ng`, está em `build_spec` (`Proof/FindJoin.lean`). O contrário é imediato,
+porque `find` é uma função: chaves iguais têm o mesmo número, qualquer que seja a tabela. -/
 
 namespace Tabulean
 open Raw

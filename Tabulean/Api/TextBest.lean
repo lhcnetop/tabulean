@@ -366,37 +366,6 @@ theorem go_eq (s : TextBuf n) (hn : n < 2 ^ 31) (valid : (k : USize) → k.toNat
         · exact .inl rfl
       · exact .inl rfl
 
-/-! ## Validação do texto em paralelo -/
-
-/-- `TextBuf.clean`, com até `T` tarefas. -/
-def cleanT (s : TextBuf n) (T : Nat) : Bool :=
-  match s.facts with
-  | .unknown => match TextFacts.scan s.data T with
-    | .unknown => if s.data.size < 2 ^ 32 then false else s.clean
-    | _ => true
-  | _ => true
-
-theorem clean_of_cleanT {s : TextBuf n} {T : Nat} (h : cleanT s T = true) : s.clean = true := by
-  unfold cleanT at h
-  cases hf : s.facts with
-  | utf8 k => unfold TextBuf.clean; rw [hf]
-  | ascii k => unfold TextBuf.clean; rw [hf]
-  | unknown =>
-    rw [hf] at h
-    dsimp only at h
-    split at h
-    · split at h
-      · cases h
-      · exact h
-    · rename_i hn
-      unfold TextBuf.clean
-      rw [hf]
-      refine Utf8.valid_of_utf8 ?_
-      cases hs : TextFacts.scan s.data T with
-      | unknown => exact absurd hs hn
-      | utf8 k => exact k
-      | ascii k => exact k.valid
-
 /-! ## A coluna toda -/
 
 theorem foldR_min {β : Type} (f : β → Fin n → β) (lo hi : Nat) (a : β) : foldR f lo (min hi n) a = foldR f lo hi a := by
@@ -437,7 +406,7 @@ def Column.bestRowT {t : DType} {n : Nat} (v : Column t n) (mx : Bool) (T : Nat)
     | none => Column.bestRow (t := .utf8) ⟨d, b⟩ mx T
     | some s =>
     if h : n < 2 ^ 31 ∧ 8 ≤ s.data.size ∧ s.data.size < 2 ^ 32 then
-      if TextBest.cleanT s T then
+      if TextBuf.cleanT s T then
         let junta := fun (f : Nat → UInt32) => parCombine (nBlocks n) (fun b => f b.val) (fun a b' => Column.mergeBest (t := .utf8) ⟨d, b⟩ mx a b') 0 T
         match b, mx with
         | none, true => junta fun k => TextBest.faixa s h.1 (fun _ _ => true) (fun _ => true) true (fun x y => TextBest.piorDe true x y) h.2 k
@@ -479,7 +448,7 @@ theorem Column.bestRowT_eq {t : DType} {n : Nat} (v : Column t n) (hn : n < 2 ^ 
       · rename_i h
         split
         · rename_i hc
-          have hc := TextBest.clean_of_cleanT hc
+          have hc := TextBuf.clean_of_cleanT hc
           cases b <;> cases mx <;> exact key s hs h.2 _ hc fun _ _ => rfl
         · exact velho
       · exact velho

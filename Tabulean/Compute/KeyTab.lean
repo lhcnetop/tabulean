@@ -10,8 +10,8 @@ chaves. A subtração é a de 64 bits, que dá a volta: ela é injetiva, então 
 * `bitsDe`: um bit por valor da faixa, ligado se a direita tem o valor. Responde se há par (`temBit_eq`).
 * `linhasDe`: um `u32` por valor: `0` se a direita não o tem, `r + 1` se só a linha `r` o tem, `DUP` se mais de uma (`linhaEm_spec`).
 
-As duas são dobras por célula (`Cells.fold`), e as provas saem de `Cells.get_fold`. `faixa?` procura a faixa e **confere** que toda chave
-válida está nela, então nada se supõe sobre a busca do menor e do maior. -/
+As duas são dobras por célula (`Cells.fold`), e as provas saem de `Cells.get_fold`. `faixa?` procura a faixa, e `range_spec` prova que
+toda chave válida está nela. -/
 
 namespace Tabulean
 open Raw
@@ -39,10 +39,79 @@ def range {n : Nat} (b : Buf UInt64 n) (v : Option (Bitmap n)) (T : Nat) : UInt6
     if hhi : hi.toNat ≤ n then f hi hhi (USize.ofNat (cut n T q.val)) else (0xFFFFFFFFFFFFFFFF, 0)
   let junta (a r : UInt64 × UInt64) : UInt64 × UInt64 := (if r.1 < a.1 then r.1 else a.1, if a.2 < r.2 then r.2 else a.2)
   match v with
-  | none => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i ^^^ 0x8000000000000000) (fun _ => true) lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
+  | none => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i + 0x8000000000000000) (fun _ => true) lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
       junta (0xFFFFFFFFFFFFFFFF, 0) T
-  | some v => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i ^^^ 0x8000000000000000) v.get lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
+  | some v => parCombine T (bloco fun hi hhi lo => Hash.keyRange (fun i => b.get i + 0x8000000000000000) v.get lo hi hhi 0xFFFFFFFFFFFFFFFF 0)
       junta (0xFFFFFFFFFFFFFFFF, 0) T
+
+theorem cut_find {n T : Nat} (hT : 0 < T) (i : Nat) (hi : i < n) : ∃ q, q < T ∧ cut n T q ≤ i ∧ i < cut n T (q + 1) := by
+  have key : ∀ t, i < cut n T t → ∃ q, q < t ∧ cut n T q ≤ i ∧ i < cut n T (q + 1) := by
+    intro t
+    induction t with
+    | zero => intro h; simp [cut] at h
+    | succ t ih =>
+      intro h
+      by_cases ht : i < cut n T t
+      · obtain ⟨q, h1, h2⟩ := ih ht; exact ⟨q, by omega, h2⟩
+      · exact ⟨t, by omega, by omega, h⟩
+  exact key T (by rw [cut, Nat.mul_div_cancel_left _ hT]; exact hi)
+
+theorem cut_le {n T t : Nat} (h : t ≤ T) : cut n T t ≤ n := by
+  rcases Nat.eq_zero_or_pos T with h0 | h0
+  · subst h0; simp [cut]
+  · exact Nat.div_le_of_le_mul (Nat.mul_le_mul_right n h)
+
+theorem junta_le {a r : UInt64 × UInt64} {k : UInt64} (h : (a.1 ≤ k ∧ k ≤ a.2) ∨ (r.1 ≤ k ∧ k ≤ r.2)) :
+    (if r.1 < a.1 then r.1 else a.1) ≤ k ∧ k ≤ (if a.2 < r.2 then r.2 else a.2) := by
+  simp only [UInt64.le_iff_toNat_le, UInt64.lt_iff_toNat_lt] at h ⊢
+  constructor <;> split <;> omega
+
+/-- **`range` cobre os códigos de todas as linhas válidas.** -/
+theorem range_spec {n : Nat} (b : Buf UInt64 n) (v : Option (Bitmap n)) {T : Nat} (hT : 0 < T) (i : Fin n) (hv : validOf v i = true) :
+    (range b v T).1 ≤ b.get i + 0x8000000000000000 ∧ b.get i + 0x8000000000000000 ≤ (range b v T).2 := by
+  have hn : n < USize.size := by have := b.size_eq; have := b.lt_usize; have : Word.width UInt64 = 8 := rfl; simp only [this] at *; omega
+  obtain ⟨q, q1, q2, q3⟩ := cut_find hT i.val i.isLt
+  have c1 : cut n T (q + 1) ≤ n := cut_le q1
+  have u1 : (USize.ofNat (cut n T q)).toNat = cut n T q := toNat_ofNat_lt (by omega)
+  have u2 : (USize.ofNat (cut n T (q + 1))).toNat = cut n T (q + 1) := toNat_ofNat_lt (by omega)
+  let key : Fin n → UInt64 := fun i => b.get i + 0x8000000000000000
+  let P : UInt64 × UInt64 → Prop := fun a => a.1 ≤ key i ∧ key i ≤ a.2
+  have go : ∀ valid : Fin n → Bool, valid i = true →
+      P (parCombine T (fun q : Fin T =>
+        if hhi : (USize.ofNat (cut n T (q.val + 1))).toNat ≤ n then
+          Hash.keyRange key valid (USize.ofNat (cut n T q.val)) (USize.ofNat (cut n T (q.val + 1))) hhi 0xFFFFFFFFFFFFFFFF 0
+        else (0xFFFFFFFFFFFFFFFF, 0)) (fun a r => (if r.1 < a.1 then r.1 else a.1, if a.2 < r.2 then r.2 else a.2)) (0xFFFFFFFFFFFFFFFF, 0) T) := by
+    intro valid hv
+    rw [parCombine_eq]
+    refine foldR_all _ (fun a t => t.val = q → P a) (fun a t ht => ?_) (fun a t t' h ht => ?_) _ ⟨q, q1⟩ rfl
+    · subst ht
+      have := (Hash.keyRange_spec key valid _ (by rw [u2]; exact c1) _ (USize.ofNat (cut n T t.val)) 0xFFFFFFFFFFFFFFFF 0 rfl).2.2 i.val i.isLt
+        (by omega) (by omega) hv
+      simp only [u2, c1, dite_true]
+      exact junta_le (.inr this)
+    · exact junta_le (.inl (h ht))
+  cases v with
+  | none => exact go _ rfl
+  | some v => exact go _ hv
+
+/-- A posição na faixa não depende do deslocamento do sinal. -/
+theorem sub_flip (x m : UInt64) : x - (m + 0x8000000000000000) = (x + 0x8000000000000000) - m := by
+  apply UInt64.toNat_inj.mp
+  simp only [UInt64.toNat_sub, UInt64.toNat_add, UInt64.reduceToNat]
+  have := x.toNat_lt; have := m.toNat_lt
+  omega
+
+/-- O código de uma linha válida fica a no máximo `maior - menor` do menor. -/
+theorem range_sub_le {n : Nat} (b : Buf UInt64 n) (v : Option (Bitmap n)) {T : Nat} (hT : 0 < T) (i : Fin n) (hv : validOf v i = true) :
+    (range b v T).1 ≤ (range b v T).2 ∧ (b.get i - ((range b v T).1 + 0x8000000000000000)).toNat ≤ ((range b v T).2 - (range b v T).1).toNat := by
+  obtain ⟨h1, h2⟩ := range_spec b v hT i hv
+  rw [sub_flip]
+  generalize b.get i + 0x8000000000000000 = k at h1 h2 ⊢
+  have h3 := UInt64.le_trans h1 h2
+  refine ⟨h3, ?_⟩
+  rw [UInt64.toNat_sub_of_le _ _ h1, UInt64.toNat_sub_of_le _ _ h3]
+  have := UInt64.le_iff_toNat_le.mp h2
+  omega
 
 /-- Uma faixa em que está todo código válido: `lo`, e até `R` depois dele. -/
 structure Faixa (v : Option (Bitmap nr)) (code : Buf UInt64 nr) where
@@ -58,7 +127,7 @@ def larga (v : Option (Bitmap nr)) (code : Buf UInt64 nr) (lim : UInt64) : Bool 
   let (mn, mx) := foldR (n := 1024) (fun (a : UInt64 × UInt64) j =>
     if h : j.val * step < nr then
       if validOf v ⟨_, h⟩ then
-        let x := code.get ⟨_, h⟩ ^^^ 0x8000000000000000
+        let x := code.get ⟨_, h⟩ + 0x8000000000000000
         (if x < a.1 then x else a.1, if a.2 < x then x else a.2)
       else a
     else a) 0 1024 (0xFFFFFFFFFFFFFFFF, 0)
@@ -69,19 +138,15 @@ def faixa? (v : Option (Bitmap nr)) (code : Buf UInt64 nr) (lim T : Nat) : Optio
   if h : lim < 2 ^ 32 ∧ lim * 8 < USize.size then
     let T := if nr < 65536 then 1 else T
     if 65536 ≤ nr && larga v code (UInt64.ofNat lim) then none else
-    let (mn, mx) := range code v (max 1 T)
+    let r := range code v (max 1 T)
     -- sem linha válida, a faixa é vazia
-    let d := if mn ≤ mx then mx - mn else 0
+    let d := if r.1 ≤ r.2 then r.2 - r.1 else 0
     if hd : d.toNat < lim then
-      let lo := mn ^^^ 0x8000000000000000
-      if hk : Chain.allT (fun r => !validOf v r || code.get r - lo ≤ d) T = true then
-        some { lo, R := d.toNat + 1, cheia := Nat.succ_pos _, small := by omega
-               ok := fun r hr => by
-                have := (Chain.allT_iff _ _).mp hk r
-                rw [hr] at this
-                have := UInt64.le_iff_toNat_le.mp (by simpa using this)
-                omega }
-      else none
+      some { lo := r.1 + 0x8000000000000000, R := d.toNat + 1, cheia := Nat.succ_pos _, small := by omega
+             ok := fun i hi => by
+              have ⟨h1, h2⟩ := range_sub_le code v (T := max 1 T) (by omega) i hi
+              simp only [d, r, h1, ite_true]
+              omega }
     else none
   else none
 
