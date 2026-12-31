@@ -541,7 +541,8 @@ def principal : MetaM (Array String) := do
     if defs.contains c || opacas.contains c || ehTeorema env c then continue
     let some r ← findDeclarationRanges? c | continue
     soltas := soltas.push (ordem.getD (moduloDe env c) 0, r.range.pos.line, c)
-  soltas := soltas.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2.1 < b.2.1)
+  -- um comando pode criar várias constantes na mesma linha: o nome desempata, para a ordem não vir da tabela `imp`
+  soltas := soltas.qsort fun (m, l, c) (m', l', c') => m < m' || (m == m' && (l < l' || (l == l' && toString c < toString c')))
   let nivelDe (c : Name) : Option String :=
     let m := moduloDe env c
     (niveis.filterMap fun n => (n.modulos.filter (·.isPrefixOf m)).foldl (fun (b : Option (Nat × String)) p =>
@@ -570,7 +571,8 @@ def principal : MetaM (Array String) := do
   -- axiomas
   let mut axMem : Std.HashMap Name (Array Name) := {}
   let mut axs : Std.HashMap Name (List Name) := {}
-  for t in teoremas ++ (imp.toArray.map (·.1)).filter (!teoremas.contains ·) do
+  let outras := ((imp.toArray.map (·.1)).filter (!teoremas.contains ·)).qsort fun a b => toString a < toString b
+  for t in teoremas ++ outras do
     let (a, m) := (axiomasDe env t).run axMem
     axMem := m
     axs := axs.insert t (permitidos.filter a.contains ++ a.toList.filter fun x => !permitidos.contains x)
@@ -630,7 +632,7 @@ def principal : MetaM (Array String) := do
     let ref ← if ← p.pathExists then ler p else pure ""
     if ref != t then
       erros := erros.push s!"{p} mudou. Confira a diferença; se é de propósito, rode `CONTRATOS_ATUALIZA=1 lake env lean scripts/Contratos.lean`.\n{diferenca ref t}"
-  for f in ← pasta.readDir do
+  for f in (← pasta.readDir).qsort (fun a b => a.fileName < b.fileName) do
     if f.path.extension == some "md" && !saida.any (·.1 == f.path) then erros := erros.push s!"{f.path} não tem modelo em contratos/fonte/"
   if erros.isEmpty then
     logInfo m!"ok: {niveis.size} arquivos, {teoremas.size} teoremas, {imp.size} constantes congeladas; {nOps} operações públicas, {semSet.size} sem contrato"

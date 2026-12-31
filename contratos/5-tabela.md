@@ -393,9 +393,16 @@ instance Upsert1.nil {nm : String} {t : DType} : Upsert1 [] nm t [(nm, t)] where
   src := .inr
   -- de fora, provas e versões rápidas: row_cols, back_spec, src_spec
 
-instance Upsert1.replace4 {nm✝ k0 k1 k2 : String} {t✝ u✝ u0 u1 u2 : DType} {σ✝ : Schema} :
-  Upsert1 ((k0, u0) :: (k1, u1) :: (k2, u2) :: (nm✝, u✝) :: σ✝) nm✝ t✝
-    ((k0, u0) :: (k1, u1) :: (k2, u2) :: (nm✝, t✝) :: σ✝)
+instance Upsert1.replace10 {nm✝ k0 k1 k2 k3 k4 k5 k6 k7 k8 : String}
+  {t✝ u✝ u0 u1 u2 u3 u4 u5 u6 u7 u8 : DType} {σ✝ : Schema} :
+  Upsert1
+    ((k0, u0) ::
+      (k1, u1) ::
+        (k2, u2) :: (k3, u3) :: (k4, u4) :: (k5, u5) :: (k6, u6) :: (k7, u7) :: (k8, u8) :: (nm✝, u✝) :: σ✝)
+    nm✝ t✝
+    ((k0, u0) ::
+      (k1, u1) ::
+        (k2, u2) :: (k3, u3) :: (k4, u4) :: (k5, u5) :: (k6, u6) :: (k7, u7) :: (k8, u8) :: (nm✝, t✝) :: σ✝)
   -- criada por `upsert1_passos 16`
 
 class Upsert (σ τ : Schema) (ρ : outParam Schema) where

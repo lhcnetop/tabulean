@@ -282,8 +282,6 @@ def Expr.clip {σ : Schema} {t : DType} [OrdT t] (a : Expr σ t) (lo hi : t.Val)
   .mapK "clip" (fun x => some (if OrdT.lt x lo && !OrdT.isNaN lo then lo else if OrdT.lt hi x && !OrdT.isNaN x then hi else x))
     ((clipK t lo hi).congr fun x => ‹prova›) a
 
-def Expr.floor {σ : Schema} (a : Expr σ DType.float64) : Expr σ DType.float64 := .mapK (t := .float64) (u := .float64) "floor" (fun x => some (Float.floor x)) (floatK Float.floor) a
-
 def Expr.sqrt {σ : Schema} (a : Expr σ DType.float64) : Expr σ DType.float64 := .mapK (t := .float64) (u := .float64) "sqrt" (fun x => some (Float.sqrt x)) (floatK Float.sqrt) a
 
 def Expr.exp {σ : Schema} (a : Expr σ DType.float64) : Expr σ DType.float64 := .mapK (t := .float64) (u := .float64) "exp" (fun x => some (Float.exp x)) (floatK Float.exp) a
@@ -373,9 +371,29 @@ theorem Expr.eval_round {σ : Schema} (a : Expr σ DType.float64) (decimals : Na
 
 ```lean
 def Expr.ceil {σ : Schema} (a : Expr σ DType.float64) : Expr σ DType.float64
+```
 
+**`ceil`**: `CeilBits.ceilF` de cada valor. O significado é provado: `CeilBits.ceilF_spec` (o menor inteiro que não é menor),
+`ceilF_nonfinite` (infinitos e `NaN` ficam) e `ceilF_sign` (o bit de sinal fica, então `-0.5` dá `-0.0`).
+
+```lean
 theorem Expr.eval_ceil {σ : Schema} (a : Expr σ DType.float64) (r : Row σ) :
-  a.ceil.eval r = Option.map Float.ceil (a.eval r)
+  a.ceil.eval r = Option.map CeilBits.ceilF (a.eval r)
+  -- axiomas: propext, Classical.choice, Quot.sound
+```
+
+`floor()`: o maior inteiro que não é maior que o valor (`eval_floor`).
+
+```lean
+def Expr.floor {σ : Schema} (a : Expr σ DType.float64) : Expr σ DType.float64
+```
+
+**`floor`**: `CeilBits.floorF` de cada valor. O significado: `CeilBits.floorF_spec` (o maior inteiro que não é maior),
+`floorF_nonfinite` e `floorF_sign`.
+
+```lean
+theorem Expr.eval_floor {σ : Schema} (a : Expr σ DType.float64) (r : Row σ) :
+  a.floor.eval r = Option.map CeilBits.floorF (a.eval r)
   -- axiomas: propext, Classical.choice, Quot.sound
 ```
 
@@ -383,9 +401,14 @@ theorem Expr.eval_ceil {σ : Schema} (a : Expr σ DType.float64) (r : Row σ) :
 
 ```lean
 def Expr.truncate {σ : Schema} (a : Expr σ DType.float64) : Expr σ DType.float64
+```
 
+**`truncate`**: `CeilBits.truncF` de cada valor. O significado: `CeilBits.truncF_spec` (o inteiro na direção do zero),
+`truncF_nonfinite` e `truncF_sign`.
+
+```lean
 theorem Expr.eval_truncate {σ : Schema} (a : Expr σ DType.float64) (r : Row σ) :
-  a.truncate.eval r = Option.map (fun x => if x < 0 then x.ceil else x.floor) (a.eval r)
+  a.truncate.eval r = Option.map CeilBits.truncF (a.eval r)
   -- axiomas: propext, Classical.choice, Quot.sound
 ```
 
@@ -446,6 +469,70 @@ def Expr.fillNan {σ : Schema} (a : Expr σ DType.float64) (v : Float) : Expr σ
 
 theorem Expr.eval_fillNan {σ : Schema} (a : Expr σ DType.float64) (v : Float) (r : Row σ) :
   (a.fillNan v).eval r = Option.map (fun x => if x.isNaN = true then v else x) (a.eval r)
+  -- axiomas: propext, Classical.choice, Quot.sound
+```
+
+
+O que `ceil`, `floor` e `truncate` dão, no número exato que o `Float` representa (`CeilBits.value`). Infinitos e `NaN` ficam como estão, e o bit de sinal é o da entrada: `ceil` de `-0.5` dá `-0.0`.
+
+**`ceil`**: de um valor finito, o resultado é um número inteiro finito, o **menor inteiro que não é menor** que o valor.
+
+```lean
+theorem CeilBits.ceilF_spec (x : Float) (hf : x.isFinite = true) :
+  (CeilBits.ceilF x).isFinite = true ∧
+    ∃ z,
+      CeilBits.value (CeilBits.ceilF x) = ↑z ∧
+        CeilBits.value x ≤ ↑z ∧ ∀ (w : Int), CeilBits.value x ≤ ↑w → z ≤ w
+  -- axiomas: propext, Classical.choice, Quot.sound
+```
+
+**`floor`**: de um valor finito, o resultado é um número inteiro finito, o **maior inteiro que não é maior** que o valor.
+
+```lean
+theorem CeilBits.floorF_spec (x : Float) (hf : x.isFinite = true) :
+  (CeilBits.floorF x).isFinite = true ∧
+    ∃ z,
+      CeilBits.value (CeilBits.floorF x) = ↑z ∧
+        ↑z ≤ CeilBits.value x ∧ ∀ (w : Int), ↑w ≤ CeilBits.value x → w ≤ z
+  -- axiomas: propext, Classical.choice, Quot.sound
+```
+
+**`truncate`**: de um valor finito, o resultado é um número inteiro finito, o **mais próximo do valor na direção do zero**: nos
+valores não negativos, o maior inteiro que não é maior; nos não positivos, o menor que não é menor.
+
+```lean
+theorem CeilBits.truncF_spec (x : Float) (hf : x.isFinite = true) :
+  (CeilBits.truncF x).isFinite = true ∧
+    ∃ z,
+      CeilBits.value (CeilBits.truncF x) = ↑z ∧
+        (0 ≤ CeilBits.value x → ↑z ≤ CeilBits.value x ∧ ∀ (w : Int), ↑w ≤ CeilBits.value x → w ≤ z) ∧
+          (CeilBits.value x ≤ 0 → CeilBits.value x ≤ ↑z ∧ ∀ (w : Int), CeilBits.value x ≤ ↑w → z ≤ w)
+  -- axiomas: propext, Classical.choice, Quot.sound
+```
+
+**Infinitos e `NaN` ficam como estão.**
+
+```lean
+theorem CeilBits.ceilF_nonfinite (x : Float) (h : x.isFinite = false) : CeilBits.ceilF x = x
+  -- axiomas: propext, Classical.choice, Quot.sound
+
+theorem CeilBits.floorF_nonfinite (x : Float) (h : x.isFinite = false) : CeilBits.floorF x = x
+  -- axiomas: propext, Classical.choice, Quot.sound
+
+theorem CeilBits.truncF_nonfinite (x : Float) (h : x.isFinite = false) : CeilBits.truncF x = x
+  -- axiomas: propext, Classical.choice, Quot.sound
+```
+
+**O bit de sinal do resultado é o da entrada**, para todo valor. Assim `-0.0` dá `-0.0`, `0.0` dá `0.0` e `ceil(-0.5)` dá `-0.0`.
+
+```lean
+theorem CeilBits.ceilF_sign (x : Float) : (CeilBits.ceilF x).toBits >>> 63 = x.toBits >>> 63
+  -- axiomas: propext, Classical.choice, Quot.sound
+
+theorem CeilBits.floorF_sign (x : Float) : (CeilBits.floorF x).toBits >>> 63 = x.toBits >>> 63
+  -- axiomas: propext, Classical.choice, Quot.sound
+
+theorem CeilBits.truncF_sign (x : Float) : (CeilBits.truncF x).toBits >>> 63 = x.toBits >>> 63
   -- axiomas: propext, Classical.choice, Quot.sound
 ```
 
@@ -2408,6 +2495,74 @@ Os bytes `b[p, e)`.
 
 ```lean
 def Utf8.bs (b : ByteArray) (p e : Nat) : List UInt8 := (b.data.toList.take e).drop p
+```
+
+O campo do expoente.
+
+```lean
+def CeilBits.expo (b : UInt64) : UInt64 := (b >>> 52) &&& 0x7FF
+```
+
+Os bits depois da vírgula, para expoentes de 1023 a 1074.
+
+```lean
+def CeilBits.frac (b e : UInt64) : UInt64 := b &&& ((0x000FFFFFFFFFFFFF : UInt64) >>> (e - 1023))
+```
+
+`ceil` nos bits. A partir de `2^52` todo valor é inteiro; infinitos e `NaN` também ficam como estão. Abaixo de 1, o resultado é um
+zero ou 1. No meio, a fração é cortada e, nos positivos, soma-se 1.
+
+```lean
+def CeilBits.ceilB (b : UInt64) : UInt64 :=
+  let e := expo b
+  if 1075 ≤ e then b
+  else if e < 1023 then (if 0x8000000000000000 ≤ b then 0x8000000000000000 else if b = 0 then 0 else 0x3FF0000000000000)
+  else
+    let r := frac b e
+    if r = 0 then b
+    else if 0x8000000000000000 ≤ b then b - r
+    else b - r + ((0x000FFFFFFFFFFFFF : UInt64) >>> (e - 1023)) + 1
+```
+
+`floor` nos bits: `-ceil(-x)`.
+
+```lean
+def CeilBits.floorB (b : UInt64) : UInt64 := ceilB (b ^^^ 0x8000000000000000) ^^^ 0x8000000000000000
+```
+
+`truncate` nos bits, na direção do zero.
+
+```lean
+def CeilBits.truncB (b : UInt64) : UInt64 := if 0x8000000000000000 ≤ b then ceilB b else floorB b
+```
+
+`ceil` de um `Float`, pela conta nos bits.
+
+```lean
+def CeilBits.ceilF (x : Float) : Float := Float.ofBits (ceilB x.toBits)
+```
+
+`floor` de um `Float`, pela conta nos bits.
+
+```lean
+def CeilBits.floorF (x : Float) : Float := Float.ofBits (floorB x.toBits)
+```
+
+`truncate` de um `Float`, pela conta nos bits.
+
+```lean
+def CeilBits.truncF (x : Float) : Float := Float.ofBits (truncB x.toBits)
+```
+
+**O número exato que um `Float` finito representa**: `± m * 2^e`, com o sinal, a mantissa e o expoente do modelo do Lean. Os dois
+zeros valem 0. Infinitos e `NaN` não têm valor; aqui dão 0, e os teoremas pedem `isFinite`.
+
+```lean
+def CeilBits.value (x : Float) : Rat :=
+  match x.toModel.unpack with
+  | .finite .positive m e _ => (m : Rat) * 2 ^ e
+  | .finite .negative m e _ => -((m : Rat) * 2 ^ e)
+  | _ => 0
 ```
 
 O que fazer com um valor no meio de dois inteiros (`mode` de `round` no polars).

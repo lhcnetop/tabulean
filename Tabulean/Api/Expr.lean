@@ -2,6 +2,7 @@ import Tabulean.Api.Core
 import Tabulean.Proof.Float32Key
 import Tabulean.Proof.Float64Key
 import Tabulean.Proof.FloatNeg
+import Tabulean.Proof.CeilBits
 import Tabulean.Compute.BitTest
 import Tabulean.Compute.TextEq
 import Tabulean.Compute.IntFloat
@@ -1523,7 +1524,9 @@ def round (a : Expr σ .float64) (decimals : Nat := 0) (mode : RoundMode := .hal
 theorem eval_round (a : Expr σ .float64) (decimals : Nat) (mode : RoundMode) (r : Row σ) :
     (a.round decimals mode).eval r = (a.eval r).map (β := Float) (mode.round decimals) := by
   simp only [round, eval]; cases a.eval r <;> rfl
-def floor (a : Expr σ .float64) : Expr σ .float64 := .mapK (t := .float64) (u := .float64) "floor" (fun x => some (Float.floor x)) (floatK Float.floor) a
+/-- `floor()`: o maior inteiro que não é maior que o valor (`eval_floor`). -/
+def floor (a : Expr σ .float64) : Expr σ .float64 :=
+  .mapK (t := .float64) (u := .float64) "floor" (fun x => some (CeilBits.floorF x)) (.bits64 CeilBits.floorW _ CeilBits.ofBits_floorW) a
 def isNan (a : Expr σ .float64) : Expr σ .bool := .mapK (t := .float64) (u := .bool) "is_nan" (fun x => some (Float.isNaN x)) isNanK a
 
 instance [NumT t] : Add (Expr σ t) := ⟨.zipK "+" (fun x y => some (NumT.add x y)) NumT.addK⟩

@@ -30,7 +30,7 @@ ScanPlan.pruneE ScanPlan.loadSkip Parquet.readGroups Parquet.statsCheck
 
 # Peça interna sem teorema próprio: ou carrega a prova no tipo, ou a prova está na da operação pública que a usa
 DataFrame.sortLe DataFrame.groupLen DataFrame.groupAgg DataFrame.topCut DataFrame.SortKey.plain
-Expr.isNanK Expr.floatK Expr.truncF Expr.wide Expr.textBytes Expr.uses
+Expr.isNanK Expr.floatK Expr.wide Expr.textBytes Expr.uses
 readTab findTab readLen grpRows ColsReader Pass findPass
 AggExpr.fast AggExpr.whole AggExpr.perGroup AggExpr.cut AggExpr.winKern
 GroupBy.minParRows GroupBy.aggHash GroupBy.aggKernel GroupBy.aggCoded GroupBy.aggWith GroupBy.aggBy GroupBy.Output
