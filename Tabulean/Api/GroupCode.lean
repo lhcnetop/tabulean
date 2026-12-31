@@ -617,9 +617,11 @@ variable {n : Nat}
 /-- As colunas de `ws` numa palavra menor que `S`: palavras iguais são linhas iguais. -/
 structure Pack (ws : List (KeyView n)) where
   a : Buf UInt64 n
+  /-- O que se tira de cada palavra: a primeira coluna, se não tem nulos, não é copiada. -/
+  o : UInt64
   S : Nat
-  lt : ∀ i, (a.get i).toNat < S
-  same : ∀ i j, a.get i = a.get j ↔ ∀ w ∈ ws, w.Same i j
+  lt : ∀ i, (a.get i - o).toNat < S
+  same : ∀ i j, a.get i - o = a.get j - o ↔ ∀ w ∈ ws, w.Same i j
 
 /-- Quantas palavras há até aqui; `1` antes da primeira coluna. -/
 def Pack.size {ws : List (KeyView n)} : Option (Pack ws) → Nat
@@ -629,17 +631,19 @@ def Pack.size {ws : List (KeyView n)} : Option (Pack ws) → Nat
 /-- O código da linha na sua faixa, que começa em `lo`; o do nulo é `nul`. -/
 @[inline] def digit (b : Buf UInt64 n) (v : Option (Bitmap n)) (lo nul : UInt64) (i : Fin n) : UInt64 := if validOf v i then b.get i - lo else nul
 
-/-- `a * m + digit`. -/
-def packCol (acc : Option (Buf UInt64 n)) (b : Buf UInt64 n) (v : Option (Bitmap n)) (m lo nul : UInt64) (h : n * 8 < USize.size) (T : Nat) : Buf UInt64 n :=
+/-- `(a - o) * m + digit`, com o que se tira de cada palavra. -/
+def packCol (acc : Option (Buf UInt64 n × UInt64)) (b : Buf UInt64 n) (v : Option (Bitmap n)) (m lo nul : UInt64) (h : n * 8 < USize.size) (T : Nat) :
+    Buf UInt64 n × UInt64 :=
   match acc, v with
-  | none, none => Buf.ofFnT n (fun i => b.get i - lo) h T
-  | none, some v => Buf.ofFnT n (fun i => if v.get i then b.get i - lo else nul) h T
-  | some a, none => Buf.ofFnT n (fun i => a.get i * m + (b.get i - lo)) h T
-  | some a, some v => Buf.ofFnT n (fun i => a.get i * m + if v.get i then b.get i - lo else nul) h T
+  | none, none => (b, lo)
+  | none, some v => (Buf.ofFnT n (fun i => if v.get i then b.get i - lo else nul) h T, 0)
+  | some (a, o), none => (Buf.ofFnT n (fun i => (a.get i - o) * m + (b.get i - lo)) h T, 0)
+  | some (a, o), some v => (Buf.ofFnT n (fun i => (a.get i - o) * m + if v.get i then b.get i - lo else nul) h T, 0)
 
-theorem get_packCol (acc : Option (Buf UInt64 n)) (b : Buf UInt64 n) (v : Option (Bitmap n)) (m lo nul : UInt64) (h : n * 8 < USize.size) (T : Nat) (i : Fin n) :
-    (packCol acc b v m lo nul h T).get i = match acc with | none => digit b v lo nul i | some a => a.get i * m + digit b v lo nul i := by
-  cases acc <;> cases v <;> simp only [packCol, digit, validOf, Buf.get_ofFnT, ite_true] <;> rfl
+theorem get_packCol (acc : Option (Buf UInt64 n × UInt64)) (b : Buf UInt64 n) (v : Option (Bitmap n)) (m lo nul : UInt64) (h : n * 8 < USize.size) (T : Nat)
+    (i : Fin n) : (packCol acc b v m lo nul h T).1.get i - (packCol acc b v m lo nul h T).2 =
+      match acc with | none => digit b v lo nul i | some a => (a.1.get i - a.2) * m + digit b v lo nul i := by
+  cases acc <;> cases v <;> simp only [packCol, digit, validOf, Buf.get_ofFnT, ite_true, UInt64.sub_zero] <;> rfl
 
 /-- Junta uma coluna de códigos às outras, se a palavra ainda couber em 64 bits. -/
 def packStep {ws : List (KeyView n)} (acc : Option (Pack ws)) (h0 : acc = none → ws = []) (b : Buf UInt64 n) (v : Option (Bitmap n)) (h : n * 8 < USize.size) (T : Nat) :
@@ -650,7 +654,8 @@ def packStep {ws : List (KeyView n)} (acc : Option (Pack ws)) (h0 : acc = none �
   let R := d.toNat + 1 + if v.isSome then 1 else 0
   let S := Pack.size acc
   if hS : S * R < 2 ^ 64 then
-    some { a := packCol (acc.map (·.a)) b v (UInt64.ofNat R) lo (d + 1) h T, S := S * R,
+    let r := packCol (acc.map fun p => (p.a, p.o)) b v (UInt64.ofNat R) lo (d + 1) h T
+    some { a := r.1, o := r.2, S := S * R,
            lt := (go acc h0 b v h T hS).1, same := (go acc h0 b v h T hS).2 }
   else none
 where
@@ -660,8 +665,8 @@ where
       let q := KeyTab.range b v (max 1 T)
       let d := if q.1 ≤ q.2 then q.2 - q.1 else 0
       let R := d.toNat + 1 + if v.isSome then 1 else 0
-      let a := packCol (acc.map (·.a)) b v (UInt64.ofNat R) (q.1 + 0x8000000000000000) (d + 1) h T
-      (∀ i, (a.get i).toNat < Pack.size acc * R) ∧ ∀ i j, a.get i = a.get j ↔ ∀ w ∈ ws ++ [.code b v], w.Same i j := by
+      let a := packCol (acc.map fun p => (p.a, p.o)) b v (UInt64.ofNat R) (q.1 + 0x8000000000000000) (d + 1) h T
+      (∀ i, (a.1.get i - a.2).toNat < Pack.size acc * R) ∧ ∀ i j, a.1.get i - a.2 = a.1.get j - a.2 ↔ ∀ w ∈ ws ++ [.code b v], w.Same i j := by
     intro q d R a
     have hq : ∀ i, validOf v i = true → (b.get i - (q.1 + 0x8000000000000000)).toNat ≤ d.toNat := fun i hi => by
       have ⟨h1, h2⟩ := KeyTab.range_sub_le b v (T := max 1 T) (by omega) i hi
@@ -697,17 +702,17 @@ where
       · exact ⟨fun e => absurd e.symm (nul j (some_ i hi) hj), fun h => by cases h.1⟩
       · exact ⟨fun e => absurd e (nul i (some_ j hj) hi), fun h => by cases h.1⟩
       · rw [UInt64.sub_left_inj]; simp
-    have hget := fun i => get_packCol (acc.map (·.a)) b v (UInt64.ofNat R) lo (d + 1) h T i
+    have hget : ∀ i, a.1.get i - a.2 = _ := fun i => get_packCol (acc.map fun p => (p.a, p.o)) b v (UInt64.ofNat R) lo (d + 1) h T i
+    clear_value a
     cases acc with
     | none =>
       cases h0 rfl
       simp only [Option.map_none] at hget
       refine ⟨fun i => ?_, fun i j => ?_⟩
-      · show ((packCol _ _ _ _ _ _ _ _).get i).toNat < _
-        rw [show (packCol (Option.map (·.a) (none : Option (Pack ([] : List (KeyView n))))) b v (UInt64.ofNat R) lo (d + 1) h T).get i = _ from hget i, show Pack.size (none : Option (Pack ([] : List (KeyView n)))) = 1 from rfl, Nat.one_mul]; exact hR i Nat.one_pos
-      · show (packCol _ _ _ _ _ _ _ _).get i = (packCol _ _ _ _ _ _ _ _).get j ↔ _
-        rw [show (packCol (Option.map (·.a) (none : Option (Pack ([] : List (KeyView n))))) b v (UInt64.ofNat R) lo (d + 1) h T).get i = _ from hget i,
-          show (packCol (Option.map (·.a) (none : Option (Pack ([] : List (KeyView n))))) b v (UInt64.ofNat R) lo (d + 1) h T).get j = _ from hget j, hD Nat.one_pos]
+      · show (_ - _ : UInt64).toNat < 1 * R
+        rw [hget i, Nat.one_mul]; exact hR i Nat.one_pos
+      · show (_ - _ : UInt64) = _ - _ ↔ _
+        rw [hget i, hget j, hD Nat.one_pos]
         simp
     | some p =>
       simp only [Option.map_some] at hget
@@ -716,28 +721,28 @@ where
       change ∀ i, 0 < p.S → _ at hR
       change 0 < p.S → _ at hD
       -- a conta não passa de 64 bits
-      have val : ∀ i, (p.a.get i * UInt64.ofNat R + digit b v lo (d + 1) i).toNat = (p.a.get i).toNat * R + (digit b v lo (d + 1) i).toNat ∧
-          (p.a.get i).toNat * R + (digit b v lo (d + 1) i).toNat < p.S * R := fun i => by
+      have val : ∀ i, ((p.a.get i - p.o) * UInt64.ofNat R + digit b v lo (d + 1) i).toNat = (p.a.get i - p.o).toNat * R + (digit b v lo (d + 1) i).toNat ∧
+          (p.a.get i - p.o).toNat * R + (digit b v lo (d + 1) i).toNat < p.S * R := fun i => by
         have h1 := p.lt i
         have h2 := hR i (hp i)
         have hR2 : R < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_mul_of_pos_left R (hp i)) hS
-        have h3 : (p.a.get i).toNat * R + (digit b v lo (d + 1) i).toNat < p.S * R := by
-          have := Nat.mul_le_mul_right R (show (p.a.get i).toNat + 1 ≤ p.S from h1)
+        have h3 : (p.a.get i - p.o).toNat * R + (digit b v lo (d + 1) i).toNat < p.S * R := by
+          have := Nat.mul_le_mul_right R (show (p.a.get i - p.o).toNat + 1 ≤ p.S from h1)
           rw [Nat.add_mul, Nat.one_mul] at this; omega
         refine ⟨?_, h3⟩
         rw [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_ofNat_of_lt' hR2]
-        rw [Nat.mod_eq_of_lt (show (p.a.get i).toNat * R < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+        rw [Nat.mod_eq_of_lt (show (p.a.get i - p.o).toNat * R < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
       refine ⟨fun i => ?_, fun i j => ?_⟩
-      · show ((packCol (some p.a) _ _ _ _ _ _ _).get i).toNat < _
+      · show (_ - _ : UInt64).toNat < _
         rw [hget i, (val i).1]; exact (val i).2
-      · show (packCol (some p.a) _ _ _ _ _ _ _).get i = (packCol (some p.a) _ _ _ _ _ _ _).get j ↔ _
+      · show (_ - _ : UInt64) = _ - _ ↔ _
         rw [hget i, hget j, ← UInt64.toNat_inj, (val i).1, (val j).1]
         have a1 := hR i (hp i)
         have a2 := hR j (hp i)
         have hd := hD (hp i) i j
         rw [← UInt64.toNat_inj] at hd
-        have split : (p.a.get i).toNat * R + (digit b v lo (d + 1) i).toNat = (p.a.get j).toNat * R + (digit b v lo (d + 1) j).toNat ↔
-            (p.a.get i).toNat = (p.a.get j).toNat ∧ (digit b v lo (d + 1) i).toNat = (digit b v lo (d + 1) j).toNat := by
+        have split : (p.a.get i - p.o).toNat * R + (digit b v lo (d + 1) i).toNat = (p.a.get j - p.o).toNat * R + (digit b v lo (d + 1) j).toNat ↔
+            (p.a.get i - p.o).toNat = (p.a.get j - p.o).toNat ∧ (digit b v lo (d + 1) i).toNat = (digit b v lo (d + 1) j).toNat := by
           constructor
           · intro e
             have e1 := congrArg (· / R) e
@@ -780,7 +785,7 @@ def exact? (ws : List (KeyView n)) (h : n * 8 < USize.size) (T : Nat) : Option {
   | [.code b none] => some ⟨b, fun i j => by simp [Same, validOf]⟩
   | ws =>
     if ws.foldl (fun s w => match w with | .code b v => s * peek b v | _ => 2 ^ 64) 1 < 2 ^ 64 && ws.all (fun w => w matches .code ..) then
-      (packAll (vs := []) h T none (fun _ => rfl) ws).map fun p => ⟨p.a, p.same⟩
+      (packAll (vs := []) h T none (fun _ => rfl) ws).map fun p => ⟨p.a, fun i j => (UInt64.sub_left_inj p.o).symm.trans (p.same i j)⟩
     else none
 
 end KeyView

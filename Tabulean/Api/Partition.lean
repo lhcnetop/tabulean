@@ -447,7 +447,7 @@ def ofCols? {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T
 
 end Parts
 
-/-- Numera as partições de `cs`, com até `T` tarefas. `none` se alguma conferência falhar. -/
+/-- Numera as partições de `cs`, com até `T` tarefas. `none` se `gidCol` não serve, por exemplo em textos que não são UTF-8 válido. -/
 def partsOf {κ : Schema} {n : Nat} (cs : Cols κ n) (h : n * 8 < USize.size) (T : Nat) : Option (Parts n) :=
   match κ with
   | [] => some (Parts.one n h)
