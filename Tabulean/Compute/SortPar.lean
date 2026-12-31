@@ -9,8 +9,7 @@ import Tabulean.Compute.Sort
 3. cada faixa junta os seus pedaços, na ordem dos trechos, e é ordenada pelo radix em série;
 4. as faixas são coladas.
 
-Chaves iguais caem na mesma faixa. Nada aqui é provado nem precisa ser: `checkPerm`
-(`Api/SortFast.lean`) confere a permutação. -/
+Chaves iguais caem na mesma faixa. **Prova:** `sortPairs_spec` (`Proof/RadixPar.lean`), para qualquer `T` e quaisquer cortes. -/
 
 namespace Tabulean.Radix
 open Raw

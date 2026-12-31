@@ -43,18 +43,16 @@ theorem lexCmp_pick {n m : Nat} (ks : List (SortCol n)) (f : Fin m → Fin n) (h
 namespace DataFrame
 variable {σ : Schema}
 
-/-- As linhas de índice `b[0], b[1], …`, ordenadas. `none` se a permutação não passar na conferência. -/
+/-- As linhas de índice `b[0], b[1], …`, ordenadas. `none` se `sortPerm` não serve, por exemplo com 2³² linhas ou mais. -/
 def sortPicked? (df : DataFrame σ) (hn : 0 < df.nrows) {m : Nat} (b : Buf UInt32 m) (h : m * 8 < USize.size) (ks : List (SortKey σ)) (T : Nat) :
     Option (DataFrame σ) :=
   let cs := (ks.map fun k => (k.col df).pick (selAt hn b) h T).map SortCol.plain
   if inOrder cs T then some (df.takeFn (selAt hn b) h T) else
   match sortPerm cs T with
   | some perm =>
-    if checkPerm cs perm T then
-      -- uma leitura fora de ordem por linha, e não uma por coluna
-      let ix : Buf UInt32 m := Buf.ofFnBy gatherBlock m (fun j => b.get (permAt perm j)) (by show m * 4 < _; omega) T
-      some (df.takeFn (selAt hn ix) h T)
-    else none
+    -- uma leitura fora de ordem por linha, e não uma por coluna
+    let ix : Buf UInt32 m := Buf.ofFnBy gatherBlock m (fun j => b.get (permAt perm j)) (by show m * 4 < _; omega) T
+    some (df.takeFn (selAt hn ix) h T)
   | none => none
 
 theorem toRows_sortPicked? {df : DataFrame σ} {hn : 0 < df.nrows} {m : Nat} {b : Buf UInt32 m} {h : m * 8 < USize.size} {ks : List (SortKey σ)} {T : Nat}
@@ -84,18 +82,16 @@ theorem toRows_sortPicked? {df : DataFrame σ} {hn : 0 < df.nrows} {m : Nat} {b 
     rw [toRows_takeFn, el]
     exact (congrArg (List.map fun i => df.row (selAt hn b i)) hi).trans (List.map_mergeSort fun i _ j _ => rfl)
   split at e
-  · split at e
-    · rename_i perm _ hc
-      cases e
-      have hc := checkPerm_spec _ perm _ hc
-      rw [ec] at hc
-      rw [toRows_takeFn, show selAt hn (Buf.ofFnBy gatherBlock m (fun j => b.get (permAt perm j)) _ T) = fun j => selAt hn b (permAt perm j) from
-        funext fun j => selAt_congr hn (Buf.get_ofFnBy gatherBlock m (fun j => b.get (permAt perm j)) _ T j)]
-      have := congrArg (List.map fun i => df.row (selAt hn b i)) hc
-      rw [List.map_ofFn] at this
-      rw [List.map_ofFn]
-      exact this.trans (List.map_mergeSort fun i _ j _ => rfl)
-    · cases e
+  · rename_i perm hp
+    cases e
+    have hc := sortPerm_spec _ T h hp
+    rw [ec] at hc
+    rw [toRows_takeFn, show selAt hn (Buf.ofFnBy gatherBlock m (fun j => b.get (permAt perm j)) _ T) = fun j => selAt hn b (permAt perm j) from
+      funext fun j => selAt_congr hn (Buf.get_ofFnBy gatherBlock m (fun j => b.get (permAt perm j)) _ T j)]
+    have := congrArg (List.map fun i => df.row (selAt hn b i)) hc
+    rw [List.map_ofFn] at this
+    rw [List.map_ofFn]
+    exact this.trans (List.map_mergeSort fun i _ j _ => rfl)
   · cases e
 
 /-- `sortHead`, também com os nulos primeiro, se a coluna da primeira chave não tem nulos: aí tanto faz onde eles ficariam. -/

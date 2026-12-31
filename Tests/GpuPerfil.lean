@@ -1,4 +1,5 @@
 import Tabulean
+import Tests.Conferencia
 open Tabulean DataFrame
 
 /-! Quanto de cada operação a GPU poderia substituir (`docs/gpu.md`).

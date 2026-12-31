@@ -86,6 +86,10 @@ lean_exe «gpu-perfil» where
 lean_exe «taxi-example» where
   root := `Examples.Taxi
 
+-- a conferência de permutações que os testes usam
+lean_lib «conferencia» where
+  roots := #[`Tests.Conferencia]
+
 lean_exe «api-bench» where
   root := `Tests.ApiBench
 

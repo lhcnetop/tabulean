@@ -32,6 +32,10 @@ import Tabulean.Api.SmallInts
 import Tabulean.Proof.FloatBits
 import Tabulean.Proof.FloatInt
 import Tabulean.Proof.RawWords
+import Tabulean.Proof.Stable
+import Tabulean.Proof.RadixSeq
+import Tabulean.Proof.RadixPar
+import Tabulean.Proof.RadixText
 import Tabulean.Proof.GroupMerge
 import Tabulean.Proof.FloatOrder
 import Tabulean.Compute.GroupOp
@@ -40,6 +44,8 @@ import Tabulean.Proof.GroupAggSpec
 import Tabulean.Proof.HashInv
 import Tabulean.Proof.AccRep
 import Tabulean.Proof.SlotRep
+import Tabulean.Proof.FindTab
+import Tabulean.Proof.FindJoin
 import Tabulean.Proof.LocalAgg
 import Tabulean.Proof.MergeAgg
 import Tabulean.Proof.FloatKey

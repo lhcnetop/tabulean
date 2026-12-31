@@ -1,13 +1,13 @@
 import Tabulean.Api.RankKern
 
-/-! # Conferir a ordem e achar os empates numa passada só
+/-! # Achar os empates na ordem do `rank`
 
-Na ordem de `sortPerm`, linhas vizinhas estão longe uma da outra na memória. Comparar cada par pelas linhas de origem lê cada valor
-quatro vezes, e duas vezes mais para separar os empates. Aqui:
+Na ordem de `sortPerm`, linhas vizinhas estão longe uma da outra na memória. Comparar cada par pelas linhas de origem lê cada valor duas
+vezes. Aqui:
 
 * `codes` traz o valor de cada posição, como um inteiro que cresce com ele (`code`, em `Api/SortCode.lean`): uma leitura por linha;
-* `marks` compara as posições vizinhas e grava um byte: empate, só a mesma partição, outra partição ou **fora de ordem**;
-* `ordered` ordena, confere que nenhum byte é o último e devolve a permutação com as ligações (`Links`).
+* `marks` compara as posições vizinhas e grava um byte: empate, só a mesma partição ou outra partição;
+* `ordered` ordena e devolve a permutação com as ligações (`Links`). A ordem não é conferida: `sortPerm_before` a prova.
 
 Textos não têm código, e são comparados pelos bytes nas linhas de origem. -/
 
@@ -43,15 +43,13 @@ theorem ccmp_eq (ht : t ≠ .utf8) (c : Column t n) (d : Bool) (i j : Fin n) :
     ccmp d true (validOf c.valid i) (validOf c.valid j) (code t c.data i) (code t c.data j) = (vkey c d).cmp i j := by
   rw [validOf_eq]; exact SortCol.ccmp_eq (vkey c d) ht i j
 
-/-- A ligação entre duas linhas seguidas: 0 no mesmo empate, 1 na mesma partição, 2 em outra, e 3 se estão fora de ordem. -/
-@[inline] def mark (g v : Ordering) (i j : Fin n) : UInt8 :=
+/-- A ligação entre duas linhas seguidas: 0 no mesmo empate, 1 na mesma partição e 2 em outra. -/
+@[inline] def mark (g v : Ordering) : UInt8 :=
   match g with
-  | .lt => 2
-  | .gt => 3
   | .eq => match v with
-    | .lt => 1
-    | .gt => 3
-    | .eq => if i.val < j.val then 0 else 3
+    | .eq => 0
+    | _ => 1
+  | _ => 2
 
 /-- Um byte por posição, um bloco por vez em `T` tarefas; 2 na última. -/
 @[inline] def bytesOf (n : Nat) (f : (q : Nat) → q + 1 < n → UInt8) (T : Nat) : ByteArray :=
@@ -71,7 +69,7 @@ def marksText (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (T : 
   parCombine (nBlocks n) (fun b => (vkey c d).withCmpT cl fun v => foldR (n := n) (fun acc q => acc.push (if h : q.val + 1 < n then
       let i := permAt perm q
       let j := permAt perm ⟨q.val + 1, h⟩
-      mark (if um then .eq else gcmp p i j) (v i j) i j else 2))
+      mark (if um then .eq else gcmp p i j) (v i j) else 2))
     (b.val * blockSize) ((b.val + 1) * blockSize) .empty) (· ++ ·) .empty T
 
 /-- As ligações das linhas em ordem. Com uma partição só, os números delas não são lidos. -/
@@ -82,19 +80,18 @@ def marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (h8 : n *
     let K := codes t c.data perm h8 T
     match c.valid with
     | none =>
-      if p.ng = 1 then bytesOf n (fun q h =>
-        mark .eq (ccmp d true true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) T
+      if p.ng = 1 then bytesOf n (fun q h => mark .eq (ccmp d true true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩))) T
       else bytesOf n (fun q h => let i := permAt perm ⟨q, by omega⟩; let j := permAt perm ⟨q + 1, h⟩
-        mark (gcmp p i j) (ccmp d true true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
+        mark (gcmp p i j) (ccmp d true true true (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩))) T
     | some w =>
       if p.ng = 1 then bytesOf n (fun q h => let i := permAt perm ⟨q, by omega⟩; let j := permAt perm ⟨q + 1, h⟩
-        mark .eq (ccmp d true (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
+        mark .eq (ccmp d true (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩))) T
       else bytesOf n (fun q h => let i := permAt perm ⟨q, by omega⟩; let j := permAt perm ⟨q + 1, h⟩
-        mark (gcmp p i j) (ccmp d true (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩)) i j) T
+        mark (gcmp p i j) (ccmp d true (w.get i) (w.get j) (K.get ⟨q, by omega⟩) (K.get ⟨q + 1, h⟩))) T
 
 theorem get_marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (h8 : n * 8 < USize.size) (T : Nat) (q : Nat) (h : q + 1 < n) :
     Bytes.get (marks c d p perm h8 T) q = mark (gcmp p (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩))
-      ((vkey c d).cmp (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩) := by
+      ((vkey c d).cmp (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) := by
   have one : p.ng = 1 → ∀ i j, gcmp p i j = .eq := fun h1 i j =>
     (gcmp_eq p i j).mpr (by have := p.lt i; have := p.lt j; unfold Parts.g; omega)
   unfold marks
@@ -102,7 +99,7 @@ theorem get_marks (c : Column t n) (d : Bool) (p : Parts n) (perm : ByteArray) (
   · unfold marksText
     simp only [SortCol.withCmpT_eq _ _ id]
     refine (get_bytesOf (fun q h => mark (if p.ng == 1 then .eq else gcmp p (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩))
-      ((vkey c d).cmp (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩)) T q h).trans ?_
+      ((vkey c d).cmp (permAt perm ⟨q, by omega⟩) (permAt perm ⟨q + 1, h⟩))) T q h).trans ?_
     by_cases h1 : p.ng = 1
     · simp only [h1, beq_self_eq_true, ite_true, one h1]
     · simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, ite_false]
@@ -128,38 +125,36 @@ structure Ordered (c : Column t n) (d : Bool) (p : Parts n) where
   before : ∀ j (hj : j + 1 < n), before (vcmp p (vkey c d).cmp) (permAt perm ⟨j, by omega⟩) (permAt perm ⟨j + 1, hj⟩) = true
   ok : Links (vcmp p (vkey c d).cmp) (gcmp p) (permAt perm) (Bytes.get links)
 
-/-- As linhas ordenadas por partição e valor, com a ordem conferida. `none` se a conferência recusar. -/
+/-- As linhas ordenadas por partição e valor. `none` se `sortPerm` não serve, por exemplo com 2³² linhas ou mais. -/
 def ordered (c : Column t n) (d : Bool) (p : Parts n) (h8 : n * 8 < USize.size) (T : Nat) : Option (Ordered c d p) :=
-  match sortPerm (if p.ng = 1 then [vkey c d] else [gkey p, vkey c d]) T with
+  match e : sortPerm (if p.ng = 1 then [vkey c d] else [gkey p, vkey c d]) T with
   | none => none
   | some a =>
     let k := marks c d p a h8 T
-    if hk : allRows (fun q : Fin n => Bytes.get k q.val != 3) T = true then
-      have h3 : ∀ q (h : q + 1 < n), mark (gcmp p (permAt a ⟨q, by omega⟩) (permAt a ⟨q + 1, h⟩))
-          ((vkey c d).cmp (permAt a ⟨q, by omega⟩) (permAt a ⟨q + 1, h⟩)) (permAt a ⟨q, by omega⟩) (permAt a ⟨q + 1, h⟩) ≠ 3 := fun q h => by
-        rw [← get_marks c d p a h8 T q h]
-        simpa using allRows_spec _ _ hk ⟨q, by omega⟩
-      some
-        { perm := a
-          links := k
-          before := fun q h => by
-            have := h3 q h
-            rw [before_iff]; unfold mark at this; unfold vcmp
+    some
+      { perm := a
+        links := k
+        before := fun q h => by
+          have := sortPerm_before _ T h8 e q h
+          split at this
+          · rename_i h1
+            rw [before_iff] at this ⊢
+            have g : gcmp p (permAt a ⟨q, by omega⟩) (permAt a ⟨q + 1, h⟩) = .eq :=
+              (gcmp_eq p _ _).mpr (by have := p.lt (permAt a ⟨q, by omega⟩); have := p.lt (permAt a ⟨q + 1, h⟩); unfold Parts.g; omega)
+            unfold vcmp
+            rw [g]
+            simp only [List.map_cons, List.map_nil, lexCmp] at this
             revert this
+            cases (vkey c d).cmp _ _ <;> simp
+          · rwa [lex_pair] at this
+        ok := by
+          constructor
+          · intro q h
+            rw [get_marks c d p a h8 T q h]; unfold mark vcmp
             cases gcmp p _ _ <;> cases (vkey c d).cmp _ _ <;> simp
-          ok := by
-            constructor
-            · intro q h
-              have := h3 q h
-              rw [get_marks c d p a h8 T q h]; unfold mark at this ⊢; unfold vcmp
-              revert this
-              cases gcmp p _ _ <;> cases (vkey c d).cmp _ _ <;> simp <;> split <;> simp_all
-            · intro q h
-              have := h3 q h
-              rw [get_marks c d p a h8 T q h]; unfold mark at this ⊢
-              revert this
-              cases gcmp p _ _ <;> cases (vkey c d).cmp _ _ <;> simp <;> split <;> simp_all }
-    else none
+          · intro q h
+            rw [get_marks c d p a h8 T q h]; unfold mark
+            cases gcmp p _ _ <;> cases (vkey c d).cmp _ _ <;> simp }
 
 end RankKern
 end Tabulean

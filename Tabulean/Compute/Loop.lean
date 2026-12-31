@@ -56,6 +56,24 @@ theorem foldR_full {β : Type u} {n : Nat} (f : β → Fin n → β) (acc : β) 
     foldR f 0 n acc = (List.finRange n).foldl f acc := by
   rw [foldR_drop]; rfl
 
+/-- O que cada passo estabelece para o seu índice, e os outros passos não desfazem, vale no fim para todos. -/
+theorem foldR_all {β : Type u} {n : Nat} (f : β → Fin n → β) (P : β → Fin n → Prop) (h1 : ∀ a i, P (f a i) i) (h2 : ∀ a i j, P a j → P (f a i) j)
+    (acc : β) (i : Fin n) : P (foldR f 0 n acc) i := by
+  rw [foldR_full]
+  have keep : ∀ (l : List (Fin n)) a, P a i → P (l.foldl f a) i := by
+    intro l; induction l with
+    | nil => intro a h; exact h
+    | cons x l ih => intro a h; exact ih _ (h2 a x i h)
+  have : ∀ (l : List (Fin n)) a, i ∈ l → P (l.foldl f a) i := by
+    intro l; induction l with
+    | nil => intro a h; cases h
+    | cons x l ih =>
+      intro a h
+      rcases List.mem_cons.mp h with rfl | h
+      · exact keep l _ (h1 a i)
+      · exact ih _ h
+  exact this _ acc (List.mem_finRange i)
+
 /-- O mesmo laço com contador `USize`. -/
 @[specialize] def foldRU {β : Type u} {n : Nat} (f : β → Fin n → β) (lo hi : USize)
     (hhi : hi.toNat ≤ n) (acc : β) : β :=

@@ -90,4 +90,35 @@ def TextFacts.scan (d : ByteArray) (T : Nat) : TextFacts d :=
   | .unknown => .scan d T
   | f => f
 
+/-! ## Validação do texto em paralelo -/
+
+/-- `TextBuf.clean`, com até `T` tarefas. -/
+def TextBuf.cleanT {n : Nat} (s : TextBuf n) (T : Nat) : Bool :=
+  match s.facts with
+  | .unknown => match TextFacts.scan s.data T with
+    | .unknown => if s.data.size < 2 ^ 32 then false else s.clean
+    | _ => true
+  | _ => true
+
+theorem TextBuf.clean_of_cleanT {n : Nat} {s : TextBuf n} {T : Nat} (h : s.cleanT T = true) : s.clean = true := by
+  unfold TextBuf.cleanT at h
+  cases hf : s.facts with
+  | utf8 k => unfold TextBuf.clean; rw [hf]
+  | ascii k => unfold TextBuf.clean; rw [hf]
+  | unknown =>
+    rw [hf] at h
+    dsimp only at h
+    split at h
+    · split at h
+      · cases h
+      · exact h
+    · rename_i hn
+      unfold TextBuf.clean
+      rw [hf]
+      refine Utf8.valid_of_utf8 ?_
+      cases hs : TextFacts.scan s.data T with
+      | unknown => exact absurd hs hn
+      | utf8 k => exact k
+      | ascii k => exact k.valid
+
 end Tabulean

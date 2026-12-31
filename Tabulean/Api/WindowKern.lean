@@ -11,7 +11,7 @@ prova de que cada linha recebe o valor que `f` põe na posição dela:
 * `WinKern.cumSum`: uma passada com a soma de cada partição num buffer (`Parts.scan`);
 * `WinKern.over`: o kernel do `group_by` sobre os números das partições, e o agregado copiado para as
   linhas;
-* `WinKern.shift`: a linha de origem de cada linha, achada por contagem e conferida. -/
+* `WinKern.shift`: a linha de origem de cada linha, achada por contagem (`shiftSrc_ok`). -/
 
 namespace Tabulean
 
@@ -494,32 +494,204 @@ theorem counts_size {n : Nat} (p : Parts n) (h) (h32 : n < 2 ^ 32) (i : Fin n) :
   unfold counts
   rw [p.get_scan_last, foldl_count h32 _ (p.length_rows_le i)]
 
+section
+open Raw Radix
+
+/-! As linhas em ordem de partição: `S g` linhas antes da partição `g`, e a linha `i` na posição `loc i`. -/
+
+/-- Quantas linhas são de partições menores que `g`. -/
+def under {n : Nat} (p : Parts n) (g : Nat) : Nat := (List.finRange n).countP fun i => decide (p.g i < g)
+
+/-- A posição da linha `i` quando as linhas são postas em ordem de partição. -/
+def loc {n : Nat} (p : Parts n) (i : Fin n) : Nat := under p (p.g i) + (p.before i).length
+
+theorem under_succ {n : Nat} (p : Parts n) (g : Nat) : under p (g + 1) = under p g + ((List.finRange n).filter (p.g · == g)).length := by
+  unfold under
+  generalize List.finRange n = l
+  induction l with
+  | nil => rfl
+  | cons x l ih =>
+    rw [List.countP_cons, List.countP_cons, ih, List.filter_cons]
+    rcases Nat.lt_trichotomy (p.g x) g with h | h | h
+    · simp [h, Nat.lt_succ_of_lt h, Nat.ne_of_lt h]; omega
+    · simp [h]; omega
+    · simp [show ¬ p.g x < g by omega, show ¬ p.g x < g + 1 by omega, Nat.ne_of_gt h]
+
+theorem under_le {n : Nat} (p : Parts n) (g : Nat) : under p g ≤ n := by
+  have := List.countP_le_length (p := fun i => decide (p.g i < g)) (l := List.finRange n); simpa [under] using this
+
+theorem under_mono {n : Nat} (p : Parts n) {g g' : Nat} (h : g ≤ g') : under p g ≤ under p g' :=
+  List.countP_mono_left fun i _ hi => by simp only [decide_eq_true_eq] at hi ⊢; omega
+
+theorem loc_lt_next {n : Nat} (p : Parts n) (i : Fin n) : loc p i < under p (p.g i + 1) := by
+  have := p.length_before_lt i
+  rw [under_succ]; unfold loc; unfold Parts.rows at this; omega
+
+theorem loc_lt {n : Nat} (p : Parts n) (i : Fin n) : loc p i < n := Nat.lt_of_lt_of_le (loc_lt_next p i) (under_le p _)
+
+theorem eq_of_before {n : Nat} (p : Parts n) {i j : Fin n} (hg : p.g i = p.g j) (h : (p.before i).length = (p.before j).length) : i = j := by
+  have h1 := p.getElem?_rows i
+  rw [p.rows_congr hg, h, p.getElem?_rows j] at h1
+  exact (Option.some.inj h1).symm
+
+theorem loc_inj {n : Nat} (p : Parts n) {i j : Fin n} (h : loc p i = loc p j) : i = j := by
+  have h1 := loc_lt_next p i
+  have h2 := loc_lt_next p j
+  rcases Nat.lt_trichotomy (p.g i) (p.g j) with e | e | e
+  · have := under_mono p (show p.g i + 1 ≤ p.g j from e)
+    have : under p (p.g j) ≤ loc p j := Nat.le_add_right _ _
+    omega
+  · exact eq_of_before p e (by unfold loc at h; rw [e] at h; omega)
+  · have := under_mono p (show p.g j + 1 ≤ p.g i from e)
+    have : under p (p.g i) ≤ loc p i := Nat.le_add_right _ _
+    omega
+
+/-- Onde começa cada partição. -/
+def starts {m : Nat} (size : Buf UInt32 m) (g : Nat) (s : UInt32) (a : ByteArray) : ByteArray :=
+  if h : g < m then starts size (g + 1) (s + size.get ⟨g, h⟩) (wr32 a (USize.ofNat g) s) else a
+
+theorem size_starts {m : Nat} (size : Buf UInt32 m) (g : Nat) (s : UInt32) (a : ByteArray) : (starts size g s a).size = a.size := by
+  induction g, s, a using starts.induct (size := size) with
+  | case1 g s a h ih => rw [starts, dite_eq_left h, ih, size_wr32]
+  | case2 g s a h => rw [starts, dite_eq_right h]
+
+/-- As linhas em ordem de partição. -/
+def place {n m : Nat} (gid : Buf UInt32 n) (pos : Buf UInt32 n) (start : Buf UInt32 m) (hg : ∀ i, (gid.get i).toNat < m) (i : Nat) (a : ByteArray) : ByteArray :=
+  if h : i < n then place gid pos start hg (i + 1) (wr32 a (start.get ⟨_, hg ⟨i, h⟩⟩ + pos.get ⟨i, h⟩ - 1).toUSize (UInt32.ofNat i)) else a
+
+theorem starts_spec {n : Nat} (p : Parts n) (h32 : n < 2 ^ 32) (size : Buf UInt32 p.ng)
+    (hs : ∀ g, (size.get g).toNat = ((List.finRange n).filter (p.g · == g.val)).length) (g : Nat) (s : UInt32) (a : ByteArray)
+    (ha : a.size = p.ng * 4) (h1 : s.toNat = under p g) (H : ∀ j, j < g → j < p.ng → (g32 a j).toNat = under p j) :
+    ∀ j, j < p.ng → (g32 (starts size g s a) j).toNat = under p j := by
+  have hz := p.small
+  induction g, s, a using starts.induct (size := size) with
+  | case1 g s a h ih =>
+    rw [starts, dite_eq_left h]
+    have hu : (USize.ofNat g).toNat = g := toNat_ofNat_lt (by omega)
+    refine ih (by rw [size_wr32]; exact ha) ?_ fun j hj hj' => ?_
+    · have := under_le p (g + 1)
+      have e := hs ⟨g, h⟩
+      simp only at e
+      rw [under_succ] at this ⊢
+      rw [UInt32.toNat_add, h1, e]; exact Nat.mod_eq_of_lt (by omega)
+    · rw [g32_wr (by omega) (by rw [hu]; omega) (by omega), hu]
+      split
+      · rename_i e; rw [e]; exact h1
+      · exact H j (by omega) hj'
+  | case2 g s a h =>
+    rw [starts, dite_eq_right h]
+    exact fun j hj => H j (by omega) hj
+
+theorem place_spec {n : Nat} (p : Parts n) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) (pos : Buf UInt32 n) (start : Buf UInt32 p.ng)
+    (hp : ∀ i, (pos.get i).toNat = (p.before i).length + 1) (hs : ∀ g, (start.get g).toNat = under p g.val) (i : Nat) (a : ByteArray)
+    (ha : a.size = n * 4) (H : ∀ j : Fin n, j.val < i → (g32 a (loc p j)).toNat = j.val) :
+    ∀ j : Fin n, (g32 (place p.gid pos start p.lt i a) (loc p j)).toNat = j.val := by
+  induction i, a using place.induct (gid := p.gid) (pos := pos) (start := start) (hg := p.lt) with
+  | case1 i a hi ih =>
+    rw [place, dite_eq_left hi]
+    have hl := loc_lt p ⟨i, hi⟩
+    have hq : (start.get ⟨_, p.lt ⟨i, hi⟩⟩ + pos.get ⟨i, hi⟩ - 1).toUSize.toNat = loc p ⟨i, hi⟩ := by
+      have e1 := hs ⟨_, p.lt ⟨i, hi⟩⟩
+      have e2 := hp ⟨i, hi⟩
+      have e3 : loc p ⟨i, hi⟩ = under p (p.gid.get ⟨i, hi⟩).toNat + (p.before ⟨i, hi⟩).length := rfl
+      simp only at e1
+      rw [UInt32.toNat_toUSize, UInt32.toNat_sub_of_le _ _ (UInt32.le_iff_toNat_le.mpr ?_), UInt32.toNat_add, Nat.mod_eq_of_lt (by omega)]
+      · simp only [UInt32.reduceToNat]; omega
+      · rw [UInt32.toNat_add, Nat.mod_eq_of_lt (by omega)]; simp only [UInt32.reduceToNat]; omega
+    refine ih (by rw [size_wr32]; exact ha) fun j hj => ?_
+    have := loc_lt p j
+    rw [g32_wr (by omega) (by rw [hq]; omega) (by omega), hq]
+    split
+    · rename_i e
+      rw [loc_inj p e]; exact UInt32.toNat_ofNat_of_lt' (by show i < 2 ^ 32; omega)
+    · rename_i e
+      refine H j ?_
+      rcases Nat.lt_or_ge j.val i with x | x
+      · exact x
+      · exact absurd (by rw [show j = ⟨i, hi⟩ from Fin.ext (by simp; omega)]) e
+  | case2 i a hi =>
+    rw [place, dite_eq_right hi]
+    exact fun j => H j (by omega)
+
+theorem counts_sizes {n : Nat} (p : Parts n) (h) (h32 : n < 2 ^ 32) (g : Fin p.ng) :
+    ((counts p h).1.get g).toNat = ((List.finRange n).filter (p.g · == g.val)).length := by
+  unfold counts
+  rw [(p.scan_spec _ _ _ h).1 g]
+  unfold Parts.foldTo
+  rw [List.take_of_length_le (by simp), foldl_count h32 _ (by have := List.length_filter_le (p.g · == g.val) (List.finRange n); simpa using this)]
+
 /-- Para cada linha, a que está `k` antes na sua partição (`n` se não houver). As linhas são postas em ordem de partição
-(contagem) num buffer de 4 bytes por linha, e as origens são lidas dele em `T` tarefas. Sem prova: `shiftOk` confere. -/
+(contagem) num buffer de 4 bytes por linha, e as origens são lidas dele em `T` tarefas. -/
 def shiftSrc {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 n) (k : Int) (h : n * 8 < USize.size) (T : Nat) :
-    Buf UInt32 n := Id.run do
-  let mut start := Raw.zeros32 p.ng
-  let mut s : UInt32 := 0
-  for hg : g in [0:p.ng] do
-    start := Raw.wr32 start (USize.ofNat g) s
-    s := s + size.get ⟨g, hg.2.1⟩
-  let mut perm := Raw.zeros32 n
-  for hi : i in [0:n] do
-    let i : Fin n := ⟨i, hi.2.1⟩
-    perm := Raw.wr32 perm (Raw.rd32 start (p.gid.get i).toUSize + pos.get i - 1).toUSize i.val.toUInt32
+    Buf UInt32 n :=
+  let start : Buf UInt32 p.ng :=
+    ⟨starts size 0 0 (zeros32 p.ng), by rw [size_starts, size_zeros32]; rfl, by have := p.small; rw [size_starts, size_zeros32]; omega⟩
+  let perm := place p.gid pos start p.lt 0 (zeros32 n)
   let up := k.toNat
   let down := (-k).toNat
-  let none := n.toUInt32
-  return Buf.ofFnT n (fun i =>
+  let none := UInt32.ofNat n
+  Buf.ofFnT n (fun i =>
     let q := (pos.get i).toNat + down
     if up < q && q - up ≤ (size.get ⟨p.g i, p.lt i⟩).toNat then
-      Raw.rd32 perm (Raw.rd32 start (p.gid.get i).toUSize + (q - up - 1).toUInt32).toUSize
+      rd32 perm (start.get ⟨_, p.lt i⟩ + (q - up - 1).toUInt32).toUSize
     else none) (by show n * 4 < _; omega) T
 
-/-- A origem `s` da linha `i` está certa? -/
-@[inline] def shiftOk {n : Nat} (p : Parts n) (size : Buf UInt32 p.ng) (pos : Buf UInt32 n) (up down : Nat) (i : Fin n) (s : Nat) : Bool :=
-  if hs : s < n then p.g ⟨s, hs⟩ == p.g i && (pos.get ⟨s, hs⟩).toNat + up == (pos.get i).toNat + down
-  else (pos.get i).toNat + down ≤ up || up + (size.get ⟨p.g i, p.lt i⟩).toNat < (pos.get i).toNat + down
+/-- `s` é a origem da linha `i`: a que está `up - down` antes na partição dela, ou nenhuma. -/
+def ShiftOk {n : Nat} (p : Parts n) (up down : Nat) (i : Fin n) (s : Nat) : Prop :=
+  if hs : s < n then p.g ⟨s, hs⟩ = p.g i ∧ (p.before ⟨s, hs⟩).length + 1 + up = (p.before i).length + 1 + down
+  else (p.before i).length + 1 + down ≤ up ∨ up + (p.rows i).length < (p.before i).length + 1 + down
+
+/-- **A origem de cada linha está certa.** -/
+theorem shiftSrc_ok {n : Nat} (p : Parts n) (k : Int) (h : n * 8 < USize.size) (h32 : n < 2 ^ 32) (T : Nat) (i : Fin n) :
+    ShiftOk p k.toNat (-k).toNat i ((shiftSrc p (counts p h).1 (counts p h).2 k h T).get i).toNat := by
+  have small := p.small
+  have St := starts_spec p h32 _ (counts_sizes p h h32) 0 0 (zeros32 p.ng) (size_zeros32 _) (by simp [under]) (fun j hj => by omega)
+  have sz : (starts (counts p h).1 0 0 (zeros32 p.ng)).size = p.ng * 4 := by rw [size_starts, size_zeros32]
+  have hst : ∀ g : Fin p.ng, ((⟨starts (counts p h).1 0 0 (zeros32 p.ng), sz, by omega⟩ : Buf UInt32 p.ng).get g).toNat = under p g.val := fun g => by
+    rw [← St g.val g.isLt]
+    unfold g32
+    rw [rd32_eq _ _ (by omega), toNat_ofNat_lt (by omega)]; rfl
+  have Pl := place_spec p h h32 _ _ (counts_pos p h h32) hst 0 (zeros32 n) (size_zeros32 _) (fun j hj => by omega)
+  unfold shiftSrc
+  simp only [Buf.get_ofFnT, counts_pos p h h32, counts_size p h h32]
+  have hb := p.length_before_lt i
+  have hr := p.length_rows_le i
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    obtain ⟨c1, c2⟩ := hc
+    have hq : (p.before i).length + 1 + (-k).toNat - k.toNat - 1 < (p.rows i).length := by omega
+    generalize hr' : (p.before i).length + 1 + (-k).toNat - k.toNat - 1 = r at hq ⊢
+    have hm := List.getElem_mem hq
+    have hgs : p.g ((p.rows i)[r]) = p.g i := beq_iff_eq.mp (List.mem_filter.mp hm).2
+    have hrs : (p.before ((p.rows i)[r])).length = r := by
+      have e := p.getElem?_rows ((p.rows i)[r])
+      rw [p.rows_congr hgs] at e
+      obtain ⟨a1, a2⟩ := List.getElem?_eq_some_iff.mp e
+      have nd : (p.rows i).Nodup := (List.nodup_finRange n).filter _
+      exact nd.getElem_inj.mp a2
+    generalize (p.rows i)[r] = s at hgs hrs
+    have hl : loc p s = under p (p.g i) + r := by unfold loc; rw [hgs, hrs]
+    have := loc_lt p s
+    have e : ((⟨starts (counts p h).1 0 0 (zeros32 p.ng), sz, by omega⟩ : Buf UInt32 p.ng).get ⟨_, p.lt i⟩ + r.toUInt32).toUSize.toNat = loc p s := by
+      have e1 := hst ⟨_, p.lt i⟩
+      simp only at e1
+      have e2 : r.toUInt32.toNat = r := UInt32.toNat_ofNat_of_lt' (by show _ < 2 ^ 32; omega)
+      have e3 : under p (p.gid.get i).toNat = under p (p.g i) := rfl
+      rw [UInt32.toNat_toUSize, UInt32.toNat_add, e1, e2, Nat.mod_eq_of_lt (by omega)]; omega
+    rw [rd32_g, e, Pl s]
+    unfold ShiftOk
+    rw [dite_eq_left s.isLt]
+    refine ⟨hgs, ?_⟩
+    show (p.before s).length + 1 + _ = _
+    omega
+  · rename_i hc
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    rw [UInt32.toNat_ofNat_of_lt' (by show n < 2 ^ 32; omega)]
+    unfold ShiftOk
+    rw [dite_eq_right (Nat.lt_irrefl n)]
+    omega
+end
 
 /-- A coluna com a linha `ix j` na posição `j`, e nulo onde `ix j` não é linha. Texto é copiado em bytes. -/
 @[inline] def takeBy {t : DType} {n : Nat} (c : Column t n) (ix : Fin n → Nat) (h : n * 8 < USize.size) (T : Nat) : Column t n :=
@@ -551,12 +723,8 @@ def shiftRun {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts n) (h :
   else if n < 2 ^ 32 then
     let T := tasks n T
     let cs := counts p h
-    let size := cs.1
-    let pos := cs.2
-    let src := shiftSrc p size pos k h T
-    let up := k.toNat
-    let down := (-k).toNat
-    if allRows (n := n) (fun i => shiftOk p size pos up down i (src.get i).toNat) T then some (takeBy c (fun i => (src.get i).toNat) h T) else none
+    let src := shiftSrc p cs.1 cs.2 k h T
+    some (takeBy c (fun i => (src.get i).toNat) h T)
   else none
 
 theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts n) (h : n * 8 < USize.size) (T : Nat) (out : Column t n)
@@ -581,27 +749,18 @@ theorem shiftRun_ok {t : DType} (k : Int) {n : Nat} (c : Column t n) (p : Parts 
   split at e
   case isFalse => cases e
   rename_i h32
-  simp only at e
-  split at e
-  case isFalse => cases e
-  rename_i hall
   cases e
-  have H := allRows_spec _ _ hall i
+  have H := shiftSrc_ok p k h h32 (tasks n T) i
   rw [get_takeBy]
   generalize ((shiftSrc p (counts p h).1 (counts p h).2 k h (tasks n T)).get i).toNat = s at H ⊢
-  unfold shiftOk at H
-  rw [counts_pos p h h32, counts_size p h h32] at H
+  unfold ShiftOk at H
   show _ = if 0 ≤ ((p.before i).length : Int) - k then _ else none
   by_cases hsn : s < n
   · rw [dite_eq_left hsn] at H ⊢
-    rw [counts_pos p h h32] at H
-    obtain ⟨hg, hp⟩ := Bool.and_eq_true_iff.mp H
-    have hg := beq_iff_eq.mp hg
-    have hp := beq_iff_eq.mp hp
+    obtain ⟨hg, hp⟩ := H
     rw [ite_eq_left (by omega), List.getElem?_map, ← p.rows_congr hg,
       show (((p.before i).length : Int) - k).toNat = (p.before ⟨s, hsn⟩).length by omega, p.getElem?_rows]; rfl
   · rw [dite_eq_right hsn] at H ⊢
-    simp only [Bool.or_eq_true, decide_eq_true_eq] at H
     split
     · rw [List.getElem?_eq_none (by rw [List.length_map]; omega)]; rfl
     · rfl

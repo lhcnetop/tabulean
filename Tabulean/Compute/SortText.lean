@@ -10,7 +10,7 @@ e cada pedaço só mexe nas linhas que chegam até ele: o trabalho é proporcion
 Começa pelas linhas em ordem de comprimento, que desempata `"a"` de `"a\x00"` e deixa juntas as linhas
 que chegam ao pedaço `q`.
 
-Nada aqui é provado nem precisa ser: `checkPerm` (`Api/SortFast.lean`) confere a permutação. -/
+**Prova:** `textOrder_spec` (`Proof/RadixText.lean`). -/
 
 namespace Tabulean.Radix
 open Raw

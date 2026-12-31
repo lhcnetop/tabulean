@@ -6,7 +6,7 @@ Medidas de 14/12/2026: RTX 5080 em PCIe 5.0 x16 (driver 616.92), Ryzen 7 9700X (
 
 | | O que é |
 |---|---|
-| **Provado** | O modelo de custo (`Tests/GpuCusto.lean`, fora da biblioteca): dadas as taxas, a partir de quantas linhas a GPU ganha, quando nenhuma GPU ganha e o teto do ganho. Já estava provado que uma permutação aceita por `checkPerm` dá o resultado certo, venha de onde vier. |
+| **Provado** | O modelo de custo (`Tests/GpuCusto.lean`, fora da biblioteca): dadas as taxas, a partir de quantas linhas a GPU ganha, quando nenhuma GPU ganha e o teto do ganho. Já estava provado que uma permutação aceita por `checkPerm` (hoje em `Tests/Conferencia.lean`: o `sort` da biblioteca já não confere a ordem, porque ela está provada) dá o resultado certo, venha de onde vier. |
 | **Medido** | As cópias, os kernels e as etapas da CPU. Permutações calculadas na GPU foram conferidas pelo Lean, com 3, 10 e 100 milhões de linhas: aceitas, iguais ao `sort` da biblioteca, e recusadas depois de trocar duas posições. |
 | **Suposto** | Que as taxas valem em outra máquina. Que as etapas, medidas em programas separados, se somam quando estiverem no mesmo programa. O trabalho estimado no fim. |
 

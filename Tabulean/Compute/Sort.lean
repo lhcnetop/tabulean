@@ -1,7 +1,7 @@
 import Tabulean.Ops
 import Tabulean.Compute.Raw
 
-/-! Peças do radix LSD (estável) sobre chaves de 64 bits, usado pelo `sort` da API (`Api/SortFast.lean`).
+/-! Peças do radix LSD (estável) sobre chaves de 64 bits, usado pelo `sort` da API (`Api/SortPerm.lean`).
 
 * Cada valor vira uma chave `UInt64` cuja ordem sem sinal é a do tipo (inteiros: inverte o bit de sinal;
   float: truque IEEE — negativos têm todos os bits invertidos, positivos só o de sinal; `-0.0` é
@@ -9,7 +9,7 @@ import Tabulean.Compute.Raw
 * As passadas são de 11 bits, só as necessárias para `max - min`, e passadas em que todas as chaves
   caem no mesmo dígito são puladas.
 
-Nada aqui é provado nem precisa ser: o `sort` confere a permutação (`checkPerm`). -/
+**Prova:** `Proof/RadixSeq.lean`, em série, e `Proof/RadixPar.lean`, em paralelo. A chave do `sort` é `code` (`Api/SortCode.lean`); as daqui servem ao `group_by`. -/
 
 namespace Tabulean
 open Raw

@@ -1,4 +1,5 @@
 import Tabulean
+import Tests.Conferencia
 
 /-! # Testes da execução por hash contra a definição
 
@@ -1306,6 +1307,37 @@ def testaGroupFind (p : IO.Ref Placar) (n m : Nat) : IO Unit := do
         vistos := vistos.insert k g
     confere p s!"números n={n} m={m} T={T}" (ok && F.ng == vistos.size)
 
+/-- Várias chaves inteiras numa palavra só (`KeyView.exact?`): a palavra decide a igualdade das linhas, e a recusa vem quando as faixas
+multiplicadas não cabem em 64 bits. `la` e `lb` são as larguras das faixas. -/
+def testaChaveJunta (p : IO.Ref Placar) (n : Nat) (la lb : Nat) (nulos : Bool) (cabe : Bool) : IO Unit := do
+  if h : n * 8 < USize.size then
+    let nulo (i k : Nat) : Bool := nulos && i % k == 3
+    -- os extremos da faixa aparecem sempre; os outros valores se repetem de três em três linhas
+    let val (l i k : Nat) : Int64 := Int64.ofInt (-(Int.ofNat (l / 2)) + (if i == 0 then 0 else if i == 1 then Int.ofNat (l - 1) else Int.ofNat (mistura (i / 3) l k)))
+    let faz (l k s : Nat) : Column .int64 n := if nulos then Column.ofFn n (fun i => if nulo i.val k then none else some (val l i.val s)) h
+      else Column.ofFnDense n (fun i => val l i.val s) h
+    let a := faz la 7 3
+    let b := faz lb 11 5
+    let cs : Cols [("a", .int64), ("b", .int64)] n := .cons "a" a (.cons "b" b .nil)
+    let ref := ((List.finRange n).map fun i => (a.get i, b.get i)).toArray
+    for T in [1, 3, 16] do
+      let r := KeyView.exact? (cs.views h T) h T
+      confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: cabe" (r.isSome == cabe)
+      let igual (w : Fin n → UInt64) : Bool := Id.run do
+        let mut ida : Std.HashMap (Option Int64 × Option Int64) UInt64 := {}
+        let mut volta : Std.HashMap UInt64 (Option Int64 × Option Int64) := {}
+        for i in List.finRange n do
+          let k := ref[i.val]!
+          let x := w i
+          if ida.getD k x != x || volta.getD x k != k then return false
+          ida := ida.insert k x
+          volta := volta.insert x k
+        return true
+      if let some r := r then confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: palavras" (igual r.1.get)
+      match cs.gidCol h T with
+      | some c => confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: números" (igual fun i => ((c.1.get i).getD 0).toInt64.toUInt64)
+      | none => confere p s!"chave junta n={n} {la}x{lb} nulos={nulos} T={T}: números" (n == 0)
+
 /-- As agregações de `testaMuitosGrupos`. -/
 abbrev Varias : Schema := [("l", .int64), ("c", .int64), ("sx", .float64), ("mx", .float64), ("ma", .int32), ("mi", .float64), ("dp", .float64), ("md", .float64), ("pt", .utf8), ("pi", .int32), ("ul", .utf8), ("u", .int64)]
 
@@ -2268,8 +2300,7 @@ def testaDatas (p : IO.Ref Placar) : IO Unit := do
 /-! ## sort -/
 
 /-- `sort` com uma, duas e três chaves contra o `mergeSort` das linhas. Nas chaves de largura fixa
-confere também que o caminho por radix foi aceito: se a conferência falhasse, o resultado ainda
-estaria certo, mas só pelo merge sort. -/
+confere também que `sortPerm` serve, com uma conferência independente da prova (`Tests/Conferencia.lean`). -/
 def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let d : DataFrame [("k", t), ("f", .float64), ("i", .int32), ("v", .int64)] :=
@@ -2299,8 +2330,7 @@ def testaSort (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos : Bool
           confere p s!"topK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.topK q ks).toRows (ref true))
           confere p s!"bottomK {q} {nomeTipo t} n={n} m={m} nulos={nulos}" (tudoIgual (d.bottomK q ks).toRows (ref false))
 
-/-- A conferência do `sort` pelos códigos (`SortCol.withPairs`), contra a comparação das linhas: a ordem do radix passa, e trocas e repetições
-são recusadas, com uma, duas e três chaves. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+/-- A conferência dos testes (`checkPerm`), contra a comparação das linhas: a ordem do radix passa, e trocas e repetições são recusadas, com uma, duas e três chaves. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
 def testaConfereCodigos (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
@@ -2394,7 +2424,7 @@ def testaTopK (p : IO.Ref Placar) (t : DType) [OrdT t] (n m : Nat) (nulos muitos
               | none => false)
 
 /-- Textos que diferem só no comprimento, em zeros no fim ou depois do 8º byte, e bytes fora de UTF-8.
-Nesses últimos a ordem é a do texto decodificado, e o `sort` pode recorrer ao merge sort. -/
+Nesses últimos a ordem é a do texto decodificado, e o radix ordena por uma cópia dele. -/
 def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
   if h : n * 8 < USize.size then
     let letras := #['a', '\x00', 'b', 'é', '😀', '\x7f']
@@ -2404,7 +2434,7 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
     let sb : TextBuf n := buffers c.data h
     let bytes := (List.range sb.data.size).foldl (fun (b : ByteArray) i => if i % 5 == 0 then b.set! i 0xF0 else b) sb.data
     let ruim : Column .utf8 n := ⟨(.plain ⟨sb.offsets, bytes, .unknown⟩ : StrBuf n), c.valid⟩
-    for (nome, c, exige) in [("válido", c, true), ("inválido", ruim, false)] do
+    for (nome, c) in [("válido", c), ("inválido", ruim)] do
       let d : DataFrame [("k", .utf8), ("v", .int64)] := ⟨n, .cons "k" c (.cons "v" (coluna .int64 n 3 1 false h) .nil), h⟩
       let ls := d.toRows
       let k : Expr [("k", .utf8), ("v", .int64)] .utf8 := col "k"
@@ -2417,12 +2447,10 @@ def testaSortTexto (p : IO.Ref Placar) (n : Nat) : IO Unit := do
         let cmp := lexCmp (cs.map (·.cmp))
         confere p s!"sort texto {nome} em ordem n={n}" ((List.range (o.nrows - 1)).all fun j => if hj : j + 1 < o.nrows then cmp ⟨j, by omega⟩ ⟨j + 1, hj⟩ != .gt else true)
         for T in [1, 4] do confere p s!"sort texto {nome} de novo n={n} T={T}" (inOrder cs T && tudoIgual (o.sort ks T).toRows ref)
-        if exige then
-          let cs := ks.map fun k => k.col d
-          confere p s!"sort texto pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
+        let cs := ks.map fun k => k.col d
+        confere p s!"sort texto {nome} pelo radix n={n}" ((sortPerm cs).any fun perm => checkPerm cs perm 4)
 
-/-- A conferência do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort` e em ordens erradas, que têm de
-ser recusadas. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
+/-- As ligações do `rank` (`RankKern.marks`): cada byte contra a comparação das linhas, na ordem do `sort`. Em `float64` e `float32`, com infinitos, zeros dos dois sinais e vários `NaN`. -/
 def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO Unit := do
   if h : n * 8 < USize.size then
     let esp64 : Array UInt64 := #[0, 0x8000000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000001, 0x7FF0000000000001, 1]
@@ -2442,18 +2470,12 @@ def testaMarcas (p : IO.Ref Placar) (t : DType) (n m : Nat) (nulos : Bool) : IO 
           let certo (a : ByteArray) (q : Nat) (hq : q + 1 < n) : UInt8 :=
             let i : Fin n := permAt a ⟨q, by omega⟩
             let j : Fin n := permAt a ⟨q + 1, hq⟩
-            if pt.g i < pt.g j then 2 else if pt.g j < pt.g i then 3 else
-              match SortCol.cmpOpt t d true (c.get i) (c.get j) with
-              | .lt => 1 | .gt => 3 | .eq => if i.val < j.val then 0 else 3
+            if pt.g i != pt.g j then 2 else match SortCol.cmpOpt t d true (c.get i) (c.get j) with | .eq => 0 | _ => 1
           let bom := (sortPerm [RankKern.gkey pt, k] 1).getD .empty
-          let troca (a : ByteArray) (x y : Nat) : ByteArray := Raw.wr32 (Raw.wr32 a (USize.ofNat x) (Raw.rd32 a (USize.ofNat y))) (USize.ofNat y) (Raw.rd32 a (USize.ofNat x))
-          let repetida := if n > 1 then Raw.wr32 bom (USize.ofNat (n / 2)) (Raw.rd32 bom (USize.ofNat (n / 2 - 1))) else bom
-          for (rot, a, ok) in [("sort", bom, true), ("trocada", troca bom 0 (n - 1), n ≤ 1), ("vizinhas", if n > 1 then troca bom (n / 2 - 1) (n / 2) else bom, n ≤ 1), ("repetida", repetida, n ≤ 1)] do
-            for T in [1, 3, 16] do
-              let b := RankKern.marks c d pt a h T
-              let iguais := (List.range (n - 1)).all fun q => if hq : q + 1 < n then Bytes.get b q == certo a q hq else true
-              confere p s!"{nome} {rot} T={T}" (b.size == n && iguais)
-              confere p s!"{nome} {rot} recusa T={T}" (allRows (fun q : Fin n => Bytes.get b q.val != 3) T == ok)
+          for T in [1, 3, 16] do
+            let b := RankKern.marks c d pt bom h T
+            let iguais := (List.range (n - 1)).all fun q => if hq : q + 1 < n then Bytes.get b q == certo bom q hq else true
+            confere p s!"{nome} T={T}" (b.size == n && iguais)
           for T in [1, 16] do confere p s!"{nome} ordem T={T}" (RankKern.ordered c d pt h T).isSome
 
 /-- A conferência recusa permutações erradas: fora de ordem, instável, com repetição e fora de faixa. -/
@@ -2589,6 +2611,15 @@ def testes : IO UInt32 := do
   testaSequencias p
   for (n, m) in [(1, 1), (100, 3), (70000, 100), (70000, 30000)] do testaMediaInteira p n m
   for (n, m) in [(0, 1), (1, 1), (700, 1), (5000, 4999), (70000, 12), (150000, 140000)] do testaGroupFind p n m
+  for nulos in [false, true] do
+    for n in [0, 1, 2, 700, 70003] do
+      testaChaveJunta p n 1000000 5000000000 nulos true
+      testaChaveJunta p n 1 1 nulos true
+    for n in [2, 700, 70003] do
+      testaChaveJunta p n (2 ^ 40) (2 ^ 40) nulos false
+      testaChaveJunta p n (2 ^ 64 - 1) 1 nulos (!nulos)
+      testaChaveJunta p n (2 ^ 32) (2 ^ 32) nulos false
+      testaChaveJunta p n (2 ^ 32) (2 ^ 32 - 1) nulos (!nulos)
   for (n, m) in [(600, 500), (9000, 9000), (150000, 140000)] do
     testaMuitosGrupos p n m true
     testaMuitosGrupos p n m false

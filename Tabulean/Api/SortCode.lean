@@ -3,7 +3,7 @@ import Tabulean.Api.Expr
 /-! # O valor de uma linha como inteiro que cresce com ele
 
 `code` leva cada valor a um `UInt64` com a mesma ordem (`ordLt_code`), e `ccmp` compara dois códigos, com a direção e a posição dos
-nulos. O `sort` e o `rank` conferem a ordem das linhas com eles: cada valor é lido uma vez, e `Float` não custa chamadas de função. -/
+nulos. O `sort` ordena por eles e o `rank` compara vizinhos: cada valor é lido uma vez, e `Float` não custa chamadas de função. -/
 
 namespace Tabulean
 
